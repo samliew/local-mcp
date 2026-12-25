@@ -24,7 +24,13 @@ import {
   MCP_APP_INSPECTOR_URI,
 } from './browser-agent.js';
 import { transformMcpResponsePayload } from './mcp-transform.js';
-import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
+import {
+  buildBrowserScopeKey,
+  evaluateToolCallPolicyAsync,
+  extractToolCallItems,
+  NON_GRANTABLE_BROWSER_TOOLS,
+  READ_ONLY_ALLOWED_TOOLS,
+} from './policy-engine.js';
 import { extractClientIp, isSameMachineRequest } from '../shared/rate-limiter.js';
 import { selectResponseEncoding } from '../shared/mcp-transport.js';
 
@@ -411,7 +417,7 @@ function readStreamBuffer(stream, maxBytes) {
  * @param {string | null} [overrideSessionId]
  * @returns {http.OutgoingHttpHeaders}
  */
-function buildUpstreamHeaders(incoming, upstreamPort, contentLength, overrideSessionId = null) {
+export function buildUpstreamHeaders(incoming, upstreamPort, contentLength, overrideSessionId = null) {
   /** @type {http.OutgoingHttpHeaders} */
   const headers = {};
   for (const [key, value] of Object.entries(incoming)) {
@@ -421,6 +427,7 @@ function buildUpstreamHeaders(incoming, upstreamPort, contentLength, overrideSes
       HOP_BY_HOP_HEADERS.has(lower) ||
       lower === 'host' ||
       lower === 'content-length' ||
+      lower === 'authorization' ||
       lower === 'cookie' ||
       lower === 'accept-encoding' ||
       lower === 'x-forwarded-host' ||
@@ -683,9 +690,7 @@ export class AuthProxyServer {
   _hasTrustedInternalHeaders(req) {
     const provided = req.headers['x-lmcp-internal-secret'];
     if (typeof provided !== 'string' || !provided) return false;
-    const a = Buffer.from(provided, 'utf8');
-    const b = Buffer.from(this._internalHeaderSecret, 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    return verifyToken(provided, this._internalHeaderSecret);
   }
 
   /**
@@ -1189,7 +1194,11 @@ export class AuthProxyServer {
     const forceReadOnly = trustedInternal && req.headers['x-lmcp-read-only'] === '1';
     const policy = forceReadOnly ? { ...basePolicy, readOnlyMode: true } : basePolicy;
     if (shouldReadBody && bodyText) {
-      if (rpcInfo.rpcMethod === 'tools/call' && rpcInfo.toolName === 'browser_pdf_save') {
+      const batchCallItems = extractToolCallItems(bodyText);
+      const hasPdfCall =
+        (rpcInfo.rpcMethod === 'tools/call' && rpcInfo.toolName === 'browser_pdf_save') ||
+        batchCallItems.some((item) => item.toolName === 'browser_pdf_save');
+      if (hasPdfCall) {
         const caps = this._getBrowserCapabilities();
         if (!caps.supportsPdf) {
           this._telemetry?.recordOutcome('blocked');
@@ -1281,12 +1290,40 @@ export class AuthProxyServer {
           );
           return;
         }
-        const toolsToApprove =
-          decision.approvalTools && decision.approvalTools.length > 0
+        const approvalLowerSet = new Set(
+          (decision.approvalTools && decision.approvalTools.length > 0
             ? decision.approvalTools
             : rpcInfo.toolName
               ? [rpcInfo.toolName]
-              : [];
+              : []
+          ).map((t) => String(t).toLowerCase())
+        );
+        const approvalItems = batchCallItems.filter((item) => approvalLowerSet.has(item.toolName.toLowerCase()));
+        const itemsToApprove =
+          approvalItems.length > 0
+            ? approvalItems.map((item) => ({
+                toolName: item.toolName,
+                args: item.args ?? null,
+                argsSummary: item.argsSummary ? redactToken(item.argsSummary, activeToken) : rpcInfo.argsSummary,
+              }))
+            : (decision.approvalTools && decision.approvalTools.length > 0
+                ? decision.approvalTools
+                : rpcInfo.toolName
+                  ? [rpcInfo.toolName]
+                  : []
+              ).map((toolName) => {
+                /** @type {Record<string, unknown> | null} */
+                let parsedArgs = null;
+                if (rpcInfo.argsPayload) {
+                  try {
+                    const obj = JSON.parse(String(rpcInfo.argsPayload));
+                    if (obj && typeof obj === 'object') parsedArgs = obj;
+                  } catch {
+                    // Ignore malformed payload.
+                  }
+                }
+                return { toolName, args: parsedArgs, argsSummary: rpcInfo.argsSummary };
+              });
 
         const abortController = new AbortController();
         const onClientClose = () => {
@@ -1297,26 +1334,18 @@ export class AuthProxyServer {
         res.once('close', onClientClose);
 
         try {
-          for (const toolName of toolsToApprove) {
-            let scopeKey = `browser:${toolName}`;
-            if (toolName !== 'browser_evaluate' && toolName !== 'browser_run_code' && rpcInfo.argsPayload) {
-              try {
-                const parsedArgs = JSON.parse(String(rpcInfo.argsPayload));
-                const directUrl = typeof parsedArgs?.url === 'string' ? parsedArgs.url.trim() : '';
-                if (/^https?:\/\//i.test(directUrl)) {
-                  scopeKey = `browser:${toolName}@${new URL(directUrl).hostname.toLowerCase()}`;
-                }
-              } catch {
-                // Keep tool-scoped fallback.
-              }
-            }
+          for (const item of itemsToApprove) {
+            const toolName = item.toolName;
+            const scopeKey = buildBrowserScopeKey(toolName, item.args);
+            const grantable = !NON_GRANTABLE_BROWSER_TOOLS.has(toolName.toLowerCase());
             const approval = await this._approvalQueue.requestApproval({
               toolName,
-              argsSummary: rpcInfo.argsSummary,
+              argsSummary: item.argsSummary,
               clientIp,
               timeoutMs: this._getApprovalTimeoutMs(),
               signal: abortController.signal,
               scopeKey,
+              grantable,
             });
             if (!approval.approved) {
               this._telemetry?.recordOutcome('blocked');
@@ -2829,12 +2858,16 @@ export class AuthProxyServer {
    * @param {Record<string, unknown>} toolArgs
    * @param {string} activeToken
    * @param {boolean} [isLocalhost]
+   * @param {boolean} [callerReadOnly]
    * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent: Record<string, unknown> }>}
    */
-  async _executeInspectorTool(toolName, toolArgs, activeToken, isLocalhost = false) {
+  async _executeInspectorTool(toolName, toolArgs, activeToken, isLocalhost = false, callerReadOnly = false) {
     const policy = this._getPolicy();
     const rateSummary = this._rateLimiter?.getSummary?.() ?? null;
-    const pendingApprovals = (this._approvalQueue?.getPending?.() ?? []).map((item) => ({
+    const isBrowserApproval = (/** @type {{ scopeKey?: string | null, toolName?: string }} */ item) =>
+      String(item.scopeKey ?? '').startsWith('browser:') || String(item.toolName ?? '').startsWith('browser_');
+    const browserPendingRaw = (this._approvalQueue?.getPending?.() ?? []).filter(isBrowserApproval);
+    const pendingApprovals = browserPendingRaw.map((item) => ({
       id: item.id,
       toolName: item.toolName,
       clientIp: item.clientIp,
@@ -2843,7 +2876,7 @@ export class AuthProxyServer {
       remainingMs: item.remainingMs,
       argsSummary: redactToken(String(item.argsSummary ?? ''), activeToken),
     }));
-    const screenshots = this._screenshotGallery?.list?.() ?? [];
+    const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
 
     const statePayload = {
       isLocalhost: Boolean(isLocalhost),
@@ -2870,12 +2903,27 @@ export class AuthProxyServer {
           structuredContent: { ok: false, reason: 'localhost_required' },
         };
       }
+      if (callerReadOnly) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'Read-only callers cannot decide approval requests.' }],
+          structuredContent: { ok: false, reason: 'caller_read_only' },
+        };
+      }
       const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
       if (!id || typeof toolArgs.approved !== 'boolean') {
         return {
           isError: true,
           content: [{ type: 'text', text: 'Missing required "id" (string) or "approved" (boolean).' }],
           structuredContent: { ok: false, reason: 'invalid_arguments' },
+        };
+      }
+      const owned = browserPendingRaw.some((item) => item.id === id);
+      if (!owned) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Browser approval request "${id}" not found or already resolved.` }],
+          structuredContent: { ok: false, id, found: false },
         };
       }
       const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
@@ -2907,6 +2955,13 @@ export class AuthProxyServer {
             },
           ],
           structuredContent: { ok: false, reason: 'localhost_required' },
+        };
+      }
+      if (callerReadOnly) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'Read-Only callers cannot toggle Read-Only Mode.' }],
+          structuredContent: { ok: false, reason: 'caller_read_only' },
         };
       }
       if (typeof toolArgs.readOnly !== 'boolean') {
@@ -2948,7 +3003,7 @@ export class AuthProxyServer {
     if (toolName === 'browser_app_get_screenshot') {
       const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
       const shot = id ? this._screenshotGallery?.get?.(id) : null;
-      if (!shot) {
+      if (!shot || shot.serviceId !== 'browser') {
         return {
           isError: true,
           content: [{ type: 'text', text: `Screenshot "${id}" not found.` }],
@@ -3023,7 +3078,9 @@ export class AuthProxyServer {
       { tool: BROWSER_APP_SET_READ_ONLY_TOOL, category: 'app', ready: true, offReason: '' },
     ];
 
-    const disabledSet = new Set(Array.isArray(policy.disabledTools) ? policy.disabledTools : []);
+    const disabledSet = new Set(
+      Array.isArray(policy.disabledTools) ? policy.disabledTools.map((t) => String(t).toLowerCase()) : []
+    );
     return defs.map(({ tool, category, ready, offReason }) => {
       const blockedByReadOnly = readOnly && !READ_ONLY_ALLOWED_TOOLS.has(tool.name);
       const disabledByToggle = disabledSet.has(tool.name);
@@ -3142,7 +3199,8 @@ export class AuthProxyServer {
         ),
         toolArgs,
         activeToken,
-        this._isLocalhostRequest(req)
+        this._isLocalhostRequest(req),
+        this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'
       );
       const rpcResponse = {
         jsonrpc: '2.0',
@@ -3268,6 +3326,9 @@ export class AuthProxyServer {
           clientIp
         );
         if (newUpstreamSessionId) {
+          if (activeToken && !verifyToken(activeToken, this._getActiveToken())) {
+            throw new Error('Session token was rotated during recovery.');
+          }
           activeUpstreamSession = newUpstreamSessionId;
           recoveredSession = true;
           hdrs['mcp-session-id'] = newUpstreamSessionId;

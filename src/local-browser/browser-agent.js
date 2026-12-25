@@ -8,7 +8,12 @@ import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanCo
 import { isVisionCapableModel } from '../shared/llm-providers.js';
 import { resolveTaskAgentSettings } from '../shared/settings-store.js';
 import { ALLOWED_IMAGE_MIME_TYPES, inlineSavedSnapshotsInText, optimizeScreenshotBuffer } from './mcp-transform.js';
-import { evaluateToolCallPolicyAsync, READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
+import {
+  buildBrowserScopeKey,
+  evaluateToolCallPolicyAsync,
+  NON_GRANTABLE_BROWSER_TOOLS,
+  READ_ONLY_ALLOWED_TOOLS,
+} from './policy-engine.js';
 import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
@@ -1013,8 +1018,11 @@ export class BrowserTaskAgent {
 
           const pressPolicy = this._getEffectivePolicy();
           const pressBlocked =
-            pressPolicy.disabledTools?.includes('browser_press_key') ||
-            (pressPolicy.approvalEnabled && pressPolicy.approvalTools.includes('browser_press_key'));
+            (Array.isArray(pressPolicy.disabledTools) &&
+              pressPolicy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_press_key')) ||
+            (pressPolicy.approvalEnabled &&
+              Array.isArray(pressPolicy.approvalTools) &&
+              pressPolicy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_press_key'));
           if (pressBlocked) {
             buffer += act.text;
             continue;
@@ -1262,17 +1270,7 @@ export class BrowserTaskAgent {
           },
         };
       }
-      let agentScopeKey = `browser:${toolName}`;
-      if (toolName !== 'browser_evaluate' && toolName !== 'browser_run_code') {
-        const directUrl = typeof substitutedArgs?.url === 'string' ? substitutedArgs.url.trim() : '';
-        if (/^https?:\/\//i.test(directUrl)) {
-          try {
-            agentScopeKey = `domain:${new URL(directUrl).hostname.toLowerCase()}`;
-          } catch {
-            // Keep default scopeKey.
-          }
-        }
-      }
+      const agentScopeKey = buildBrowserScopeKey(toolName, substitutedArgs);
       const approval = await this._approvalQueue.requestApproval({
         toolName,
         argsSummary: redactedSummary,
@@ -1280,6 +1278,7 @@ export class BrowserTaskAgent {
         timeoutMs: this._getApprovalTimeoutMs(),
         signal,
         scopeKey: agentScopeKey,
+        grantable: !NON_GRANTABLE_BROWSER_TOOLS.has(String(toolName).toLowerCase()),
       });
       if (!approval.approved) {
         this._auditLog.record(
@@ -2447,7 +2446,10 @@ export class BrowserTaskAgent {
 
     const evalStartedAt = Date.now();
     const policy = this._getEffectivePolicy();
-    if (policy.disabledTools?.includes('browser_evaluate')) {
+    if (
+      Array.isArray(policy.disabledTools) &&
+      policy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
+    ) {
       this._auditLog.record(
         {
           clientIp: ctx.clientIp,
@@ -2469,7 +2471,11 @@ export class BrowserTaskAgent {
         content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
       };
     }
-    if (policy.approvalEnabled && policy.approvalTools.includes('browser_evaluate')) {
+    if (
+      policy.approvalEnabled &&
+      Array.isArray(policy.approvalTools) &&
+      policy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
+    ) {
       if (!this._approvalQueue) {
         this._auditLog.record(
           {
@@ -2498,6 +2504,7 @@ export class BrowserTaskAgent {
         clientIp: ctx.clientIp,
         timeoutMs: this._getApprovalTimeoutMs(),
         signal: ctx.signal,
+        grantable: false,
         scopeKey: 'browser:browser_extract',
       });
       if (!approvalRes.approved) {
@@ -2530,8 +2537,10 @@ export class BrowserTaskAgent {
       }
       const postPolicy = this._getEffectivePolicy();
       if (
-        postPolicy.disabledTools?.includes('browser_evaluate') ||
-        postPolicy.disabledTools?.includes('browser_extract')
+        (Array.isArray(postPolicy.disabledTools) &&
+          postPolicy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')) ||
+        (Array.isArray(postPolicy.disabledTools) &&
+          postPolicy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_extract'))
       ) {
         return { isError: true, content: [{ type: 'text', text: 'browser_extract is disabled by policy.' }] };
       }

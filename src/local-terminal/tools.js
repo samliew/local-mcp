@@ -243,7 +243,6 @@ export function createTerminalTools(options = {}) {
       name: 'terminal_kill',
       category: 'write',
       requiredScope: 'terminal:write',
-      readOnlyAllowed: true,
       description: 'Terminate a terminal session and its entire process tree.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: terminalKillSchema,

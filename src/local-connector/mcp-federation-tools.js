@@ -69,11 +69,20 @@ async function executeFederatedCall(opts) {
   }
 
   const isWrite = !policy.effectiveReadOnly;
-  if (isWrite && (isEffectiveReadOnly() || conn.readOnly)) {
-    onWriteBlocked?.();
-    throw new Error(
-      `Blocked write-classified federated tool "${upstreamToolName}" on "${connectionId}": Read-Only Mode is active.`
-    );
+  if (isWrite) {
+    const callerScopes = Array.isArray(ctx?.scopes) ? ctx.scopes : null;
+    if (callerScopes && !callerScopes.includes('*') && !callerScopes.includes('connector:write')) {
+      onWriteBlocked?.();
+      throw new Error(
+        `Insufficient scope: write-classified federated tool "${upstreamToolName}" on "${connectionId}" requires "connector:write".`
+      );
+    }
+    if (isEffectiveReadOnly() || conn.readOnly) {
+      onWriteBlocked?.();
+      throw new Error(
+        `Blocked write-classified federated tool "${upstreamToolName}" on "${connectionId}": Read-Only Mode is active.`
+      );
+    }
   }
 
   // Rate limit check
@@ -85,7 +94,12 @@ async function executeFederatedCall(opts) {
 
   // ApprovalQueue check (required for writes when requireApproval is 'writes' or 'always', or always when 'always')
   const needsApproval = conn.requireApproval === 'always' || (isWrite && conn.requireApproval !== 'off');
-  if (needsApproval && requireApproval) {
+  if (needsApproval) {
+    if (!requireApproval) {
+      throw new Error(
+        `Approval required for federated tool "${upstreamToolName}" on "${connectionId}", but approval queue is unavailable.`
+      );
+    }
     const summary = `${invokedToolName}: connection=${connectionId} tool=${upstreamToolName}`.slice(0, 200);
     await requireApproval(invokedToolName, summary, {
       grantScopeKey: `connector:mcp:${connectionId}:${upstreamToolName}`,

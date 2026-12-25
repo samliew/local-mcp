@@ -561,7 +561,12 @@ export function createBatchTools() {
         const ops = Array.isArray(args.ops) ? args.ops : [];
         if (ops.length === 0) throw new Error('ops must be a non-empty array.');
         if (ops.length > 50) throw new Error('batch_file_ops supports at most 50 operations per call.');
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "batch_file_ops" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const summary = ops.map((o) => `${String(o?.op || '?')}:${String(o?.path || '')}`).join(', ');
           const decision = await ctx.requestApproval(
             'batch_file_ops',
@@ -575,7 +580,11 @@ export function createBatchTools() {
             throw new Error('batch_file_ops blocked: Local Folder entered Read-Only mode while awaiting approval.');
           }
         }
-        const innerCtx = { ...ctx, requestApproval: undefined };
+        const innerCtx = {
+          ...ctx,
+          getSecurity: () => ({ ...ctx.getSecurity(), requireWriteApproval: false }),
+          requestApproval: undefined,
+        };
         const continueOnError = args.continueOnError === true;
         /** @type {Array<{ op: string, path: string, ok: boolean, result?: unknown, error?: string }>} */
         const results = [];

@@ -675,6 +675,7 @@ export function createDbTools(deps) {
       title: 'Run Policy-Guarded Redis Command',
       category: 'write',
       requiredScope: 'db:read',
+      acceptedScopes: ['db:read', 'db:write'],
       readOnlyAllowed: true,
       description:
         'Execute a strictly allowlisted Redis read or write command against a named Redis connection. Enforces blockedKeyPrefixes on all key arguments, safe INFO sections only, Read-Only Mode, and ApprovalQueue gating on writes.',
@@ -726,6 +727,11 @@ export function createDbTools(deps) {
         }
 
         if (classified.kind === 'write') {
+          const callerScopes = Array.isArray(ctx?.scopes) ? ctx.scopes : null;
+          if (callerScopes && !callerScopes.includes('*') && !callerScopes.includes('db:write')) {
+            onMetric('writeBlocked');
+            throw new Error(`Insufficient scope: Redis write command "${classified.command}" requires "db:write".`);
+          }
           if (getReadOnly()) {
             onMetric('writeBlocked');
             throw new Error(

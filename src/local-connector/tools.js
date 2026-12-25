@@ -218,7 +218,7 @@ export function createConnectorTools(deps) {
       throw new Error(`Rate limit exceeded for connection "${activeConn.id}". Retry after ${waitSec}s.`);
     }
 
-    return decision;
+    return { ...decision, liveConn: activeConn };
   }
 
   /**
@@ -230,10 +230,15 @@ export function createConnectorTools(deps) {
    */
   async function requireConfigApproval(ctx, toolName, summary) {
     deps.onMetric?.('approvalRequested');
-    if (!ctx?.requestApproval) return;
+    if (!ctx?.requestApproval) {
+      throw new Error(`Approval required for ${toolName}, but approval queue is unavailable.`);
+    }
     const res = await ctx.requestApproval(toolName, summary, { grantable: false });
     if (!res?.approved) {
       throw new Error(`Approval denied for ${toolName}${res?.reason ? `: ${res.reason}` : '.'}`);
+    }
+    if (deps.getReadOnly() || Boolean(deps.getSettings().readOnly)) {
+      throw new Error(`${toolName} blocked: Local Connector entered Read-Only mode while awaiting approval.`);
     }
   }
 

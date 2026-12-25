@@ -430,7 +430,7 @@ function isLoopbackIp(ip) {
  * @param {string} ip
  * @returns {boolean}
  */
-function isPrivateLanIp(ip) {
+export function isPrivateLanIp(ip) {
   if (isLoopbackIp(ip)) return true;
   if (net.isIPv4(ip)) {
     return (
@@ -442,8 +442,8 @@ function isPrivateLanIp(ip) {
     );
   }
   if (net.isIPv6(ip)) {
-    // ULA fc00::/7 (fc.. or fd..) and link-local fe80::/10 (fe80..febf)
-    return ip.startsWith('fc') || ip.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(ip);
+    // ULA fc00::/7 and link-local fe80::/10
+    return matchesIpv6Cidr(ip, 'fc00::/7') || matchesIpv6Cidr(ip, 'fe80::/10');
   }
   return false;
 }
@@ -1293,12 +1293,17 @@ export class DashboardServer {
         return;
       }
 
+      const sameMachine = isSameMachineRequest(req);
+      /** @param {Record<string, unknown>} payload */
+      const maybeRedactSsrState = (payload) =>
+        sameMachine ? payload : /** @type {Record<string, unknown>} */ (redactLanStatusPayload(payload));
+
       if (method === 'GET' && pathname === '/') {
         const html = this._controller.getSharedDashboardState
           ? renderSharedDashboardView(
               /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
-                ...(await this._controller.getSharedDashboardState()),
-                isSameMachine: isSameMachineRequest(req),
+                ...maybeRedactSsrState(await this._controller.getSharedDashboardState()),
+                isSameMachine: sameMachine,
                 isWindows: process.platform === 'win32',
               })
             )
@@ -1322,7 +1327,7 @@ export class DashboardServer {
         }
         const html = renderFolderDashboardView(
           /** @type {Parameters<typeof renderFolderDashboardView>[0]} */ (
-            await this._controller.getFolderDashboardState()
+            maybeRedactSsrState(await this._controller.getFolderDashboardState())
           )
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1336,8 +1341,8 @@ export class DashboardServer {
         }
         const html = renderTerminalDashboardView(
           /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ ({
-            ...(await this._controller.getTerminalDashboardState()),
-            isSameMachine: isSameMachineRequest(req),
+            ...maybeRedactSsrState(await this._controller.getTerminalDashboardState()),
+            isSameMachine: sameMachine,
             isWindows: process.platform === 'win32',
           })
         );
@@ -1352,8 +1357,8 @@ export class DashboardServer {
         }
         const html = renderDesktopDashboardView(
           /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ ({
-            ...(await this._controller.getDesktopDashboardState()),
-            isSameMachine: isSameMachineRequest(req),
+            ...maybeRedactSsrState(await this._controller.getDesktopDashboardState()),
+            isSameMachine: sameMachine,
             isWindows: process.platform === 'win32',
           })
         );
@@ -1368,7 +1373,7 @@ export class DashboardServer {
         }
         const html = renderDownloadDashboardView(
           /** @type {Parameters<typeof renderDownloadDashboardView>[0]} */ (
-            await this._controller.getDownloadDashboardState()
+            maybeRedactSsrState(await this._controller.getDownloadDashboardState())
           )
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1380,7 +1385,7 @@ export class DashboardServer {
           await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Connector service'));
           return;
         }
-        const connectorState = await this._controller.getConnectorDashboardState();
+        const connectorState = maybeRedactSsrState(await this._controller.getConnectorDashboardState());
         const html = renderConnectorDashboardView(
           /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ ({
             dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
@@ -1397,7 +1402,9 @@ export class DashboardServer {
           return;
         }
         const html = renderDbDashboardView(
-          /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (await this._controller.getDbDashboardState())
+          /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (
+            maybeRedactSsrState(await this._controller.getDbDashboardState())
+          )
         );
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -1410,7 +1417,7 @@ export class DashboardServer {
         }
         const html = renderAutomationDashboardView(
           /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ (
-            await this._controller.getAutomationDashboardState()
+            maybeRedactSsrState(await this._controller.getAutomationDashboardState())
           )
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1791,6 +1798,12 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/qr') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: QR code generation for connector URLs is restricted to same-machine loopback access.',
+          });
+          return;
+        }
         const target = parsedUrl.searchParams.get('target') || 'sharedPublicMcp';
         const allowedTargets = new Set(['sharedPublicMcp', 'sharedLocalMcp']);
         if (!allowedTargets.has(target)) {

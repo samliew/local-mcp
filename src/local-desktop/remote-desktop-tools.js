@@ -860,6 +860,8 @@ export function createRemoteDesktopTools(deps) {
             fileSharing,
             consent,
             reason: reason.slice(0, 120),
+            ...(typeof args.windowId === 'string' && args.windowId ? { windowId: args.windowId } : {}),
+            ...(typeof args.windowTitle === 'string' && args.windowTitle ? { windowTitle: args.windowTitle } : {}),
           },
           { grantable: false }
         );
@@ -878,8 +880,13 @@ export function createRemoteDesktopTools(deps) {
           const focusTool = disabled?.has('window_focus') ? null : toolsMap?.get('window_focus');
           if (focusTool) {
             const subCtx = deps.buildContext
-              ? { ...deps.buildContext(ctx.signal), requestApproval: undefined }
-              : { ...ctx, requestApproval: undefined };
+              ? {
+                  ...deps.buildContext(ctx.signal),
+                  approvalRequired: false,
+                  elevatedHelper: null,
+                  requestApproval: undefined,
+                }
+              : { ...ctx, approvalRequired: false, elevatedHelper: null, requestApproval: undefined };
             const focusArgs = {
               ...(typeof args.windowId === 'string' ? { id: args.windowId } : {}),
               ...(typeof args.windowTitle === 'string' ? { title: args.windowTitle } : {}),

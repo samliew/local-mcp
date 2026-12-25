@@ -466,12 +466,11 @@ export class LocalFolderService extends McpServiceBase {
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
-    const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     return {
       mounts: this.mounts,
       snapshots: this.snapshots,
       getSecurity: () => ({
-        readOnly: effectiveReadOnly,
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
         shellEnabled: this.shellEnabled,
         secretGuardEnabled: this.secretGuardEnabled,
         requireWriteApproval: this.requireWriteApproval,
@@ -485,7 +484,7 @@ export class LocalFolderService extends McpServiceBase {
        */
       requestApproval: (toolName, argsSummary, opts = {}) => {
         if (!this._approvalQueue) {
-          return Promise.resolve({ approved: true, reason: 'Approval queue unavailable.' });
+          return Promise.resolve({ approved: false, reason: 'Approval queue unavailable (fail closed).' });
         }
         return this._approvalQueue.requestApproval({
           toolName,

@@ -245,6 +245,7 @@ test('Wave 2: LocalDesktopService supports screen_ocr and window_list/focus/resi
   /** @type {string[]} */
   const calls = [];
   const svc = new LocalDesktopService({
+    approvalRequired: false,
     providers: {
       screenshot: {
         listDisplays: async () => [{ id: 0 }],
@@ -543,6 +544,7 @@ test('createDesktopTools covers clipboard, screen, ocr, window, Read-Only guards
   };
 
   const rwCtx = /** @type {any} */ ({
+    approvalRequired: false,
     getDesktopSecurity: () => ({
       readOnly: false,
       allowClipboardWrite: true,

@@ -35,6 +35,20 @@
 
 ---
 
+## 1b. Implementation Safeguards & Risk Mitigations
+
+1. **Test Fixture Updates in Same Wave (Waves 1–2)**: Update affected unit-test mocks alongside each fail-closed change (introduce reusable `makeApprovedCtx()` / `makeMasterAuthContext()` helpers early rather than deferring to Wave 7). For `git_show` (`SC-05`), update tool/schema descriptions to document commit-only `^{commit}` semantics and add rejection tests for `HEAD:path`.
+2. **LAN SSR State Redaction Safety (Wave 1, `SH-02`)**: Keep `redactLanStatusPayload()` strictly on JSON-serialisable payloads and add a test invoking every `get*DashboardState()` with a non-loopback LAN `req` to verify `structuredClone()` never throws. Tighten URL redaction so only credentialed URLs (`token=`, `/t/`, `/mcp/`, `/sse/`, `/messages/`, `user:pass@`) are scrubbed without breaking benign UI links or `canRunMaintenance` state.
+3. **DuckDB Config Immutability & Windows Locking (Waves 2 & 4, `SE-04`, `SE-14`)**: Pass `allowed_directories`/`allowed_paths`, `enable_external_access`, `autoinstall_known_extensions: 'false'`, and `autoload_known_extensions: 'false'` at `DuckDBInstance.create()` time; store a canonical mounted-roots fingerprint on pool entries and call `closeDuckDbPool(filePath)` before recreating if settings/roots change. Use a per-path promise chain with `finally` settlement and bounded `connection.interrupt()` timeouts.
+4. **Windows-Safe Subprocess Env Allowlist (Wave 2, `SC-10`, `SC-12`, `SH-09`)**: Centralise `buildMinimalSubprocessEnv({ extraKeys, overrides })` in `src/shared/` preserving cross-platform essentials (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`) and Windows essentials (`SystemRoot`, `WINDIR`, `ComSpec`, `PATHEXT`, `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `TEMP`, `TMP`, `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`, `NUMBER_OF_PROCESSORS`), while stripping `GIT_*` (setting `GIT_TERMINAL_PROMPT=0` for git) and `NODE_OPTIONS`/`LD_*`/`DYLD_*`.
+5. **Non-Blocking Service Startup & Clean Teardown (Wave 3, `SH-03`)**: Gate `connectorService`, `dbService`, and `automationService` in `_startInternal()` behind `loadedSettings.services.<id>.enabled` and `runBoundedStep(..., { maxRetries: 1 })`, keeping startup non-blocking for remote I/O; stop all cron timers, DB pools, and federated clients with bounded timeouts in `_performStop()` and verify clean exit via `npm run test:integration`.
+6. **Leak-Free Timer Cleanup on `.unref()` Removal (Wave 3, `SH-07`)**: Pair every removed `.unref()` across all 25 awaited-timer sites with unconditional `clearTimeout(timer)` in `finally` (and `AbortSignal` listener cleanup) so no leaked timers hang shutdown or CI workers.
+7. **Branch Coverage Headroom Across Waves 1–4**: Pair every new defensive branch and schema check with targeted unit tests in the same wave, keeping local branch coverage comfortably above ~76% before pushing so Node 24 V8 variance (±0.1–0.2%) never trips the 75% CI gate.
+8. **Frontend Lock, `<dialog>` Fallback & Asset Builds (Waves 5–6)**: Enforce `canRunMaintenance` in both `renderMaintenanceStatus()` and the click handler `finally` block in `dashboard-hub.js` (`UI-15`); pair `<dialog closedby="any">` with a lightweight `if (ev.target === dialog) dialog.close()` backdrop fallback (`UI-19`); run `npm run build`, `dashboard-script-syntax.test.js`, and `ship-check.mjs --full-ci` after every UI wave.
+9. **Staged Wave 7 Test Refactor**: Execute Wave 7 in 4 clean internal passes—(a) helpers & `mkdtemp` → `createTempDir`, (b) `setTimeout` → event-driven `waitFor()`, (c) file merges/splits verifying full test discovery and zero silent test drops, (d) new route, MCP App, and integration suites—fixing any real production timing race exposed by removing fixed sleeps.
+
+---
+
 ## 2. Dependency Flow
 
 ```mermaid

@@ -270,6 +270,11 @@ export function createDownloadTools(deps) {
       if (urlCheck.isMagnet && !deps.getSettings().allowTorrents) {
         throw new Error('download_add blocked: magnet downloads were disabled while awaiting approval.');
       }
+      const listAfter = await ipc.list();
+      const postDiskCheck = checkMinFreeDisk(listAfter.free, deps.getSettings());
+      if (!postDiskCheck.ok) {
+        throw new Error(`download_add blocked after approval: ${postDiskCheck.reason}`);
+      }
     }
 
     const existingIds = new Set(listBefore.downloads.map((d) => d.id));
@@ -1640,6 +1645,7 @@ export function createDownloadTools(deps) {
           execFileFn: deps.getArchiveExecFileFn?.(),
           maxEntries: DEFAULT_MAX_ARCHIVE_ENTRIES,
           maxTotalBytes: DEFAULT_MAX_ARCHIVE_BYTES,
+          signal: ctx?.signal,
         });
 
         return {

@@ -823,6 +823,44 @@ export function createAstTools() {
           }
         }
 
+        if (!dryRun && computedEdits.length > 0 && sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "ast_replace" requires operator approval, but approval queue is unavailable.'
+            );
+          }
+          const summary = computedEdits.map((e) => e.relPath).join(', ');
+          const decision = await ctx.requestApproval(
+            'ast_replace',
+            `${mount.name}: ${computedEdits.length} file(s) (${summary.slice(0, 140)})`,
+            { grantable: false }
+          );
+          if (!decision.approved) {
+            throw new Error(`Operator denied ast_replace: ${decision.reason}`);
+          }
+          const liveSec = ctx.getSecurity?.() ?? sec;
+          if (liveSec.readOnly) {
+            throw new Error('Local Folder entered Read-Only mode while awaiting approval; ast_replace aborted.');
+          }
+          const liveMount = ctx.mounts.getMount?.(mount.name);
+          if (!liveMount || liveMount.readOnly) {
+            throw new Error(`Mount "${mount.name}" became read-only or unmounted while awaiting approval.`);
+          }
+          for (const edit of computedEdits) {
+            const liveGuard = checkSecretGuard(edit.relPath, {
+              enabled: liveSec.secretGuardEnabled !== false,
+              isWrite: true,
+              shellEnabled: Boolean(liveSec.shellEnabled),
+            });
+            if (liveGuard.blocked) {
+              throw new Error(liveGuard.reason || `Secret Guard blocked ${edit.relPath} after approval.`);
+            }
+            if (typeof ctx.mounts.verifyWithinMount === 'function') {
+              await ctx.mounts.verifyWithinMount(liveMount, edit.absPath);
+            }
+          }
+        }
+
         for (const edit of computedEdits) {
           if (!dryRun) {
             const tmpPath = `${edit.absPath}.lmcp-ast-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;

@@ -477,7 +477,9 @@ async function transformRpcObject(obj, ctx) {
     }
   }
 
-  const disabledSet = new Set(Array.isArray(ctx.disabledTools) ? ctx.disabledTools : []);
+  const disabledSet = new Set(
+    Array.isArray(ctx.disabledTools) ? ctx.disabledTools.map((t) => String(t).toLowerCase()) : []
+  );
 
   // 1. Read-Only, Per-Tool Access & Capability tools/list filtering
   const hidePdf = ctx.supportsPdf === false;
@@ -487,7 +489,7 @@ async function transformRpcObject(obj, ctx) {
       if (!t || typeof t !== 'object') return false;
       const name = /** @type {Record<string, unknown>} */ (t).name;
       if (typeof name !== 'string') return false;
-      if (disabledSet.has(name)) return false;
+      if (disabledSet.has(name.toLowerCase())) return false;
       if (hidePdf && name === 'browser_pdf_save') return false;
       if (ctx.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(name)) return false;
       return true;
@@ -508,7 +510,7 @@ async function transformRpcObject(obj, ctx) {
     for (const extraTool of ctx.extraTools) {
       const extraName = typeof extraTool?.name === 'string' ? extraTool.name : '';
       if (!extraName || existingNames.has(extraName)) continue;
-      if (disabledSet.has(extraName)) continue;
+      if (disabledSet.has(extraName.toLowerCase())) continue;
       if (ctx.readOnlyMode && !READ_ONLY_ALLOWED_TOOLS.has(extraName)) continue;
       resObj.tools.push(extraTool);
       existingNames.add(extraName);

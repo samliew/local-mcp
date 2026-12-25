@@ -450,7 +450,18 @@ export class LocalDownloadService extends McpServiceBase {
                 // Keep default scopeKey on non-standard/magnet URLs.
               }
             }
-            const grantable = !(toolName === 'download_remove' && Boolean(args?.delete_files));
+            const isMagnet =
+              args?.protocol === 'magnet:' ||
+              (typeof args?.url === 'string' && args.url.trim().toLowerCase().startsWith('magnet:'));
+            const isBatchDelete =
+              toolName === 'download_control_batch' && Array.isArray(args?.deleteIds) && args.deleteIds.length > 0;
+            const grantable = !(
+              (toolName === 'download_remove' && Boolean(args?.delete_files)) ||
+              isBatchDelete ||
+              toolName === 'download_extract_archive' ||
+              toolName === 'download_run_task' ||
+              isMagnet
+            );
             return aq.requestApproval({
               toolName,
               argsSummary: JSON.stringify(sanitized).slice(0, 200),

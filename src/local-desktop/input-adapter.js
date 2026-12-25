@@ -18,15 +18,20 @@ export const DEFAULT_TYPE_DELAY_MS = 8;
  * @returns {boolean}
  */
 export function isBlockedHotkey(modifiers, key) {
-  const mods = new Set(modifiers.map((m) => String(m).trim().toLowerCase()));
-  const k = String(key ?? '')
-    .trim()
-    .toLowerCase();
-  const hasMeta = mods.has('meta') || mods.has('win') || mods.has('super') || mods.has('cmd') || mods.has('command');
-  const hasCtrl = mods.has('ctrl') || mods.has('control');
-  const hasAlt = mods.has('alt');
-  if (hasMeta && k === 'l') return true;
-  if (hasCtrl && hasAlt && (k === 'delete' || k === 'del')) return true;
+  const all = new Set(
+    [...modifiers, key]
+      .map((m) =>
+        String(m ?? '')
+          .trim()
+          .toLowerCase()
+      )
+      .filter(Boolean)
+  );
+  const hasMeta = all.has('meta') || all.has('win') || all.has('super') || all.has('cmd') || all.has('command');
+  const hasCtrl = all.has('ctrl') || all.has('control');
+  const hasAlt = all.has('alt');
+  if (hasMeta && all.has('l')) return true;
+  if (hasCtrl && hasAlt && (all.has('delete') || all.has('del'))) return true;
   return false;
 }
 
@@ -132,6 +137,8 @@ export class DesktopInputAdapter {
     this._heldButtons = new Set();
     /** @type {AbortController | null} */
     this._activeAbort = null;
+    /** @type {boolean} */
+    this._callAllowElevated = true;
   }
 
   /** @returns {string} */
@@ -140,7 +147,9 @@ export class DesktopInputAdapter {
   }
 
   /** @returns {boolean} */
+  /** @returns {boolean} */
   _shouldUseElevatedPipe() {
+    if (this._callAllowElevated === false) return false;
     if (!this._elevatedHelper) return false;
     const st = this._elevatedHelper.getStatus();
     return st.active && st.method !== 'direct' && this._elevatedHelper.hasCapability('desktop.input');
@@ -334,11 +343,20 @@ export class DesktopInputAdapter {
    *   expectedBounds?: { width: number, height: number } | null,
    *   steps?: number,
    *   deltaY?: number,
+   *   allowElevated?: boolean,
    *   signal?: AbortSignal,
    * }} params
    */
   async mouse(params) {
-    return this._withMutex(() => this._mouseUnlocked(params));
+    return this._withMutex(async () => {
+      const prev = this._callAllowElevated;
+      if (typeof params.allowElevated === 'boolean') this._callAllowElevated = params.allowElevated;
+      try {
+        return await this._mouseUnlocked(params);
+      } finally {
+        this._callAllowElevated = prev;
+      }
+    });
   }
 
   /**
@@ -453,11 +471,20 @@ export class DesktopInputAdapter {
    *   delayMs?: number,
    *   key?: string,
    *   modifiers?: string[],
+   *   allowElevated?: boolean,
    *   signal?: AbortSignal,
    * }} params
    */
   async keyboard(params) {
-    return this._withMutex(() => this._keyboardUnlocked(params));
+    return this._withMutex(async () => {
+      const prev = this._callAllowElevated;
+      if (typeof params.allowElevated === 'boolean') this._callAllowElevated = params.allowElevated;
+      try {
+        return await this._keyboardUnlocked(params);
+      } finally {
+        this._callAllowElevated = prev;
+      }
+    });
   }
 
   /**
@@ -489,15 +516,15 @@ export class DesktopInputAdapter {
         }
         for (const mod of modifiers) {
           await this._dispatchKey(mod, 'down');
-          this._heldKeys.add(mod);
+          this._heldKeys.add(String(mod).trim().toLowerCase());
         }
         await this._dispatchKey(key, 'down');
-        this._heldKeys.add(key);
+        this._heldKeys.add(String(key).trim().toLowerCase());
         await this._dispatchKey(key, 'up');
-        this._heldKeys.delete(key);
+        this._heldKeys.delete(String(key).trim().toLowerCase());
         for (let i = modifiers.length - 1; i >= 0; i -= 1) {
           await this._dispatchKey(modifiers[i], 'up');
-          this._heldKeys.delete(modifiers[i]);
+          this._heldKeys.delete(String(modifiers[i]).trim().toLowerCase());
         }
         return { ok: true, action: 'hotkey', modifiers, key, elevated: this.isElevated };
       }
@@ -509,12 +536,12 @@ export class DesktopInputAdapter {
           throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
         }
         await this._dispatchKey(key, 'down');
-        this._heldKeys.add(key);
+        this._heldKeys.add(String(key).trim().toLowerCase());
         return { ok: true, action: 'down', key, elevated: this.isElevated };
       }
       if (params.action === 'up') {
         await this._dispatchKey(key, 'up');
-        this._heldKeys.delete(key);
+        this._heldKeys.delete(String(key).trim().toLowerCase());
         return { ok: true, action: 'up', key, elevated: this.isElevated };
       }
       if (params.action === 'press') {
@@ -522,9 +549,9 @@ export class DesktopInputAdapter {
           throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
         }
         await this._dispatchKey(key, 'down');
-        this._heldKeys.add(key);
+        this._heldKeys.add(String(key).trim().toLowerCase());
         await this._dispatchKey(key, 'up');
-        this._heldKeys.delete(key);
+        this._heldKeys.delete(String(key).trim().toLowerCase());
         return { ok: true, action: 'press', key, elevated: this.isElevated };
       }
       throw new Error(`Unsupported keyboard action "${params.action}".`);

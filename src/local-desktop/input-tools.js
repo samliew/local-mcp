@@ -91,8 +91,9 @@ const desktopInputBatchSchema = z.object({
  * @param {Record<string, unknown>} args
  * @param {Record<string, any>} ctx
  * @param {boolean} isElevated
+ * @param {import('./input-adapter.js').DesktopInputAdapter | null} [adapter]
  */
-async function enforceDesktopInputGate(toolName, args, ctx, isElevated) {
+async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter = null) {
   const secBefore = ctx.getDesktopSecurity();
   if (secBefore.readOnly) {
     throw new Error(`Tool "${toolName}" is blocked: Local Desktop is in Read-Only mode.`);
@@ -101,7 +102,10 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated) {
     throw new Error('Desktop input is disabled in Local Desktop settings (allowDesktopInput is OFF).');
   }
 
-  if (typeof ctx.requestApproval === 'function') {
+  if (ctx.approvalRequired !== false) {
+    if (typeof ctx.requestApproval !== 'function') {
+      throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
+    }
     const decision = await ctx.requestApproval(toolName, args, {
       elevated: isElevated,
       badge: isElevated ? 'ADMINISTRATOR' : undefined,
@@ -122,6 +126,9 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated) {
   }
   if (isElevated && secAfter.allowElevated === false) {
     throw new Error(`Tool "${toolName}" is blocked: Elevated Access was disabled while awaiting approval.`);
+  }
+  if (!isElevated && adapter?.isElevated) {
+    throw new Error(`Tool "${toolName}" is blocked: Desktop input became elevated after non-elevated approval.`);
   }
 }
 
@@ -171,8 +178,10 @@ export function createDesktopInputTools(options) {
       inputSchema: zodToToolInputSchema(desktopMouseSchema),
       handler: async (args, ctx) => {
         const adapter = getAdapter();
-        await enforceDesktopInputGate('desktop_mouse', args, ctx, adapter.isElevated);
+        const approvedElevated = adapter.isElevated;
+        await enforceDesktopInputGate('desktop_mouse', args, ctx, approvedElevated, adapter);
         return adapter.mouse({
+          allowElevated: approvedElevated,
           action: /** @type {any} */ (args.action),
           x: typeof args.x === 'number' ? args.x : undefined,
           y: typeof args.y === 'number' ? args.y : undefined,
@@ -199,8 +208,10 @@ export function createDesktopInputTools(options) {
       inputSchema: zodToToolInputSchema(desktopKeyboardSchema),
       handler: async (args, ctx) => {
         const adapter = getAdapter();
-        await enforceDesktopInputGate('desktop_keyboard', args, ctx, adapter.isElevated);
+        const approvedElevated = adapter.isElevated;
+        await enforceDesktopInputGate('desktop_keyboard', args, ctx, approvedElevated, adapter);
         return adapter.keyboard({
+          allowElevated: approvedElevated,
           action: /** @type {any} */ (args.action),
           text: typeof args.text === 'string' ? args.text : undefined,
           delayMs: typeof args.delayMs === 'number' ? args.delayMs : undefined,
@@ -223,7 +234,8 @@ export function createDesktopInputTools(options) {
         const adapter = getAdapter();
         const steps = Array.isArray(args.steps) ? args.steps : [];
         const stopOnError = args.stopOnError !== false;
-        await enforceDesktopInputGate('desktop_input_batch', args, ctx, adapter.isElevated);
+        const approvedElevated = adapter.isElevated;
+        await enforceDesktopInputGate('desktop_input_batch', args, ctx, approvedElevated, adapter);
 
         const startedAt = Date.now();
         /** @type {Array<{ index: number, kind: string, ok: boolean, result?: unknown, error?: string }>} */
@@ -247,7 +259,11 @@ export function createDesktopInputTools(options) {
               break;
             }
             const liveSec = ctx?.getDesktopSecurity?.();
-            if (liveSec?.readOnly || liveSec?.allowDesktopInput === false) {
+            if (
+              liveSec?.readOnly ||
+              liveSec?.allowDesktopInput === false ||
+              (!approvedElevated && adapter.isElevated)
+            ) {
               results.push({
                 index: i,
                 kind: String(steps[i]?.kind ?? ''),

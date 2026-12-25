@@ -108,7 +108,7 @@ describe('Comprehensive code review regression fixes', () => {
         /Invalid arguments/
       );
       const killEntry = termSvc._tools.get('terminal_kill');
-      assert.equal(killEntry?.readOnlyAllowed, true);
+      assert.notEqual(killEntry?.readOnlyAllowed, true);
 
       await assert.rejects(
         () => dlSvc.callTool('download_open_panel', { tab: 'bad' }, { scopes: ['download:read'] }),

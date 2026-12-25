@@ -84,7 +84,27 @@ export function createFolderTaskAgentTools(deps) {
         if (args.allowWrite && callerScopes && !hasWriteScope) {
           throw new Error('Insufficient scope: "folder_run_task" with allowWrite=true requires "folder:write".');
         }
-        const canWrite = Boolean(args.allowWrite) && !readOnly && hasWriteScope;
+        let canWrite = Boolean(args.allowWrite) && !readOnly && hasWriteScope;
+        if (canWrite) {
+          const sec = typeof ctx?.getSecurity === 'function' ? ctx.getSecurity() : {};
+          if (sec.requireWriteApproval) {
+            if (typeof ctx?.requestApproval !== 'function') {
+              throw new Error(
+                'Write operation "folder_run_task" requires operator approval, but approval queue is unavailable.'
+              );
+            }
+            const decision = await ctx.requestApproval('folder_run_task', `allowWrite=true: ${task.slice(0, 140)}`, {
+              grantable: false,
+            });
+            if (!decision.approved) {
+              throw new Error(`Operator denied folder_run_task: ${decision.reason}`);
+            }
+            if (deps.getReadOnly()) {
+              throw new Error('Local Folder entered Read-Only mode while awaiting approval; folder_run_task aborted.');
+            }
+          }
+          canWrite = !deps.getReadOnly();
+        }
         const toolsMap = deps.getToolsMap();
         const disabled = deps.getDisabledTools?.();
 

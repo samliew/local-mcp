@@ -248,7 +248,11 @@ export function detectGraphqlOperationType(body, contentType = '', forceGraphql 
     let result = /** @type {'query' | 'mutation' | 'subscription' | 'unknown'} */ ('query');
     for (const item of parsed) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return 'unknown';
-      const q = /** @type {Record<string, unknown>} */ (item).query;
+      const rec = /** @type {Record<string, unknown>} */ (item);
+      for (const k of Object.keys(rec)) {
+        if (k !== 'query' && k !== 'variables' && k !== 'operationName' && k !== 'extensions') return 'unknown';
+      }
+      const q = rec.query;
       const op = typeof q === 'string' ? classifyGraphqlDocument(q) : 'unknown';
       if (op === 'mutation') return 'mutation';
       if (op === 'subscription') result = 'subscription';
@@ -257,10 +261,14 @@ export function detectGraphqlOperationType(body, contentType = '', forceGraphql 
     return result;
   }
 
+  const ALLOWED_GQL_KEYS = new Set(['query', 'variables', 'operationName', 'extensions']);
   if (parsed && typeof parsed === 'object') {
     const obj = /** @type {Record<string, unknown>} */ (parsed);
     if ('query' in obj) {
       if (typeof obj.query !== 'string') return 'unknown';
+      for (const k of Object.keys(obj)) {
+        if (!ALLOWED_GQL_KEYS.has(k)) return 'unknown';
+      }
       return classifyGraphqlDocument(obj.query);
     }
     if (forceGraphql) return 'unknown';
@@ -426,7 +434,10 @@ export function decide(input) {
 
   // 3. Determine isWrite (method OR GraphQL mutation/subscription/unknown)
   const isGraphqlConn = Boolean(forceGraphql || conn.kind === 'graphql');
-  const gqlOp = detectGraphqlOperationType(body, contentType, isGraphqlConn);
+  const ctLower = String(contentType || '').toLowerCase();
+  const canUseGraphqlReadOnly =
+    (isGraphqlConn || ctLower.includes('application/graphql')) && (upperMethod === 'POST' || upperMethod === 'GET');
+  const gqlOp = canUseGraphqlReadOnly ? detectGraphqlOperationType(body, contentType, isGraphqlConn) : null;
   let isWrite;
   if (gqlOp !== null) {
     isWrite = gqlOp !== 'query';

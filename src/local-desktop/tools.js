@@ -729,7 +729,7 @@ export function createDesktopTools(providers = {}) {
           process.platform === 'win32' &&
           Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
           ctx.elevatedHelper.getStatus?.().method !== 'direct';
-        if (ctx.approvalRequired && !ctx.requestApproval) {
+        if (ctx.approvalRequired !== false && !ctx.requestApproval) {
           throw new Error('Tool "window_focus" requires operator approval, but approval queue is unavailable.');
         }
         if (ctx.requestApproval) {
@@ -806,7 +806,7 @@ export function createDesktopTools(providers = {}) {
           process.platform === 'win32' &&
           Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
           ctx.elevatedHelper.getStatus?.().method !== 'direct';
-        if (ctx.approvalRequired && !ctx.requestApproval) {
+        if (ctx.approvalRequired !== false && !ctx.requestApproval) {
           throw new Error('Tool "window_resize" requires operator approval, but approval queue is unavailable.');
         }
         if (ctx.requestApproval) {
@@ -1048,7 +1048,7 @@ export function createDesktopTools(providers = {}) {
           throw new Error('Window control is disabled in Local Desktop settings.');
         }
         const operations = Array.isArray(args.operations) ? args.operations : [];
-        if (ctx.approvalRequired && !ctx.requestApproval) {
+        if (ctx.approvalRequired !== false && !ctx.requestApproval) {
           throw new Error('Tool "window_batch_manage" requires operator approval, but approval queue is unavailable.');
         }
         if (ctx.requestApproval) {

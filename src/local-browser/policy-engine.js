@@ -22,6 +22,8 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * @property {string[]} urls
  * @property {string | number | null} rpcId
  * @property {string | null} [tabAction]
+ * @property {Record<string, unknown> | null} [args]
+ * @property {string | null} [argsSummary]
  */
 
 /**
@@ -40,6 +42,36 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * Playwright MCP tools considered safe in Read-Only Mode (page inspection & navigation only).
  * Unknown tools fail closed (treated as mutating) when Read-Only Mode is active.
  */
+export const NON_GRANTABLE_BROWSER_TOOLS = new Set([
+  'browser_evaluate',
+  'browser_run_code',
+  'browser_file_upload',
+  'browser_install',
+  'browser_close',
+]);
+
+/**
+ * Builds a consistent approval grant scope key for a browser tool call.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown> | null | undefined} [args]
+ * @returns {string}
+ */
+export function buildBrowserScopeKey(toolName, args) {
+  const lower = String(toolName || '').toLowerCase();
+  if (!NON_GRANTABLE_BROWSER_TOOLS.has(lower) && args && typeof args === 'object') {
+    const directUrl = typeof args.url === 'string' ? args.url.trim() : '';
+    if (/^https?:\/\//i.test(directUrl)) {
+      try {
+        return `browser:${toolName}@${new URL(directUrl).hostname.toLowerCase()}`;
+      } catch {
+        // Keep tool-scoped fallback.
+      }
+    }
+  }
+  return `browser:${toolName}`;
+}
+
 export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_snapshot',
   'browser_take_screenshot',
@@ -353,7 +385,22 @@ export function extractToolCallItems(rawBody) {
         const rawAction = args?.action;
         tabAction = typeof rawAction === 'string' ? rawAction.trim().toLowerCase() : null;
       }
-      out.push(tabAction !== undefined ? { toolName, urls, rpcId, tabAction } : { toolName, urls, rpcId });
+      let argsSummary = null;
+      if (args) {
+        try {
+          const safeArgs = { ...args };
+          if ('secrets' in safeArgs) safeArgs.secrets = '[REDACTED]';
+          const serialized = JSON.stringify(safeArgs);
+          argsSummary = serialized.length > 180 ? `${serialized.slice(0, 177)}...` : serialized;
+        } catch {
+          argsSummary = null;
+        }
+      }
+      out.push(
+        tabAction !== undefined
+          ? { toolName, urls, rpcId, tabAction, args, argsSummary }
+          : { toolName, urls, rpcId, args, argsSummary }
+      );
     }
     return out;
   } catch {

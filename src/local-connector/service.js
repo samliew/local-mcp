@@ -215,7 +215,9 @@ export class LocalConnectorService extends McpServiceBase {
         getRateLimiter: () => this._rateLimiter,
         isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
         requireApproval: async (toolName, summary, opts = {}) => {
-          if (!this._approvalQueue) return;
+          if (!this._approvalQueue) {
+            throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
+          }
           this._telemetry.approvalsRequested += 1;
           const decision = await this._approvalQueue.requestApproval({
             toolName,
@@ -383,7 +385,9 @@ export class LocalConnectorService extends McpServiceBase {
       getRateLimiter: () => this._rateLimiter,
       isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
       requireApproval: async (toolName, summary, opts = {}) => {
-        if (!this._approvalQueue) return;
+        if (!this._approvalQueue) {
+          throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
+        }
         this._telemetry.approvalsRequested += 1;
         const decision = await this._approvalQueue.requestApproval({
           toolName,
@@ -501,7 +505,7 @@ export class LocalConnectorService extends McpServiceBase {
         /** @type {Record<string, unknown>} */ args,
         /** @type {{ scopeKey?: string, grantable?: boolean }} */ opts = {}
       ) => {
-        if (!approvalQueue) return { approved: true };
+        if (!approvalQueue) return { approved: false, reason: 'Approval queue unavailable (fail closed).' };
         const sanitized = this._sanitizeAuditArgs(toolName, args);
         const argsSummary = formatConnectorApprovalSummary(toolName, sanitized);
         return approvalQueue.requestApproval({

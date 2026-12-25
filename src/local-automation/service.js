@@ -188,7 +188,9 @@ export class LocalAutomationService extends McpServiceBase {
       getScheduler: () => this._scheduler,
       isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
       requireApproval: async (toolName, summary, opts = {}) => {
-        if (!this._approvalQueue) return;
+        if (!this._approvalQueue) {
+          throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
+        }
         const decision = await this._approvalQueue.requestApproval({
           toolName,
           argsSummary: summary,

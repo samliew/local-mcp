@@ -54,6 +54,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
    *   approvalTimeoutMs?: number,
+   *   approvalRequired?: boolean,
    *   screenshotGallery?: import('../local-browser/mcp-transform.js').ScreenshotGallery | null,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
    *   meshcentralManager?: import('./meshcentral-manager.js').MeshCentralManager | null,
@@ -106,6 +107,7 @@ export class LocalDesktopService extends McpServiceBase {
         elevatedHelper: this._elevatedHelper,
       });
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
+    this._approvalRequired = options.approvalRequired !== false;
     this._screenshotGallery = options.screenshotGallery ?? null;
     this.maxImageWidth = options.maxImageWidth ?? 1280;
     this.imageQuality = options.imageQuality ?? 80;
@@ -388,6 +390,7 @@ export class LocalDesktopService extends McpServiceBase {
     const aq = this._approvalQueue;
     return {
       ...super._buildToolContext(runtime),
+      approvalRequired: this._approvalRequired,
       inputAdapter: this.inputAdapter,
       elevatedHelper: this._elevatedHelper,
       getDesktopSecurity: () => ({
@@ -496,7 +499,18 @@ export class LocalDesktopService extends McpServiceBase {
         return step;
       });
     }
-    for (const key of ['reason', 'context', 'question', 'instruction', 'condition', 'message', 'title', 'guestName']) {
+    for (const key of [
+      'reason',
+      'context',
+      'question',
+      'instruction',
+      'condition',
+      'message',
+      'title',
+      'guestName',
+      'summary',
+      'suggestedAction',
+    ]) {
       if (typeof next[key] === 'string') {
         next[key] = scrubTextUrls(/** @type {string} */ (next[key]));
       }

@@ -434,6 +434,7 @@ function sanitizeOperatorSettingsPatch(raw) {
  *   toolProfile?: string,
  *   allowedTools?: string[] | null,
  *   dynamicTools?: boolean,
+ *   unrestrictedMasterKey?: boolean,
  *   pathToken?: string,
  *   isLocalhost?: boolean,
  * }} UnifiedAuthContext
@@ -525,14 +526,18 @@ async function parseBridgedMcpResponse(rawBuf, headers, expectedId) {
  * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} authContext
  * @param {string | null} sessionId
  * @param {number} [timeoutMs]
+ * @param {string} [clientIp]
  * @returns {Promise<{ statusCode: number, headers: Record<string, string | string[] | undefined>, body: Record<string, unknown> | null }>}
  */
-async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, timeoutMs = 0) {
+async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, timeoutMs = 0, clientIp = '127.0.0.1') {
   const payload = JSON.stringify(rpc);
   const reqStream = new PassThrough();
   const req = /** @type {import('node:http').IncomingMessage & PassThrough} */ (/** @type {unknown} */ (reqStream));
   req.method = 'POST';
   req.url = '/mcp';
+  req.socket = /** @type {import('node:net').Socket} */ (
+    /** @type {unknown} */ ({ remoteAddress: clientIp || '127.0.0.1' })
+  );
   req.headers = {
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
@@ -799,7 +804,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
           },
           svcAuthContext,
           null,
-          DISCOVERY_BRIDGE_TIMEOUT_MS
+          DISCOVERY_BRIDGE_TIMEOUT_MS,
+          clientIp
         );
         const rawSid = initRes.headers['mcp-session-id'];
         const sid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? null);
@@ -810,7 +816,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
             { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
             svcAuthContext,
             sid,
-            DISCOVERY_BRIDGE_TIMEOUT_MS
+            DISCOVERY_BRIDGE_TIMEOUT_MS,
+            clientIp
           ).catch(() => {});
         }
         return sid;
@@ -823,12 +830,12 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     const bridgeTimeoutMs = DISCOVERY_RPC_METHODS.has(String(rpc.method || '')) ? DISCOVERY_BRIDGE_TIMEOUT_MS : 0;
     let sid = await ensureSession();
-    let resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs);
+    let resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs, clientIp);
     const errMsg = String(/** @type {Record<string, unknown> | undefined} */ (resp.body?.error)?.message ?? '');
     if (resp.statusCode === 404 || /session|not initialized/i.test(errMsg)) {
       this._bridgeSessions.delete(sessionCacheKey);
       sid = await ensureSession();
-      resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs);
+      resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs, clientIp);
     }
     return resp.body;
   }
@@ -1085,14 +1092,47 @@ export class UnifiedMcpGateway extends McpServiceBase {
    * @param {UnifiedAuthContext} authContext
    * @returns {Array<Record<string, unknown>>}
    */
+  /**
+   * Returns true only when the caller holds an unrestricted loopback Master Key
+   * or wildcard (`*`) scope (never read-only or single-service-scoped tokens).
+   *
+   * @param {UnifiedAuthContext} authContext
+   * @returns {boolean}
+   */
+  _isUnrestrictedOperatorCaller(authContext) {
+    if (!authContext.isLocalhost) return false;
+    if (authContext.toolProfile === 'readonly') return false;
+    if (Array.isArray(authContext.allowedServices)) return false;
+    if (Array.isArray(authContext.allowedTools)) return false;
+    const scopes = Array.isArray(authContext.scopes) ? authContext.scopes : [];
+    if (scopes.includes('*')) return true;
+    if (authContext.method !== 'token') return false;
+    if (authContext.unrestrictedMasterKey === false) return false;
+    if (authContext.unrestrictedMasterKey === true) return true;
+    const enabledWriteScopes = this._registry
+      .list()
+      .map((p) => p.scopes.find((sc) => sc.endsWith(':write')))
+      .filter((sc) => typeof sc === 'string');
+    if (enabledWriteScopes.length > 0) {
+      return enabledWriteScopes.every((sc) => scopes.includes(sc));
+    }
+    return scopes.some((sc) => sc.endsWith(':write'));
+  }
+
+  /**
+   * Returns operator tools visible to the given caller.
+   *
+   * @param {UnifiedAuthContext} authContext
+   */
   _getLocalhostOperatorTools(authContext) {
     if (!this._operatorController) return [];
     const panelTools = (loadControlCenterHtml() ? CONTROL_CENTER_PANEL_TOOLS : []).filter((t) =>
       this._isToolAllowedByProfile(t.name, t.name, 'gateway', authContext, t)
     );
     if (!authContext.isLocalhost) return panelTools;
+    const canMutateOperator = this._isUnrestrictedOperatorCaller(authContext);
     const allowedOpTools = LOCALHOST_OPERATOR_TOOLS.filter((t) => {
-      if (authContext.toolProfile === 'readonly' && t.name !== 'lmcp_operator_status') return false;
+      if (t.name !== 'lmcp_operator_status' && !canMutateOperator) return false;
       return this._isToolAllowedByProfile(t.name, t.name, 'gateway', authContext, t);
     });
     return [...panelTools, ...allowedOpTools];
@@ -1198,16 +1238,36 @@ export class UnifiedMcpGateway extends McpServiceBase {
         content: [{ type: 'text', text: `Tool "${toolName}" is not permitted by caller profile or allowlist.` }],
       };
     }
-    if (authContext.toolProfile === 'readonly' && toolName !== 'lmcp_operator_status') {
+    if (toolName !== 'lmcp_operator_status' && !this._isUnrestrictedOperatorCaller(authContext)) {
       return {
         isError: true,
-        content: [{ type: 'text', text: "Key toolProfile 'readonly' does not permit mutating operator controls." }],
+        content: [
+          {
+            type: 'text',
+            text: 'Mutating operator controls require an unrestricted loopback Master Key or wildcard (*) scope.',
+          },
+        ],
       };
     }
 
     try {
       if (toolName === 'lmcp_operator_status') {
-        const status = await this._operatorController.getOperatorStatus();
+        const rawStatus = await this._operatorController.getOperatorStatus();
+        const allowedSet = Array.isArray(authContext.allowedServices) ? new Set(authContext.allowedServices) : null;
+        const status = allowedSet
+          ? {
+              ...rawStatus,
+              services: Array.isArray(rawStatus.services)
+                ? rawStatus.services.filter((svc) => {
+                    const id =
+                      svc && typeof svc === 'object'
+                        ? String(/** @type {Record<string, unknown>} */ (svc).id || '')
+                        : '';
+                    return allowedSet.has(id);
+                  })
+                : rawStatus.services,
+            }
+          : rawStatus;
         return {
           isError: false,
           content: [{ type: 'text', text: JSON.stringify(status, null, 2) }],

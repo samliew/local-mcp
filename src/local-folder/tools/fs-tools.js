@@ -1013,7 +1013,13 @@ export function createFsTools() {
         const existedBefore = existsSync(absPath);
         const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
         const afterContent = String(args.content ?? '');
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        let targetAbsPath = absPath;
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "write_file" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const fullDiff = createTwoFilesPatch(
             relPath,
             relPath,
@@ -1036,14 +1042,15 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied write_file: ${decision.reason}`);
           }
-          await revalidateWriteAfterApproval(
+          const revalidated = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.path || '')
           );
+          targetAbsPath = revalidated.absPath;
         }
-        await mkdir(path.dirname(absPath), { recursive: true });
-        await writeFile(absPath, afterContent, 'utf8');
+        await mkdir(path.dirname(targetAbsPath), { recursive: true });
+        await writeFile(targetAbsPath, afterContent, 'utf8');
         const snap = ctx.snapshots.record({
           tool: 'write_file',
           mountName: mount.name,
@@ -1084,7 +1091,12 @@ export function createFsTools() {
         if (files.length > 20) {
           throw new Error(`write_files accepts at most 20 files per call (received ${files.length}).`);
         }
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function' && files.length > 0) {
+        if (sec.requireWriteApproval && files.length > 0) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "write_files" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const pathsPreview = files.map((f) => String(f?.path || '')).join(', ');
           const decision = await ctx.requestApproval(
             'write_files',
@@ -1105,6 +1117,10 @@ export function createFsTools() {
           if (ctx.signal?.aborted) {
             throw new Error('write_files aborted by caller.');
           }
+          const liveSec = ctx.getSecurity();
+          if (liveSec.readOnly) {
+            throw new Error('Local Folder entered Read-Only mode while writing files.');
+          }
           const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
             mount: typeof args.mount === 'string' ? args.mount : undefined,
             path: String(item.path || ''),
@@ -1112,8 +1128,8 @@ export function createFsTools() {
           if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
           const guard = checkSecretGuard(relPath, {
             isWrite: true,
-            shellEnabled: sec.shellEnabled,
-            enabled: sec.secretGuardEnabled !== false,
+            shellEnabled: liveSec.shellEnabled,
+            enabled: liveSec.secretGuardEnabled !== false,
           });
           if (guard.blocked) throw new Error(guard.reason);
           const existedBefore = existsSync(absPath);
@@ -1268,7 +1284,13 @@ export function createFsTools() {
         const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, afterContent, 'before', 'after', {
           context: 3,
         });
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        let targetAbsPath = absPath;
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "edit_file" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const decision = await ctx.requestApproval('edit_file', `${mount.name}:${relPath}`, {
             scopeKey: `folder:${mount.name}:${relPath}`,
             preview: {
@@ -1282,14 +1304,19 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied edit_file: ${decision.reason}`);
           }
-          await revalidateWriteAfterApproval(
+          const revalidated = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.path || ''),
             { mustExist: true }
           );
+          targetAbsPath = revalidated.absPath;
+          const postBuf = await readFile(targetAbsPath);
+          if (utf8FatalDecoder.decode(postBuf) !== beforeContent) {
+            throw new Error(`File "${relPath}" changed on disk while awaiting approval; edit aborted.`);
+          }
         }
-        await writeFile(absPath, afterContent, 'utf8');
+        await writeFile(targetAbsPath, afterContent, 'utf8');
         const snap = ctx.snapshots.record({
           tool: 'edit_file',
           mountName: mount.name,
@@ -1365,7 +1392,13 @@ export function createFsTools() {
         const fullDiff = createTwoFilesPatch(relPath, relPath, beforeContent, patched, 'before', 'after', {
           context: 3,
         });
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        let targetAbsPath = absPath;
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "apply_patch" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const decision = await ctx.requestApproval('apply_patch', `${mount.name}:${relPath}`, {
             scopeKey: `folder:${mount.name}:${relPath}`,
             preview: {
@@ -1379,14 +1412,19 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied apply_patch: ${decision.reason}`);
           }
-          await revalidateWriteAfterApproval(
+          const revalidated = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.path || ''),
             { mustExist: true }
           );
+          targetAbsPath = revalidated.absPath;
+          const postBuf = await readFile(targetAbsPath);
+          if (utf8FatalDecoder.decode(postBuf) !== beforeContent) {
+            throw new Error(`File "${relPath}" changed on disk while awaiting approval; patch aborted.`);
+          }
         }
-        await writeFile(absPath, patched, 'utf8');
+        await writeFile(targetAbsPath, patched, 'utf8');
         const snap = ctx.snapshots.record({
           tool: 'apply_patch',
           mountName: mount.name,
@@ -1432,20 +1470,27 @@ export function createFsTools() {
           enabled: sec.secretGuardEnabled !== false,
         });
         if (guard.blocked) throw new Error(guard.reason);
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        let targetAbsPath = absPath;
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "create_directory" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const decision = await ctx.requestApproval('create_directory', `${mount.name}:${relPath}`, {
             scopeKey: `folder:${mount.name}:${relPath}`,
           });
           if (!decision.approved) {
             throw new Error(`Operator denied create_directory: ${decision.reason}`);
           }
-          await revalidateWriteAfterApproval(
+          const revalidated = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.path || '')
           );
+          targetAbsPath = revalidated.absPath;
         }
-        await mkdir(absPath, { recursive: true });
+        await mkdir(targetAbsPath, { recursive: true });
         return { ok: true, mount: mount.name, path: relPath };
       },
     },
@@ -1498,7 +1543,14 @@ export function createFsTools() {
         if (dstExists) {
           throw new Error(`Destination "${dst.relPath}" already exists.`);
         }
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        let finalSrcAbs = src.absPath;
+        let finalDstAbs = dst.absPath;
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "move_file" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const decision = await ctx.requestApproval(
             'move_file',
             `${src.mount.name}:${src.relPath} -> ${dst.mount.name}:${dst.relPath}`,
@@ -1507,25 +1559,37 @@ export function createFsTools() {
           if (!decision.approved) {
             throw new Error(`Operator denied move_file: ${decision.reason}`);
           }
-          await revalidateWriteAfterApproval(
+          const revalidatedSrc = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.from || ''),
             { mustExist: true }
           );
-          await revalidateWriteAfterApproval(
+          const revalidatedDst = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.to || '')
           );
+          finalSrcAbs = revalidatedSrc.absPath;
+          finalDstAbs = revalidatedDst.absPath;
+          let postDstExists = false;
+          try {
+            await lstat(finalDstAbs);
+            postDstExists = true;
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') throw err;
+          }
+          if (postDstExists) {
+            throw new Error(`Destination "${dst.relPath}" was created while awaiting approval; move aborted.`);
+          }
         }
-        await mkdir(path.dirname(dst.absPath), { recursive: true });
+        await mkdir(path.dirname(finalDstAbs), { recursive: true });
         try {
-          await rename(src.absPath, dst.absPath);
+          await rename(finalSrcAbs, finalDstAbs);
         } catch (err) {
           if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'EXDEV') {
-            await copyFile(src.absPath, dst.absPath);
-            await unlink(src.absPath);
+            await copyFile(finalSrcAbs, finalDstAbs);
+            await unlink(finalSrcAbs);
           } else {
             throw err;
           }
@@ -1575,22 +1639,29 @@ export function createFsTools() {
           enabled: sec.secretGuardEnabled !== false,
         });
         if (guard.blocked) throw new Error(guard.reason);
-        if (sec.requireWriteApproval && typeof ctx.requestApproval === 'function') {
+        let targetAbsPath = absPath;
+        if (sec.requireWriteApproval) {
+          if (typeof ctx.requestApproval !== 'function') {
+            throw new Error(
+              'Write operation "delete_file" requires operator approval, but approval queue is unavailable.'
+            );
+          }
           const decision = await ctx.requestApproval('delete_file', `${mount.name}:${relPath}`, {
             grantable: false,
           });
           if (!decision.approved) {
             throw new Error(`Operator denied delete_file: ${decision.reason}`);
           }
-          await revalidateWriteAfterApproval(
+          const revalidated = await revalidateWriteAfterApproval(
             ctx,
             typeof args.mount === 'string' ? args.mount : undefined,
             String(args.path || ''),
             { mustExist: true }
           );
+          targetAbsPath = revalidated.absPath;
         }
-        const beforeContent = await readSnapshotTextIfSafe(absPath);
-        await rm(absPath, { recursive: false, force: false });
+        const beforeContent = await readSnapshotTextIfSafe(targetAbsPath);
+        await rm(targetAbsPath, { recursive: false, force: false });
         const snap = ctx.snapshots.record({
           tool: 'delete_file',
           mountName: mount.name,

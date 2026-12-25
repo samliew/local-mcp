@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { PtyManager, defaultShell } from './pty-manager.js';
 import { createTerminalTaskAgentTools } from './task-agent.js';
@@ -300,10 +301,17 @@ export class LocalTerminalService extends McpServiceBase {
           );
           scopeKey = `cwd:${resolvedCwd}`;
         }
+        const nonGrantableTools = new Set([
+          'terminal_exec',
+          'terminal_exec_batch',
+          'terminal_run_task',
+          'terminal_create_preset',
+        ]);
+        const grantable = !isElevated && !nonGrantableTools.has(toolName);
         const decision = await this._approvalQueue.requestApproval({
           toolName,
           argsSummary: (() => {
-            const raw = JSON.stringify(args);
+            const raw = redactInlineCredentials(JSON.stringify(args));
             return raw.length <= 600
               ? raw
               : `${raw.slice(0, 350)} ...[${raw.length - 550} chars omitted]... ${raw.slice(-200)}`;
@@ -312,7 +320,8 @@ export class LocalTerminalService extends McpServiceBase {
           timeoutMs: this.approvalTimeoutMs,
           signal: runtime.signal,
           scopeKey,
-          ...(isElevated ? { grantable: false, elevated: true, badge: 'ADMINISTRATOR' } : {}),
+          grantable,
+          ...(isElevated ? { elevated: true, badge: 'ADMINISTRATOR' } : {}),
         });
         if (!decision.approved) {
           throw new Error(`Approval denied for "${toolName}": ${decision.reason}`);
@@ -324,6 +333,12 @@ export class LocalTerminalService extends McpServiceBase {
           throw new Error(
             `Tool "${toolName}" is blocked: Elevated Terminal access was disabled while awaiting approval.`
           );
+        }
+        if (toolName === 'terminal_create' && this.allowedShells.length > 0) {
+          const effectiveShell = typeof args.shell === 'string' && args.shell ? args.shell : defaultShell();
+          if (!this.allowedShells.includes(effectiveShell)) {
+            throw new Error(`Shell "${effectiveShell}" is no longer in the allowedShells list.`);
+          }
         }
       },
     };

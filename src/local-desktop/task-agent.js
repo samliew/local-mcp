@@ -526,19 +526,26 @@ export function createDesktopTaskAgentTools(deps) {
           .trim()
           .slice(0, 260);
 
-        const decision = await requestApproval('remote_desktop_guided_handoff', {
-          durationMinutes: rawDuration,
-          interactive,
-          fileSharing,
-          summary: summary.slice(0, 70),
-          suggestedAction: suggestedAction.slice(0, 60),
-        });
+        const decision = await /** @type {any} */ (requestApproval)(
+          'remote_desktop_guided_handoff',
+          {
+            durationMinutes: rawDuration,
+            interactive,
+            fileSharing,
+            summary: summary.slice(0, 70),
+            suggestedAction: suggestedAction.slice(0, 60),
+          },
+          { grantable: false }
+        );
         if (!decision.approved) {
           throw new Error(decision.reason || 'Approval denied by operator.');
         }
 
         if (deps.getReadOnly()) {
           throw new Error('Tool "remote_desktop_guided_handoff" is blocked: Read-Only mode was enabled.');
+        }
+        if (deps.getDisabledTools?.()?.has('remote_desktop_guided_handoff')) {
+          throw new Error('Tool "remote_desktop_guided_handoff" was disabled while awaiting approval.');
         }
         const latestManager = deps.getMeshCentralManager?.() ?? null;
         if (latestManager) {

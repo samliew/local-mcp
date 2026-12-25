@@ -171,7 +171,10 @@ async function validatePdfDestination(ctx, spec) {
  * @param {Record<string, string>} fields
  */
 async function maybeApprovePdfWrite(ctx, sec, toolName, mountName, relPath, title, fields) {
-  if (!sec.requireWriteApproval || typeof ctx.requestApproval !== 'function') return;
+  if (!sec.requireWriteApproval) return;
+  if (typeof ctx.requestApproval !== 'function') {
+    throw new Error(`Write operation "${toolName}" requires operator approval, but approval queue is unavailable.`);
+  }
   const decision = await ctx.requestApproval(toolName, `${mountName}:${relPath}`, {
     scopeKey: `folder:${mountName}:${relPath}`,
     preview: {
@@ -200,6 +203,12 @@ async function maybeApprovePdfWrite(ctx, sec, toolName, mountName, relPath, titl
   });
   if (liveGuard.blocked) {
     throw new Error(liveGuard.reason || `Write blocked by Secret Guard after approval: ${relPath}`);
+  }
+  if (typeof ctx.mounts?.resolvePath === 'function') {
+    const resolved = await ctx.mounts.resolvePath({ mount: mountName, path: relPath });
+    if (typeof ctx.mounts?.verifyWithinMount === 'function') {
+      await ctx.mounts.verifyWithinMount(resolved.mount, resolved.absPath);
+    }
   }
 }
 
