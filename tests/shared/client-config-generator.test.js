@@ -10,6 +10,7 @@ import {
   isPathGitignored,
   isServiceEnabledInConfig,
   isWorkspaceLocalConfigPath,
+  mergeJsoncConfigPreservingComments,
   parseStrictJsonPreserveSafety,
   runClientConfigCommand,
   writeClientConfigFile,
@@ -214,5 +215,47 @@ describe('MCP Client Config Generator', () => {
     });
     assert.equal(cancelled.ok, false);
     assert.equal(cancelled.exitCode, 1);
+  });
+
+  it('preserves JSONC comments and trailing commas when writing client configs', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-jsonc-'));
+    try {
+      const target = path.join(tmp, 'mcp.json');
+      const original = [
+        '{',
+        '  // User comment that must be preserved',
+        '  "servers": {',
+        '    /* Block comment */',
+        '    "existing": { "url": "http://localhost:9999" },',
+        '  },',
+        '}',
+      ].join('\n');
+      await writeFile(target, original, 'utf8');
+
+      const { backupPath } = await writeClientConfigFile({
+        targetPath: target,
+        client: 'vscode',
+        serverName: 'local-mcp',
+        rootKey: 'servers',
+        payload: { servers: { 'local-mcp': { type: 'http', url: 'http://127.0.0.1:8932/mcp' } } },
+      });
+      assert.ok(backupPath);
+      const updated = await readFile(target, 'utf8');
+      assert.ok(updated.includes('// User comment that must be preserved'));
+      assert.ok(updated.includes('/* Block comment */'));
+      assert.ok(updated.includes('"existing"'));
+      assert.ok(updated.includes('"local-mcp"'));
+
+      assert.throws(
+        () => mergeJsoncConfigPreservingComments('[]', 'servers', 'local-mcp', {}, 'arr.json'),
+        /top-level JSON object/
+      );
+      assert.throws(
+        () => mergeJsoncConfigPreservingComments('{ broken', 'servers', 'local-mcp', {}, 'bad.json'),
+        /Invalid JSON\/JSONC/
+      );
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
   });
 });

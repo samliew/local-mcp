@@ -11,7 +11,7 @@ import {
 } from './settings-store.js';
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'help'} CliCommand
  */
 
 /**
@@ -158,6 +158,7 @@ const VALID_COMMANDS = new Set([
   'tui',
   'init',
   'client-config',
+  'connect',
   'help',
 ]);
 /**

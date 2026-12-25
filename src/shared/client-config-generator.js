@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { applyEdits, modify, parse as parseJsonc, printParseErrorCode } from 'jsonc-parser';
 
 export const SUPPORTED_CLIENTS = ['claude-desktop', 'cursor', 'windsurf', 'vscode', 'antigravity', 'generic'];
 
@@ -226,6 +227,40 @@ export function parseStrictJsonPreserveSafety(raw, filePath) {
 }
 
 /**
+ * Surgically merges `[rootKey][serverName]` into an existing JSON or JSONC document using
+ * Microsoft's `jsonc-parser`, preserving existing user comments, formatting, and sibling keys.
+ *
+ * @param {string} raw
+ * @param {string} rootKey
+ * @param {string} serverName
+ * @param {unknown} entryValue
+ * @param {string} filePath
+ * @returns {string}
+ */
+export function mergeJsoncConfigPreservingComments(raw, rootKey, serverName, entryValue, filePath) {
+  const withoutBom = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  const trimmed = withoutBom.trim();
+  if (!trimmed) {
+    return `${JSON.stringify({ [rootKey]: { [serverName]: entryValue } }, null, 2)}\n`;
+  }
+  /** @type {import('jsonc-parser').ParseError[]} */
+  const errors = [];
+  const parsed = parseJsonc(withoutBom, errors, { allowTrailingComma: true });
+  if (errors.length > 0) {
+    const first = errors[0];
+    throw new Error(`Invalid JSON/JSONC in ${filePath}: ${printParseErrorCode(first.error)} at offset ${first.offset}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Expected top-level JSON object in ${filePath}.`);
+  }
+  const edits = modify(withoutBom, [rootKey, serverName], entryValue, {
+    formattingOptions: { tabSize: 2, insertSpaces: true, eol: '\n' },
+  });
+  const updated = applyEdits(withoutBom, edits);
+  return updated.endsWith('\n') ? updated : `${updated}\n`;
+}
+
+/**
  * Atomically merges a generated `local-mcp` server entry into a client config file,
  * creating a timestamped `.bak` backup when overwriting an existing file.
  *
@@ -257,36 +292,23 @@ export async function writeClientConfigFile(opts) {
     }
   }
 
-  /** @type {Record<string, unknown>} */
-  let existing = {};
   /** @type {string | null} */
   let backupPath = null;
+  const incomingRoot = /** @type {Record<string, unknown>} */ (payload[rootKey] ?? {});
+  let outputText = `${JSON.stringify({ [rootKey]: { [serverName]: incomingRoot[serverName] } }, null, 2)}\n`;
 
   await mkdir(path.dirname(targetPath), { recursive: true });
 
   if (existsSync(targetPath)) {
     const raw = await readFile(targetPath, 'utf8');
-    existing = parseStrictJsonPreserveSafety(raw, targetPath);
+    outputText = mergeJsoncConfigPreservingComments(raw, rootKey, serverName, incomingRoot[serverName], targetPath);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     backupPath = `${targetPath}.${stamp}.bak`;
     await copyFile(targetPath, backupPath);
   }
 
-  const existingRoot =
-    existing[rootKey] && typeof existing[rootKey] === 'object' && !Array.isArray(existing[rootKey])
-      ? /** @type {Record<string, unknown>} */ (existing[rootKey])
-      : {};
-  const incomingRoot = /** @type {Record<string, unknown>} */ (payload[rootKey] ?? {});
-  const merged = {
-    ...existing,
-    [rootKey]: {
-      ...existingRoot,
-      [serverName]: incomingRoot[serverName],
-    },
-  };
-
   const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmpPath, `${JSON.stringify(merged, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  await writeFile(tmpPath, outputText, { encoding: 'utf8', mode: 0o600 });
   await rename(tmpPath, targetPath);
   return { targetPath, backupPath };
 }

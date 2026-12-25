@@ -97,6 +97,7 @@
     "idiomorph": "^0.8.0",
     "ignore": "^7.0.17",
     "ioredis": "^6.2.0",
+    "jsonc-parser": "^3.3.1",
     "koffi": "^3.5.1",
     "linkedom": "^0.18.15",
     "lru-cache": "^11.6.6",

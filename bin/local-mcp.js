@@ -237,7 +237,7 @@ async function main() {
     return;
   }
 
-  if (config.command === 'client-config') {
+  if (config.command === 'client-config' || config.command === 'connect') {
     const keyring = new KeyringStore(config.keysFile);
     const { activeKey } = await keyring.ensure();
     const res = await runClientConfigCommand({
