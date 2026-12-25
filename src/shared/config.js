@@ -1,5 +1,7 @@
 // @ts-check
+import fs from 'node:fs';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import {
   DEFAULT_USER_SETTINGS,
@@ -128,6 +130,7 @@ import {
  * @property {number} rateLimitLockoutMs
  * @property {number} playwrightStartupTimeoutMs
  * @property {string} dataDir
+ * @property {boolean} portableMode
  * @property {string} meshcentralDir
  * @property {string} downloadDir
  * @property {string} mdmBinDir
@@ -240,6 +243,48 @@ export function parsePort(raw, label) {
   return port;
 }
 
+const CONFIG_INSTALL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/**
+ * Resolves the Local MCP data directory and whether Portable Data Mode is active.
+ * Precedence: `--data-dir` CLI flag > `LOCAL_MCP_DATA_DIR` / `LBM_DATA_DIR` >
+ * `<installRoot>/data` (when that directory already exists) > `~/.local-mcp`.
+ *
+ * @param {{
+ *   mainArgs?: string[],
+ *   env?: NodeJS.ProcessEnv,
+ *   installRoot?: string,
+ * }} [options]
+ * @returns {{ dataDir: string, portableMode: boolean }}
+ */
+export function resolveDataDir(options = {}) {
+  const mainArgs = Array.isArray(options.mainArgs) ? options.mainArgs : [];
+  const env = options.env ?? process.env;
+  const installRoot = options.installRoot ? path.resolve(options.installRoot) : CONFIG_INSTALL_ROOT;
+
+  let cliDataDir = '';
+  for (let i = 0; i < mainArgs.length; i++) {
+    if (mainArgs[i] === '--data-dir' && mainArgs[i + 1] && !mainArgs[i + 1].startsWith('-')) {
+      cliDataDir = path.resolve(mainArgs[i + 1]);
+    }
+  }
+  if (cliDataDir) {
+    return { dataDir: cliDataDir, portableMode: false };
+  }
+  if (env.LOCAL_MCP_DATA_DIR || env.LBM_DATA_DIR) {
+    return { dataDir: path.resolve(String(env.LOCAL_MCP_DATA_DIR || env.LBM_DATA_DIR)), portableMode: false };
+  }
+  const portableDir = path.join(installRoot, 'data');
+  try {
+    if (fs.existsSync(portableDir) && fs.statSync(portableDir).isDirectory()) {
+      return { dataDir: portableDir, portableMode: true };
+    }
+  } catch {
+    // Fall back to home directory.
+  }
+  return { dataDir: path.resolve(path.join(os.homedir(), '.local-mcp')), portableMode: false };
+}
+
 /**
  * Parses CLI argv, environment variables, and persisted `config.json` into a validated {@link AppConfig}.
  * Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` env vars > `~/.local-mcp/config.json` > defaults.
@@ -254,14 +299,8 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   /** @type {string[]} */
   const playwrightExtraArgs = passthroughIdx === -1 ? [] : argv.slice(passthroughIdx + 1);
 
-  // Pre-scan --data-dir so we load config.json from the right directory.
-  let dataDir = env.LOCAL_MCP_DATA_DIR || env.LBM_DATA_DIR || path.join(os.homedir(), '.local-mcp');
-  for (let i = 0; i < mainArgs.length; i++) {
-    if (mainArgs[i] === '--data-dir' && mainArgs[i + 1] && !mainArgs[i + 1].startsWith('-')) {
-      dataDir = path.resolve(mainArgs[i + 1]);
-    }
-  }
-  const resolvedDataDir = path.resolve(dataDir);
+  // Pre-scan --data-dir and portable ./data mode so we load config.json from the right directory.
+  const { dataDir: resolvedDataDir, portableMode } = resolveDataDir({ mainArgs, env });
   const resolvedBinDir = path.join(resolvedDataDir, 'bin');
   const meshcentralDir = env.LOCAL_MCP_MESHCENTRAL_DIR
     ? path.resolve(env.LOCAL_MCP_MESHCENTRAL_DIR)
@@ -1004,6 +1043,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     rateLimitLockoutMs,
     playwrightStartupTimeoutMs,
     dataDir: resolvedDataDir,
+    portableMode,
     meshcentralDir,
     downloadDir,
     mdmBinDir,

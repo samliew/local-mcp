@@ -323,6 +323,7 @@ ${
             </div>
           </div>
           <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>
+          <div id="term-host-metrics" class="terminal-metrics-strip" aria-live="polite">CPU — · Memory — · Disk — · Load —</div>
         </div>
       </details>
     </div>
@@ -669,6 +670,44 @@ ${
       es = null;
     }
   });
+
+
+  let metricsTimer = null;
+  function fmtGb(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 GB';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+  }
+  async function refreshHostMetrics() {
+    if (document.visibilityState !== 'visible') return;
+    const strip = document.getElementById('term-host-metrics');
+    if (!strip) return;
+    try {
+      const res = await fetch('/api/terminal/host-metrics', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const d = await res.json();
+      const cpu = Number.isFinite(d.cpuPct) ? d.cpuPct.toFixed(0) + '%' : '—';
+      const mem =
+        Number.isFinite(d.memUsedBytes) && Number.isFinite(d.memTotalBytes)
+          ? fmtGb(d.memUsedBytes) + ' / ' + fmtGb(d.memTotalBytes)
+          : '—';
+      const disk = typeof d.diskUsedPct === 'number' ? d.diskUsedPct.toFixed(0) + '%' : '—';
+      const load = Array.isArray(d.loadAvg) && Number.isFinite(d.loadAvg[0]) ? d.loadAvg[0].toFixed(2) : '—';
+      strip.textContent = 'CPU ' + cpu + ' · Memory ' + mem + ' · Disk ' + disk + ' · Load ' + load;
+    } catch {
+      // Ignore transient polling errors.
+    }
+  }
+  function startMetricsPolling() {
+    if (metricsTimer) clearInterval(metricsTimer);
+    void refreshHostMetrics();
+    metricsTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshHostMetrics();
+    }, 5000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void refreshHostMetrics();
+  });
+  startMetricsPolling();
 
   initXtermPanel();
   window.addEventListener('lmcp:view-refreshed', initXtermPanel);

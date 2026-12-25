@@ -1949,6 +1949,27 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'terminal-host-metrics-get',
+    method: 'GET',
+    path: '/api/terminal/host-metrics',
+    category: 'local-terminal',
+    summary: 'Read live numeric host CPU, memory, disk, and load metrics',
+    description:
+      'Returns cached (5s TTL) strictly numeric host telemetry collected via node:os and fs.statfs() with zero subprocess spawning. Used by the /terminal live metrics strip.',
+    requestExample: null,
+    responseExample: {
+      ok: true,
+      cpuPct: 12.4,
+      memUsedBytes: 4294967296,
+      memTotalBytes: 17179869184,
+      diskUsedPct: 61.2,
+      loadAvg: [0.42, 0.38, 0.31],
+      uptimeSec: 86400,
+      sampledAtMs: 1735142400000,
+    },
+    statusCodes: [{ code: 200, description: 'Numeric host metrics snapshot returned.' }],
+  },
+  {
     id: 'terminal-settings-post',
     method: 'POST',
     path: '/api/terminal/settings',

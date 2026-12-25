@@ -516,6 +516,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} dashboardSetupDismissed
  * @property {boolean} updateCheckEnabled
  * @property {boolean} autoUpdateEnabled
+ * @property {boolean} [requireSignedUpdates]
  * @property {string | null} dismissedUpdateVersion
  * @property {Record<string, boolean>} dashboardSetupDismissedPages
  * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
@@ -935,6 +936,7 @@ export const DEFAULT_USER_SETTINGS = {
   dashboardSetupDismissed: false,
   updateCheckEnabled: true,
   autoUpdateEnabled: false,
+  requireSignedUpdates: true,
   dismissedUpdateVersion: null,
   dashboardSetupDismissedPages: {},
   dashboardSetupSteps: {},

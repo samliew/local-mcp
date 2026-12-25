@@ -1,4 +1,5 @@
 // @ts-check
+import { collectHostMetrics } from './host-metrics.js';
 import crypto from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import http from 'node:http';
@@ -3179,6 +3180,12 @@ export class DashboardServer {
         const result = await this._controller.revertFolderSnapshot(folderSnapMatch[1], Boolean(body.force));
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/terminal/host-metrics') {
+        const metrics = await collectHostMetrics();
+        sendJson(res, 200, { ok: true, ...metrics });
         return;
       }
 

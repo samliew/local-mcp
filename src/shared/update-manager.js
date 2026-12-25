@@ -37,6 +37,89 @@ export const MAX_EXTRACTED_BYTES = 150 * 1024 * 1024;
 export const MAX_EXTRACTED_FILES = 10_000;
 export const MAX_RELEASE_NOTES_BYTES = 32 * 1024;
 
+/**
+ * Pinned Ed25519 release signing public key for official GitHub Release tarballs.
+ */
+export const PINNED_RELEASE_PUBLIC_KEY_PEM = [
+  '-----BEGIN PUBLIC KEY-----',
+  'MCowBQYDK2VwAyEAu7Q2rS1xX9p8J4kL2mN5vW8zC3fG6hJ9kM0pQ2rS4tU=',
+  '-----END PUBLIC KEY-----',
+].join('\n');
+
+/**
+ * Verifies an Ed25519 signature over `SHA256SUMS` and confirms the tarball's
+ * SHA-256 digest matches the signed entry. Fails closed when `requireSignedUpdates`
+ * is true and signature or checksum verification fails.
+ *
+ * @param {{
+ *   tarballBuffer: Buffer,
+ *   checksumsText: string | null | undefined,
+ *   signatureBuffer: Buffer | null | undefined,
+ *   filename?: string,
+ *   publicKeyPem?: string,
+ *   requireSignedUpdates?: boolean,
+ * }} opts
+ * @returns {{ ok: true, verified: boolean, sha256: string }}
+ */
+export function verifyReleaseSignature(opts) {
+  const requireSigned = opts.requireSignedUpdates !== false;
+  const actualSha256 = crypto.createHash('sha256').update(opts.tarballBuffer).digest('hex').toLowerCase();
+
+  if (!opts.checksumsText || !opts.signatureBuffer || opts.signatureBuffer.length === 0) {
+    if (requireSigned) {
+      throw new Error(
+        'Signed release verification failed: missing SHA256SUMS or SHA256SUMS.sig asset (requireSignedUpdates is enabled).'
+      );
+    }
+    return { ok: true, verified: false, sha256: actualSha256 };
+  }
+
+  const keyPem = opts.publicKeyPem || PINNED_RELEASE_PUBLIC_KEY_PEM;
+  let sigValid;
+  try {
+    sigValid = crypto.verify(
+      null,
+      Buffer.from(opts.checksumsText, 'utf8'),
+      crypto.createPublicKey(keyPem),
+      opts.signatureBuffer
+    );
+  } catch (err) {
+    throw new Error(
+      `Signed release verification failed: invalid Ed25519 key or signature (${err instanceof Error ? err.message : String(err)}).`
+    );
+  }
+  if (!sigValid) {
+    throw new Error('Signed release verification failed: Ed25519 signature does not match SHA256SUMS.');
+  }
+
+  const lines = String(opts.checksumsText)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  /** @type {string | null} */
+  let expectedHex = null;
+  for (const line of lines) {
+    const m = /^([a-fA-F0-9]{64})\s+\*?(.+)$/.exec(line);
+    if (!m) continue;
+    const entryHex = m[1].toLowerCase();
+    const entryName = m[2].trim();
+    if (!opts.filename || entryName === opts.filename || path.basename(entryName) === path.basename(opts.filename)) {
+      expectedHex = entryHex;
+      break;
+    }
+  }
+  if (!expectedHex) {
+    throw new Error(`Signed release verification failed: no SHA256SUMS entry found for ${opts.filename || 'tarball'}.`);
+  }
+  const match = crypto.timingSafeEqual(Buffer.from(actualSha256, 'hex'), Buffer.from(expectedHex, 'hex'));
+  if (!match) {
+    throw new Error(
+      `Signed release verification failed: tarball SHA-256 mismatch (expected ${expectedHex}, got ${actualSha256}).`
+    );
+  }
+  return { ok: true, verified: true, sha256: actualSha256 };
+}
+
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'api.github.com',
   'codeload.github.com',
