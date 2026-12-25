@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { createTtlCache } from '../shared/cache.js';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
@@ -84,6 +85,7 @@ function requireEnabledConnection(store, connectionId) {
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createDbTools(deps) {
+  const schemaCache = createTtlCache({ max: 64, ttlMs: 15_000 });
   const { getStore, getReadOnly, getFolderMounts, getFolderReadOnly, onMetric = () => {} } = deps;
   const getMountedRootPaths = () => {
     const mm = getFolderMounts ? getFolderMounts() : null;
@@ -195,13 +197,20 @@ export function createDbTools(deps) {
       handler: async (args) => {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId));
-        const objects = await listDbSchemas(conn);
+        const cacheKey = `${conn.id}:schemas`;
+        let objects = /** @type {Awaited<ReturnType<typeof listDbSchemas>> | undefined} */ (schemaCache.get(cacheKey));
+        const cached = objects !== undefined;
+        if (!objects) {
+          objects = await listDbSchemas(conn);
+          schemaCache.set(cacheKey, objects);
+        }
         store.recordUse(conn.id);
         onMetric('query');
         return {
           connectionId: conn.id,
           driver: conn.driver,
           count: objects.length,
+          cached,
           objects,
         };
       },
@@ -241,14 +250,18 @@ export function createDbTools(deps) {
       handler: async (args) => {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId));
-        const info = await describeDbTable(
-          conn,
-          String(args.table),
-          typeof args.schema === 'string' ? args.schema : undefined
-        );
+        const tableName = String(args.table);
+        const schemaName = typeof args.schema === 'string' ? args.schema : undefined;
+        const cacheKey = `${conn.id}:table:${schemaName || ''}:${tableName}`;
+        let info = /** @type {Awaited<ReturnType<typeof describeDbTable>> | undefined} */ (schemaCache.get(cacheKey));
+        const cached = info !== undefined;
+        if (!info) {
+          info = await describeDbTable(conn, tableName, schemaName);
+          schemaCache.set(cacheKey, info);
+        }
         store.recordUse(conn.id);
         onMetric('query');
-        return { connectionId: conn.id, driver: conn.driver, ...info };
+        return { connectionId: conn.id, driver: conn.driver, cached, ...info };
       },
     },
 
@@ -468,6 +481,7 @@ export function createDbTools(deps) {
         }
 
         const res = await executeDbWrite(liveConn, sql, Array.isArray(args.params) ? args.params : []);
+        schemaCache.deleteByPrefix(`${liveConn.id}:`);
         store.recordUse(conn.id);
         onMetric('write');
         return {

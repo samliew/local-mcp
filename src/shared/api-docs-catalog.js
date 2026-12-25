@@ -1130,6 +1130,30 @@ export const API_ENDPOINTS = [
     statusCodes: [{ code: 200, description: 'Matching audit entries returned.' }],
   },
   {
+    id: 'clients-connect',
+    category: 'settings-security',
+    method: 'POST',
+    path: '/api/clients/connect',
+    summary: 'Preview or patch an MCP client config file (JSONC-safe, loopback-only)',
+    description:
+      'Loopback-only endpoint that generates a client configuration snippet for Claude Desktop, Cursor, VS Code, Windsurf, or Antigravity and optionally merges it into the client config file while preserving JSONC comments and creating a .bak backup.',
+    requestExample: { client: 'cursor', service: 'shared', dryRun: true },
+    responseExample: {
+      ok: true,
+      dryRun: true,
+      client: 'cursor',
+      service: 'shared',
+      targetPath: '/home/user/.cursor/mcp.json',
+      serverName: 'local-mcp',
+      snippet: '{}',
+    },
+    statusCodes: [
+      { code: 200, description: 'Client config snippet or patch result returned.' },
+      { code: 400, description: 'Invalid client identifier or request body.' },
+      { code: 403, description: 'Forbidden: loopback-only endpoint.' },
+    ],
+  },
+  {
     id: 'audit-export-get',
     method: 'GET',
     path: '/api/audit/export',
@@ -1690,6 +1714,46 @@ export const API_ENDPOINTS = [
     responseExample: { ok: true, result: { enabled: true, embeddingsMode: 'none', mounts: [] } },
     statusCodes: [
       { code: 200, description: 'Index rebuilt.' },
+      { code: 501, description: 'Local Folder service is not enabled.' },
+    ],
+  },
+  {
+    id: 'folder-snapshots-diff',
+    category: 'local-folder',
+    method: 'GET',
+    path: '/api/folder/snapshots/diff',
+    requestExample: null,
+    summary: 'Render a structured side-by-side or unified HTML diff for a folder snapshot',
+    description:
+      'Returns XSS-safe structured HTML and unified patch text comparing the before/after contents of a recorded Local Folder file snapshot.',
+    params: [
+      {
+        name: 'id',
+        in: 'query',
+        type: 'string',
+        required: true,
+        description: 'Snapshot identifier returned by /api/folder/snapshots.',
+      },
+      {
+        name: 'mode',
+        in: 'query',
+        type: 'string',
+        required: false,
+        description: 'Diff layout mode: split (default) or unified.',
+      },
+    ],
+    responseExample: {
+      ok: true,
+      id: 'snap-1',
+      mode: 'split',
+      label: 'docs/readme.md',
+      html: '<div class="table-wrap lmcp-diff">...</div>',
+      diff: '--- docs/readme.md\n+++ docs/readme.md',
+    },
+    statusCodes: [
+      { code: 200, description: 'Structured diff HTML and unified patch returned.' },
+      { code: 400, description: 'Missing snapshot id query parameter.' },
+      { code: 404, description: 'Snapshot not found.' },
       { code: 501, description: 'Local Folder service is not enabled.' },
     ],
   },

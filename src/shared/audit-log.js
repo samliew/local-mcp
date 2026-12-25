@@ -617,6 +617,24 @@ export class AuditLog extends EventEmitter {
    * @param {{ hours?: number, service?: string, limit?: number }} [options]
    * @returns {import('./audit-store.js').ToolTelemetryResult}
    */
+  /**
+   * Computes exact p50/p95/p99 latency percentiles from the backing SQLite `AuditStore`.
+   *
+   * @param {{ service?: string, sinceIso?: string, limit?: number }} [options]
+   */
+  /**
+   * @param {{ service?: string, sinceIso?: string, limit?: number }} [options]
+   */
+  getLatencyPercentiles(options = {}) {
+    if (!this._store) {
+      return { count: 0, p50: 0, p95: 0, p99: 0, avg: 0, max: 0 };
+    }
+    return this._store.getLatencyPercentiles(options);
+  }
+
+  /**
+   * @param {{ hours?: number, service?: string, limit?: number }} [options]
+   */
   queryToolTelemetry(options = {}) {
     const rawHours = Number(options?.hours ?? 24);
     const hours = Number.isFinite(rawHours) ? Math.min(720, Math.max(1, rawHours)) : 24;

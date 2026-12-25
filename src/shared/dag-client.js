@@ -3,8 +3,12 @@ import { computeWorkflowDagLayout, renderWorkflowDagSvg } from '../local-automat
 
 const VALID_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled', 'idle'];
 
+/** @type {WeakMap<HTMLElement, AbortController>} */
+const dagControllers = new WeakMap();
+
 /**
  * Renders an interactive workflow DAG with zoom/fit controls and keyboard-accessible node selection.
+ * Automatically aborts any previous event listeners on `containerEl` to prevent duplicate handlers.
  *
  * @param {HTMLElement} containerEl
  * @param {{ name?: string, steps?: Array<Record<string, unknown>> }} workflow
@@ -13,6 +17,12 @@ const VALID_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'skipped', '
  */
 export function renderWorkflowDag(containerEl, workflow, runState = {}, options = {}) {
   if (!containerEl) return null;
+
+  const prevController = dagControllers.get(containerEl);
+  if (prevController) prevController.abort();
+  const controller = new globalThis.AbortController();
+  dagControllers.set(containerEl, controller);
+
   const layout = computeWorkflowDagLayout(/** @type {any} */ (workflow));
   const svgHtml = renderWorkflowDagSvg(layout, runState);
 
@@ -33,37 +43,45 @@ export function renderWorkflowDag(containerEl, workflow, runState = {}, options 
     /** @type {SVGElement} */ (svgEl).style.transformOrigin = 'top left';
   };
 
-  containerEl.addEventListener('click', (ev) => {
-    const target = ev.target instanceof globalThis.Element ? ev.target : null;
-    if (!target) return;
-    const zoomBtn = target.closest('[data-dag-zoom]');
-    if (zoomBtn) {
-      const action = zoomBtn.getAttribute('data-dag-zoom');
-      if (action === 'in') scale = Math.min(2, scale + 0.15);
-      else if (action === 'out') scale = Math.max(0.45, scale - 0.15);
-      else scale = 1;
-      applyScale();
-      return;
-    }
-    const node = target.closest('.lmcp-dag-node');
-    if (node && typeof options.onSelectStep === 'function') {
-      const stepId = node.getAttribute('data-step-id');
-      if (stepId) options.onSelectStep(stepId);
-    }
-  });
+  containerEl.addEventListener(
+    'click',
+    (ev) => {
+      const target = ev.target instanceof globalThis.Element ? ev.target : null;
+      if (!target) return;
+      const zoomBtn = target.closest('[data-dag-zoom]');
+      if (zoomBtn) {
+        const action = zoomBtn.getAttribute('data-dag-zoom');
+        if (action === 'in') scale = Math.min(2, scale + 0.15);
+        else if (action === 'out') scale = Math.max(0.45, scale - 0.15);
+        else scale = 1;
+        applyScale();
+        return;
+      }
+      const node = target.closest('.lmcp-dag-node');
+      if (node && typeof options.onSelectStep === 'function') {
+        const stepId = node.getAttribute('data-step-id');
+        if (stepId) options.onSelectStep(stepId);
+      }
+    },
+    { signal: controller.signal }
+  );
 
-  containerEl.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Enter' && ev.key !== ' ') return;
-    const target = ev.target instanceof globalThis.Element ? ev.target : null;
-    const node = target?.closest('.lmcp-dag-node');
-    if (node && typeof options.onSelectStep === 'function') {
-      ev.preventDefault();
-      const stepId = node.getAttribute('data-step-id');
-      if (stepId) options.onSelectStep(stepId);
-    }
-  });
+  containerEl.addEventListener(
+    'keydown',
+    (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const target = ev.target instanceof globalThis.Element ? ev.target : null;
+      const node = target?.closest('.lmcp-dag-node');
+      if (node && typeof options.onSelectStep === 'function') {
+        ev.preventDefault();
+        const stepId = node.getAttribute('data-step-id');
+        if (stepId) options.onSelectStep(stepId);
+      }
+    },
+    { signal: controller.signal }
+  );
 
-  return { layout };
+  return { layout, destroy: () => controller.abort() };
 }
 
 /**

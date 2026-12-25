@@ -81,3 +81,34 @@ test('dag.bundle.js exists and parses cleanly', async () => {
   assert.ok(Buffer.byteLength(code, 'utf8') > 10_000);
   assert.doesNotThrow(() => new vm.Script(code, { filename: 'dag.bundle.js' }));
 });
+
+test('computeWorkflowDagLayout deduplicates duplicate step IDs and supports LR rankdir', () => {
+  const layout = computeWorkflowDagLayout(
+    {
+      name: 'Duplicate IDs',
+      steps: [
+        { id: 'fetch', tool: 'http_get' },
+        { id: 'fetch', tool: 'http_post' },
+        { id: 'fetch', tool: 'write_file' },
+      ],
+    },
+    { rankdir: 'LR' }
+  );
+  assert.deepEqual(
+    layout.nodes.map((n) => n.id),
+    ['fetch', 'fetch_2', 'fetch_3']
+  );
+  assert.equal(layout.edges.length, 2);
+});
+
+test('computeWorkflowDagLayout tolerates cyclic dependsOn without throwing', () => {
+  const layout = computeWorkflowDagLayout({
+    name: 'Cyclic Flow',
+    steps: [
+      { id: 'a', tool: 't1', dependsOn: ['b'] },
+      { id: 'b', tool: 't2', dependsOn: ['a'] },
+    ],
+  });
+  assert.equal(layout.nodes.length, 2);
+  assert.equal(layout.edges.length, 2);
+});

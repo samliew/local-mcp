@@ -23,7 +23,13 @@ import { handleConnectorRoutes } from './dashboard-routes/connector-routes.js';
 import { handleDbRoutes } from './dashboard-routes/db-routes.js';
 import { handleDownloadRoutes } from './dashboard-routes/download-routes.js';
 import { buildServiceNavItems, escapeHtml } from './dashboard-shell.js';
+import {
+  buildClientConfigPayload,
+  getDefaultClientConfigPath,
+  writeClientConfigFile,
+} from './client-config-generator.js';
 import { renderDashboardHtml } from './dashboard-ui.js';
+import { renderStructuredDiffHtml } from './diff-view.js';
 import {
   compressPayload,
   computeWeakEtag,
@@ -1936,12 +1942,80 @@ export class DashboardServer {
         const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
         const service = sp.get('service') || undefined;
         const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : 15;
+        const hoursVal = Number.isFinite(hours) ? hours : 24;
         const result = this._auditLog.queryToolTelemetry({
-          hours: Number.isFinite(hours) ? hours : 24,
+          hours: hoursVal,
           service,
           limit: Number.isFinite(rawLimit) ? rawLimit : 15,
         });
-        await sendCompressedJson(req, res, 200, result, { etag: true });
+        const sinceIso = new Date(Date.now() - Math.max(1, hoursVal) * 3600_000).toISOString();
+        const latencyPercentiles = this._auditLog.getLatencyPercentiles({ service, sinceIso });
+        await sendCompressedJson(req, res, 200, { ...result, latencyPercentiles }, { etag: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/clients/connect') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'One-click client config patching is restricted to loopback requests only.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const client = typeof body.client === 'string' ? body.client.trim().toLowerCase() : '';
+        const service =
+          typeof body.service === 'string' && body.service.trim() ? body.service.trim().toLowerCase() : 'shared';
+        const dryRun = body.dryRun !== false;
+        const reveal = body.reveal === true;
+        if (!client) {
+          sendJson(res, 400, {
+            error: 'Field "client" is required (e.g. claude-desktop, cursor, vscode, windsurf, antigravity).',
+          });
+          return;
+        }
+        const statusSnap = await this._controller.getStatusSnapshot();
+        const gatewayObj = /** @type {{ port?: number, token?: string } | undefined} */ (statusSnap.gateway);
+        const tunnelObj = /** @type {{ publicUrl?: string | null } | undefined} */ (statusSnap.tunnel);
+        try {
+          const generated = buildClientConfigPayload({
+            client,
+            service,
+            gatewayPort: gatewayObj?.port ?? 8932,
+            token: typeof gatewayObj?.token === 'string' ? gatewayObj.token : undefined,
+            reveal,
+            publicBaseUrl: tunnelObj?.publicUrl ?? null,
+          });
+          const targetPath = getDefaultClientConfigPath(client);
+          if (dryRun || !targetPath) {
+            sendJson(res, 200, {
+              ok: true,
+              dryRun: true,
+              client,
+              service,
+              targetPath,
+              serverName: generated.serverName,
+              snippet: JSON.stringify(generated.payload, null, 2),
+            });
+            return;
+          }
+          const written = await writeClientConfigFile({
+            targetPath,
+            client,
+            serverName: generated.serverName,
+            rootKey: generated.rootKey,
+            payload: generated.payload,
+            reveal,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            dryRun: false,
+            client,
+            service,
+            targetPath: written.targetPath,
+            backupPath: written.backupPath,
+            serverName: generated.serverName,
+          });
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
         return;
       }
 
@@ -2897,6 +2971,32 @@ export class DashboardServer {
           };
         });
         sendJson(res, 200, { snapshots });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/folder/snapshots/diff') {
+        if (!this._controller.listFolderSnapshots) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const snapId = (parsedUrl.searchParams.get('id') || '').trim();
+        if (!snapId) {
+          sendJson(res, 400, { error: 'Query parameter "id" is required.' });
+          return;
+        }
+        const mode = parsedUrl.searchParams.get('mode') === 'unified' ? 'unified' : 'split';
+        const rawSnaps = await this._controller.listFolderSnapshots();
+        const snap = rawSnaps.find((item) => item.id === snapId);
+        if (!snap) {
+          sendJson(res, 404, { error: `Snapshot "${snapId}" not found.` });
+          return;
+        }
+        const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
+        const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
+        const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '') || String(snap.id || '');
+        const html = renderStructuredDiffHtml(before, after, { mode });
+        const diffText = createTwoFilesPatch(label, label, before, after);
+        sendJson(res, 200, { ok: true, id: snap.id, mode, label, html, diff: diffText });
         return;
       }
 

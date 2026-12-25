@@ -2215,6 +2215,11 @@ ${getAuditClientScript()}
         }
         if (truncEl) truncEl.style.display = item.preview.truncated ? 'block' : 'none';
         if (actionsEl) {
+          if (item.readOnly) {
+            actionsEl.replaceChildren();
+            actionsEl.style.display = 'none';
+          } else {
+            actionsEl.style.display = '';
           const id = String(item.id ?? '');
           const mkBtn = (cls, action, label) => {
             const btn = document.createElement('button');
@@ -2229,6 +2234,7 @@ ${getAuditClientScript()}
           if (item.grantable !== false) buttons.push(mkBtn('btn', 'approve-15m', 'Approve 15m'));
           buttons.push(mkBtn('btn danger', 'deny', 'Deny'));
           actionsEl.replaceChildren(...buttons);
+          }
         }
         renderApprovalPreviewBody(item);
         if (typeof dlg.showModal === 'function' && !dlg.open) {

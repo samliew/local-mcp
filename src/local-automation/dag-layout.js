@@ -71,7 +71,12 @@ export function computeWorkflowDagLayout(workflow, options = {}) {
 
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i] || {};
-    const id = String(step.id || `step_${i + 1}`);
+    let id = String(step.id || `step_${i + 1}`);
+    if (metaMap.has(id)) {
+      let suffix = 2;
+      while (metaMap.has(`${id}_${suffix}`)) suffix += 1;
+      id = `${id}_${suffix}`;
+    }
     const tool = String(step.tool || 'action');
     const hasIf = typeof step.if === 'string' && step.if.trim().length > 0;
     const hasForeach = step.foreach !== undefined && step.foreach !== null && step.foreach !== '';

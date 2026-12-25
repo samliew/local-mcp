@@ -287,6 +287,24 @@ export function mountEditor(textareaEl, options = {}) {
  * @param {ParentNode} [rootEl]
  * @returns {number} Number of editors newly mounted.
  */
+/**
+ * Pushes a programmatically updated `<textarea>.value` into its mounted CodeMirror instance.
+ *
+ * @param {HTMLTextAreaElement | null | undefined} textareaEl
+ * @returns {boolean}
+ */
+export function syncFromTextarea(textareaEl) {
+  if (!textareaEl) return false;
+  const entry = mountedEditors.get(textareaEl);
+  if (!entry) return false;
+  const next = textareaEl.value || '';
+  const cur = entry.view.state.doc.toString();
+  if (next !== cur) {
+    entry.view.dispatch({ changes: { from: 0, to: cur.length, insert: next } });
+  }
+  return true;
+}
+
 export function enhanceAll(rootEl = globalThis.document) {
   if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return 0;
   let count = 0;
@@ -299,7 +317,16 @@ export function enhanceAll(rootEl = globalThis.document) {
       rawLang === 'yaml' || rawLang === 'sql' || rawLang === 'json'
         ? /** @type {'yaml' | 'sql' | 'json'} */ (rawLang)
         : 'text';
-    if (mountEditor(el, { lang })) count += 1;
+    const onSubmit = () => {
+      if (el.form && typeof el.form.requestSubmit === 'function') {
+        el.form.requestSubmit();
+      } else {
+        el.dispatchEvent(
+          new globalThis.CustomEvent('lmcp:editor-submit', { bubbles: true, detail: { value: el.value } })
+        );
+      }
+    };
+    if (mountEditor(el, { lang, onSubmit })) count += 1;
   }
   return count;
 }
@@ -309,6 +336,7 @@ if (win) {
   win.LmcpEditor = {
     mountEditor,
     destroyEditor,
+    syncFromTextarea,
     enhanceAll,
   };
 }

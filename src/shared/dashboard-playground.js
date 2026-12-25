@@ -39,7 +39,7 @@ export function renderPlaygroundParts(tools) {
           <div id="pg-fields"></div>
           <details class="playground-raw-toggle">
             <summary>Raw JSON Arguments</summary>
-            <textarea id="pg-raw-json" rows="5" class="mono" spellcheck="false">{}</textarea>
+            <textarea id="pg-raw-json" rows="5" class="mono" spellcheck="false" data-lmcp-editor="json">{}</textarea>
           </details>
           <div class="row-actions">
             <button type="submit" id="pg-run-btn" class="btn primary" disabled>Execute Tool</button>

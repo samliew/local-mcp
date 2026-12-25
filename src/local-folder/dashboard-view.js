@@ -231,7 +231,7 @@ export function renderFolderDashboardView(state) {
     state.snapshots.length === 0
       ? '<p class="muted">No file edits recorded yet.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="nowrap">Time</th><th class="col-md">Tool</th><th class="col-lg">File</th><th class="nowrap">Undo</th></tr></thead>
+          <thead><tr><th class="nowrap">Time</th><th class="col-md">Tool</th><th class="col-lg">File</th><th class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.snapshots
               .map((s) => {
@@ -240,11 +240,12 @@ export function renderFolderDashboardView(state) {
                   <td class="muted nowrap"${snapTs.attrs ? ` ${snapTs.attrs}` : ''}>${escapeHtml(snapTs.text)}</td>
                   <td class="mono">${escapeHtml(s.tool)}</td>
                   <td class="mono">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
-                  <td>
+                  <td class="nowrap">
+                    <button type="button" class="btn sm" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">Diff</button>
                     ${
                       s.reverted
                         ? '<span class="pill">Reverted</span>'
-                        : `<button type="button" class="btn" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
+                        : `<button type="button" class="btn sm" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
                     }
                   </td>
                 </tr>`;
@@ -757,6 +758,24 @@ export function renderFolderDashboardView(state) {
           await window.lmcpPostJson('/api/folder/jobs/' + encodeURIComponent(jobId) + '/stop', {});
           window.showToast('Stopped job ' + jobId);
           await refreshView();
+        } else if (action === 'view-snapshot-diff') {
+          const id = btn.getAttribute('data-snapshot-id') || '';
+          const res = await fetch('/api/folder/snapshots/diff?id=' + encodeURIComponent(id), { credentials: 'same-origin' });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data && data.error ? data.error : 'Failed to load snapshot diff');
+          if (typeof window.lmcpOpenApprovalPreview === 'function') {
+            window.lmcpOpenApprovalPreview({
+              id: 'snapshot-' + id,
+              toolName: 'snapshot_diff',
+              readOnly: true,
+              preview: {
+                kind: 'diff',
+                title: 'Snapshot Diff — ' + (data.label || id),
+                filePath: data.label || id,
+                unifiedDiff: data.diff || '',
+              },
+            });
+          }
         } else if (action === 'undo-snapshot') {
           const id = btn.getAttribute('data-snapshot-id') || '';
           try {

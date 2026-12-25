@@ -466,7 +466,9 @@ export function renderAutomationDashboardView(data) {
             <div class="controls">
               <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
               <button type="button" class="btn" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
+              <button type="button" class="btn" data-action="wf-toggle-dag" id="wf-toggle-dag-btn" data-tooltip="Visualise workflow steps and dependencies as an interactive DAG">Preview DAG</button>
             </div>
+            <div id="wf-dag-preview" class="mt-10" style="display:none;" data-idiomorph-ignore="true"></div>
             <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
           </div>
 
@@ -634,7 +636,73 @@ export function renderAutomationDashboardView(data) {
       }
     `,
     extraActionsJs: `
-      if (action === 'wf-save') {
+      if (action === 'wf-toggle-dag') {
+          const box = document.getElementById('wf-dag-preview');
+          const toggleBtn = document.getElementById('wf-toggle-dag-btn');
+          if (!box) return;
+          const isOpen = box.style.display !== 'none';
+          if (isOpen) {
+            box.style.display = 'none';
+            if (toggleBtn) toggleBtn.textContent = 'Preview DAG';
+            return;
+          }
+          box.style.display = 'block';
+          if (toggleBtn) toggleBtn.textContent = 'Hide DAG';
+          if (!window.LmcpDag) {
+            await new Promise((resolve) => {
+              const sc = document.createElement('script');
+              sc.src = '/assets/dag.bundle.js';
+              sc.async = true;
+              sc.onload = () => resolve(true);
+              sc.onerror = () => resolve(false);
+              document.head.appendChild(sc);
+            });
+          }
+          const srcEl = document.getElementById('wf-editor-source');
+          const rawSrc = srcEl && 'value' in srcEl ? String(srcEl.value || '') : '';
+          let parsedWf = null;
+          try {
+            parsedWf = JSON.parse(rawSrc);
+          } catch {
+            // Lightweight YAML step extractor for previewing steps/dependsOn
+            const steps = [];
+            let cur = null;
+            for (const line of rawSrc.split(/\\r?\\n/)) {
+              const idMatch = /^\\s*-\\s+id:\\s*(.+)$/.exec(line);
+              if (idMatch) {
+                cur = { id: idMatch[1].trim().replace(/^['"]|['"]$/g, ''), tool: 'action' };
+                steps.push(cur);
+                continue;
+              }
+              if (!cur) continue;
+              const toolMatch = /^\\s+tool:\\s*(.+)$/.exec(line);
+              if (toolMatch) cur.tool = toolMatch[1].trim().replace(/^['"]|['"]$/g, '');
+              const ifMatch = /^\\s+if:\\s*(.+)$/.exec(line);
+              if (ifMatch) cur.if = ifMatch[1].trim();
+              const feMatch = /^\\s+foreach:\\s*(.+)$/.exec(line);
+              if (feMatch) cur.foreach = feMatch[1].trim();
+              const depInline = /^\\s+dependsOn:\\s*\\[([^\\]]*)\\]/.exec(line);
+              if (depInline) {
+                cur.dependsOn = depInline[1].split(',').map((d) => d.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+              }
+            }
+            const nameMatch = /^name:\\s*(.+)$/m.exec(rawSrc);
+            parsedWf = { name: nameMatch ? nameMatch[1].trim().replace(/^['"]|['"]$/g, '') : 'Workflow DAG', steps };
+          }
+          if (window.LmcpDag && typeof window.LmcpDag.renderWorkflowDag === 'function') {
+            window.LmcpDag.renderWorkflowDag(box, parsedWf, {}, {
+              onSelectStep: (stepId) => {
+                const out = document.getElementById('wf-output-preview');
+                const step = Array.isArray(parsedWf.steps) ? parsedWf.steps.find((s) => s.id === stepId) : null;
+                if (out && step) out.textContent = JSON.stringify(step, null, 2);
+              },
+            });
+          } else {
+            box.textContent = 'DAG visualiser failed to load.';
+          }
+          return;
+        }
+        if (action === 'wf-save') {
         const textarea = document.getElementById('wf-editor-source');
         const formatSel = document.getElementById('wf-editor-format');
         const source = textarea && 'value' in textarea ? String(textarea.value) : '';
