@@ -307,6 +307,8 @@ connectApp({
       selectTab(st.activeTab);
     }
   },
-}).then((ctx) => {
-  callServerTool = ctx.callTool;
-});
+})
+  .then((ctx) => {
+    callServerTool = ctx.callTool;
+  })
+  .catch(() => {});

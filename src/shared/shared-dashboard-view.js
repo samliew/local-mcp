@@ -1703,7 +1703,7 @@ export function renderSharedDashboardView(state) {
                   title: 'Enable Local Network (LAN) Access?',
                   message:
                     'This binds the dashboard to 0.0.0.0 so devices on your allowed LAN/Tailscale subnets can view status and control services.',
-                  confirmText: 'Enable LAN Access',
+                  confirmLabel: 'Enable LAN Access',
                   danger: true,
                 });
                 if (!ok) {

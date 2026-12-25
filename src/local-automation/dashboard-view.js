@@ -469,7 +469,7 @@ export function renderAutomationDashboardView(data) {
             <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
           </div>
 
-          <dialog id="wf-webhook-secret-dialog" class="modal-dialog" data-idiomorph-ignore="true" aria-labelledby="wf-webhook-secret-title">
+          <dialog id="wf-webhook-secret-dialog" class="lmcp-payload-dialog" data-idiomorph-ignore="true" aria-labelledby="wf-webhook-secret-title">
             <div class="modal-card">
               <h3 id="wf-webhook-secret-title">Inbound Webhook Signing Secret</h3>
               <p class="field-desc mt-8">This HMAC-SHA256 secret is shown once and cannot be retrieved later. Store it securely in your webhook sender (e.g. GitHub Actions, n8n, Zapier, or Home Assistant).</p>
@@ -885,13 +885,18 @@ export function renderAutomationDashboardView(data) {
         if (!ok) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          const resp = await fetch('/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret', {
-            method: 'DELETE',
-            headers: { 'x-lmcp-csrf': '1' },
-          });
-          if (!resp.ok) {
-            const errJson = await resp.json().catch(() => ({}));
-            throw new Error(errJson.error || 'HTTP ' + resp.status);
+          if (typeof window.lmcpDeleteJson === 'function') {
+            await window.lmcpDeleteJson('/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret', {});
+          } else {
+            const resp = await fetch('/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret', {
+              method: 'DELETE',
+              headers: { 'content-type': 'application/json', 'x-lmcp-csrf': '1' },
+              body: '{}',
+            });
+            if (!resp.ok) {
+              const errJson = await resp.json().catch(() => ({}));
+              throw new Error(errJson.error || 'HTTP ' + resp.status);
+            }
           }
           window.showToast('Revoked webhook secret for ' + wfId, { type: 'success' });
           await refreshView();

@@ -240,7 +240,7 @@ function renderServerState(state) {
   if (approvalsCard && approvalsPre && approvalsList) {
     if (pending.length > 0) {
       approvalsCard.classList.remove('hidden');
-      if (isLocal && app.getHostCapabilities()?.serverTools) {
+      if (canMutate(state) && app.getHostCapabilities()?.serverTools) {
         approvalsPre.classList.add('hidden');
         approvalsList.classList.remove('hidden');
         approvalsList.replaceChildren();

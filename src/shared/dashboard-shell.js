@@ -1126,7 +1126,10 @@ ${getAuditClientScript()}
         function promoteTitle(el) {
           if (!el || !(el instanceof Element)) return '';
           const explicit = el.getAttribute('data-tooltip');
-          if (explicit) return explicit;
+          if (explicit) {
+            if (el.hasAttribute('title')) el.removeAttribute('title');
+            return explicit;
+          }
           const titleAttr = el.getAttribute('title');
           if (titleAttr) {
             el.setAttribute('data-tooltip', titleAttr);
@@ -1623,7 +1626,7 @@ ${getAuditClientScript()}
       }
 
       document.addEventListener('click', async (ev) => {
-        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-global-diagnostics],[data-global-update],[data-copy-text]') : null;
+        const target = ev.target instanceof Element ? ev.target.closest('[data-global-oauth],[data-global-approval],[data-global-grant-revoke],[data-global-grants-revoke-all],[data-global-diagnostics],[data-global-update],[data-copy-text]') : null;
         if (!target) return;
         const updateAction = target.getAttribute('data-global-update');
         if (updateAction) {
@@ -1858,7 +1861,7 @@ ${getAuditClientScript()}
         const label = document.getElementById('shell-sse-label');
         let hasOpenedOnce = false;
         es.onopen = () => {
-          if (pill) pill.className = 'pill ok';
+          if (pill) pill.className = 'pill sse-pill ok';
           if (label) label.textContent = 'Live';
           if (hasOpenedOnce) {
             refreshGlobalBanners();
@@ -1867,7 +1870,7 @@ ${getAuditClientScript()}
           hasOpenedOnce = true;
         };
         es.onerror = () => {
-          if (pill) pill.className = 'pill warn';
+          if (pill) pill.className = 'pill sse-pill warn';
           if (label) label.textContent = 'Reconnecting';
         };
         es.addEventListener('state', (ev) => {
@@ -2004,8 +2007,8 @@ ${getAuditClientScript()}
       let activePreviewItem = null;
       let activeDiffMode = 'split';
 
-      const KW_RE =
-        /\\b(const|let|var|function|return|async|await|import|export|from|class|extends|if|else|for|while|switch|case|try|catch|finally|throw|new|typeof|instanceof|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|OFFSET|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|WITH|AS|AND|OR|NOT|IN|IS|EXPLAIN|PRAGMA|BEGIN|COMMIT|ROLLBACK|def|elif|pass|lambda|None|True|False)\\b/g;
+      const CODE_TOKEN_RE =
+        /(&quot;(?:\\\\.|[^&])*?&quot;|&#39;(?:\\\\.|[^&])*?&#39;|\`[^\`]*?\`)|\\b(const|let|var|function|return|async|await|import|export|from|class|extends|if|else|for|while|switch|case|try|catch|finally|throw|new|typeof|instanceof|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|OFFSET|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|WITH|AS|AND|OR|NOT|IN|IS|EXPLAIN|PRAGMA|BEGIN|COMMIT|ROLLBACK|def|elif|pass|lambda|None|True|False)\\b|\\b(\\d+(?:\\.\\d+)?)\\b/g;
 
       function highlightCodeLine(raw) {
         const escaped = window.escapeHtml(raw || '');
@@ -2014,10 +2017,12 @@ ${getAuditClientScript()}
         if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('--')) {
           return '<span class="tok-cmt">' + escaped + '</span>';
         }
-        return escaped
-          .replace(/(&quot;(?:\\\\.|[^&])*?&quot;|&#39;(?:\\\\.|[^&])*?&#39;|\`[^\`]*?\`)/g, '<span class="tok-str">$1</span>')
-          .replace(KW_RE, '<span class="tok-kw">$1</span>')
-          .replace(/\\b(\\d+(?:\\.\\d+)?)\\b/g, '<span class="tok-num">$1</span>');
+        return escaped.replace(CODE_TOKEN_RE, (match, strTok, kwTok, numTok) => {
+          if (strTok) return '<span class="tok-str">' + strTok + '</span>';
+          if (kwTok) return '<span class="tok-kw">' + kwTok + '</span>';
+          if (numTok) return '<span class="tok-num">' + numTok + '</span>';
+          return match;
+        });
       }
 
       function parseUnifiedDiffRows(unifiedDiff) {

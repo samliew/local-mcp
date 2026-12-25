@@ -176,7 +176,9 @@ connectApp({
       render(/** @type {DbPanelState} */ (result));
     }
   },
-}).then((ctx) => {
-  callServerTool = ctx.callTool;
-  void refreshState();
-});
+})
+  .then((ctx) => {
+    callServerTool = ctx.callTool;
+    void refreshState();
+  })
+  .catch(() => {});

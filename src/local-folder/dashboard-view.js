@@ -629,31 +629,25 @@ export function renderFolderDashboardView(state) {
             target.checked = !value;
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
-        
-      document.addEventListener('change', async (ev) => {
-        const el = ev.target;
-        if (!(el instanceof HTMLElement) || el.getAttribute('data-action') !== 'save-semantic-settings') return;
+        })();
+        return;
+      }
+      if (action === 'save-semantic-settings') {
         const modeEl = document.getElementById('folder-embeddings-mode');
         const modelEl = document.getElementById('folder-embedding-model');
         const embeddingsMode = modeEl && 'value' in modeEl ? String(modeEl.value) : 'none';
         const embeddingModel = modelEl && 'value' in modelEl ? String(modelEl.value).trim() : '';
-        try {
-          await window.lmcpPostJson('/api/folder/security', {
-            semanticSearch: { embeddingsMode, embeddingModel },
-          });
-          window.showToast('Search index settings updated.', { type: 'success' });
-          await refreshView();
-        } catch (err) {
-          window.showToast('Failed to save search settings: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        }
-      });
-
-      window.addEventListener('lmcp:view-refreshed', () => {
-        if (typeof window.lmcpLocalizeTimestamps === 'function') {
-          window.lmcpLocalizeTimestamps(document);
-        }
-      });
-    })();
+        void (async () => {
+          try {
+            await window.lmcpPostJson('/api/folder/security', {
+              semanticSearch: { embeddingsMode, embeddingModel },
+            });
+            window.showToast('Search index settings updated.', { type: 'success' });
+            await refreshView();
+          } catch (err) {
+            window.showToast('Failed to save search settings: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        })();
         return;
       }
     `,

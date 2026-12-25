@@ -1601,7 +1601,7 @@ export function renderServiceClientScript(opts) {
           if (toolCbs.length > 0) {
             const nextDisabled = new Set();
             toolCbs.forEach((cb) => {
-              if (cb instanceof HTMLInputElement && !cb.checked) {
+              if (cb instanceof HTMLInputElement && !cb.disabled && !cb.checked) {
                 const tn = cb.getAttribute('data-tool');
                 if (tn) nextDisabled.add(tn);
               }

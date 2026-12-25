@@ -163,7 +163,7 @@ export function getCommandPaletteClientScript() {
 
       async function handleApprovalAction(id, decision) {
         try {
-          await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(id) + '/decide', { decision });
+          await window.lmcpPostJson('/api/approvals/' + encodeURIComponent(id) + '/decide', { approved: decision === 'approve' });
           if (typeof window.showToast === 'function') {
             window.showToast(decision === 'approve' ? 'Approval granted.' : 'Approval denied.', { type: 'success' });
           }

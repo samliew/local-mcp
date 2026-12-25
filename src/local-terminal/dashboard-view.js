@@ -625,7 +625,7 @@ ${
       const ok = await window.lmcpConfirm({
         title: 'Skip Terminal Approval Prompts?',
         message: 'AI clients will be able to create terminal sessions and run commands without asking for your approval first.',
-        confirmText: 'Skip Approvals',
+        confirmLabel: 'Skip Approvals',
         danger: true,
       });
       if (!ok) {

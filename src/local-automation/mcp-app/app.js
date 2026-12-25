@@ -141,7 +141,18 @@ function render(st) {
             el('td', {}, [r.workflowName || r.workflowId]),
             el('td', {}, [r.trigger || 'manual']),
             el('td', {}, [
-              el('span', { className: r.status === 'completed' ? 'badge ok' : 'badge err' }, [r.status || 'unknown']),
+              el(
+                'span',
+                {
+                  className:
+                    r.status === 'completed'
+                      ? 'badge ok'
+                      : r.status === 'running' || r.status === 'cancelled'
+                        ? 'badge warn'
+                        : 'badge err',
+                },
+                [r.status || 'unknown']
+              ),
             ]),
           ])
         );
@@ -180,7 +191,9 @@ connectApp({
       render(/** @type {AutomationPanelState} */ (data));
     }
   },
-}).then((ctx) => {
-  callServerTool = ctx.callTool;
-  void refreshState();
-});
+})
+  .then((ctx) => {
+    callServerTool = ctx.callTool;
+    void refreshState();
+  })
+  .catch(() => {});
