@@ -477,7 +477,7 @@ ${getDateTimeClientScript()}
           let inputEl = null;
           if (opts.isPrompt) {
             inputEl = document.createElement('input');
-            inputEl.type = 'text';
+            inputEl.type = opts.inputType === 'password' ? 'password' : 'text';
             inputEl.className = 'lmcp-modal-input';
             inputEl.value = String(opts.defaultValue ?? '');
             if (opts.placeholder) inputEl.placeholder = String(opts.placeholder);

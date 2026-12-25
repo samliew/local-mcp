@@ -143,37 +143,45 @@ export class ManagedSshClient {
       this._authCooldown.assertNotBlocked('ssh', host.id, credFingerprint, host.name);
     }
 
-    /** @type {any | null} */
-    let jumpConn = null;
     if (host.proxyJump) {
       const jumpHost = this._hostStore.resolveHost(host.proxyJump);
       if (!jumpHost) {
         throw new Error(`SSH ProxyJump host "${host.proxyJump}" not found in host library.`);
       }
-      const sock = await new Promise((resolve, reject) => {
-        this.withConnection(
-          jumpHost,
-          async (jc) => {
-            jumpConn = jc;
-            return new Promise((resFwd, rejFwd) => {
-              jc.forwardOut(
-                '127.0.0.1',
-                0,
-                host.hostname,
-                host.port || 22,
-                (/** @type {Error | null} */ err, /** @type {any} */ stream) => {
-                  if (err) rejFwd(err);
-                  else resFwd(stream);
-                }
-              );
-            });
-          },
-          { ...opts, _depth: depth + 1 }
-        ).then(resolve, reject);
-      });
-      config.sock = sock;
+      return this.withConnection(
+        jumpHost,
+        async (jc) => {
+          const sock = await new Promise((resFwd, rejFwd) => {
+            jc.forwardOut(
+              '127.0.0.1',
+              0,
+              host.hostname,
+              host.port || 22,
+              (/** @type {Error | null} */ err, /** @type {any} */ stream) => {
+                if (err) rejFwd(err);
+                else resFwd(stream);
+              }
+            );
+          });
+          return this._connectAndRun(host, { ...config, sock }, credFingerprint, verifierState, fn);
+        },
+        { ...opts, _depth: depth + 1 }
+      );
     }
 
+    return this._connectAndRun(host, config, credFingerprint, verifierState, fn);
+  }
+
+  /**
+   * @template T
+   * @param {import('./host-store.js').SshHostProfile} host
+   * @param {Record<string, unknown>} config
+   * @param {string} credFingerprint
+   * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
+   * @param {(conn: any) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  async _connectAndRun(host, config, credFingerprint, verifierState, fn) {
     const conn = this._clientFactory();
     try {
       await new Promise((resolve, reject) => {
@@ -217,13 +225,6 @@ export class ManagedSshClient {
         conn.end();
       } catch {
         // Ignore close errors.
-      }
-      if (jumpConn) {
-        try {
-          jumpConn.end();
-        } catch {
-          // Ignore jump close errors.
-        }
       }
     }
   }
@@ -307,7 +308,14 @@ export class ManagedSshClient {
           }
           opts.signal?.addEventListener('abort', onAbort, { once: true });
 
+          /** @type {any} */
+          let activeStream = null;
           const timer = setTimeout(() => {
+            try {
+              activeStream?.destroy?.();
+            } catch {
+              // ignore
+            }
             finish(new Error(`SSH command timed out after ${timeoutMs}ms`));
           }, timeoutMs);
 
@@ -316,6 +324,7 @@ export class ManagedSshClient {
               finish(err);
               return;
             }
+            activeStream = stream;
             const append = (/** @type {'stdout' | 'stderr'} */ target, /** @type {Buffer | string} */ chunk) => {
               if (settled || truncated) return;
               const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
@@ -350,72 +359,130 @@ export class ManagedSshClient {
    *
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
+   * @param {{ timeoutMs?: number }} [opts]
    */
-  async sftpListDir(host, remotePath) {
-    return this.withConnection(host, async (conn) => {
-      return new Promise((resolve, reject) => {
-        conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
-          if (err) return reject(err);
-          sftp.readdir(remotePath, (/** @type {Error | null} */ rErr, /** @type {any[]} */ list) => {
-            if (rErr) return reject(rErr);
-            const entries = (list || []).slice(0, 500).map((item) => ({
-              filename: String(item.filename || ''),
-              size: Number(item.attrs?.size || 0),
-              mtime: item.attrs?.mtime ? new Date(Number(item.attrs.mtime) * 1000).toISOString() : null,
-              isDirectory: Boolean(item.longname && String(item.longname).startsWith('d')),
-            }));
-            resolve({ path: remotePath, entries, truncated: (list || []).length > 500 });
+  async sftpListDir(host, remotePath, opts = {}) {
+    const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
+    return this.withConnection(
+      host,
+      async (conn) =>
+        new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = (/** @type {Error | null} */ err, /** @type {any} */ result = undefined) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve(result);
+          };
+          const timer = setTimeout(() => finish(new Error(`SFTP readdir timed out after ${timeoutMs}ms`)), timeoutMs);
+          conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
+            if (err) return finish(err);
+            sftp.readdir(remotePath, (/** @type {Error | null} */ rErr, /** @type {any[]} */ list) => {
+              if (rErr) return finish(rErr);
+              const entries = (list || []).slice(0, 500).map((item) => ({
+                filename: String(item.filename || ''),
+                size: Number(item.attrs?.size || 0),
+                mtime: item.attrs?.mtime ? new Date(Number(item.attrs.mtime) * 1000).toISOString() : null,
+                isDirectory: Boolean(item.longname && String(item.longname).startsWith('d')),
+              }));
+              finish(null, { path: remotePath, entries, truncated: (list || []).length > 500 });
+            });
           });
-        });
-      });
-    });
+        }),
+      { timeoutMs }
+    );
   }
 
   /**
-   * Reads up to `maxBytes` (default 64 KiB) from a remote file over SFTP.
+   * Reads raw bytes (up to `maxBytes`) from a remote file over SFTP without UTF-8 transcoding.
    *
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
-   * @param {{ maxBytes?: number }} [opts]
+   * @param {{ maxBytes?: number, timeoutMs?: number }} [opts]
+   * @returns {Promise<{ path: string, data: Buffer, bytesRead: number, truncated: boolean }>}
+   */
+  async sftpReadBytes(host, remotePath, opts = {}) {
+    const maxBytes = Math.min(10 * 1024 * 1024, Math.max(256, Number(opts.maxBytes) || DEFAULT_MAX_BYTES));
+    const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
+    return this.withConnection(
+      host,
+      async (conn) =>
+        new Promise((resolve, reject) => {
+          let settled = false;
+          /** @type {any} */
+          let activeStream = null;
+          const finish = (/** @type {Error | null} */ err, /** @type {any} */ result = undefined) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve(result);
+          };
+          const timer = setTimeout(() => {
+            try {
+              activeStream?.destroy?.();
+            } catch {
+              // ignore
+            }
+            finish(new Error(`SFTP read timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+
+          conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
+            if (err) return finish(err);
+            const stream = sftp.createReadStream(remotePath, { start: 0, end: maxBytes });
+            activeStream = stream;
+            /** @type {Buffer[]} */
+            const chunks = [];
+            let total = 0;
+            let truncated = false;
+            stream.on('data', (/** @type {Buffer} */ chunk) => {
+              if (settled || truncated) return;
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              if (total + buf.length > maxBytes) {
+                const remain = Math.max(0, maxBytes - total);
+                if (remain > 0) chunks.push(buf.subarray(0, remain));
+                total = maxBytes;
+                truncated = true;
+                stream.destroy();
+                return;
+              }
+              chunks.push(buf);
+              total += buf.length;
+            });
+            stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
+            stream.on('close', () => {
+              const combined = Buffer.concat(chunks);
+              finish(null, {
+                path: remotePath,
+                data: combined,
+                bytesRead: combined.length,
+                truncated,
+              });
+            });
+          });
+        }),
+      { timeoutMs }
+    );
+  }
+
+  /**
+   * Reads up to `maxBytes` (default 64 KiB) from a remote file over SFTP as UTF-8 text.
+   *
+   * @param {import('./host-store.js').SshHostProfile} host
+   * @param {string} remotePath
+   * @param {{ maxBytes?: number, timeoutMs?: number }} [opts]
    * @returns {Promise<{ path: string, content: string, bytesRead: number, truncated: boolean }>}
    */
   async sftpReadFile(host, remotePath, opts = {}) {
-    const maxBytes = Math.min(262_144, Math.max(1_024, Number(opts.maxBytes) || DEFAULT_MAX_BYTES));
-    return this.withConnection(host, async (conn) => {
-      return new Promise((resolve, reject) => {
-        conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
-          if (err) return reject(err);
-          const stream = sftp.createReadStream(remotePath, { start: 0, end: maxBytes });
-          /** @type {Buffer[]} */
-          const chunks = [];
-          let total = 0;
-          let truncated = false;
-          stream.on('data', (/** @type {Buffer} */ chunk) => {
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (total + buf.length > maxBytes) {
-              const remain = Math.max(0, maxBytes - total);
-              if (remain > 0) chunks.push(buf.subarray(0, remain));
-              total = maxBytes;
-              truncated = true;
-              stream.destroy();
-              return;
-            }
-            chunks.push(buf);
-            total += buf.length;
-          });
-          stream.on('error', (/** @type {Error} */ sErr) => reject(sErr));
-          stream.on('close', () => {
-            const combined = Buffer.concat(chunks);
-            resolve({
-              path: remotePath,
-              content: combined.toString('utf8'),
-              bytesRead: combined.length,
-              truncated,
-            });
-          });
-        });
-      });
-    });
+    const maxBytes = Math.min(262_144, Math.max(256, Number(opts.maxBytes) || DEFAULT_MAX_BYTES));
+    const res = await this.sftpReadBytes(host, remotePath, { maxBytes, timeoutMs: opts.timeoutMs });
+    return {
+      path: res.path,
+      content: res.data.toString('utf8'),
+      bytesRead: res.bytesRead,
+      truncated: res.truncated,
+    };
   }
 
   /**
@@ -424,19 +491,44 @@ export class ManagedSshClient {
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
    * @param {Buffer} data
+   * @param {{ timeoutMs?: number }} [opts]
    * @returns {Promise<{ path: string, bytesWritten: number }>}
    */
-  async sftpWriteFile(host, remotePath, data) {
-    return this.withConnection(host, async (conn) => {
-      return new Promise((resolve, reject) => {
-        conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
-          if (err) return reject(err);
-          const stream = sftp.createWriteStream(remotePath);
-          stream.on('error', (/** @type {Error} */ sErr) => reject(sErr));
-          stream.on('close', () => resolve({ path: remotePath, bytesWritten: data.length }));
-          stream.end(data);
-        });
-      });
-    });
+  async sftpWriteFile(host, remotePath, data, opts = {}) {
+    const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
+    return this.withConnection(
+      host,
+      async (conn) =>
+        new Promise((resolve, reject) => {
+          let settled = false;
+          /** @type {any} */
+          let activeStream = null;
+          const finish = (/** @type {Error | null} */ err, /** @type {any} */ result = undefined) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (err) reject(err);
+            else resolve(result);
+          };
+          const timer = setTimeout(() => {
+            try {
+              activeStream?.destroy?.();
+            } catch {
+              // ignore
+            }
+            finish(new Error(`SFTP write timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+
+          conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
+            if (err) return finish(err);
+            const stream = sftp.createWriteStream(remotePath);
+            activeStream = stream;
+            stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
+            stream.on('close', () => finish(null, { path: remotePath, bytesWritten: data.length }));
+            stream.end(data);
+          });
+        }),
+      { timeoutMs }
+    );
   }
 }

@@ -11,6 +11,7 @@ import {
   encryptBackupBundle,
   extractBackupSecrets,
   mergeBackupKnownHosts,
+  prepareBackupRestoreSettings,
 } from '../../src/shared/backup-manager.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 
@@ -198,5 +199,64 @@ describe('Phase 3 — Encrypted Backup & Restore Bundle (AES-256-GCM + scrypt)',
     } finally {
       await dashboard.stop();
     }
+  });
+});
+
+describe('prepareBackupRestoreSettings merge vs replace & crypto edge cases', () => {
+  it('merges collections additively in merge mode while always preserving existing SSH host-key pins', () => {
+    const current = {
+      services: {
+        folder: { mounts: [{ name: 'local', path: '/tmp/local' }] },
+        ssh: {
+          hosts: [{ id: 'h1', name: 'existing-host' }],
+          knownHostKeys: { '10.0.0.1:22': { fingerprint: 'SHA256:existing' } },
+        },
+      },
+      agentSecrets: { openai: 'sk-old' },
+    };
+    const incoming = {
+      services: {
+        folder: { mounts: [{ name: 'imported', path: '/tmp/imported' }] },
+        ssh: {
+          hosts: [{ id: 'h2', name: 'imported-host' }],
+          knownHostKeys: {
+            '10.0.0.1:22': { fingerprint: 'SHA256:malicious-overwrite' },
+            '10.0.0.2:22': { fingerprint: 'SHA256:new-host' },
+          },
+        },
+      },
+      agentSecrets: { anthropic: 'sk-ant' },
+    };
+
+    const merged = prepareBackupRestoreSettings(current, incoming, 'merge');
+    assert.equal(merged.services.folder.mounts.length, 2);
+    assert.equal(merged.services.ssh.hosts.length, 2);
+    assert.equal(merged.agentSecrets.openai, 'sk-old');
+    assert.equal(merged.agentSecrets.anthropic, 'sk-ant');
+    assert.equal(merged.services.ssh.knownHostKeys['10.0.0.1:22'].fingerprint, 'SHA256:existing');
+    assert.equal(merged.services.ssh.knownHostKeys['10.0.0.2:22'].fingerprint, 'SHA256:new-host');
+
+    const replaced = prepareBackupRestoreSettings(current, incoming, 'replace');
+    assert.equal(replaced.services.folder.mounts.length, 1);
+    assert.equal(replaced.services.folder.mounts[0].name, 'imported');
+    assert.equal(replaced.services.ssh.knownHostKeys['10.0.0.1:22'].fingerprint, 'SHA256:existing');
+    assert.equal(replaced.services.ssh.knownHostKeys['10.0.0.2:22'].fingerprint, 'SHA256:new-host');
+  });
+
+  it('rejects IV tampering and scrypt parameters exceeding SCRYPT_MAXMEM', async () => {
+    const bundle = await encryptBackupBundle(
+      { exportedAt: '2026-12-25T00:00:00Z', appVersion: '2.1.0', settings: { port: 8932 } },
+      'correct-horse-battery-staple'
+    );
+    const badIv = structuredClone(bundle);
+    const ivBuf = Buffer.from(badIv.cipher.iv, 'base64');
+    ivBuf[0] ^= 0xff;
+    badIv.cipher.iv = ivBuf.toString('base64');
+    await assert.rejects(() => decryptBackupBundle(badIv, 'correct-horse-battery-staple'), /Failed to decrypt backup/);
+
+    const badKdf = structuredClone(bundle);
+    badKdf.kdf.N = 131072;
+    badKdf.kdf.r = 16;
+    await assert.rejects(() => decryptBackupBundle(badKdf, 'correct-horse-battery-staple'), /outside safe bounds/);
   });
 });

@@ -1,7 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
+import { resolvePresetArgs, runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 
 /**
@@ -412,10 +412,15 @@ export function createTerminalTools(options = {}) {
             const presetId = item.presetId.trim();
             const preset = presets.find((p) => p.id === presetId || p.name === presetId);
             if (!preset) throw new Error(`Unknown command preset "${presetId}".`);
+            const rawItemParams =
+              item.params && typeof item.params === 'object' && !Array.isArray(item.params)
+                ? /** @type {Record<string, unknown>} */ (item.params)
+                : {};
+            const resolvedArgs = resolvePresetArgs(preset.args, rawItemParams, /** @type {any} */ (preset).params);
             planned.push({
               name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : preset.name,
               bin: preset.command,
-              args: [...preset.args],
+              args: resolvedArgs,
               cwd,
             });
           } else {

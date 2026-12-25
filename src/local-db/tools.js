@@ -273,7 +273,7 @@ export function createDbTools(deps) {
         let info = /** @type {Awaited<ReturnType<typeof describeDbTable>> | undefined} */ (schemaCache.get(cacheKey));
         const cached = info !== undefined;
         if (!info) {
-          info = await describeDbTable(conn, tableName, schemaName);
+          info = await withDbAuthCooldown(conn, getAuthCooldown(), () => describeDbTable(conn, tableName, schemaName));
           schemaCache.set(cacheKey, info);
         }
         store.recordUse(conn.id);

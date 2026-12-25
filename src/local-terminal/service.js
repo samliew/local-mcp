@@ -225,8 +225,19 @@ export class LocalTerminalService extends McpServiceBase {
   }
 
   /** @returns {Promise<void>} */
-  async stop() {
-    await this.pty.stopAll();
+  async start() {
+    await super.start();
+    if (this.persistSessionsAcrossRestarts) {
+      await this.pty.adoptSupervisorSessions().catch(() => {});
+    }
+  }
+
+  /**
+   * @param {{ keepPersistent?: boolean }} [opts]
+   * @returns {Promise<void>}
+   */
+  async stop(opts = {}) {
+    await this.pty.stopAll({ keepPersistent: Boolean(opts.keepPersistent) });
     await super.stop();
     this.state = 'stopped';
   }

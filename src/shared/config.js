@@ -264,8 +264,12 @@ export function resolveDataDir(options = {}) {
 
   let cliDataDir = '';
   for (let i = 0; i < mainArgs.length; i++) {
-    if (mainArgs[i] === '--data-dir' && mainArgs[i + 1] && !mainArgs[i + 1].startsWith('-')) {
+    const arg = mainArgs[i];
+    if (arg === '--data-dir' && mainArgs[i + 1] && !mainArgs[i + 1].startsWith('-')) {
       cliDataDir = path.resolve(mainArgs[i + 1]);
+    } else if (typeof arg === 'string' && arg.startsWith('--data-dir=')) {
+      const val = arg.slice('--data-dir='.length).trim();
+      if (val) cliDataDir = path.resolve(val);
     }
   }
   if (cliDataDir) {

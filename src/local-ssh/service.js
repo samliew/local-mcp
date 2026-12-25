@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { DEFAULT_SSH_SETTINGS, SshHostStore } from './host-store.js';
 import { ManagedSshClient } from './ssh-client.js';
 import { createSshTools } from './tools.js';
@@ -159,7 +160,11 @@ export class LocalSshService extends McpServiceBase {
           allowAiFiles: Boolean(cfg.allowAiFiles),
           defaultTimeoutMs: cfg.defaultTimeoutMs,
         },
-        hosts: this._hostStore.listHosts({ forAi: true }),
+        hosts: this._hostStore.listHosts({
+          forAi: true,
+          isRemoteClient: Boolean(ctx.isRemoteClient),
+          enforceRemoteTargetOptIn: this._isEnforceRemoteTargetOptIn(),
+        }),
       };
     };
 
@@ -167,6 +172,7 @@ export class LocalSshService extends McpServiceBase {
     this.registerTool({
       name: 'open_ssh_panel',
       category: 'ui',
+      readOnlyAllowed: true,
       requiredScope: 'ssh:read',
       description: 'Open the interactive Local SSH MCP App panel.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -179,6 +185,7 @@ export class LocalSshService extends McpServiceBase {
     this.registerTool({
       name: 'ssh_panel_state',
       category: 'ui',
+      readOnlyAllowed: true,
       requiredScope: 'ssh:read',
       description: 'Internal refresh tool for the Local SSH MCP App panel.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -187,6 +194,47 @@ export class LocalSshService extends McpServiceBase {
       _meta: { ui: { visibility: ['app'] } },
       handler: async (_args, ctx) => buildPanelState(ctx),
     });
+  }
+
+  /**
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} runtime
+   * @returns {Record<string, unknown>}
+   */
+  _buildToolContext(runtime) {
+    return {
+      ...super._buildToolContext(runtime),
+      requireApproval: async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
+        if (!this._approvalQueue) {
+          throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
+        }
+        const hostLabel =
+          typeof args.host === 'string' && args.host.trim()
+            ? args.host.trim()
+            : Array.isArray(args.hosts)
+              ? args.hosts.join(',')
+              : 'ssh';
+        const decision = await this._approvalQueue.requestApproval({
+          toolName,
+          argsSummary: (() => {
+            const raw = redactInlineCredentials(JSON.stringify(args));
+            return raw.length <= 600
+              ? raw
+              : `${raw.slice(0, 350)} ...[${raw.length - 550} chars omitted]... ${raw.slice(-200)}`;
+          })(),
+          clientIp: 'mcp',
+          timeoutMs: this.approvalTimeoutMs,
+          signal: runtime.signal,
+          scopeKey: `ssh:${toolName}:${hostLabel}`,
+          grantable: false,
+        });
+        if (!decision.approved) {
+          throw new Error(`Approval denied for "${toolName}": ${decision.reason}`);
+        }
+        if (this.readOnly || this._isGlobalReadOnly()) {
+          throw new Error(`Tool "${toolName}" is blocked: Local SSH is now in Read-Only mode.`);
+        }
+      },
+    };
   }
 
   /** @returns {SshHostStore} */

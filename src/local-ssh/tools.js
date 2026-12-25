@@ -1,5 +1,5 @@
 // @ts-check
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -56,12 +56,33 @@ const sshDownloadFileSchema = z.object({
  *
  * @param {string} absPath
  */
-function assertNotInsideLocalMcpDataDir(absPath) {
-  const normalized = path.resolve(absPath);
-  const blockedDir = path.resolve(path.join(os.homedir(), '.local-mcp'));
-  const rel = path.relative(blockedDir, normalized);
-  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
-    throw new Error('Transfers involving ~/.local-mcp/ are strictly forbidden.');
+async function assertNotInsideLocalMcpDataDir(absPath) {
+  let candidate = path.resolve(absPath);
+  try {
+    candidate = await realpath(candidate);
+  } catch {
+    try {
+      const parentReal = await realpath(path.dirname(candidate));
+      candidate = path.join(parentReal, path.basename(candidate));
+    } catch {
+      // Keep resolved path when neither file nor parent exists yet.
+    }
+  }
+  const blockedDirs = [path.resolve(path.join(os.homedir(), '.local-mcp'))];
+  if (process.env.LOCAL_MCP_DATA_DIR && process.env.LOCAL_MCP_DATA_DIR.trim()) {
+    blockedDirs.push(path.resolve(process.env.LOCAL_MCP_DATA_DIR.trim()));
+  }
+  for (const dir of blockedDirs) {
+    let resolvedDir = dir;
+    try {
+      resolvedDir = await realpath(dir);
+    } catch {
+      // Use path.resolve if directory does not exist.
+    }
+    const rel = path.relative(resolvedDir, candidate);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      throw new Error('Transfers involving the local-mcp data directory are strictly forbidden.');
+    }
   }
 }
 
@@ -146,6 +167,7 @@ export function createSshTools(options) {
     {
       name: 'ssh_list_hosts',
       category: 'read',
+      readOnlyAllowed: true,
       requiredScope: 'ssh:read',
       description:
         'List enabled SSH hosts configured in Local SSH (excludes passwords, private keys, and operator notes).',
@@ -249,6 +271,7 @@ export function createSshTools(options) {
     {
       name: 'ssh_read_file',
       category: 'read',
+      readOnlyAllowed: true,
       requiredScope: 'ssh:read',
       description: 'Read up to 64 KiB from a remote file over SFTP on an approved SSH host.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -266,6 +289,7 @@ export function createSshTools(options) {
     {
       name: 'ssh_list_dir',
       category: 'read',
+      readOnlyAllowed: true,
       requiredScope: 'ssh:read',
       description: 'List entries in a remote directory over SFTP on an approved SSH host.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -297,7 +321,7 @@ export function createSshTools(options) {
           mount: String(args.mount || ''),
           path: String(args.localPath || ''),
         });
-        assertNotInsideLocalMcpDataDir(absPath);
+        await assertNotInsideLocalMcpDataDir(absPath);
         await ctx.requireApproval('ssh_upload_file', {
           host: host.name,
           mount: mount.name,
@@ -337,17 +361,24 @@ export function createSshTools(options) {
         if (mount.readOnly) {
           throw new Error(`Mount "${mount.name}" is read-only.`);
         }
-        assertNotInsideLocalMcpDataDir(absPath);
+        await assertNotInsideLocalMcpDataDir(absPath);
         await ctx.requireApproval('ssh_download_file', {
           host: host.name,
           remotePath: args.remotePath,
           mount: mount.name,
           localPath: args.localPath,
         });
-        const fetched = await options.getClient().sftpReadFile(host, String(args.remotePath || ''), {
-          maxBytes: 262_144,
-        });
-        await writeFile(absPath, Buffer.from(fetched.content, 'utf8'));
+        const client = options.getClient();
+        const fetched =
+          typeof client.sftpReadBytes === 'function'
+            ? await client.sftpReadBytes(host, String(args.remotePath || ''), { maxBytes: MAX_TRANSFER_BYTES })
+            : await client
+                .sftpReadFile(host, String(args.remotePath || ''), { maxBytes: 262_144 })
+                .then((r) => ({ path: r.path, data: Buffer.from(r.content, 'utf8'), bytesRead: r.bytesRead, truncated: r.truncated }));
+        if (fetched.truncated) {
+          throw new Error(`Remote file exceeds maximum SFTP download size (${MAX_TRANSFER_BYTES} bytes).`);
+        }
+        await writeFile(absPath, fetched.data);
         onMetric('sftpWrite');
         return {
           ok: true,
@@ -357,7 +388,7 @@ export function createSshTools(options) {
           mount: mount.name,
           localPath: args.localPath,
           bytesWritten: fetched.bytesRead,
-          truncated: fetched.truncated,
+          truncated: false,
         };
       },
     },

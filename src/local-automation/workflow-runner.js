@@ -369,6 +369,7 @@ export class WorkflowRunner {
    *   signal?: AbortSignal,
    *   onProgress?: (info: { progress: number, total: number, message: string }) => void,
    *   skipApproval?: boolean,
+   *   isRemoteClient?: boolean,
    * }} [opts]
    * @returns {Promise<import('./schema.js').WorkflowRunRecord>}
    */
@@ -594,6 +595,7 @@ export class WorkflowRunner {
                     stepId: step.id,
                     grantToken: !info.isReadOnly ? grantToken : null,
                     trigger,
+                    ...(opts.isRemoteClient ? { isRemoteClient: true } : {}),
                   });
                   if (rawResult && typeof rawResult === 'object' && /** @type {any} */ (rawResult).isError === true) {
                     const errOutput = unwrapToolOutput(rawResult);

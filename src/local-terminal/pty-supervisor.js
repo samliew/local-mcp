@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const MAX_LINE_BYTES = 1024 * 1024;
 const WORKER_SCRIPT = path.join(__dirname, 'pty-supervisor-worker.js');
 
 /**
@@ -111,16 +112,49 @@ export class PtySupervisorClient extends EventEmitter {
       { mode: 0o600 }
     );
 
+    /** @type {Record<string, string>} */
+    const workerEnv = {};
+    for (const key of [
+      'PATH',
+      'Path',
+      'HOME',
+      'USERPROFILE',
+      'HOMEDRIVE',
+      'HOMEPATH',
+      'SHELL',
+      'COMSPEC',
+      'ComSpec',
+      'SYSTEMROOT',
+      'SystemRoot',
+      'WINDIR',
+      'TEMP',
+      'TMP',
+      'TMPDIR',
+      'TERM',
+      'LANG',
+      'LC_ALL',
+      'USER',
+      'USERNAME',
+      'LOGNAME',
+      'APPDATA',
+      'LOCALAPPDATA',
+      'PROGRAMFILES',
+      'ProgramFiles',
+      'PATHEXT',
+    ]) {
+      if (typeof process.env[key] === 'string') {
+        workerEnv[key] = process.env[key];
+      }
+    }
+    workerEnv.LOCAL_MCP_PTY_SUPERVISOR_SOCKET = this.socketPath;
+    workerEnv.LOCAL_MCP_PTY_SUPERVISOR_META = this.metaPath;
+    workerEnv.LOCAL_MCP_PTY_SUPERVISOR_TOKEN = token;
+
     const child = spawn(process.execPath, [WORKER_SCRIPT], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      env: {
-        ...process.env,
-        LOCAL_MCP_PTY_SUPERVISOR_SOCKET: this.socketPath,
-        LOCAL_MCP_PTY_SUPERVISOR_META: this.metaPath,
-        LOCAL_MCP_PTY_SUPERVISOR_TOKEN: token,
-      },
+      env: workerEnv,
     });
     child.unref();
 
@@ -135,6 +169,7 @@ export class PtySupervisorClient extends EventEmitter {
         await new Promise((r) => setTimeout(r, 75));
       }
     }
+    await unlink(this.metaPath).catch(() => {});
     return false;
   }
 
@@ -188,6 +223,11 @@ export class PtySupervisorClient extends EventEmitter {
     sock.setEncoding('utf8');
     sock.on('data', (chunk) => {
       this._lineBuf += chunk;
+      if (this._lineBuf.length > MAX_LINE_BYTES) {
+        this._lineBuf = '';
+        sock.destroy(new Error('PTY supervisor frame exceeded maximum allowed size.'));
+        return;
+      }
       let idx = this._lineBuf.indexOf('\n');
       while (idx !== -1) {
         const line = this._lineBuf.slice(0, idx).trim();

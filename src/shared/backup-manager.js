@@ -115,12 +115,20 @@ export async function encryptBackupBundle(payload, passphrase, opts = {}) {
   const salt = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
   const key = await deriveKey(passphrase, salt, params);
-
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(BACKUP_AAD);
+  /** @type {Buffer} */
+  let encrypted;
+  /** @type {Buffer} */
+  let tag;
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
-  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
+  try {
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(BACKUP_AAD);
+    encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    tag = cipher.getAuthTag();
+  } finally {
+    key.fill(0);
+    plaintext.fill(0);
+  }
 
   return {
     format: BACKUP_FORMAT,
@@ -178,7 +186,8 @@ export async function decryptBackupBundle(rawBundle, passphrase) {
     !Number.isInteger(kdf.p) ||
     kdf.p < 1 ||
     kdf.p > 4 ||
-    kdf.keyLen !== 32
+    kdf.keyLen !== 32 ||
+    128 * kdf.N * kdf.r > SCRYPT_MAXMEM
   ) {
     throw new Error('Backup KDF parameters are outside safe bounds.');
   }
@@ -223,6 +232,8 @@ export async function decryptBackupBundle(rawBundle, passphrase) {
       throw err;
     }
     throw new Error('Failed to decrypt backup: wrong passphrase or tampered archive.');
+  } finally {
+    key.fill(0);
   }
 }
 
@@ -294,13 +305,26 @@ export function extractBackupSecrets(payload) {
     }
   }
 
-  // Local SSH host secrets (Phase 5 forward-compatible)
+  // Local SSH host secrets (top-level settings.sshSecrets + legacy host.secrets)
   const sshHosts = Array.isArray(settings.services?.ssh?.hosts) ? settings.services.ssh.hosts : [];
+  const sshHostNameById = new Map();
   for (const host of sshHosts) {
-    if (!host || typeof host !== 'object' || !host.secrets) continue;
+    if (!host || typeof host !== 'object') continue;
     const id = String(host.id || host.name || 'ssh');
-    for (const [sk, sv] of Object.entries(host.secrets)) {
-      push(`services.ssh.${id}.${sk}`, `SSH "${host.name || id}" (${sk})`, 'Local SSH', sv);
+    sshHostNameById.set(id, String(host.name || id));
+    if (host.secrets && typeof host.secrets === 'object') {
+      for (const [sk, sv] of Object.entries(host.secrets)) {
+        push(`services.ssh.${id}.${sk}`, `SSH "${host.name || id}" (${sk})`, 'Local SSH', sv);
+      }
+    }
+  }
+  if (settings.sshSecrets && typeof settings.sshSecrets === 'object') {
+    for (const [hostId, entry] of Object.entries(settings.sshSecrets)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const labelName = sshHostNameById.get(hostId) || hostId;
+      for (const [sk, sv] of Object.entries(/** @type {Record<string, unknown>} */ (entry))) {
+        push(`sshSecrets.${hostId}.${sk}`, `SSH "${labelName}" (${sk})`, 'Local SSH', sv);
+      }
     }
   }
 
@@ -345,25 +369,118 @@ export function buildBackupInspectManifest(payload, opts = {}) {
 }
 
 /**
+ * Returns true if a known_hosts entry is either a non-empty string fingerprint
+ * or a structured KnownHostKeyEntry object with a non-empty fingerprint.
+ *
+ * @param {unknown} v
+ * @returns {boolean}
+ */
+function isValidKnownHostValue(v) {
+  if (typeof v === 'string') return v.trim().length > 0;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const fp = /** @type {Record<string, unknown>} */ (v).fingerprint;
+    return typeof fp === 'string' && fp.trim().length > 0;
+  }
+  return false;
+}
+
+/**
  * Additively merges known host keys so existing pinned host keys on the target machine
  * are never overwritten by an older backup.
  *
- * @param {Record<string, string> | undefined} existingHostKeys
- * @param {Record<string, string> | undefined} incomingHostKeys
- * @returns {Record<string, string>}
+ * @param {Record<string, any> | undefined} existingHostKeys
+ * @param {Record<string, any> | undefined} incomingHostKeys
+ * @returns {Record<string, any>}
  */
 export function mergeBackupKnownHosts(existingHostKeys, incomingHostKeys) {
-  /** @type {Record<string, string>} */
+  /** @type {Record<string, any>} */
   const merged = {};
   if (incomingHostKeys && typeof incomingHostKeys === 'object') {
     for (const [k, v] of Object.entries(incomingHostKeys)) {
-      if (typeof v === 'string' && v.trim()) merged[k] = v;
+      if (isValidKnownHostValue(v)) merged[k] = typeof v === 'string' ? v : structuredClone(v);
     }
   }
   if (existingHostKeys && typeof existingHostKeys === 'object') {
     for (const [k, v] of Object.entries(existingHostKeys)) {
-      if (typeof v === 'string' && v.trim()) merged[k] = v; // existing always wins
+      if (isValidKnownHostValue(v)) merged[k] = typeof v === 'string' ? v : structuredClone(v); // existing always wins
     }
   }
   return merged;
+}
+
+/**
+ * Merges or replaces settings during backup restore while ALWAYS additively
+ * preserving existing pinned SSH known host keys (never overwriting existing pins).
+ *
+ * @param {Record<string, any> | undefined} currentSettings
+ * @param {Record<string, any>} incomingSettings
+ * @param {'merge' | 'replace'} [mode='merge']
+ * @param {Record<string, unknown>} [incomingTopLevelKnownHosts]
+ * @returns {Record<string, any>}
+ */
+export function prepareBackupRestoreSettings(
+  currentSettings,
+  incomingSettings,
+  mode = 'merge',
+  incomingTopLevelKnownHosts = undefined
+) {
+  const cur = currentSettings && typeof currentSettings === 'object' ? currentSettings : {};
+  const inc = incomingSettings && typeof incomingSettings === 'object' ? incomingSettings : {};
+  const existingKnown = cur?.services?.ssh?.knownHostKeys;
+  const importedKnown = {
+    ...(incomingTopLevelKnownHosts && typeof incomingTopLevelKnownHosts === 'object' ? incomingTopLevelKnownHosts : {}),
+    ...(inc?.services?.ssh?.knownHostKeys && typeof inc.services.ssh.knownHostKeys === 'object'
+      ? inc.services.ssh.knownHostKeys
+      : {}),
+  };
+
+  /** @type {Record<string, any>} */
+  let result;
+  if (mode === 'replace') {
+    result = structuredClone(inc);
+  } else {
+    result = structuredClone(cur);
+    for (const [k, v] of Object.entries(inc)) {
+      if (k === 'services' && v && typeof v === 'object' && !Array.isArray(v)) {
+        result.services = { ...(result.services ?? {}) };
+        for (const [svcKey, svcVal] of Object.entries(/** @type {Record<string, any>} */ (v))) {
+          if (svcVal && typeof svcVal === 'object' && !Array.isArray(svcVal)) {
+            const curSvc = result.services[svcKey] && typeof result.services[svcKey] === 'object' ? result.services[svcKey] : {};
+            const mergedSvc = { ...curSvc, ...structuredClone(svcVal) };
+            // Additive merge by ID/name for array collections (mounts, connections, hosts)
+            for (const arrField of ['mounts', 'connections', 'hosts']) {
+              if (Array.isArray(curSvc[arrField]) && Array.isArray(svcVal[arrField])) {
+                const byKey = new Map();
+                for (const item of curSvc[arrField]) {
+                  const key = item?.id || item?.name;
+                  if (key) byKey.set(key, structuredClone(item));
+                }
+                for (const item of svcVal[arrField]) {
+                  const key = item?.id || item?.name;
+                  if (key) byKey.set(key, structuredClone(item));
+                }
+                mergedSvc[arrField] = Array.from(byKey.values());
+              }
+            }
+            result.services[svcKey] = mergedSvc;
+          } else {
+            result.services[svcKey] = structuredClone(svcVal);
+          }
+        }
+      } else if ((k === 'agentSecrets' || k === 'sshSecrets') && v && typeof v === 'object' && !Array.isArray(v)) {
+        result[k] = { ...(result[k] ?? {}), ...structuredClone(v) };
+      } else {
+        result[k] = structuredClone(v);
+      }
+    }
+  }
+
+  if (existingKnown || Object.keys(importedKnown).length > 0) {
+    result.services = { ...(result.services ?? {}) };
+    result.services.ssh = {
+      ...(result.services.ssh ?? {}),
+      knownHostKeys: mergeBackupKnownHosts(existingKnown, importedKnown),
+    };
+  }
+  return result;
 }

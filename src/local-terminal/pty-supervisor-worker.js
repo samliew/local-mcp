@@ -103,9 +103,32 @@ async function loadNodePty() {
 const socketPath = process.env.LOCAL_MCP_PTY_SUPERVISOR_SOCKET || '';
 const metaPath = process.env.LOCAL_MCP_PTY_SUPERVISOR_META || '';
 const expectedToken = process.env.LOCAL_MCP_PTY_SUPERVISOR_TOKEN || '';
+delete process.env.LOCAL_MCP_PTY_SUPERVISOR_TOKEN;
 
 if (!socketPath || !expectedToken) {
   process.exit(2);
+}
+
+const MAX_EXITED_SESSIONS = 20;
+const BLOCKED_ENV_KEYS = new Set([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'NODE_OPTIONS',
+  'LOCAL_MCP_PTY_SUPERVISOR_TOKEN',
+  'LOCAL_MCP_PTY_SUPERVISOR_SOCKET',
+  'LOCAL_MCP_PTY_SUPERVISOR_META',
+]);
+
+function pruneExitedSessions() {
+  const exited = Array.from(sessions.values())
+    .filter((s) => !s.alive)
+    .sort((a, b) => a.lastActivityMs - b.lastActivityMs);
+  while (exited.length > MAX_EXITED_SESSIONS) {
+    const oldest = exited.shift();
+    if (oldest) sessions.delete(oldest.id);
+  }
 }
 
 /** @type {Map<string, SupervisedSession>} */
@@ -165,9 +188,15 @@ async function createSupervisedSession(params) {
   const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir();
   const cols = Number.isInteger(params.cols) ? Math.max(20, Math.min(400, Number(params.cols))) : 120;
   const rows = Number.isInteger(params.rows) ? Math.max(5, Math.min(200, Number(params.rows))) : 36;
-  const extraEnv =
-    params.env && typeof params.env === 'object' ? /** @type {Record<string, string>} */ (params.env) : {};
-  const env = { ...buildScrubbedEnv(), ...extraEnv };
+  /** @type {Record<string, string>} */
+  const safeExtraEnv = {};
+  if (params.env && typeof params.env === 'object' && !Array.isArray(params.env)) {
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (params.env))) {
+      if (BLOCKED_ENV_KEYS.has(k.toUpperCase())) continue;
+      if (typeof v === 'string') safeExtraEnv[k] = v;
+    }
+  }
+  const env = { ...buildScrubbedEnv(), ...safeExtraEnv };
 
   /** @type {SupervisedSession} */
   const session = {
@@ -200,11 +229,18 @@ async function createSupervisedSession(params) {
     session.bufferBytes += chunkBytes;
     session.nextOffset += chunk.length;
     if (session.bufferBytes > DEFAULT_BUFFER_LIMIT) {
-      const targetLen = Math.floor(session.buffer.length * 0.75);
-      const dropLen = session.buffer.length - targetLen;
-      session.buffer = session.buffer.slice(dropLen);
-      session.baseOffset += dropLen;
-      session.bufferBytes = Buffer.byteLength(session.buffer, 'utf8');
+      const buf = Buffer.from(session.buffer, 'utf8');
+      const targetBytes = Math.floor(DEFAULT_BUFFER_LIMIT * 0.75);
+      let startIdx = Math.max(0, buf.length - targetBytes);
+      // Advance past any UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte char
+      while (startIdx < buf.length && (buf[startIdx] & 0xc0) === 0x80) {
+        startIdx += 1;
+      }
+      const nextText = buf.subarray(startIdx).toString('utf8');
+      const droppedChars = session.buffer.length - nextText.length;
+      session.buffer = nextText;
+      session.baseOffset += Math.max(0, droppedChars);
+      session.bufferBytes = buf.length - startIdx;
     }
     broadcast({ event: 'data', id: session.id, data: chunk, nextOffset: session.nextOffset });
   };
@@ -216,6 +252,7 @@ async function createSupervisedSession(params) {
     session.exitCode = typeof code === 'number' ? code : 0;
     session.lastActivityMs = Date.now();
     broadcast({ event: 'exit', id: session.id, exitCode: session.exitCode });
+    pruneExitedSessions();
   };
 
   const pty = await loadNodePty();
@@ -257,7 +294,7 @@ async function createSupervisedSession(params) {
           // Ignore.
         }
         if (pid) await killProcessTree(pid);
-        markExited(null);
+        if (session.alive) markExited(null);
       };
       spawned = true;
     } catch {

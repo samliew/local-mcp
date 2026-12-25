@@ -2277,7 +2277,7 @@ export function renderPresetEditorClientJs(opts) {
                 message: 'Enter value for "{{' + pName + '}}" in preset "' + presetName + '":',
                 defaultValue: pDefault !== undefined ? pDefault : '',
                 placeholder: pDefault !== undefined ? 'Default: ' + pDefault : 'Required value',
-                confirmLabel: 'Next',
+                confirmLabel: idx === placeholders.length - 1 ? 'Run' : 'Next',
               });
               if (entered === null) return true;
               paramValues[pName] = entered;

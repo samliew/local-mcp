@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   buildScrubbedEnv,
   killChildProcessTree,
+  resolvePresetArgs,
   runChecksBatch,
   runPresetProcess,
   spawnWithTreeTimeout,
@@ -291,10 +292,15 @@ export function createPresetAndShellTools(options) {
             if (preset.mount && preset.mount !== mount.name) {
               throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
             }
+            const rawItemParams =
+              item.params && typeof item.params === 'object' && !Array.isArray(item.params)
+                ? /** @type {Record<string, unknown>} */ (item.params)
+                : {};
+            const resolvedArgs = resolvePresetArgs(preset.args, rawItemParams, /** @type {any} */ (preset).params);
             planned.push({
               name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : preset.name,
               bin: preset.command,
-              args: [...preset.args],
+              args: resolvedArgs,
               cwd: absPath,
             });
           } else {

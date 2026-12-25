@@ -833,6 +833,7 @@ export class LocalBrowserMcpOrchestrator {
         const rpcAuth = {
           method: /** @type {'token'} */ ('token'),
           scopes: ctx.scopes,
+          ...(/** @type {any} */ (ctx).isRemoteClient ? { isRemoteClient: true } : {}),
         };
         const invoke = () => {
           const unified = this.gateway?.getUnifiedMcp?.();
@@ -1164,6 +1165,10 @@ export class LocalBrowserMcpOrchestrator {
               dashboardCollapsedSections: s.dashboardCollapsedSections,
             },
           };
+        },
+        getDataDir: () => this.config.dataDir,
+        stopAllPersistentTerminalSessions: async () => {
+          await this.terminalService.pty.stopAllPersistentSessions();
         },
         updateTerminalSettings: async (patch) => {
           if (typeof patch.readOnly === 'boolean') this.terminalService.readOnly = patch.readOnly;
@@ -1880,9 +1885,13 @@ export class LocalBrowserMcpOrchestrator {
           const saved = await this.sshService.hostStore.upsertHost(host);
           return /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (saved));
         },
-        sshDeleteHost: async (id) => this.sshService.hostStore.deleteHost(id),
+        sshDeleteHost: async (id) => {
+          this.authCooldown.clearTarget('ssh', id);
+          return this.sshService.hostStore.deleteHost(id);
+        },
         sshSetSecrets: async (id, secrets) => {
           await this.sshService.hostStore.setHostSecrets(id, /** @type {any} */ (secrets));
+          this.authCooldown.clearTarget('ssh', id);
           return { ok: true };
         },
         sshTestHost: async (id, opts) => {
@@ -1906,15 +1915,26 @@ export class LocalBrowserMcpOrchestrator {
           return { ...res, warnings: parsed.warnings };
         },
         sshExecBatch: async (hostIds, command) => {
-          const results = await Promise.all(
-            hostIds.slice(0, 10).map(async (ref) => {
+          const startedAt = Date.now();
+          const targets = hostIds.slice(0, 10);
+          const concurrency = Math.min(3, Math.max(1, targets.length));
+          /** @type {Array<Record<string, unknown>>} */
+          const results = new Array(targets.length);
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < targets.length) {
+              const idx = cursor++;
+              const ref = targets[idx];
               const host = this.sshService.hostStore.resolveHost(ref);
-              if (!host) return { ok: false, hostId: ref, host: ref, stderr: 'Host not found', exitCode: -1 };
+              if (!host) {
+                results[idx] = { ok: false, hostId: ref, host: ref, stderr: 'Host not found', exitCode: -1 };
+                continue;
+              }
               try {
                 const r = await this.sshService.sshClient.execCommand(host, command);
-                return { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
+                results[idx] = { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
               } catch (err) {
-                return {
+                results[idx] = {
                   ok: false,
                   hostId: host.id,
                   host: host.name,
@@ -1922,10 +1942,33 @@ export class LocalBrowserMcpOrchestrator {
                   exitCode: -1,
                 };
               }
-            })
-          );
+            }
+          };
+          await Promise.all(Array.from({ length: concurrency }, () => worker()));
           const failedHostIds = results.filter((r) => !r.ok).map((r) => String(r.hostId));
-          return { ok: failedHostIds.length === 0, failedHostIds, results };
+          const succeeded = results.length - failedHostIds.length;
+          this.auditLog.record({
+            toolName: 'dashboard_ssh_exec_batch',
+            transport: 'ssh',
+            clientIp: '127.0.0.1',
+            path: '/api/ssh/exec-batch',
+            statusCode: failedHostIds.length === 0 ? 200 : 207,
+            httpMethod: 'POST',
+            rpcMethod: 'dashboard/ssh_exec_batch',
+            argsSummary: `${targets.length} host(s): ${String(command).slice(0, 120)}`,
+            outcome: failedHostIds.length === 0 ? 'allowed' : 'error',
+            durationMs: Date.now() - startedAt,
+            note: `${succeeded}/${results.length} succeeded`,
+          });
+          return {
+            ok: failedHostIds.length === 0,
+            total: results.length,
+            succeeded,
+            failed: failedHostIds.length,
+            failedHostIds,
+            durationMs: Date.now() - startedAt,
+            results,
+          };
         },
         getAutomationDashboardState: async () => {
           const s = this.settingsStore.get();
@@ -5324,7 +5367,7 @@ export class LocalBrowserMcpOrchestrator {
     await safeStop('sshService', () => this.sshService.stop());
     await safeStop('connectorService', () => this.connectorService.stop());
     await safeStop('folderService', () => this.folderService.stop());
-    await safeStop('terminalService', () => this.terminalService.stop());
+    await safeStop('terminalService', () => this.terminalService.stop({ keepPersistent: this.terminalService.persistSessionsAcrossRestarts }));
     await safeStop('desktopService', () => this.desktopService.stop());
     await safeStop('downloadService', () => this.downloadService.stop());
     await safeStop('browserService', () => this.browserService.stop());

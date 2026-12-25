@@ -144,11 +144,11 @@ export function renderSshDashboardHtml(state) {
             <table>
               <thead>
                 <tr>
-                  <th>Host</th>
-                  <th>Host Key</th>
-                  <th>Permissions</th>
-                  <th>Source</th>
-                  <th class="text-right">Actions</th>
+                  <th scope="col">Host</th>
+                  <th scope="col">Host Key</th>
+                  <th scope="col">Permissions</th>
+                  <th scope="col">Source</th>
+                  <th scope="col" class="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody id="ssh-hosts-tbody">${renderSshHostRowsHtml(hosts)}</tbody>
@@ -184,7 +184,7 @@ export function renderSshDashboardHtml(state) {
               </select>
               <button type="button" class="btn" data-action="ssh-import-run">Import</button>
             </div>
-            <textarea id="ssh-import-content" class="mt-8" rows="4" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>
+            <textarea id="ssh-import-content" class="mt-8" rows="4" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>
           </div>
         </div>
       </details>
@@ -195,8 +195,8 @@ export function renderSshDashboardHtml(state) {
         <summary><span class="summary-left"><span class="chevron">▾</span>Multi-Host Command Runner</span></summary>
         <div class="sec-body">
           <div class="controls">
-            <input type="text" id="ssh-batch-hosts" class="search-input" placeholder="Comma-separated host names/IDs (e.g. web01, web02)" />
-            <input type="text" id="ssh-batch-cmd" class="search-input" placeholder="Command (e.g. uptime)" />
+            <input type="text" id="ssh-batch-hosts" class="search-input" aria-label="Target SSH hosts" placeholder="Comma-separated host names/IDs (e.g. web01, web02)" />
+            <input type="text" id="ssh-batch-cmd" class="search-input" aria-label="Batch SSH command" placeholder="Command (e.g. uptime)" />
             <button type="button" class="btn primary" data-action="ssh-batch-run">Run Batch</button>
             <button type="button" class="btn hidden" id="btn-ssh-retry-failed" data-action="ssh-batch-retry">Retry Failed</button>
           </div>
@@ -221,6 +221,7 @@ export function renderSshDashboardHtml(state) {
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'ssh', enableOpenApi: Boolean(state.openApiEnabled) })}
           ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly, undefined, undefined, {
+            globalReadOnly: Boolean(state.globalReadOnly),
             descriptions: TOOL_LAYMAN_DESCRIPTIONS,
           })}
         </div>
@@ -283,7 +284,7 @@ export function renderSshDashboardHtml(state) {
             };
             await window.lmcpPostJson('/api/ssh/hosts', payload);
             window.showToast('SSH host saved', { type: 'success' });
-            window.location.reload();
+            if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
           } else if (action === 'ssh-delete') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
@@ -291,11 +292,11 @@ export function renderSshDashboardHtml(state) {
             if (!ok) return;
             await window.lmcpPostJson('/api/ssh/hosts/delete', { id });
             window.showToast('Deleted ' + name, { type: 'success' });
-            window.location.reload();
+            if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
           } else if (action === 'ssh-secret') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
-            const password = await window.lmcpPrompt({ title: 'SSH Password — ' + name, message: 'Enter SSH password (leave blank to keep/skip):', placeholder: 'Password' });
+            const password = await window.lmcpPrompt({ title: 'SSH Password — ' + name, message: 'Enter SSH password (leave blank to keep/skip):', placeholder: 'Password', inputType: 'password' });
             if (password === null) return;
             await window.lmcpPostJson('/api/ssh/secrets', { id, secrets: { password } });
             window.showToast('Updated SSH secret for ' + name, { type: 'success' });
@@ -307,7 +308,7 @@ export function renderSshDashboardHtml(state) {
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ id, pinHostKey: false }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
             if (data.ok) {
               window.showToast('Connected to ' + name + ' (' + data.latencyMs + 'ms)', { type: 'success' });
             } else if (data.needsPin && data.fingerprint) {
@@ -320,7 +321,7 @@ export function renderSshDashboardHtml(state) {
               if (pin) {
                 await window.lmcpPostJson('/api/ssh/test', { id, pinHostKey: true });
                 window.showToast('Host key pinned for ' + name, { type: 'success' });
-                window.location.reload();
+                if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
               }
             } else {
               window.showToast('Test failed: ' + (data.error || 'Unknown error'), { type: 'error' });
@@ -330,7 +331,7 @@ export function renderSshDashboardHtml(state) {
             const content = document.getElementById('ssh-import-content')?.value || '';
             const data = await window.lmcpPostJson('/api/ssh/import', { format, content: content.trim() ? content : undefined });
             window.showToast('Imported ' + (data.added || 0) + ' new, ' + (data.updated || 0) + ' updated', { type: 'success' });
-            window.location.reload();
+            if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
           } else if (action === 'ssh-batch-run' || action === 'ssh-batch-retry') {
             const hosts = action === 'ssh-batch-retry'
               ? lastFailedHosts

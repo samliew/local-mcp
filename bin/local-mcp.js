@@ -227,13 +227,17 @@ async function main() {
       decryptBackupBundle,
       encryptBackupBundle,
       extractBackupSecrets,
-      mergeBackupKnownHosts,
+      prepareBackupRestoreSettings,
     } = await import('../src/shared/backup-manager.js');
     const sub = rawArgv[1];
     /** @param {string} flag */
     const readFlag = (flag) => {
-      const i = rawArgv.indexOf(flag);
-      return i !== -1 && rawArgv[i + 1] ? rawArgv[i + 1] : null;
+      const prefix = `${flag}=`;
+      for (let i = 0; i < rawArgv.length; i += 1) {
+        if (rawArgv[i] === flag && rawArgv[i + 1]) return rawArgv[i + 1];
+        if (rawArgv[i].startsWith(prefix)) return rawArgv[i].slice(prefix.length) || null;
+      }
+      return null;
     };
     /** @param {string} msg */
     const promptPassphrase = async (msg) => {
@@ -250,11 +254,21 @@ async function main() {
       const store = new SettingsStore(config.configFile);
       await store.load();
       const passphrase = await promptPassphrase('Enter passphrase (min 10 chars) to encrypt backup:');
+      let pkgVersion = '0.0.0';
+      try {
+        const pkg = JSON.parse(await fsPromises.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+        if (typeof pkg.version === 'string') pkgVersion = pkg.version;
+      } catch {
+        // fallback
+      }
+      const exportedSettings = /** @type {Record<string, any>} */ (store.exportSettings(true));
+      const knownHostKeys = exportedSettings?.services?.ssh?.knownHostKeys;
       const envelope = await encryptBackupBundle(
         {
           exportedAt: new Date().toISOString(),
-          appVersion: '2.1.0',
-          settings: store.exportSettings(true),
+          appVersion: pkgVersion,
+          settings: exportedSettings,
+          ...(knownHostKeys && typeof knownHostKeys === 'object' ? { knownHostKeys } : {}),
         },
         passphrase
       );
@@ -300,19 +314,15 @@ async function main() {
       const decrypted = await decryptBackupBundle(raw, passphrase);
       const store = new SettingsStore(config.configFile);
       await store.load();
+      const mode = rawArgv.includes('--replace') ? 'replace' : 'merge';
       const existing = /** @type {Record<string, any>} */ (store.exportSettings(true));
-      const incoming = /** @type {Record<string, any>} */ ({ ...decrypted.settings });
-      if (existing?.services?.ssh?.knownHostKeys || incoming?.services?.ssh?.knownHostKeys) {
-        incoming.services = { ...(incoming.services ?? {}) };
-        incoming.services.ssh = {
-          ...(incoming.services.ssh ?? {}),
-          knownHostKeys: mergeBackupKnownHosts(
-            existing?.services?.ssh?.knownHostKeys,
-            incoming?.services?.ssh?.knownHostKeys
-          ),
-        };
-      }
-      await store.update(incoming);
+      const nextSettings = prepareBackupRestoreSettings(
+        existing,
+        /** @type {Record<string, any>} */ (decrypted.settings),
+        mode,
+        /** @type {Record<string, unknown> | undefined} */ (decrypted.knownHostKeys)
+      );
+      await store.update(nextSettings);
       console.log(`Restored encrypted backup from ${filePath}`);
       return;
     }

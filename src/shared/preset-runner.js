@@ -361,6 +361,9 @@ export function resolvePresetArgs(rawArgs, paramValues, paramDefs) {
       );
     }
     if (def?.pattern) {
+      if (def.pattern.length > 200) {
+        throw new Error(`Preset parameter "${ph.name}" regex pattern exceeds 200-character safety cap.`);
+      }
       let re;
       try {
         re = new RegExp(def.pattern);

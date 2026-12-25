@@ -131,6 +131,15 @@ async function executeFederatedCall(opts) {
     if (!freshConn || !freshConn.enabled) {
       throw new Error(`Federated MCP connection "${connectionId}" was disabled while awaiting approval.`);
     }
+    if (
+      !isTargetAllowedForCaller(freshConn, ctx, {
+        enforceRemoteTargetOptIn: Boolean(isEnforceRemoteTargetOptIn?.()),
+      })
+    ) {
+      throw new Error(
+        `Federated MCP connection "${connectionId}" is no longer enabled for Remote MCP access.`
+      );
+    }
     const freshPolicy = evaluateFederatedToolPolicy(freshConn, upstreamToolName, matched?.upstreamAnnotations);
     if (!freshPolicy.allowed) {
       throw new Error(`Upstream tool "${upstreamToolName}" was blocked by policy while awaiting approval.`);

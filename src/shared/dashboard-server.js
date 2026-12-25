@@ -21,7 +21,7 @@ import {
   buildBackupInspectManifest,
   decryptBackupBundle,
   encryptBackupBundle,
-  mergeBackupKnownHosts,
+  prepareBackupRestoreSettings,
 } from './backup-manager.js';
 import { redactInlineCredentials } from './audit-log.js';
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from './dashboard-hub.js';
@@ -201,6 +201,8 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [getSharedDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getFolderDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getTerminalDashboardState]
+ * @property {() => string} [getDataDir]
+ * @property {() => Promise<void>} [stopAllPersistentTerminalSessions]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateTerminalSettings]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateTerminalPresets]
  * @property {(presetId: string, cwd?: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>} [runTerminalPreset]
@@ -1603,6 +1605,7 @@ export class DashboardServer {
             gatewayPort: typeof proxyObj?.port === 'number' ? proxyObj.port : null,
             enabledServices: services.filter((s) => s.enabled !== false).map((s) => s.id),
             totalServices: services.length,
+            portableMode: Boolean(snapshot.portableMode),
           },
           proxy: proxyObj,
           update: updateStatus,
@@ -1958,11 +1961,13 @@ export class DashboardServer {
           ? await this._controller.exportSettings(includeSecrets)
           : /** @type {Record<string, unknown>} */ (snapshot.settings ?? {});
         const appVersion = String(snapshot.version || '0.0.0');
+        const knownHostKeys = /** @type {Record<string, any>} */ (settings)?.services?.ssh?.knownHostKeys;
         const envelope = await encryptBackupBundle(
           {
             exportedAt: new Date().toISOString(),
             appVersion,
             settings,
+            ...(knownHostKeys && typeof knownHostKeys === 'object' ? { knownHostKeys } : {}),
           },
           passphrase
         );
@@ -2017,17 +2022,12 @@ export class DashboardServer {
             ? await this._controller.exportSettings(true)
             : ((await this._controller.getStatusSnapshot()).settings ?? {})
         );
-        const nextSettings = /** @type {Record<string, any>} */ ({ ...decrypted.settings });
-        if (currentSettings?.services?.ssh?.knownHostKeys || nextSettings?.services?.ssh?.knownHostKeys) {
-          nextSettings.services = { ...(nextSettings.services ?? {}) };
-          nextSettings.services.ssh = {
-            ...(nextSettings.services.ssh ?? {}),
-            knownHostKeys: mergeBackupKnownHosts(
-              currentSettings?.services?.ssh?.knownHostKeys,
-              nextSettings?.services?.ssh?.knownHostKeys
-            ),
-          };
-        }
+        const nextSettings = prepareBackupRestoreSettings(
+          currentSettings,
+          /** @type {Record<string, any>} */ (decrypted.settings),
+          mode,
+          /** @type {Record<string, unknown> | undefined} */ (decrypted.knownHostKeys)
+        );
         const status = await handler(nextSettings);
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, mode, status });
@@ -3184,8 +3184,34 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/terminal/host-metrics') {
-        const metrics = await collectHostMetrics();
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: host metrics are restricted to same-machine loopback access.',
+          });
+          return;
+        }
+        const metrics = await collectHostMetrics({
+          diskPath:
+            process.platform === 'win32' && this._controller.getDataDir
+              ? path.parse(this._controller.getDataDir()).root
+              : undefined,
+        });
         sendJson(res, 200, { ok: true, ...metrics });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/terminal/persistent/stop-all') {
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: stopping persistent shells requires loopback access.' });
+          return;
+        }
+        if (!this._controller.stopAllPersistentTerminalSessions) {
+          sendJson(res, 501, { error: 'Persistent terminal session control is not available.' });
+          return;
+        }
+        await this._controller.stopAllPersistentTerminalSessions();
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true });
         return;
       }
 

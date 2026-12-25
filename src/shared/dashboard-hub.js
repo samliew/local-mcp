@@ -23,6 +23,7 @@ const MCP_SPEC_URL = 'https://modelcontextprotocol.io';
  * @property {number | null} gatewayPort
  * @property {string[]} enabledServices
  * @property {number} totalServices
+ * @property {boolean} [portableMode]
  */
 
 /**
@@ -314,7 +315,7 @@ export function renderDeveloperHubView(state) {
           <dl class="hub-meta-list">
             <div class="hub-meta-row">
               <dt>Version</dt>
-              <dd class="mono">v${escapeHtml(state.runtime.version)}</dd>
+              <dd class="mono">v${escapeHtml(state.runtime.version)}${state.runtime.portableMode ? ' <span class="pill ok">Portable Mode</span>' : ''}</dd>
             </div>
             <div class="hub-meta-row">
               <dt>Node.js</dt>

@@ -244,7 +244,16 @@ export class SshHostStore {
         return true;
       })
       .map((h) => {
-        const eff = this.resolveHost(h.id) || h;
+        const grp = h.group ? cfg.groups?.[h.group] : null;
+        const eff = grp
+          ? {
+              ...h,
+              username: h.username || grp.username || 'root',
+              port: h.port || grp.port || 22,
+              identityFile: h.identityFile ?? grp.identityFile ?? null,
+              proxyJump: h.proxyJump ?? grp.proxyJump ?? null,
+            }
+          : h;
         const pin = known[knownHostKeyId(eff.hostname, eff.port)];
         const sec = secretsMap[h.id] || {};
         const base = {

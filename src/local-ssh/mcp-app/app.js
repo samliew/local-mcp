@@ -69,8 +69,8 @@ function render(st) {
         el('table', {}, [
           el('thead', {}, [
             el('tr', {}, [
-              el('th', {}, ['Host']),
-              el('th', {}, ['Host Key']),
+              el('th', { scope: 'col' }, ['Host']),
+              el('th', { scope: 'col' }, ['Host Key']),
               el('th', {}, ['Commands']),
               el('th', {}, ['Files']),
             ]),

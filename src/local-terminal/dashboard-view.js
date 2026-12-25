@@ -254,6 +254,11 @@ ${
                     <span class="switch"><input id="set-term-persist" type="checkbox" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
+                  ${
+                    state.persistSessionsAcrossRestarts
+                      ? '<div class="controls mt-4"><button type="button" class="btn danger" id="btn-term-stop-persistent">Stop All Persistent Shells</button></div>'
+                      : ''
+                  }
                 </div>
               </div>
             </div>

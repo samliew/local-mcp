@@ -1949,6 +1949,21 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'terminal-persistent-stop-all',
+    method: 'POST',
+    path: '/api/terminal/persistent/stop-all',
+    category: 'local-terminal',
+    summary: 'Stop all detached persistent terminal shells',
+    description:
+      'Terminates all persistent shells managed by the detached PTY supervisor and shuts down the supervisor worker.',
+    requestExample: {},
+    responseExample: { ok: true },
+    statusCodes: [
+      { code: 200, description: 'All persistent terminal sessions stopped' },
+      { code: 403, description: 'Loopback access required' },
+    ],
+  },
+  {
     id: 'terminal-host-metrics-get',
     method: 'GET',
     path: '/api/terminal/host-metrics',

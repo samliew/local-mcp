@@ -2390,6 +2390,37 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     if (svcPatch.automation && typeof svcPatch.automation === 'object') {
       next.services.automation = mergeAutomationSettings(svcPatch.automation, next.services.automation);
     }
+    if (svcPatch.ssh && typeof svcPatch.ssh === 'object' && !Array.isArray(svcPatch.ssh)) {
+      const sp = /** @type {Record<string, unknown>} */ (svcPatch.ssh);
+      const sshNext = /** @type {Record<string, any>} */ (next.services.ssh ?? { ...DEFAULT_SSH_SETTINGS });
+      if (typeof sp.enabled === 'boolean') sshNext.enabled = sp.enabled;
+      if (typeof sp.trayEnabled === 'boolean') sshNext.trayEnabled = sp.trayEnabled;
+      if (typeof sp.readOnly === 'boolean') sshNext.readOnly = sp.readOnly;
+      if (typeof sp.enableOpenApi === 'boolean') sshNext.enableOpenApi = sp.enableOpenApi;
+      if (typeof sp.allowAiCommands === 'boolean') sshNext.allowAiCommands = sp.allowAiCommands;
+      if (typeof sp.allowAiFiles === 'boolean') sshNext.allowAiFiles = sp.allowAiFiles;
+      if (typeof sp.defaultTimeoutMs === 'number' && Number.isFinite(sp.defaultTimeoutMs)) {
+        sshNext.defaultTimeoutMs = Math.min(300_000, Math.max(1_000, Math.round(sp.defaultTimeoutMs)));
+      }
+      if (typeof sp.maxOutputBytes === 'number' && Number.isFinite(sp.maxOutputBytes)) {
+        sshNext.maxOutputBytes = Math.min(10_485_760, Math.max(1_024, Math.round(sp.maxOutputBytes)));
+      }
+      if (sp.disabledTools !== undefined) {
+        sshNext.disabledTools = normalizeStringList(sp.disabledTools, sshNext.disabledTools ?? []);
+      }
+      if (Array.isArray(sp.hosts)) {
+        sshNext.hosts = sp.hosts
+          .filter((h) => h && typeof h === 'object' && !Array.isArray(h))
+          .map((h) => structuredClone(h));
+      }
+      if (sp.groups && typeof sp.groups === 'object' && !Array.isArray(sp.groups)) {
+        sshNext.groups = structuredClone(sp.groups);
+      }
+      if (sp.knownHostKeys && typeof sp.knownHostKeys === 'object' && !Array.isArray(sp.knownHostKeys)) {
+        sshNext.knownHostKeys = structuredClone(sp.knownHostKeys);
+      }
+      next.services.ssh = sshNext;
+    }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {
     next.browserMode = /** @type {'extension' | 'isolated' | 'profile' | 'cdp'} */ (patch.browserMode);
@@ -2820,6 +2851,26 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.agentSecrets = mergedSecrets;
   }
 
+  if (patch.sshSecrets && typeof patch.sshSecrets === 'object' && !Array.isArray(patch.sshSecrets)) {
+    /** @type {Record<string, Record<string, string>>} */
+    const nextSshSecrets = {};
+    for (const [hostId, rawEntry] of Object.entries(/** @type {Record<string, unknown>} */ (patch.sshSecrets))) {
+      if (!hostId || !rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+      /** @type {Record<string, string>} */
+      const cleaned = {};
+      const entry = /** @type {Record<string, unknown>} */ (rawEntry);
+      for (const field of ['password', 'passphrase', 'privateKey']) {
+        if (typeof entry[field] === 'string' && entry[field]) {
+          cleaned[field] = entry[field];
+        }
+      }
+      if (Object.keys(cleaned).length > 0) {
+        nextSshSecrets[hostId] = cleaned;
+      }
+    }
+    next.sshSecrets = nextSshSecrets;
+  }
+
   // Sync legacy top-level agent* fields <-> services.browser.taskAgent
   // (services.browser.taskAgent wins if both are specified in the same patch)
   const bpTa =
@@ -2942,7 +2993,7 @@ export class SettingsStore {
    * `playwrightExtensionToken`, webhook `secret`, and connector `secrets` fields omitted,
    * safe for `/api/status` and SSE broadcasts.
    *
-   * @returns {Omit<UserSettings, 'agentSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken' | 'webhooks' | 'services'> & {
+   * @returns {Omit<UserSettings, 'agentSecrets' | 'sshSecrets' | 'tunnelSecrets' | 'playwrightExtensionToken' | 'webhooks' | 'services'> & {
    *   services: Omit<ServicesSettings, 'connector' | 'db'> & { connector: PublicConnectorServiceSettings, db: PublicDbServiceSettings },
    *   webhooks: PublicWebhookSettings,
    *   playwrightExtensionTokenConfigured: boolean,
@@ -2952,6 +3003,7 @@ export class SettingsStore {
     const full = this.get();
     const {
       agentSecrets: _omittedAgent,
+      sshSecrets: _omittedSsh,
       tunnelSecrets: _omittedTunnel,
       playwrightExtensionToken: _omittedPwExtToken,
       webhooks,
@@ -2959,6 +3011,7 @@ export class SettingsStore {
       ...rest
     } = full;
     void _omittedAgent;
+    void _omittedSsh;
     void _omittedTunnel;
     const publicWebhooks = {
       enabled: Boolean(webhooks?.enabled),

@@ -1820,7 +1820,7 @@ export function renderSharedDashboardView(state) {
             const file = el.files[0];
             try {
               const backup = JSON.parse(await file.text());
-              const passphrase = await window.lmcpPrompt({ title: 'Inspect Encrypted Backup', message: 'Enter backup passphrase to inspect (read-only):', placeholder: 'Backup passphrase' });
+              const passphrase = await window.lmcpPrompt({ title: 'Inspect Encrypted Backup', message: 'Enter backup passphrase to inspect (read-only):', placeholder: 'Backup passphrase', inputType: 'password' });
               if (!passphrase) return;
               const res = await fetch('/api/backup/inspect', {
                 method: 'POST',
@@ -1832,22 +1832,44 @@ export function renderSharedDashboardView(state) {
               const out = document.getElementById('encrypted-backup-inspect-out');
               if (out && data.manifest) {
                 const m = data.manifest;
-                const rows = (m.secrets || []).map((s, i) =>
-                  '<div class="row mt-4"><span class="mono">' + escapeHtml(s.label) + ':</span> <code id="bk-sec-' + i + '">' + escapeHtml(s.masked) + '</code> <button type="button" class="btn btn-sm" data-reveal-idx="' + i + '">Reveal</button></div>'
-                ).join('');
-                out.innerHTML = '<div class="card"><div class="muted">Exported ' + escapeHtml(m.exportedAt || '') + ' (v' + escapeHtml(m.appVersion || '') + ') · ' + (m.secrets ? m.secrets.length : 0) + ' reversible secret(s)</div>' + rows + '</div>';
-                out.querySelectorAll('button[data-reveal-idx]').forEach((b) => {
-                  b.addEventListener('click', () => {
-                    const sIdx = Number(b.getAttribute('data-reveal-idx'));
-                    const secEl = document.getElementById('bk-sec-' + sIdx);
-                    const sec = m.secrets && m.secrets[sIdx];
-                    if (secEl && sec) secEl.textContent = secEl.textContent === sec.value ? sec.masked : sec.value;
+                out.textContent = '';
+                const card = document.createElement('div');
+                card.className = 'card';
+                const hdr = document.createElement('div');
+                hdr.className = 'muted';
+                const secretsList = Array.isArray(m.secrets) ? m.secrets : [];
+                hdr.textContent = 'Exported ' + (m.exportedAt || '') + ' (v' + (m.appVersion || '') + ') · ' + secretsList.length + ' reversible secret(s)';
+                card.appendChild(hdr);
+                secretsList.forEach((sec, i) => {
+                  const row = document.createElement('div');
+                  row.className = 'row mt-4';
+                  const lbl = document.createElement('span');
+                  lbl.className = 'mono';
+                  lbl.textContent = String(sec.label || '') + ':';
+                  const codeEl = document.createElement('code');
+                  codeEl.id = 'bk-sec-' + i;
+                  codeEl.textContent = String(sec.masked || '');
+                  const revBtn = document.createElement('button');
+                  revBtn.type = 'button';
+                  revBtn.className = 'btn btn-sm';
+                  revBtn.textContent = 'Reveal';
+                  revBtn.addEventListener('click', () => {
+                    const showing = codeEl.textContent === sec.value;
+                    codeEl.textContent = showing ? String(sec.masked || '') : String(sec.value || '');
+                    revBtn.textContent = showing ? 'Reveal' : 'Hide';
                   });
+                  row.appendChild(lbl);
+                  row.appendChild(document.createTextNode(' '));
+                  row.appendChild(codeEl);
+                  row.appendChild(document.createTextNode(' '));
+                  row.appendChild(revBtn);
+                  card.appendChild(row);
                 });
+                out.appendChild(card);
               }
               window.showToast('Backup decrypted for inspection');
             } catch (err) {
-              window.showToast('Inspect failed: ' + (err && err.message ? err.message : String(err)), 'error');
+              window.showToast('Inspect failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             } finally {
               el.value = '';
             }
@@ -1855,7 +1877,7 @@ export function renderSharedDashboardView(state) {
             const file = el.files[0];
             try {
               const backup = JSON.parse(await file.text());
-              const passphrase = await window.lmcpPrompt({ title: 'Restore Encrypted Backup', message: 'Enter backup passphrase to restore settings & secrets:', placeholder: 'Backup passphrase' });
+              const passphrase = await window.lmcpPrompt({ title: 'Restore Encrypted Backup', message: 'Enter backup passphrase to restore settings & secrets:', placeholder: 'Backup passphrase', inputType: 'password' });
               if (!passphrase) return;
               const res = await fetch('/api/backup/restore', {
                 method: 'POST',
@@ -1866,7 +1888,7 @@ export function renderSharedDashboardView(state) {
               if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
               window.showToast('Encrypted backup restored');
             } catch (err) {
-              window.showToast('Restore failed: ' + (err && err.message ? err.message : String(err)), 'error');
+              window.showToast('Restore failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             } finally {
               el.value = '';
             }

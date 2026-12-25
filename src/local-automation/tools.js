@@ -152,6 +152,7 @@ export function createAutomationTools(deps) {
           inputs: args.inputs ?? {},
           trigger: 'mcp',
           callerScopes,
+          isRemoteClient: Boolean(ctx?.isRemoteClient),
           signal: ctx?.signal,
           onProgress: (info) => {
             (ctx?.reportProgress ?? ctx?.sendProgress)?.(info.progress, info.total, info.message);
@@ -376,6 +377,7 @@ export function buildMacroTools(deps) {
           inputs: args ?? {},
           trigger: 'mcp',
           callerScopes,
+          isRemoteClient: Boolean(ctx?.isRemoteClient),
           signal: ctx?.signal,
           onProgress: (info) => {
             (ctx?.reportProgress ?? ctx?.sendProgress)?.(info.progress, info.total, info.message);
