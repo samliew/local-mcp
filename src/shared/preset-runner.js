@@ -259,15 +259,143 @@ export function resolvePresetExecSpec(command, args, env) {
 }
 
 /**
+ * @typedef {Object} PresetParamDef
+ * @property {string} [pattern] - Optional regex pattern string the resolved value must match.
+ * @property {string} [description] - Human-readable parameter description.
+ * @property {string} [default] - Optional default value when omitted.
+ * @property {boolean} [allowLeadingDash] - Set to true to allow values starting with '-'.
+ */
+
+/**
+ * @typedef {Object} ParsedPresetPlaceholder
+ * @property {string} name
+ * @property {string | undefined} defaultValue
+ * @property {boolean} required
+ */
+
+const PRESET_PLACEHOLDER_RE = /\{\{([A-Za-z_][A-Za-z0-9_-]{0,39})(?::([^}]*))?\}\}/g;
+
+/**
+ * Extracts strict `{{name}}` / `{{name:default}}` placeholders from a preset argument array.
+ * Leaves non-matching brace syntax (e.g. Go/Docker templates like `{{.Names}}`) verbatim.
+ *
+ * @param {string[]} rawArgs
+ * @returns {ParsedPresetPlaceholder[]}
+ */
+export function parsePresetPlaceholders(rawArgs) {
+  /** @type {Map<string, ParsedPresetPlaceholder>} */
+  const found = new Map();
+  for (const arg of rawArgs ?? []) {
+    if (typeof arg !== 'string') continue;
+    PRESET_PLACEHOLDER_RE.lastIndex = 0;
+    let match;
+    while ((match = PRESET_PLACEHOLDER_RE.exec(arg)) !== null) {
+      const name = match[1];
+      const defaultValue = match[2];
+      const existing = found.get(name);
+      if (!existing) {
+        found.set(name, {
+          name,
+          defaultValue,
+          required: defaultValue === undefined,
+        });
+      } else if (existing.defaultValue === undefined && defaultValue !== undefined) {
+        existing.defaultValue = defaultValue;
+        existing.required = false;
+      }
+    }
+  }
+  return Array.from(found.values());
+}
+
+/**
+ * Resolves `{{name}}` / `{{name:default}}` placeholders per argv element while preserving `shell: false` safety.
+ * Rejects missing required parameters, control characters (NUL/CR/LF), leading-dash option injection
+ * (unless `allowLeadingDash: true`), and values failing an optional regex `pattern`.
+ *
+ * @param {string[]} rawArgs
+ * @param {Record<string, unknown>} [paramValues]
+ * @param {Record<string, PresetParamDef>} [paramDefs]
+ * @returns {string[]}
+ */
+export function resolvePresetArgs(rawArgs, paramValues, paramDefs) {
+  const args = Array.isArray(rawArgs) ? rawArgs : [];
+  const placeholders = parsePresetPlaceholders(args);
+  if (placeholders.length === 0) return [...args];
+
+  /** @type {Map<string, string>} */
+  const resolved = new Map();
+  /** @type {string[]} */
+  const missing = [];
+
+  for (const ph of placeholders) {
+    const def = paramDefs && Object.prototype.hasOwnProperty.call(paramDefs, ph.name) ? paramDefs[ph.name] : undefined;
+    const hasProvided =
+      paramValues !== null &&
+      paramValues !== undefined &&
+      typeof paramValues === 'object' &&
+      Object.prototype.hasOwnProperty.call(paramValues, ph.name) &&
+      paramValues[ph.name] !== undefined &&
+      paramValues[ph.name] !== null;
+
+    /** @type {string | undefined} */
+    let val;
+    if (hasProvided) {
+      val = String(paramValues[ph.name]);
+    } else if (ph.defaultValue !== undefined) {
+      val = ph.defaultValue;
+    } else if (def && def.default !== undefined) {
+      val = String(def.default);
+    }
+
+    if (val === undefined) {
+      missing.push(ph.name);
+      continue;
+    }
+    if (/[\0\r\n]/.test(val)) {
+      throw new Error(`Preset parameter "${ph.name}" contains disallowed control characters.`);
+    }
+    if (val.startsWith('-') && def?.allowLeadingDash !== true) {
+      throw new Error(
+        `Preset parameter "${ph.name}" cannot start with "-" (potential option injection; set allowLeadingDash: true to permit flags).`
+      );
+    }
+    if (def?.pattern) {
+      let re;
+      try {
+        re = new RegExp(def.pattern);
+      } catch {
+        throw new Error(`Preset parameter "${ph.name}" has an invalid validation pattern.`);
+      }
+      if (!re.test(val)) {
+        throw new Error(`Preset parameter "${ph.name}" does not match required pattern.`);
+      }
+    }
+    resolved.set(ph.name, val);
+  }
+
+  if (missing.length > 0) {
+    throw new Error(`Missing required preset parameter(s): ${missing.join(', ')}`);
+  }
+
+  return args.map((arg) => {
+    if (typeof arg !== 'string') return String(arg);
+    PRESET_PLACEHOLDER_RE.lastIndex = 0;
+    return arg.replace(PRESET_PLACEHOLDER_RE, (_full, name) => resolved.get(name) ?? '');
+  });
+}
+
+/**
  * Executes a single allowlisted preset in `cwd` using scrubbed environment variables.
  *
- * @param {{ command: string, args: string[] }} preset
- * @param {{ cwd: string, timeoutMs?: number, maxBuffer?: number, signal?: AbortSignal }} opts
+ * @param {{ command: string, args: string[], params?: Record<string, PresetParamDef> }} preset
+ * @param {{ cwd: string, timeoutMs?: number, maxBuffer?: number, signal?: AbortSignal, params?: Record<string, unknown> }} opts
  * @returns {Promise<{ stdout: string, stderr: string }>}
  */
 export async function runPresetProcess(preset, opts) {
   const env = buildScrubbedEnv();
-  const spec = resolvePresetExecSpec(preset.command, preset.args ?? [], env);
+  const resolvedArgs = resolvePresetArgs(preset.args ?? [], opts.params, preset.params);
+  const spec = resolvePresetExecSpec(preset.command, resolvedArgs, env);
   return spawnWithTreeTimeout(spec.bin, spec.args, {
     cwd: opts.cwd,
     env,

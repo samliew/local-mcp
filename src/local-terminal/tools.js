@@ -50,6 +50,7 @@ const terminalExecSchema = z.object({
 const terminalRunPresetSchema = z.object({
   presetId: z.string().min(1),
   cwd: z.string().optional(),
+  params: z.record(z.string(), z.string()).optional(),
 });
 const terminalCreatePresetSchema = z.object({
   name: z.string().min(1),
@@ -311,11 +312,16 @@ export function createTerminalTools(options = {}) {
           throw new Error(`Unknown command preset "${presetId}".`);
         }
         const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const presetParams =
+          args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+            ? /** @type {Record<string, unknown>} */ (args.params)
+            : undefined;
         const { stdout, stderr } = await runPresetProcess(preset, {
           cwd,
           timeoutMs: 60_000,
           maxBuffer: 2 * 1024 * 1024,
           signal: ctx.signal,
+          params: presetParams,
         });
         return { ok: true, preset: preset.name, cwd, stdout, stderr };
       },

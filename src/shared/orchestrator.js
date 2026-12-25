@@ -1215,7 +1215,7 @@ export class LocalBrowserMcpOrchestrator {
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { presets: this.terminalService.presets };
         },
-        runTerminalPreset: async (presetId, cwd) => {
+        runTerminalPreset: async (presetId, cwd, params) => {
           if (this.terminalService.readOnly || this.settingsStore.get().readOnlyMode) {
             const err = new Error('Command presets are blocked in Read-Only mode.');
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
@@ -1260,6 +1260,7 @@ export class LocalBrowserMcpOrchestrator {
             cwd: resolvedCwd,
             timeoutMs: 60_000,
             maxBuffer: 2 * 1024 * 1024,
+            params,
           });
           this.terminalService._telemetry.commandsExecuted += 1;
           return { ok: true, preset: preset.name, cwd: resolvedCwd, stdout, stderr };
@@ -3051,7 +3052,7 @@ export class LocalBrowserMcpOrchestrator {
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           return { presets: this.folderService.presets };
         },
-        runFolderPreset: async (presetId, mountName) => {
+        runFolderPreset: async (presetId, mountName, params) => {
           if (this.folderService.readOnly || this.settingsStore.get().readOnlyMode) {
             const err = new Error('Command presets are blocked in Read-Only mode.');
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
@@ -3089,6 +3090,7 @@ export class LocalBrowserMcpOrchestrator {
             cwd: absPath,
             timeoutMs: 60_000,
             maxBuffer: 2 * 1024 * 1024,
+            params,
           });
           this.folderService._telemetry.commandsRun += 1;
           return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };

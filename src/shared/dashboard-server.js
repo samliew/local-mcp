@@ -200,7 +200,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [getTerminalDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateTerminalSettings]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateTerminalPresets]
- * @property {(presetId: string, cwd?: string) => Promise<Record<string, unknown>>} [runTerminalPreset]
+ * @property {(presetId: string, cwd?: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>} [runTerminalPreset]
  * @property {(sessionId: string) => Promise<Record<string, unknown>>} [killTerminalSession]
  * @property {() => Promise<Record<string, unknown>>} [getDesktopDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDesktopSettings]
@@ -288,7 +288,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(patch: { readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[], semanticSearch?: Partial<import('./settings-store.js').FolderSemanticSearchSettings> }) => Promise<Record<string, unknown>>} [updateFolderSecurity]
  * @property {(mountName?: string) => Promise<Record<string, unknown>>} [rebuildFolderIndex]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
- * @property {(presetId: string, mountName?: string) => Promise<Record<string, unknown>>} [runFolderPreset]
+ * @property {(presetId: string, mountName?: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>} [runFolderPreset]
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
  * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
  * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
@@ -3037,7 +3037,11 @@ export class DashboardServer {
           return;
         }
         const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
-        const result = await this._controller.runFolderPreset(presetId, mountName);
+        const params =
+          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+            ? /** @type {Record<string, unknown>} */ (body.params)
+            : undefined;
+        const result = await this._controller.runFolderPreset(presetId, mountName, params);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;
@@ -3195,7 +3199,11 @@ export class DashboardServer {
           return;
         }
         const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined;
-        const result = await this._controller.runTerminalPreset(presetId, cwd);
+        const params =
+          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+            ? /** @type {Record<string, unknown>} */ (body.params)
+            : undefined;
+        const result = await this._controller.runTerminalPreset(presetId, cwd, params);
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

@@ -2259,19 +2259,45 @@ export function renderPresetEditorClientJs(opts) {
           if (!preset) return true;
           const presetName = preset.name || ('#' + (idx + 1));
           const cmdLine = formatPresetCommandLine(preset.command, preset.args || []);
-          const confirmed = await window.lmcpConfirm({
-            title: 'Run Command Preset',
-            message: 'Run command preset "' + presetName + '"?',
-            details: ${includeMount ? "cmdLine + (preset.mount ? ' (mount: ' + preset.mount + ')' : '')" : 'cmdLine'},
-            confirmLabel: 'Run',
-            cancelLabel: 'Cancel',
-          });
-          if (!confirmed) return true;
+          const placeholderRe = new RegExp("\\{\\{([A-Za-z_][A-Za-z0-9_-]{0,39})(?::([^}]*))?\\}\\}", "g");
+          const seenParams = new Map();
+          for (const rawArg of (preset.args || [])) {
+            if (typeof rawArg !== 'string') continue;
+            placeholderRe.lastIndex = 0;
+            let m;
+            while ((m = placeholderRe.exec(rawArg)) !== null) {
+              if (!seenParams.has(m[1])) seenParams.set(m[1], m[2]);
+            }
+          }
+          const paramValues = {};
+          if (seenParams.size > 0) {
+            for (const [pName, pDefault] of seenParams.entries()) {
+              const entered = await window.lmcpPrompt({
+                title: 'Preset Parameter: ' + pName,
+                message: 'Enter value for "{{' + pName + '}}" in preset "' + presetName + '":',
+                defaultValue: pDefault !== undefined ? pDefault : '',
+                placeholder: pDefault !== undefined ? 'Default: ' + pDefault : 'Required value',
+                confirmLabel: 'Next',
+              });
+              if (entered === null) return true;
+              paramValues[pName] = entered;
+            }
+          } else {
+            const confirmed = await window.lmcpConfirm({
+              title: 'Run Command Preset',
+              message: 'Run command preset "' + presetName + '"?',
+              details: ${includeMount ? "cmdLine + (preset.mount ? ' (mount: ' + preset.mount + ')' : '')" : 'cmdLine'},
+              confirmLabel: 'Run',
+              cancelLabel: 'Cancel',
+            });
+            if (!confirmed) return true;
+          }
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             const res = await window.lmcpPostJson(${runEndpoint}, {
               presetId: preset.id || preset.name,
               ${includeMount ? 'mount: preset.mount || undefined,' : ''}
+              ...(seenParams.size > 0 ? { params: paramValues } : {}),
             });
             const out = String(res.result?.stdout || res.result?.stderr || '').trim().split(/\\r?\\n/).slice(-1)[0] || '';
             if (typeof window.showToast === 'function') {

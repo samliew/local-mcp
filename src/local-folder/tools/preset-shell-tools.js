@@ -115,6 +115,11 @@ export function createPresetAndShellTools(options) {
         properties: {
           mount: { type: 'string' },
           presetId: { type: 'string' },
+          params: {
+            type: 'object',
+            additionalProperties: { type: 'string' },
+            description: 'Optional parameter values for {{name}} or {{name:default}} placeholders in preset args.',
+          },
         },
         required: ['mount', 'presetId'],
       },
@@ -131,11 +136,16 @@ export function createPresetAndShellTools(options) {
         if (preset.mount && preset.mount !== mount.name) {
           throw new Error(`Preset "${preset.name}" is restricted to mount "${preset.mount}".`);
         }
+        const presetParams =
+          args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+            ? /** @type {Record<string, unknown>} */ (args.params)
+            : undefined;
         const { stdout, stderr } = await runPresetProcess(preset, {
           cwd: absPath,
           timeoutMs: 60_000,
           maxBuffer: 2 * 1024 * 1024,
           signal: ctx.signal,
+          params: presetParams,
         });
         return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
       },
