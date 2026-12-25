@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { createTempDir } from '../helpers/test-utils.js';
+import { createTempDir, getFreePort } from '../helpers/test-utils.js';
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = path.resolve('bin/local-mcp.js');
@@ -32,10 +32,15 @@ test('local-mcp CLI unknown command exits non-zero', async () => {
 
 test('local-mcp CLI status reports STOPPED against isolated empty data dir', async (t) => {
   const tempDir = await createTempDir('lmcp-cli-status-', t);
-  const { stdout } = await execFileAsync(process.execPath, [CLI_PATH, 'status', '--dashboard-port', '59999'], {
-    windowsHide: true,
-    timeout: 10_000,
-    env: { ...process.env, LOCAL_MCP_DATA_DIR: tempDir },
-  });
+  const unusedPort = await getFreePort();
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [CLI_PATH, 'status', '--dashboard-port', String(unusedPort)],
+    {
+      windowsHide: true,
+      timeout: 10_000,
+      env: { ...process.env, LOCAL_MCP_DATA_DIR: tempDir },
+    }
+  );
   assert.match(stdout, /Local MCP:\s+STOPPED/i);
 });

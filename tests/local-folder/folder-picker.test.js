@@ -4,14 +4,14 @@ import { test } from 'node:test';
 import { pickFolderNative } from '../../src/local-folder/folder-picker.js';
 
 test('pickFolderNative: returns null when native picker binary is unavailable', async () => {
-  const prevPath = process.env.PATH;
-  process.env.PATH = '';
-  try {
-    const result = await pickFolderNative();
-    assert.equal(result, null);
-  } finally {
-    process.env.PATH = prevPath;
-  }
+  const result = await pickFolderNative({
+    execFileFn: async () => {
+      const err = /** @type {NodeJS.ErrnoException} */ (new Error('spawn ENOENT'));
+      err.code = 'ENOENT';
+      throw err;
+    },
+  });
+  assert.equal(result, null);
 });
 
 test('pickFolderNative: invokes PowerShell FolderBrowserDialog on win32 and trims selection', async () => {

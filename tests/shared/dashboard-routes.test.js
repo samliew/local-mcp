@@ -1,0 +1,153 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { handleAutomationRoutes } from '../../src/shared/dashboard-routes/automation-routes.js';
+import { handleConnectorRoutes } from '../../src/shared/dashboard-routes/connector-routes.js';
+import { handleDbRoutes } from '../../src/shared/dashboard-routes/db-routes.js';
+import { handleDownloadRoutes } from '../../src/shared/dashboard-routes/download-routes.js';
+import { createMockRes } from '../helpers/test-utils.js';
+
+/**
+ * Builds a minimal DomainRouteContext for unit-testing dashboard route handlers.
+ *
+ * @param {{
+ *   method: string,
+ *   pathname: string,
+ *   query?: string,
+ *   body?: Record<string, unknown>,
+ *   controller?: Record<string, any>,
+ *   isSameMachine?: boolean,
+ *   isMaintenanceAuthorized?: boolean,
+ * }} opts
+ */
+function makeCtx(opts) {
+  const { res, state } = createMockRes();
+  /** @type {Array<{ status: number, payload: unknown }>} */
+  const sent = [];
+  /** @type {unknown[]} */
+  const broadcasts = [];
+  const fullUrl = `http://127.0.0.1:8933${opts.pathname}${opts.query ? `?${opts.query}` : ''}`;
+  const req = /** @type {any} */ ({
+    method: opts.method,
+    url: `${opts.pathname}${opts.query ? `?${opts.query}` : ''}`,
+    headers: { host: '127.0.0.1:8933' },
+    socket: { remoteAddress: opts.isSameMachine === false ? '192.168.1.50' : '127.0.0.1' },
+  });
+  /** @type {import('../../src/shared/dashboard-routes/connector-routes.js').DomainRouteContext} */
+  const ctx = {
+    req,
+    res,
+    method: opts.method,
+    pathname: opts.pathname,
+    parsedUrl: new URL(fullUrl),
+    controller: opts.controller ?? {},
+    broadcastState: (snap) => broadcasts.push(snap),
+    readJsonBody: async () => opts.body ?? {},
+    sendJson: (_r, status, payload) => {
+      sent.push({ status, payload });
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    },
+    sendCompressedJson: async (_req, _r, status, payload) => {
+      sent.push({ status, payload });
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    },
+    formatSafeErrorMessage: (err) => (err instanceof Error ? err.message : String(err)),
+    isSameMachineRequest: () => opts.isSameMachine !== false,
+    isMaintenanceAuthorized: () =>
+      opts.isMaintenanceAuthorized !== undefined ? opts.isMaintenanceAuthorized : opts.isSameMachine !== false,
+    normalizeIp: (ip) => ip,
+  };
+  return { ctx, state, sent, broadcasts };
+}
+
+describe('Dashboard route handlers (automation, db, connector, download)', () => {
+  it('handleAutomationRoutes returns false for unrelated paths, 501 when disabled, and 200 for state', async () => {
+    const unrelated = makeCtx({ method: 'GET', pathname: '/api/other/state' });
+    assert.equal(await handleAutomationRoutes(unrelated.ctx), false);
+
+    const disabled = makeCtx({ method: 'GET', pathname: '/api/automation/state', controller: {} });
+    assert.equal(await handleAutomationRoutes(disabled.ctx), true);
+    assert.equal(disabled.sent[0].status, 501);
+
+    const enabled = makeCtx({
+      method: 'GET',
+      pathname: '/api/automation/state',
+      controller: { getAutomationDashboardState: async () => ({ workflows: [], runs: [] }) },
+    });
+    assert.equal(await handleAutomationRoutes(enabled.ctx), true);
+    assert.equal(enabled.sent[0].status, 200);
+    assert.equal(/** @type {any} */ (enabled.sent[0].payload).ok, true);
+  });
+
+  it('handleDbRoutes returns false for unrelated paths, 501 when disabled, and broadcasts on settings update', async () => {
+    const unrelated = makeCtx({ method: 'GET', pathname: '/api/other' });
+    assert.equal(await handleDbRoutes(unrelated.ctx), false);
+
+    const disabled = makeCtx({ method: 'GET', pathname: '/api/db/state', controller: {} });
+    assert.equal(await handleDbRoutes(disabled.ctx), true);
+    assert.equal(disabled.sent[0].status, 501);
+
+    const updated = makeCtx({
+      method: 'POST',
+      pathname: '/api/db/settings',
+      body: { readOnly: true },
+      controller: {
+        updateDbSettings: async (/** @type {any} */ b) => ({ readOnly: b.readOnly }),
+        getStatusSnapshot: async () => ({ services: { db: { readOnly: true } } }),
+      },
+    });
+    assert.equal(await handleDbRoutes(updated.ctx), true);
+    assert.equal(updated.sent[0].status, 200);
+    assert.equal(updated.broadcasts.length, 1);
+  });
+
+  it('handleConnectorRoutes returns false for unrelated paths, 501 when disabled, and handles state GET', async () => {
+    const unrelated = makeCtx({ method: 'GET', pathname: '/api/other' });
+    assert.equal(await handleConnectorRoutes(unrelated.ctx), false);
+
+    const disabled = makeCtx({ method: 'GET', pathname: '/api/connector/state', controller: {} });
+    assert.equal(await handleConnectorRoutes(disabled.ctx), true);
+    assert.equal(disabled.sent[0].status, 501);
+
+    const ok = makeCtx({
+      method: 'GET',
+      pathname: '/api/connector/state',
+      controller: { getConnectorDashboardState: async () => ({ connections: [] }) },
+    });
+    assert.equal(await handleConnectorRoutes(ok.ctx), true);
+    assert.equal(ok.sent[0].status, 200);
+    assert.equal(/** @type {any} */ (ok.sent[0].payload).ok, true);
+  });
+
+  it('handleDownloadRoutes gates maintenance endpoints on isMaintenanceAuthorized and serves status/logs', async () => {
+    const unrelated = makeCtx({ method: 'GET', pathname: '/api/other' });
+    assert.equal(await handleDownloadRoutes(unrelated.ctx), false);
+
+    const disabled = makeCtx({ method: 'GET', pathname: '/api/download/status', controller: {} });
+    assert.equal(await handleDownloadRoutes(disabled.ctx), true);
+    assert.equal(disabled.sent[0].status, 501);
+
+    const ok = makeCtx({
+      method: 'GET',
+      pathname: '/api/download/status',
+      controller: { getDownloadDashboardState: async () => ({ running: true }) },
+    });
+    assert.equal(await handleDownloadRoutes(ok.ctx), true);
+    assert.equal(ok.sent[0].status, 200);
+    assert.equal(/** @type {any} */ (ok.sent[0].payload).ok, true);
+
+    const installOk = makeCtx({
+      method: 'POST',
+      pathname: '/api/download/install',
+      controller: {
+        installMdmSidecar: async () => ({ ok: true }),
+        getStatusSnapshot: async () => ({ services: {} }),
+      },
+    });
+    assert.equal(await handleDownloadRoutes(installOk.ctx), true);
+    assert.equal(installOk.sent[0].status, 200);
+    assert.equal(installOk.broadcasts.length, 1);
+  });
+});

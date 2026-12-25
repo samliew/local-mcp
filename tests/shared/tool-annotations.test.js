@@ -1,6 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createAutomationTools } from '../../src/local-automation/tools.js';
 import {
   BROWSER_APP_GET_SCREENSHOT_TOOL,
   BROWSER_APP_GET_STATE_TOOL,
@@ -11,6 +12,11 @@ import {
   BROWSER_RUN_TASK_TOOL,
   BROWSER_SCROLL_CAPTURE_TOOL,
 } from '../../src/local-browser/browser-agent.js';
+import { createMcpFederationTools } from '../../src/local-connector/mcp-federation-tools.js';
+import { createConnectorTaskAgentTools } from '../../src/local-connector/task-agent.js';
+import { createConnectorTools } from '../../src/local-connector/tools.js';
+import { createDbTools } from '../../src/local-db/tools.js';
+import { createDesktopInputTools } from '../../src/local-desktop/input-tools.js';
 import { createRemoteDesktopTools } from '../../src/local-desktop/remote-desktop-tools.js';
 import { createDesktopTaskAgentTools } from '../../src/local-desktop/task-agent.js';
 import { createDesktopTools } from '../../src/local-desktop/tools.js';
@@ -19,10 +25,13 @@ import { createDownloadTools } from '../../src/local-download/tools.js';
 import { createFolderTaskAgentTools } from '../../src/local-folder/task-agent.js';
 import { createBatchTools } from '../../src/local-folder/tools/batch-tools.js';
 import { createAstTools } from '../../src/local-folder/tools/code-intel.js';
+import { createDataTools } from '../../src/local-folder/tools/data-tools.js';
 import { createDocTools } from '../../src/local-folder/tools/doc-tools.js';
 import { createFsTools } from '../../src/local-folder/tools/fs-tools.js';
 import { createGitTools } from '../../src/local-folder/tools/git-tools.js';
+import { createPdfTools } from '../../src/local-folder/tools/pdf-tools.js';
 import { createPresetAndShellTools } from '../../src/local-folder/tools/preset-shell-tools.js';
+import { createSemanticSearchTools } from '../../src/local-folder/tools/search-tools.js';
 import { createWebTools } from '../../src/local-folder/tools/web-tools.js';
 import { createTerminalTaskAgentTools } from '../../src/local-terminal/task-agent.js';
 import { createTerminalTools } from '../../src/local-terminal/tools.js';
@@ -51,7 +60,7 @@ function assertAllFourHints(tool) {
 }
 
 describe('MCP tool annotations', () => {
-  it('every tool across all services and synthetic browser tools defines all four explicit boolean hints', () => {
+  it('every tool across all 8 services and synthetic browser tools defines all four explicit boolean hints', () => {
     const noopTaskDeps = {
       getLlmRouter: () => null,
       getTaskAgentSettings: () => ({
@@ -68,6 +77,7 @@ describe('MCP tool annotations', () => {
       getToolsMap: () => new Map(),
       buildContext: () => ({}),
     };
+    const stubDeps = /** @type {any} */ (new Proxy({}, { get: () => () => null }));
 
     const allTools = [
       // Local Browser synthetic & MCP App tools
@@ -80,13 +90,16 @@ describe('MCP tool annotations', () => {
       BROWSER_APP_GET_STATE_TOOL,
       BROWSER_APP_GET_SCREENSHOT_TOOL,
 
-      // Local Folder tools
+      // Local Folder tools (including data, pdf, and semantic search)
       ...createFsTools(),
       ...createBatchTools(),
       ...createAstTools(),
+      ...createDataTools(),
       ...createDocTools(),
       ...createGitTools(),
+      ...createPdfTools(),
       ...createPresetAndShellTools({ getPresets: () => [] }).tools,
+      ...createSemanticSearchTools(stubDeps),
       ...createWebTools(),
       ...createFolderTaskAgentTools(noopTaskDeps),
 
@@ -94,8 +107,9 @@ describe('MCP tool annotations', () => {
       ...createTerminalTools(),
       ...createTerminalTaskAgentTools(noopTaskDeps),
 
-      // Local Desktop tools
+      // Local Desktop tools (including input and remote desktop)
       ...createDesktopTools(),
+      ...createDesktopInputTools(stubDeps),
       ...createRemoteDesktopTools({
         getManager: () => null,
         getClient: () => null,
@@ -111,9 +125,20 @@ describe('MCP tool annotations', () => {
         getSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS }),
       }),
       ...createDownloadTaskAgentTools(noopTaskDeps),
+
+      // Local Connector tools (REST/OAuth, MCP federation, and task agent)
+      ...createConnectorTools(stubDeps),
+      ...createMcpFederationTools(stubDeps),
+      ...createConnectorTaskAgentTools(noopTaskDeps),
+
+      // Local DB tools
+      ...createDbTools(stubDeps),
+
+      // Local Automation tools
+      ...createAutomationTools(stubDeps),
     ];
 
-    assert.ok(allTools.length >= 70, `Expected at least 70 tools, got ${allTools.length}`);
+    assert.ok(allTools.length >= 120, `Expected at least 120 tools across all 8 services, got ${allTools.length}`);
     for (const tool of allTools) {
       assertAllFourHints(tool);
     }

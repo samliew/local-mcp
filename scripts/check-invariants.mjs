@@ -239,6 +239,35 @@ export async function checkInvariants() {
     }
   }
 
+  // Dashboard & MCP App CSS font-weight <= 500 (no bold/bolder or > 500)
+  for (const cssRel of ['src/shared/css/common.scss', 'src/shared/mcp-app-base.css']) {
+    const cssLines = (await readFile(path.join(ROOT, cssRel), 'utf8')).split(/\r?\n/);
+    for (let i = 0; i < cssLines.length; i += 1) {
+      const trimmed = cssLines[i].trim();
+      if (isCommentLine(trimmed)) continue;
+      if (/font-weight\s*:\s*(?:bold|bolder)\b/i.test(trimmed)) {
+        issues.push({
+          file: cssRel,
+          line: i + 1,
+          rule: 'max-font-weight',
+          message: 'Forbidden bold/bolder font-weight detected (max allowed is 500).',
+          fix: `Use font-weight <= 500 in ${cssRel} and run npm run build.`,
+        });
+      }
+      for (const m of trimmed.matchAll(/font-weight\s*:\s*(\d+)/g)) {
+        if (Number(m[1]) > 500) {
+          issues.push({
+            file: cssRel,
+            line: i + 1,
+            rule: 'max-font-weight',
+            message: `Font weight ${m[1]} exceeds the 500 maximum.`,
+            fix: `Reduce font-weight to <= 500 in ${cssRel} and run npm run build.`,
+          });
+        }
+      }
+    }
+  }
+
   // Windows .bat compatibility: forbid `timeout /t`
   const batFiles = (await readdir(ROOT)).filter((name) => name.toLowerCase().endsWith('.bat'));
   for (const name of batFiles) {

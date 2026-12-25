@@ -1,17 +1,20 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import vm from 'node:vm';
 import { MCP_APP_BUNDLES } from '../../scripts/build-assets.mjs';
+import { LocalAutomationService, MCP_APP_AUTOMATION_PANEL_URI } from '../../src/local-automation/service.js';
 import { LocalConnectorService, MCP_APP_CONNECTOR_PANEL_URI } from '../../src/local-connector/service.js';
+import { LocalDbService, MCP_APP_DB_PANEL_URI } from '../../src/local-db/service.js';
 import { LocalDesktopService, MCP_APP_DESKTOP_PANEL_URI } from '../../src/local-desktop/service.js';
 import { LocalDownloadService, MCP_APP_DOWNLOAD_PANEL_URI } from '../../src/local-download/service.js';
 import { LocalFolderService, MCP_APP_FOLDER_PANEL_URI } from '../../src/local-folder/service.js';
 import { LocalTerminalService, MCP_APP_TERMINAL_PANEL_URI } from '../../src/local-terminal/service.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
 import { MCP_APP_CONTROL_CENTER_URI, UnifiedMcpGateway } from '../../src/shared/unified-mcp.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const ALL_SCOPES = [
   'terminal:read',
@@ -24,10 +27,14 @@ const ALL_SCOPES = [
   'desktop:write',
   'connector:read',
   'connector:write',
+  'db:read',
+  'db:write',
+  'automation:read',
+  'automation:write',
 ];
 
 describe('Antigravity MCP App Plugin Panels', () => {
-  it('builds all 9 self-contained MCP App HTML bundles under 10 MiB with font-weight <= 500', async () => {
+  it('builds all 9 self-contained MCP App HTML bundles under 10 MiB with valid JS and font-weight <= 500', async () => {
     assert.equal(MCP_APP_BUNDLES.length, 9);
     for (const bundle of MCP_APP_BUNDLES) {
       const html = await fs.readFile(bundle.outPath, 'utf8');
@@ -39,11 +46,20 @@ describe('Antigravity MCP App Plugin Panels', () => {
       for (const m of html.matchAll(/font-weight:\s*(\d+)/gi)) {
         assert.ok(Number(m[1]) <= 500, `${bundle.id} must cap font-weight at 500, found ${m[0]}`);
       }
+      // Syntax-check every inline <script> inside the built bundle via vm.Script
+      const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+      assert.ok(scripts.length >= 1, `${bundle.id} must contain at least one inline <script>`);
+      for (let i = 0; i < scripts.length; i += 1) {
+        assert.doesNotThrow(
+          () => new vm.Script(scripts[i][1], { filename: `${bundle.id}-script-${i}.js` }),
+          `${bundle.id} inline script #${i} must parse cleanly`
+        );
+      }
     }
   });
 
-  it('registers ui:// resources, entrypoints, {} invocation, and localhost/readOnly/toolProfile gating across all 5 panels', async () => {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-panels-'));
+  it('registers ui:// resources, entrypoints, {} invocation, and localhost/readOnly/toolProfile gating across all 8 runtime panels', async (t) => {
+    const tmpDir = await createTempDir('lmcp-panels-', t);
     let globalReadOnly = false;
     const registry = new ServiceRegistry();
 
@@ -64,6 +80,15 @@ describe('Antigravity MCP App Plugin Panels', () => {
       enabled: true,
       isGlobalReadOnly: () => globalReadOnly,
     });
+    const dbSvc = new LocalDbService({
+      enabled: true,
+      isGlobalReadOnly: () => globalReadOnly,
+    });
+    const automationSvc = new LocalAutomationService({
+      enabled: true,
+      dataDir: tmpDir,
+      isGlobalReadOnly: () => globalReadOnly,
+    });
 
     await Promise.all([
       terminalSvc.start(),
@@ -71,12 +96,16 @@ describe('Antigravity MCP App Plugin Panels', () => {
       folderSvc.start(),
       desktopSvc.start(),
       connectorSvc.start(),
+      dbSvc.start(),
+      automationSvc.start(),
     ]);
     registry.register(terminalSvc);
     registry.register(downloadSvc);
     registry.register(folderSvc);
     registry.register(desktopSvc);
     registry.register(connectorSvc);
+    registry.register(dbSvc);
+    registry.register(automationSvc);
 
     const gateway = new UnifiedMcpGateway({
       registry,
@@ -114,7 +143,7 @@ describe('Antigravity MCP App Plugin Panels', () => {
         toolProfile: 'readonly',
       };
 
-      // 1. resources/list exposes all 5 new ui:// resources
+      // 1. resources/list exposes all 8 runtime ui:// resources (Control Center + 7 services)
       const resList = await gateway._dispatchRpc(
         { jsonrpc: '2.0', id: 1, method: 'resources/list', params: {} },
         localAuth,
@@ -132,6 +161,8 @@ describe('Antigravity MCP App Plugin Panels', () => {
         MCP_APP_FOLDER_PANEL_URI,
         MCP_APP_DESKTOP_PANEL_URI,
         MCP_APP_CONNECTOR_PANEL_URI,
+        MCP_APP_DB_PANEL_URI,
+        MCP_APP_AUTOMATION_PANEL_URI,
       ];
       for (const uri of expectedUris) {
         const found = resources.find((r) => r.uri === uri);
@@ -154,7 +185,7 @@ describe('Antigravity MCP App Plugin Panels', () => {
         assert.match(contents[0].text, /^<!doctype html>/i);
       }
 
-      // 2. tools/list exposes all 5 entrypoint tools with aux_pane + global entrypoints (and hideFloatingComposer on Terminal)
+      // 2. tools/list exposes all 8 entrypoint tools with aux_pane + global entrypoints
       const toolsList = await gateway._dispatchRpc(
         { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
         localAuth,
@@ -173,13 +204,15 @@ describe('Antigravity MCP App Plugin Panels', () => {
         { tool: 'folder_open_panel', uri: MCP_APP_FOLDER_PANEL_URI, hideComposer: false },
         { tool: 'desktop_open_panel', uri: MCP_APP_DESKTOP_PANEL_URI, hideComposer: false },
         { tool: 'connector_open_panel', uri: MCP_APP_CONNECTOR_PANEL_URI, hideComposer: false },
+        { tool: 'db_open_panel', uri: MCP_APP_DB_PANEL_URI, hideComposer: false },
+        { tool: 'automation_open_panel', uri: MCP_APP_AUTOMATION_PANEL_URI, hideComposer: false },
       ];
 
       for (const spec of expectedPanels) {
-        const t = tools.find((item) => item.name === spec.tool);
-        assert.ok(t, `Expected tool ${spec.tool} in tools/list`);
-        assert.equal(t._meta?.ui?.resourceUri, spec.uri);
-        const eps = t._meta?.['com.google.antigravity/ui']?.entrypoints;
+        const toolDef = tools.find((item) => item.name === spec.tool);
+        assert.ok(toolDef, `Expected tool ${spec.tool} in tools/list`);
+        assert.equal(toolDef._meta?.ui?.resourceUri, spec.uri);
+        const eps = toolDef._meta?.['com.google.antigravity/ui']?.entrypoints;
         assert.ok(Array.isArray(eps), `Expected entrypoints on ${spec.tool}`);
         const aux = eps.find((/** @type {{ type: string }} */ e) => e.type === 'aux_pane');
         const glob = eps.find((/** @type {{ type: string }} */ e) => e.type === 'global');
@@ -257,10 +290,12 @@ describe('Antigravity MCP App Plugin Panels', () => {
         'folder_app_list_dir',
         'desktop_app_get_state',
         'connector_app_get_state',
+        'db_app_get_state',
+        'automation_app_get_state',
       ]) {
-        const t = tools.find((item) => item.name === appTool);
-        assert.ok(t, `Expected app tool ${appTool} in tools/list`);
-        assert.deepEqual(t._meta?.ui?.visibility, ['app']);
+        const toolDef = tools.find((item) => item.name === appTool);
+        assert.ok(toolDef, `Expected app tool ${appTool} in tools/list`);
+        assert.deepEqual(toolDef._meta?.ui?.visibility, ['app']);
       }
 
       const termRoState = await gateway._dispatchRpc(
@@ -294,8 +329,15 @@ describe('Antigravity MCP App Plugin Panels', () => {
       assert.equal(dirData?.isError, false);
       assert.ok((dirData?.structuredContent?.items ?? []).some((e) => e.name === 'hello.txt'));
     } finally {
-      await Promise.all([terminalSvc.stop(), downloadSvc.stop(), folderSvc.stop(), desktopSvc.stop()]);
-      await fs.rm(tmpDir, { recursive: true, force: true });
+      await Promise.all([
+        terminalSvc.stop(),
+        downloadSvc.stop(),
+        folderSvc.stop(),
+        desktopSvc.stop(),
+        connectorSvc.stop(),
+        dbSvc.stop(),
+        automationSvc.stop(),
+      ]);
     }
   });
 });

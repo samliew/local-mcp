@@ -11,11 +11,13 @@ const AUTOMATION_PANEL_URI = 'ui://local-automation/panel.html';
  * Formats a JSON object into a standard MCP tool result envelope.
  *
  * @param {unknown} payload
- * @returns {{ content: Array<{ type: 'text', text: string }> }}
+ * @returns {{ content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }}
  */
 function jsonResult(payload) {
+  const isObj = Boolean(payload && typeof payload === 'object' && !Array.isArray(payload));
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    ...(isObj ? { structuredContent: /** @type {Record<string, unknown>} */ (payload) } : {}),
   };
 }
 
@@ -239,14 +241,26 @@ export function createAutomationTools(deps) {
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
       zodSchema: z.object({}),
-      _meta: { ui: { resourceUri: AUTOMATION_PANEL_URI } },
+      _meta: {
+        ui: { resourceUri: AUTOMATION_PANEL_URI },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', label: 'Local Automation' },
+            { type: 'global', label: 'Local Automation' },
+          ],
+        },
+      },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async () => jsonResult(deps.getPanelState()),
+      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => ({
+        ...deps.getPanelState(),
+        isLocalhost: Boolean(ctx?.isLocalhost),
+        toolProfile: ctx?.toolProfile ?? 'full',
+      }),
     },
     {
       name: 'automation_app_get_state',
@@ -264,7 +278,11 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async () => jsonResult(deps.getPanelState()),
+      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => ({
+        ...deps.getPanelState(),
+        isLocalhost: Boolean(ctx?.isLocalhost),
+        toolProfile: ctx?.toolProfile ?? 'full',
+      }),
     },
   ];
 }

@@ -1,49 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
-
-/**
- * @param {number} port
- * @param {string} method
- * @param {string} reqPath
- * @param {unknown} [jsonBody]
- * @param {Record<string, string>} [extraHeaders]
- * @returns {Promise<{ statusCode: number, body: string, json: any }>}
- */
-function apiReq(port, method, reqPath, jsonBody, extraHeaders = {}) {
-  const payload = jsonBody === undefined ? '' : JSON.stringify(jsonBody);
-  /** @type {Record<string, string>} */
-  const headers = {
-    Host: `127.0.0.1:${port}`,
-    ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
-    ...extraHeaders,
-  };
-  return new Promise((resolve, reject) => {
-    const req = http.request({ hostname: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
-      /** @type {Buffer[]} */
-      const chunks = [];
-      res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try {
-          json = JSON.parse(body);
-        } catch {
-          // non-JSON
-        }
-        resolve({ statusCode: res.statusCode ?? 0, body, json });
-      });
-    });
-    req.on('error', reject);
-    if (payload) req.write(payload);
-    req.end();
-  });
-}
+import { httpRequestJson } from '../helpers/test-utils.js';
 
 describe('DashboardServer folder, terminal, desktop, download, keyring, and tunnel routes', () => {
   /** @type {DashboardServer} */
@@ -116,7 +78,7 @@ describe('DashboardServer folder, terminal, desktop, download, keyring, and tunn
     await dashboard.stop();
   });
 
-  it('dispatches all privileged local route families on loopback without 5xx errors', async () => {
+  it('dispatches all privileged local route families on loopback with expected 2xx responses', async () => {
     /** @type {Array<[string, string, unknown]>} */
     const routes = [
       ['POST', '/api/elevated-worker/task', { action: 'status' }],
@@ -124,11 +86,11 @@ describe('DashboardServer folder, terminal, desktop, download, keyring, and tunn
       ['POST', '/api/tunnel/regenerate', {}],
       ['POST', '/api/keyring/rotate', {}],
       ['POST', '/api/keyring/add', { label: 'k1' }],
-      ['POST', '/api/keyring/active', { id: 'k1' }],
-      ['POST', '/api/keyring/delete', { id: 'k1' }],
+      ['POST', '/api/keyring/active', { keyId: 'k1' }],
+      ['POST', '/api/keyring/delete', { keyId: 'k1' }],
       ['POST', '/api/folder/mounts', { mounts: [] }],
       ['POST', '/api/folder/mounts/pick', {}],
-      ['POST', '/api/folder/mounts/add', { name: 'ws', rootPath: '/tmp' }],
+      ['POST', '/api/folder/mounts/add', { name: 'ws', path: '/tmp' }],
       ['POST', '/api/folder/mounts/remove', { name: 'ws' }],
       ['POST', '/api/folder/security', { secretGuardEnabled: true }],
       ['POST', '/api/folder/presets', { presets: [] }],
@@ -139,7 +101,7 @@ describe('DashboardServer folder, terminal, desktop, download, keyring, and tunn
       ['POST', '/api/terminal/settings', { readOnly: true }],
       ['POST', '/api/terminal/presets', { presets: [] }],
       ['POST', '/api/terminal/presets/run', { presetId: 'p1' }],
-      ['POST', '/api/terminal/sessions/kill', { id: 's1' }],
+      ['POST', '/api/terminal/sessions/kill', { sessionId: 's1' }],
       ['POST', '/api/desktop/settings', { readOnly: true }],
       ['GET', '/api/download/status', undefined],
       ['GET', '/api/download/logs', undefined],
@@ -153,10 +115,14 @@ describe('DashboardServer folder, terminal, desktop, download, keyring, and tunn
     ];
 
     for (const [m, p, body] of routes) {
-      const res = await apiReq(port, m, p, body);
+      const res = await httpRequestJson(port, m, p, body);
+      if (p === '/api/elevated-worker/task' && process.platform !== 'win32') {
+        assert.equal(res.statusCode, 400, `Expected 400 on non-Windows for ${m} ${p}, got ${res.statusCode}`);
+        continue;
+      }
       assert.ok(
-        res.statusCode < 500,
-        `Expected non-5xx for ${m} ${p}, got ${res.statusCode}: ${res.body.slice(0, 120)}`
+        res.statusCode >= 200 && res.statusCode < 300,
+        `Expected 2xx for ${m} ${p}, got ${res.statusCode}: ${res.body.slice(0, 120)}`
       );
     }
   });
@@ -171,7 +137,7 @@ describe('DashboardServer folder, terminal, desktop, download, keyring, and tunn
       '/api/download/settings',
       '/api/download/add',
     ]) {
-      const res = await apiReq(port, 'POST', p, {}, lanHdrs);
+      const res = await httpRequestJson(port, 'POST', p, {}, lanHdrs);
       assert.equal(res.statusCode, 403, `Expected 403 for LAN POST ${p}, got ${res.statusCode}`);
     }
   });

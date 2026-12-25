@@ -1,6 +1,7 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,6 +59,131 @@ export async function waitFor(predicate, opts = {}) {
   }
   if (await predicate()) return;
   throw new Error(opts.message || `waitFor timed out after ${timeoutMs}ms`);
+}
+
+/**
+ * Sends an HTTP request to `127.0.0.1:<port>` and parses JSON when present.
+ *
+ * @param {number} port
+ * @param {string} method
+ * @param {string} reqPath
+ * @param {unknown} [jsonBody]
+ * @param {Record<string, string>} [extraHeaders]
+ * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string, json: any }>}
+ */
+export function httpRequestJson(port, method, reqPath, jsonBody, extraHeaders = {}) {
+  const payload = jsonBody === undefined ? '' : JSON.stringify(jsonBody);
+  /** @type {Record<string, string>} */
+  const headers = {
+    Host: `127.0.0.1:${port}`,
+    ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
+    ...extraHeaders,
+  };
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      /** @type {Buffer[]} */
+      const chunks = [];
+      res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+      res.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try {
+          json = JSON.parse(body);
+        } catch {
+          // non-JSON response
+        }
+        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, body, json });
+      });
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/**
+ * Polls an ApprovalQueue until at least one pending approval matches (or any pending exists).
+ *
+ * @param {{ listPending: () => Array<{ id: string, [key: string]: unknown }> }} queue
+ * @param {(item: { id: string, [key: string]: unknown }) => boolean} [predicate]
+ * @param {{ timeoutMs?: number, intervalMs?: number }} [opts]
+ * @returns {Promise<{ id: string, [key: string]: unknown }>}
+ */
+export async function waitForPendingApproval(queue, predicate, opts = {}) {
+  /** @type {{ id: string, [key: string]: unknown } | undefined} */
+  let matched;
+  await waitFor(
+    () => {
+      const pending = queue.listPending();
+      matched = predicate ? pending.find(predicate) : pending[0];
+      return Boolean(matched);
+    },
+    {
+      timeoutMs: opts.timeoutMs ?? 4000,
+      intervalMs: opts.intervalMs ?? 15,
+      message: 'Timed out waiting for pending approval',
+    }
+  );
+  return /** @type {{ id: string, [key: string]: unknown }} */ (matched);
+}
+
+/**
+ * Creates a lightweight mock ChildProcess with stdout/stderr/stdin EventEmitters.
+ *
+ * @param {{ pid?: number }} [opts]
+ * @returns {any}
+ */
+export function createFakeChildProcess(opts = {}) {
+  const proc = new EventEmitter();
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const stdin = Object.assign(new EventEmitter(), {
+    /** @type {string[]} */
+    written: [],
+    destroyed: false,
+    write(/** @type {string | Buffer} */ chunk) {
+      this.written.push(String(chunk));
+      return true;
+    },
+    end() {
+      this.destroyed = true;
+    },
+  });
+  return Object.assign(proc, {
+    pid: opts.pid ?? 42424,
+    killed: false,
+    exitCode: null,
+    stdout,
+    stderr,
+    stdin,
+    kill(/** @type {string} */ _signal = 'SIGTERM') {
+      this.killed = true;
+      return true;
+    },
+  });
+}
+
+/**
+ * Creates a minimal in-memory SettingsStore stub using canonical `readOnlyMode`.
+ *
+ * @param {Record<string, unknown>} [overrides]
+ * @returns {any}
+ */
+export function createSettingsStub(overrides = {}) {
+  /** @type {Record<string, unknown>} */
+  const state = {
+    readOnlyMode: false,
+    paused: false,
+    ...overrides,
+  };
+  return {
+    getAll: () => ({ ...state }),
+    get: (/** @type {string} */ key) => state[key],
+    update: async (/** @type {Record<string, unknown>} */ patch) => {
+      Object.assign(state, patch);
+      return { ...state };
+    },
+  };
 }
 
 /**

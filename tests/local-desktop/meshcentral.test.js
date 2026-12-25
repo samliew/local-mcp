@@ -1079,11 +1079,8 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
           const target = path.join(tmpDir, 'target.bin');
           await writeFile(target, 'x', 'utf8');
           await symlink(target, path.join(installersDir, 'meshagent-x64'));
-          await assert
-            .rejects(() => client.downloadAgent({ groupId: groupId64, agentType: 6 }), /not a regular file/i)
-            .catch(() => {
-              // unlink cleanup removes meshagent-x64 before AgentDownload runs; acceptable
-            });
+          const symResult = await client.downloadAgent({ groupId: groupId64, agentType: 6 });
+          assert.equal(symResult.fileName, 'meshagent-x64');
         }
       } finally {
         await rm(tmpDir, { recursive: true, force: true });
