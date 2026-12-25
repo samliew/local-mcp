@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
+import { createTempDir } from '../helpers/test-utils.js';
 import { AuditStore, buildFtsMatchQuery, inferService } from '../../src/shared/audit-store.js';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 
@@ -273,5 +274,49 @@ describe('AuditStore branch coverage', () => {
       store.close();
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('AuditStore.getLatencyPercentiles', () => {
+  it('computes p50/p95/p99/avg/max with optional service filter', async (t) => {
+    const dir = await createTempDir('lmcp-audit-pct-', t);
+    const store = new AuditStore(path.join(dir, 'audit.db'));
+    assert.deepEqual(store.getLatencyPercentiles(), { count: 0, p50: 0, p95: 0, p99: 0, avg: 0, max: 0 });
+    const now = new Date().toISOString();
+    for (const ms of [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]) {
+      store.insert(
+        /** @type {any} */ ({
+          id: `f-${ms}`,
+          timestamp: now,
+          service: 'folder',
+          toolName: 'read_file',
+          durationMs: ms,
+          outcome: 'allowed',
+        })
+      );
+    }
+    store.insert(
+      /** @type {any} */ ({
+        id: 'd-500',
+        timestamp: now,
+        service: 'db',
+        toolName: 'db_query',
+        durationMs: 500,
+        outcome: 'allowed',
+      })
+    );
+
+    const folderPct = store.getLatencyPercentiles({ service: 'folder' });
+    assert.equal(folderPct.count, 10);
+    assert.equal(folderPct.p50, 50);
+    assert.equal(folderPct.p95, 100);
+    assert.equal(folderPct.p99, 100);
+    assert.equal(folderPct.avg, 55);
+    assert.equal(folderPct.max, 100);
+
+    const allPct = store.getLatencyPercentiles();
+    assert.equal(allPct.count, 11);
+    assert.equal(allPct.max, 500);
+    store.close();
   });
 });

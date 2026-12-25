@@ -211,6 +211,7 @@ export class AuditStore {
       );
       CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_entries (timestamp DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_svc_tool ON audit_entries (service, tool_name);
+      CREATE INDEX IF NOT EXISTS idx_audit_tool_ts ON audit_entries (tool_name, timestamp DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_outcome ON audit_entries (outcome, status_code);
 
       CREATE TABLE IF NOT EXISTS telemetry_rollups (
@@ -668,6 +669,50 @@ export class AuditStore {
   }
 
   /** Closes the SQLite database connection cleanly. */
+  /**
+   * Computes tool latency percentiles (`p50`, `p95`, `p99`, `avg`, `max`) over recent audit entries.
+   *
+   * @param {{ service?: string, sinceIso?: string, limit?: number }} [opts]
+   * @returns {{ count: number, p50: number, p95: number, p99: number, avg: number, max: number }}
+   */
+  getLatencyPercentiles(opts = {}) {
+    if (!this._db) return { count: 0, p50: 0, p95: 0, p99: 0, avg: 0, max: 0 };
+    /** @type {string[]} */
+    const where = ['duration_ms >= 0'];
+    /** @type {Array<string | number>} */
+    const params = [];
+    if (opts.service) {
+      where.push('service = ?');
+      params.push(String(opts.service));
+    }
+    if (opts.sinceIso) {
+      where.push('timestamp >= ?');
+      params.push(String(opts.sinceIso));
+    }
+    const limit = Math.max(1, Math.min(50_000, Number(opts.limit ?? 5000)));
+    params.push(limit);
+    const rows = /** @type {Array<{ duration_ms: number }>} */ (
+      this._db
+        .prepare(`SELECT duration_ms FROM audit_entries WHERE ${where.join(' AND ')} ORDER BY timestamp DESC LIMIT ?`)
+        .all(...params)
+    );
+    if (rows.length === 0) return { count: 0, p50: 0, p95: 0, p99: 0, avg: 0, max: 0 };
+    const values = rows.map((r) => Number(r.duration_ms || 0)).sort((a, b) => a - b);
+    const sum = values.reduce((acc, v) => acc + v, 0);
+    const pick = (/** @type {number} */ pct) => {
+      const idx = Math.min(values.length - 1, Math.max(0, Math.ceil((pct / 100) * values.length) - 1));
+      return Math.round(values[idx] * 100) / 100;
+    };
+    return {
+      count: values.length,
+      p50: pick(50),
+      p95: pick(95),
+      p99: pick(99),
+      avg: Math.round((sum / values.length) * 100) / 100,
+      max: Math.round(values[values.length - 1] * 100) / 100,
+    };
+  }
+
   close() {
     try {
       this._db.close();

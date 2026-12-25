@@ -99,6 +99,7 @@
     "ioredis": "^6.2.0",
     "koffi": "^3.5.1",
     "linkedom": "^0.18.15",
+    "lru-cache": "^11.6.6",
     "meshcentral": "^1.3.2",
     "mysql2": "^3.27.0",
     "node-notifier": "^12.1.0",

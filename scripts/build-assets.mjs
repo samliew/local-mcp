@@ -186,8 +186,20 @@ export async function buildMcpAppHtml(opts) {
  *
  * @returns {Promise<string>}
  */
+/**
+ * Reads and minifies `src/shared/mcp-app-base.css` via esbuild for inline injection.
+ *
+ * @returns {Promise<string | null>}
+ */
+async function loadMinifiedBaseCss() {
+  if (!existsSync(MCP_APP_BASE_CSS_PATH)) return null;
+  const raw = await fs.readFile(MCP_APP_BASE_CSS_PATH, 'utf8');
+  const res = await esbuild.transform(raw, { loader: 'css', minify: true });
+  return res.code.trim();
+}
+
 export async function buildInspectorHtml() {
-  const baseCss = existsSync(MCP_APP_BASE_CSS_PATH) ? await fs.readFile(MCP_APP_BASE_CSS_PATH, 'utf8') : null;
+  const baseCss = await loadMinifiedBaseCss();
   return buildMcpAppHtml({
     templatePath: TEMPLATE_PATH,
     entryPath: ENTRY_PATH,
@@ -202,7 +214,7 @@ export async function buildInspectorHtml() {
  * @returns {Promise<Array<{ id: string, outPath: string, html: string }>>}
  */
 export async function buildAllMcpAppHtmls() {
-  const baseCss = existsSync(MCP_APP_BASE_CSS_PATH) ? await fs.readFile(MCP_APP_BASE_CSS_PATH, 'utf8') : null;
+  const baseCss = await loadMinifiedBaseCss();
   return Promise.all(
     MCP_APP_BUNDLES.map(async (b) => ({
       id: b.id,
