@@ -25,6 +25,8 @@ const UFUZZY_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'ufuzzy-client.js
 const UFUZZY_BUNDLE_OUT = path.join(JS_DIST_DIR, 'ufuzzy.bundle.js');
 const EDITOR_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'editor-client.js');
 const EDITOR_BUNDLE_OUT = path.join(JS_DIST_DIR, 'editor.bundle.js');
+const DAG_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'dag-client.js');
+const DAG_BUNDLE_OUT = path.join(JS_DIST_DIR, 'dag.bundle.js');
 const UPLOT_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'uplot-client.js');
 const UPLOT_BUNDLE_OUT = path.join(JS_DIST_DIR, 'uplot.bundle.js');
 const UPLOT_CSS_SRC = path.join(ROOT_DIR, 'node_modules', 'uplot', 'dist', 'uPlot.min.css');
@@ -307,6 +309,29 @@ export async function buildEditorAsset() {
   return js;
 }
 
+/**
+ * Bundles `@dagrejs/dagre` + workflow DAG visualiser for `/automation`.
+ *
+ * @returns {Promise<string>}
+ */
+export async function buildDagAsset() {
+  const bundleResult = await esbuild.build({
+    entryPoints: [DAG_ENTRY_PATH],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: true,
+    legalComments: 'none',
+  });
+  const js = bundleResult.outputFiles?.[0]?.text ?? '';
+  if (!js) {
+    throw new Error('esbuild produced empty bundle for src/shared/dag-client.js');
+  }
+  return js;
+}
+
 export async function buildIdiomorphAsset() {
   const bundleResult = await esbuild.build({
     entryPoints: [IDIOMORPH_ENTRY_PATH],
@@ -356,13 +381,14 @@ export async function buildUplotAssets() {
 
 async function main() {
   const isCheck = process.argv.includes('--check');
-  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs, ufuzzyJs, editorJs, uplotAssets] = await Promise.all([
+  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs, ufuzzyJs, editorJs, dagJs, uplotAssets] = await Promise.all([
     buildAllMcpAppHtmls(),
     buildScssAssets(),
     buildXtermAssets(),
     buildIdiomorphAsset(),
     buildUfuzzyAsset(),
     buildEditorAsset(),
+    buildDagAsset(),
     buildUplotAssets(),
   ]);
 
@@ -452,6 +478,17 @@ async function main() {
     }
 
     try {
+      const curDagJs = await fs.readFile(DAG_BUNDLE_OUT, 'utf8');
+      if (curDagJs !== dagJs) {
+        console.error(`Built dag bundle at ${DAG_BUNDLE_OUT} is out of date. Run "npm run build".`);
+        stale = true;
+      }
+    } catch {
+      console.error(`Missing built dag bundle at ${DAG_BUNDLE_OUT}. Run "npm run build".`);
+      stale = true;
+    }
+
+    try {
       const curUplotJs = await fs.readFile(UPLOT_BUNDLE_OUT, 'utf8');
       if (curUplotJs !== uplotAssets.js) {
         console.error(`Built uplot bundle at ${UPLOT_BUNDLE_OUT} is out of date. Run "npm run build".`);
@@ -494,6 +531,7 @@ async function main() {
     fs.writeFile(IDIOMORPH_BUNDLE_OUT, idiomorphJs, 'utf8'),
     fs.writeFile(UFUZZY_BUNDLE_OUT, ufuzzyJs, 'utf8'),
     fs.writeFile(EDITOR_BUNDLE_OUT, editorJs, 'utf8'),
+    fs.writeFile(DAG_BUNDLE_OUT, dagJs, 'utf8'),
     fs.writeFile(UPLOT_BUNDLE_OUT, uplotAssets.js, 'utf8'),
     ...(uplotAssets.css !== null ? [fs.writeFile(UPLOT_CSS_OUT, uplotAssets.css, 'utf8')] : []),
     ...cssOutputs.map((item) => fs.writeFile(item.out, item.css, 'utf8')),

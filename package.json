@@ -84,6 +84,7 @@
     "@codemirror/lint": "^6.9.8",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
+    "@dagrejs/dagre": "^3.1.5",
     "@duckdb/node-api": "^2.0.1-r.2",
     "@leeoniya/ufuzzy": "^1.0.19",
     "@lezer/highlight": "^1.2.5",

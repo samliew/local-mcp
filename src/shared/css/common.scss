@@ -3725,3 +3725,66 @@ dialog {
   font-size: 13px;
   font-weight: 400;
 }
+
+/* Interactive workflow DAG visualiser */
+.lmcp-dag-toolbar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.lmcp-dag-viewport {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg);
+  padding: 8px;
+  max-height: 480px;
+}
+.lmcp-dag-box {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+.lmcp-dag-node {
+  cursor: pointer;
+}
+.lmcp-dag-node:focus {
+  outline: none;
+}
+.lmcp-dag-node:focus .lmcp-dag-box {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.lmcp-dag-status-running .lmcp-dag-box {
+  stroke: var(--accent);
+}
+.lmcp-dag-status-succeeded .lmcp-dag-box {
+  stroke: var(--ok, #3fb950);
+}
+.lmcp-dag-status-failed .lmcp-dag-box {
+  stroke: var(--danger, #f85149);
+}
+.lmcp-dag-status-skipped .lmcp-dag-box,
+.lmcp-dag-status-cancelled .lmcp-dag-box {
+  stroke: var(--muted);
+  stroke-dasharray: 4 2;
+}
+.lmcp-dag-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.lmcp-dag-tool,
+.lmcp-dag-pill,
+.lmcp-dag-empty {
+  fill: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.lmcp-dag-edge {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+.lmcp-dag-arrow-head {
+  fill: var(--muted);
+}
