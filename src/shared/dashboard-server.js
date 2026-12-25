@@ -275,6 +275,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {() => Promise<Record<string, unknown>>} [pickFolderMount]
  * @property {(dirPath: string, readOnly?: boolean) => Promise<Record<string, unknown>>} [addFolderMount]
  * @property {(name: string) => Promise<Record<string, unknown>>} [removeFolderMount]
+ * @property {(service: string, targetId: string) => Record<string, unknown>} [clearAuthCooldown]
  * @property {(name: string, allowRemoteMcp: boolean) => Promise<Record<string, unknown>>} [setFolderMountAllowRemote]
  * @property {(mounts: Array<{ path: string, readOnly?: boolean }>) => Promise<Record<string, unknown>>} [replaceFolderMounts]
  * @property {() => Promise<Array<Record<string, unknown>>>} [listFolderSnapshots]
@@ -2850,6 +2851,26 @@ export class DashboardServer {
         const result = await this._controller.removeFolderMount(body.name.trim());
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/security/auth-cooldown/clear') {
+        if (!this._controller.clearAuthCooldown) {
+          sendJson(res, 501, { error: 'Auth cooldown guard is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (
+          typeof body.service !== 'string' ||
+          !body.service.trim() ||
+          typeof body.targetId !== 'string' ||
+          !body.targetId.trim()
+        ) {
+          sendJson(res, 400, { error: 'Missing "service" (string) or "targetId" (string) field.' });
+          return;
+        }
+        const result = this._controller.clearAuthCooldown(body.service.trim(), body.targetId.trim());
+        sendJson(res, 200, { ok: true, ...result });
         return;
       }
 

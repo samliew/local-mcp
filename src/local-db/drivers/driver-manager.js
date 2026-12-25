@@ -1,4 +1,5 @@
 // @ts-check
+import { computeCredentialFingerprint, isDbAuthFailureError } from '../../shared/auth-cooldown.js';
 import { classifySql, extractSqlIdentifiers, validateReadOnlySql } from '../../shared/sql-guard.js';
 import {
   closeDuckDbPool,
@@ -50,6 +51,52 @@ import {
 export const MAX_QUERY_OUTPUT_BYTES = 64 * 1024;
 export const MAX_QUERY_ROWS = 1000;
 export const MAX_EXPORT_ROWS = 10_000;
+
+/**
+ * Computes a credential fingerprint for network-authenticated DB drivers (`postgres`, `mysql`, `redis`).
+ * Returns `null` for embedded local file drivers (`sqlite`, `duckdb`).
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @returns {string | null}
+ */
+export function computeDbCredentialFingerprint(conn) {
+  if (conn.driver !== 'postgres' && conn.driver !== 'mysql' && conn.driver !== 'redis') return null;
+  const s = conn.secrets ?? {};
+  return computeCredentialFingerprint([
+    conn.driver,
+    conn.host,
+    conn.port,
+    conn.database,
+    conn.username,
+    s.password,
+    s.connectionString,
+  ]);
+}
+
+/**
+ * Runs a DB driver operation guarded by the failed-auth cooldown tracker.
+ *
+ * @template T
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {import('../../shared/auth-cooldown.js').AuthCooldownTracker | null | undefined} authCooldown
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withDbAuthCooldown(conn, authCooldown, fn) {
+  const fp = computeDbCredentialFingerprint(conn);
+  if (authCooldown && fp) {
+    authCooldown.assertNotBlocked('db', conn.id, fp, conn.name || conn.id);
+  }
+  try {
+    return await fn();
+  } catch (err) {
+    if (authCooldown && fp && isDbAuthFailureError(conn.driver, err)) {
+      const msg = err instanceof Error ? err.message : String(err);
+      authCooldown.recordAuthFailure('db', conn.id, fp, msg);
+    }
+    throw err;
+  }
+}
 
 /**
  * Closes any cached PostgreSQL and MySQL pools cleanly on service shutdown.

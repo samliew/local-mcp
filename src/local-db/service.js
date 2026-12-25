@@ -14,7 +14,7 @@ import { redactInlineCredentials } from '../shared/audit-log.js';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_DB_SETTINGS } from '../shared/settings-store.js';
 import { DbConnectionStore } from './connection-store.js';
-import { closeAllDbPools, resetDbPool, testDbConnection } from './drivers/driver-manager.js';
+import { closeAllDbPools, resetDbPool, testDbConnection, withDbAuthCooldown } from './drivers/driver-manager.js';
 import { createDbTools } from './tools.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -56,6 +56,7 @@ export class LocalDbService extends McpServiceBase {
    *   getDashboardUrl?: () => string,
    *   isGlobalReadOnly?: () => boolean,
    *   isEnforceRemoteTargetOptIn?: () => boolean,
+   *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
    *   onStatusChanged?: () => void,
    * }} [options]
    */
@@ -77,6 +78,7 @@ export class LocalDbService extends McpServiceBase {
     });
 
     this._settingsStore = options.settingsStore ?? null;
+    this._authCooldown = options.authCooldown ?? null;
     this._getDbSettings =
       options.getDbSettings ?? (() => this._settingsStore?.get().services?.db ?? DEFAULT_DB_SETTINGS);
     this._getFolderMounts = options.getFolderMounts;
@@ -122,6 +124,7 @@ export class LocalDbService extends McpServiceBase {
       getStore: () => this._connectionStore,
       getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
       isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
+      getAuthCooldown: () => this._authCooldown,
       getFolderMounts: this._getFolderMounts,
       getFolderReadOnly: this._getFolderReadOnly,
       onMetric: (kind) => {
@@ -245,7 +248,7 @@ export class LocalDbService extends McpServiceBase {
     const conn = this._connectionStore.getFull(id);
     if (!conn) throw new Error(`Database connection "${id}" not found.`);
     try {
-      const res = await testDbConnection(conn);
+      const res = await withDbAuthCooldown(conn, this._authCooldown, () => testDbConnection(conn));
       this._connectionStore.recordTestResult(conn.id, true, null, res.version);
       this._onStatusChanged();
       return { connectionId: conn.id, driver: conn.driver, ...res };

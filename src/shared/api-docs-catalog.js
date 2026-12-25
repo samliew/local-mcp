@@ -1609,6 +1609,21 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'security-auth-cooldown-clear',
+    method: 'POST',
+    path: '/api/security/auth-cooldown/clear',
+    category: 'settings-security',
+    summary: 'Clear an active failed-auth cooldown',
+    description:
+      'Clears an active failed-auth lockout cooldown for a specific service target so subsequent requests may retry immediately.',
+    requestExample: { service: 'db', targetId: 'prod-pg' },
+    responseExample: { ok: true, cleared: true, activeCooldowns: [] },
+    statusCodes: [
+      { code: 200, description: 'Cooldown cleared (or was not active)' },
+      { code: 400, description: 'Missing service or targetId' },
+    ],
+  },
+  {
     id: 'folder-mounts-remote-post',
     method: 'POST',
     path: '/api/folder/mounts/remote',

@@ -451,6 +451,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} sharedBrowserContext
  * @property {boolean} readOnlyMode
  * @property {boolean} [enforceRemoteTargetOptIn]
+ * @property {number} [authCooldownMs]
  * @property {boolean} blockInternalUrls
  * @property {string[]} blockedDomains
  * @property {string[]} allowedDomains
@@ -834,6 +835,7 @@ export const DEFAULT_USER_SETTINGS = {
   sharedBrowserContext: true,
   readOnlyMode: false,
   enforceRemoteTargetOptIn: true,
+  authCooldownMs: 900_000,
   blockInternalUrls: true,
   blockedDomains: [],
   allowedDomains: [],
@@ -2386,6 +2388,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   if (typeof patch.readOnlyMode === 'boolean') next.readOnlyMode = patch.readOnlyMode;
   if (typeof patch.enforceRemoteTargetOptIn === 'boolean') {
     next.enforceRemoteTargetOptIn = patch.enforceRemoteTargetOptIn;
+  }
+  if (typeof patch.authCooldownMs === 'number' && Number.isFinite(patch.authCooldownMs)) {
+    next.authCooldownMs = Math.min(3_600_000, Math.max(60_000, Math.round(patch.authCooldownMs)));
   }
   if (typeof patch.blockInternalUrls === 'boolean') next.blockInternalUrls = patch.blockInternalUrls;
   if (patch.blockedDomains !== undefined) {

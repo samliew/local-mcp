@@ -91,6 +91,7 @@ export class LocalConnectorService extends McpServiceBase {
    *   isGlobalReadOnly?: () => boolean,
    *   isEnforceRemoteTargetOptIn?: () => boolean,
    *   lookupFn?: import('node:dns/promises').lookup,
+   *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
    *   fetchFn?: typeof import('../shared/ssrf-guard.js').pinnedFetch,
    *   mcpClientFactory?: ConstructorParameters<typeof McpFederationManager>[0]['clientFactory'],
    * }} [options]
@@ -113,6 +114,7 @@ export class LocalConnectorService extends McpServiceBase {
     });
 
     this._settingsStore = options.settingsStore ?? null;
+    this._authCooldown = options.authCooldown ?? null;
     this._getConnectorSettings =
       options.getConnectorSettings ??
       (() => this._settingsStore?.get().services?.connector ?? DEFAULT_CONNECTOR_SETTINGS);
@@ -173,6 +175,7 @@ export class LocalConnectorService extends McpServiceBase {
         onBytesIn: (n) => {
           this._telemetry.bytesIn += n;
         },
+        authCooldown: this._authCooldown,
         fetchFn: options.fetchFn,
       });
 

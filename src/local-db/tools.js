@@ -20,6 +20,7 @@ import {
   queryDb,
   scanRedisDb,
   testDbConnection,
+  withDbAuthCooldown,
 } from './drivers/driver-manager.js';
 
 const MAX_EXPORT_BYTES = 5 * 1024 * 1024; // 5 MiB
@@ -80,6 +81,7 @@ function requireEnabledConnection(store, connectionId, ctx = undefined, enforceR
  *   getStore: () => import('./connection-store.js').DbConnectionStore,
  *   getReadOnly: () => boolean,
  *   isEnforceRemoteTargetOptIn?: () => boolean,
+ *   getAuthCooldown?: () => import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
  *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
  *   getFolderReadOnly?: () => boolean,
  *   onMetric?: (kind: 'query' | 'write' | 'writeBlocked' | 'approvalRequested' | 'export') => void,
@@ -92,6 +94,7 @@ export function createDbTools(deps) {
     getStore,
     getReadOnly,
     isEnforceRemoteTargetOptIn = () => true,
+    getAuthCooldown = () => null,
     getFolderMounts,
     getFolderReadOnly,
     onMetric = () => {},
@@ -170,7 +173,7 @@ export function createDbTools(deps) {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         try {
-          const res = await testDbConnection(conn);
+          const res = await withDbAuthCooldown(conn, getAuthCooldown(), () => testDbConnection(conn));
           store.recordTestResult(conn.id, true, null, res.version);
           return { connectionId: conn.id, driver: conn.driver, ...res };
         } catch (err) {
@@ -215,7 +218,7 @@ export function createDbTools(deps) {
         let objects = /** @type {Awaited<ReturnType<typeof listDbSchemas>> | undefined} */ (schemaCache.get(cacheKey));
         const cached = objects !== undefined;
         if (!objects) {
-          objects = await listDbSchemas(conn);
+          objects = await withDbAuthCooldown(conn, getAuthCooldown(), () => listDbSchemas(conn));
           schemaCache.set(cacheKey, objects);
         }
         store.recordUse(conn.id);
@@ -325,11 +328,13 @@ export function createDbTools(deps) {
       handler: async (args, ctx) => {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
-        const res = await queryDb(conn, String(args.sql), {
-          params: Array.isArray(args.params) ? args.params : [],
-          maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
-          mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
-        });
+        const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          queryDb(conn, String(args.sql), {
+            params: Array.isArray(args.params) ? args.params : [],
+            maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
+            mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
+          })
+        );
         store.recordUse(conn.id);
         onMetric('query');
         return {
@@ -380,9 +385,11 @@ export function createDbTools(deps) {
       handler: async (args, ctx) => {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
-        const plan = await explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : [], {
-          mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
-        });
+        const plan = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : [], {
+            mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
+          })
+        );
         store.recordUse(conn.id);
         onMetric('query');
         return {
@@ -602,12 +609,14 @@ export function createDbTools(deps) {
         const maxRows = typeof args.maxRows === 'number' ? Math.min(MAX_EXPORT_ROWS, args.maxRows) : 2000;
         const format = args.format === 'json' ? 'json' : 'csv';
 
-        const result = await queryDb(conn, sql, {
-          params: Array.isArray(args.params) ? args.params : [],
-          maxRows,
-          maxOutputBytes: MAX_EXPORT_BYTES,
-          mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
-        });
+        const result = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          queryDb(conn, sql, {
+            params: Array.isArray(args.params) ? args.params : [],
+            maxRows,
+            maxOutputBytes: MAX_EXPORT_BYTES,
+            mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
+          })
+        );
 
         const payload =
           format === 'json'
@@ -694,12 +703,14 @@ export function createDbTools(deps) {
       handler: async (args, ctx) => {
         const store = getStore();
         const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
-        const res = await scanRedisDb(conn, {
-          match: typeof args.match === 'string' ? args.match : undefined,
-          count: typeof args.count === 'number' ? args.count : undefined,
-          maxKeys: typeof args.maxKeys === 'number' ? args.maxKeys : undefined,
-          cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
-        });
+        const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          scanRedisDb(conn, {
+            match: typeof args.match === 'string' ? args.match : undefined,
+            count: typeof args.count === 'number' ? args.count : undefined,
+            maxKeys: typeof args.maxKeys === 'number' ? args.maxKeys : undefined,
+            cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+          })
+        );
         store.recordUse(conn.id);
         onMetric('query');
         return {

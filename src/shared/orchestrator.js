@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import open from 'open';
 import { ApprovalQueue } from './approval-queue.js';
 import { AuditLog } from './audit-log.js';
+import { AuthCooldownTracker } from './auth-cooldown.js';
 import { BrowserTaskAgent } from '../local-browser/browser-agent.js';
 import { CloudflareManager } from './cloudflare-manager.js';
 import { DashboardServer, getLanDashboardUrls } from './dashboard-server.js';
@@ -672,9 +673,30 @@ export class LocalBrowserMcpOrchestrator {
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'download'),
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
     });
+    /** @type {AuthCooldownTracker} */
+    this.authCooldown = new AuthCooldownTracker({
+      cooldownMs: initialSettings.authCooldownMs,
+      onCooldownTriggered: (entry) => {
+        this.auditLog.record({
+          clientIp: '127.0.0.1',
+          httpMethod: 'INTERNAL',
+          transport: 'internal',
+          path: `/${entry.serviceId}/auth-cooldown`,
+          rpcMethod: 'auth_cooldown_triggered',
+          toolName: `${entry.serviceId}:auth_cooldown`,
+          argsSummary: `targetId=${entry.targetId}`,
+          statusCode: 429,
+          durationMs: 0,
+          outcome: 'denied',
+          note: `Paused target "${entry.targetId}" until ${entry.expiresAt}: ${entry.reason}`,
+        });
+      },
+    });
+
     /** @type {LocalConnectorService} */
     this.connectorService = new LocalConnectorService({
       enabled: initialSettings.services.connector.enabled,
+      authCooldown: this.authCooldown,
       trayEnabled: initialSettings.services.connector.trayEnabled,
       readOnly: initialSettings.services.connector.readOnly,
       disabledTools: initialSettings.services.connector.disabledTools,
@@ -709,6 +731,7 @@ export class LocalBrowserMcpOrchestrator {
     /** @type {LocalDbService} */
     this.dbService = new LocalDbService({
       enabled: initialSettings.services.db.enabled,
+      authCooldown: this.authCooldown,
       trayEnabled: initialSettings.services.db.trayEnabled,
       readOnly: initialSettings.services.db.readOnly,
       disabledTools: initialSettings.services.db.disabledTools,
@@ -2908,6 +2931,10 @@ export class LocalBrowserMcpOrchestrator {
           }
           await this._persistFolderSettings();
           return { removed };
+        },
+        clearAuthCooldown: (service, targetId) => {
+          const cleared = this.authCooldown.clearTarget(service, targetId);
+          return { cleared, activeCooldowns: this.authCooldown.listActiveCooldowns() };
         },
         setFolderMountAllowRemote: async (name, allowRemoteMcp) => {
           try {

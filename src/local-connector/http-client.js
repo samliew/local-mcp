@@ -1,4 +1,5 @@
 // @ts-check
+import { computeCredentialFingerprint } from '../shared/auth-cooldown.js';
 import { pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { buildWebhookRequest, redactWebhookText } from '../shared/webhook-notifier.js';
 import { validateConnectorHeaders } from './connection-store.js';
@@ -179,6 +180,7 @@ export class ConnectorHttpClient {
    *   fetchFn?: typeof pinnedFetch,
    *   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>,
    *   onBytesIn?: (bytes: number) => void,
+   *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
    * }} options
    */
   constructor(options) {
@@ -188,6 +190,21 @@ export class ConnectorHttpClient {
     this._fetchFn = options.fetchFn ?? pinnedFetch;
     this._sleepFn = options.sleepFn ?? sleepWithSignal;
     this._onBytesIn = options.onBytesIn ?? (() => {});
+    this._authCooldown = options.authCooldown ?? null;
+  }
+
+  /**
+   * Computes a static-credential fingerprint for failed-auth cooldown tracking.
+   * Returns null for `none` and `oauth2` connections (OAuth handles refresh).
+   *
+   * @param {import('../shared/settings-store.js').ConnectorConnection} conn
+   * @returns {string | null}
+   */
+  _staticAuthFingerprint(conn) {
+    const authType = conn.auth?.type;
+    if (authType !== 'apiKey' && authType !== 'bearer' && authType !== 'basic') return null;
+    const s = conn.secrets ?? {};
+    return computeCredentialFingerprint([authType, s.apiKey, s.accessToken, s.username, s.password]);
   }
 
   /**
@@ -221,6 +238,10 @@ export class ConnectorHttpClient {
   async executeRequest(req) {
     const startedAt = Date.now();
     const conn = req.conn;
+    const authFp = this._staticAuthFingerprint(conn);
+    if (this._authCooldown && authFp) {
+      this._authCooldown.assertNotBlocked('connector', conn.id, authFp, conn.name || conn.id);
+    }
     const settings = this._store.getSettings();
     const scrubList = buildSecretScrubList(conn.secrets);
     const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
@@ -297,6 +318,9 @@ export class ConnectorHttpClient {
         await this._oauth.forceRefresh(conn);
         const refreshed = this._store.get(conn.id) ?? conn;
         return this.executeRequest({ ...req, conn: refreshed, _retried: true });
+      }
+      if (res.status === 401 && this._authCooldown && authFp) {
+        this._authCooldown.recordAuthFailure('connector', conn.id, authFp, 'HTTP 401 Unauthorized');
       }
 
       const shaped = this._shapeResponse(res, scrubList, Date.now() - startedAt);
