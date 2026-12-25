@@ -22,7 +22,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { killProcessTree } from '../shared/force-stop.js';
 import { processRegistry } from '../shared/process-registry.js';
-import { pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
+import { isLocalHostIp, pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { redactWebhookText } from '../shared/webhook-notifier.js';
 import { sanitizeConnectorArgsForAudit } from './policy.js';
 
@@ -266,8 +266,8 @@ export function isSelfFederationUrl(rawUrl, blockedPorts) {
     return true;
   }
   const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
-  if (!isLoopback) return false;
+  const isLocal = host === 'localhost' || host === '0.0.0.0' || isLocalHostIp(host);
+  if (!isLocal) return false;
   const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
   const set = blockedPorts instanceof Set ? blockedPorts : new Set(blockedPorts);
   return set.has(port);
@@ -350,7 +350,7 @@ function extractConnectionSecrets(conn) {
   const out = [];
   const s = conn.secrets;
   if (!s) return out;
-  for (const val of [s.apiKey, s.password, s.clientSecret, s.webhookUrl, s.accessToken, s.refreshToken]) {
+  for (const val of Object.values(s)) {
     if (typeof val === 'string' && val.length >= 4) out.push(val);
   }
   if (s.env && typeof s.env === 'object') {
@@ -589,6 +589,8 @@ export class McpFederationManager {
         }
         const check = await validateOutboundUrl(urlStr, {
           allowPrivate,
+          blockedLocalPorts: blockedPorts,
+          blockMetadataIps: true,
           lookupFn,
         });
         if (!check.ok) {
@@ -656,6 +658,8 @@ export class McpFederationManager {
             body: /** @type {any} */ (init?.body),
             signal: init?.signal ?? undefined,
             allowPrivate,
+            blockedLocalPorts: blockedPorts,
+            blockMetadataIps: true,
             lookupFn,
             stripAuthHeaders,
           })

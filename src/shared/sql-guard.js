@@ -77,6 +77,14 @@ export const FORBIDDEN_READ_FUNCTIONS = new Set([
   'PG_READ_FILE',
   'PG_READ_BINARY_FILE',
   'PG_LS_DIR',
+  'PG_STAT_FILE',
+  'LO_IMPORT',
+  'LO_EXPORT',
+  'LO_GET',
+  'LO_FROM_BYTEA',
+  'DBLINK',
+  'DBLINK_EXEC',
+  'DBLINK_CONNECT',
   'LOAD_FILE',
 ]);
 
@@ -369,16 +377,20 @@ export function quoteSqliteIdent(ident) {
 
 /**
  * Extracts all unquoted and quoted SQL identifiers (lowercased) while ignoring
- * SQL comments (`--`, `/* ... *\/`) and string literals (`'...'`, `E'...'`, `$$...$$`).
+ * SQL comments (`--`, `/* ... *\/`, MySQL `#` and lexing inside `/*!...*\/`)
+ * and string literals (`'...'`, `E'...'`, `$$...$$`).
  *
  * @param {string} sql
+ * @param {{ dialect?: 'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis' }} [options]
  * @returns {string[]}
  */
-export function extractSqlIdentifiers(sql) {
+export function extractSqlIdentifiers(sql, options = {}) {
   const src = String(sql ?? '');
+  const isMysql = options.dialect === 'mysql';
   /** @type {string[]} */
   const idents = [];
   let i = 0;
+  let execCommentDepth = 0;
 
   while (i < src.length) {
     const ch = src[i];
@@ -391,7 +403,23 @@ export function extractSqlIdentifiers(sql) {
       while (i < src.length && src[i] !== '\n') i += 1;
       continue;
     }
+    if (isMysql && ch === '#') {
+      i += 1;
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (execCommentDepth > 0 && ch === '*' && src[i + 1] === '/') {
+      execCommentDepth -= 1;
+      i += 2;
+      continue;
+    }
     if (ch === '/' && src[i + 1] === '*') {
+      if (src[i + 2] === '!') {
+        execCommentDepth += 1;
+        i += 3;
+        while (i < src.length && src[i] >= '0' && src[i] <= '9') i += 1;
+        continue;
+      }
       i += 2;
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
       i = Math.min(src.length, i + 2);
@@ -428,6 +456,10 @@ export function extractSqlIdentifiers(sql) {
     if (ch === "'") {
       i += 1;
       while (i < src.length) {
+        if (isMysql && src[i] === '\\' && i + 1 < src.length) {
+          i += 2;
+          continue;
+        }
         if (src[i] === "'" && src[i + 1] === "'") {
           i += 2;
           continue;
@@ -445,6 +477,11 @@ export function extractSqlIdentifiers(sql) {
       i += 1;
       let val = '';
       while (i < src.length) {
+        if (isMysql && close === '"' && src[i] === '\\' && i + 1 < src.length) {
+          val += src[i + 1];
+          i += 2;
+          continue;
+        }
         if (src[i] === close && src[i + 1] === close && close !== ']') {
           val += close;
           i += 2;

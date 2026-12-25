@@ -174,8 +174,11 @@ function scrubToken(message, token) {
  * @param {string} value
  */
 function assertNoControlChars(fieldName, value) {
-  if (/[\r\n\0]/.test(value)) {
-    throw new MdmIpcError(`Invalid control characters (CR/LF/NUL) in "${fieldName}".`, 'invalid_argument', false);
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      throw new MdmIpcError(`Invalid control characters in "${fieldName}".`, 'invalid_argument', false);
+    }
   }
 }
 
@@ -190,8 +193,11 @@ function assertSafeCliArg(fieldName, value) {
   if (!str) {
     throw new Error(`Missing required CLI argument "${fieldName}".`);
   }
-  if (/[\r\n\0]/.test(str)) {
-    throw new Error(`Invalid control characters in CLI argument "${fieldName}".`);
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      throw new Error(`Invalid control characters in CLI argument "${fieldName}".`);
+    }
   }
   if (str.startsWith('-')) {
     throw new Error(`CLI argument "${fieldName}" must not start with "-".`);

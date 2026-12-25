@@ -11,6 +11,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { redactToken } from '../shared/keyring-store.js';
 import { processRegistry } from '../shared/process-registry.js';
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -210,23 +211,23 @@ const PLAYWRIGHT_SENSITIVE_ENV_RE =
  */
 export function buildPlaywrightEnv(extensionToken, baseEnv = process.env) {
   const trimmed = typeof extensionToken === 'string' ? extensionToken.trim() : '';
-  const hasSensitive = Object.keys(baseEnv).some((k) => PLAYWRIGHT_SENSITIVE_ENV_RE.test(k));
-  const hasInheritedExtToken = Object.prototype.hasOwnProperty.call(baseEnv, 'PLAYWRIGHT_MCP_EXTENSION_TOKEN');
-  if (!trimmed && !hasInheritedExtToken && !hasSensitive) {
-    return undefined;
-  }
-  /** @type {NodeJS.ProcessEnv} */
-  const nextEnv = {};
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (PLAYWRIGHT_SENSITIVE_ENV_RE.test(k)) continue;
-    nextEnv[k] = v;
+  const extra = /** @type {Record<string, string | undefined>} */ ({});
+  // Preserve Playwright-specific non-secret config vars when present
+  for (const [k, v] of Object.entries(baseEnv ?? {})) {
+    if (v === undefined) continue;
+    if (
+      (k.startsWith('PLAYWRIGHT_') && k !== 'PLAYWRIGHT_MCP_EXTENSION_TOKEN' && !PLAYWRIGHT_SENSITIVE_ENV_RE.test(k)) ||
+      k === 'CHROME_PATH'
+    ) {
+      extra[k] = v;
+    }
   }
   if (trimmed) {
-    nextEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN = trimmed;
+    extra.PLAYWRIGHT_MCP_EXTENSION_TOKEN = trimmed;
   } else {
-    delete nextEnv.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+    extra.PLAYWRIGHT_MCP_EXTENSION_TOKEN = undefined;
   }
-  return nextEnv;
+  return buildMinimalSubprocessEnv(extra, baseEnv);
 }
 
 /**
@@ -417,7 +418,11 @@ export function launchLocalChromeForCdp(options = {}) {
   const child = doSpawn(found || 'google-chrome', launchArgs, {
     detached: true,
     stdio: 'ignore',
+    env: buildPlaywrightEnv(undefined),
   });
+  if (typeof child.on === 'function') {
+    child.on('error', () => {});
+  }
   if (typeof child.unref === 'function') {
     child.unref();
   }
@@ -542,6 +547,9 @@ export function buildPlaywrightArgs(options) {
     }
     if (token === '--port' || token.startsWith('--port=')) {
       throw new Error('Overriding --port in extra Playwright args is forbidden; managed port is mandatory.');
+    }
+    if (token === '--cdp-endpoint' || token.startsWith('--cdp-endpoint=')) {
+      throw new Error('Overriding --cdp-endpoint in extra Playwright args is forbidden; use the managed CDP setting.');
     }
     if (token === '--allowed-hosts') {
       const nextVal = options.playwrightExtraArgs[i + 1];

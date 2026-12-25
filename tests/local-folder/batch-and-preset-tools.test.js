@@ -535,7 +535,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       );
       await assert.rejects(
         () => byName('git_show').handler({ mount: 'test', ref: 'HEAD:.env' }, makeDocCtx(true)),
-        /Secret Guard/
+        /blob specifiers|commit references/i
       );
       assert.equal(typeof (await byName('git_branches').handler({ mount: 'test' }, makeDocCtx())).output, 'string');
     } finally {

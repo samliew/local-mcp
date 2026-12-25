@@ -850,6 +850,9 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
       }
     } else if (!options.execFileFn && inspection.format === 'tar.gz') {
       const tarArgs = ['-xf', '-', '-C', stagingDir];
+      if (process.platform === 'linux') {
+        tarArgs.push('--force-local');
+      }
       if (process.platform !== 'win32') {
         tarArgs.push('--no-same-owner', '--no-same-permissions');
       }

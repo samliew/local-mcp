@@ -501,6 +501,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     let installCalls = 0;
     const helper = new ElevatedHelper({
       platform: 'win32',
+      execFileFn: async () => ({ stdout: '', stderr: '' }),
       isElevatedFn: async () => false,
       getTaskStatusFn: async () => ({
         supported: true,

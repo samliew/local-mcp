@@ -253,6 +253,8 @@ export async function validateDownloadUrl(rawUrl, settings, options = {}) {
     try {
       const probe = await probeFn(parsed.toString(), {
         lookupFn: options.lookupFn,
+        allowPrivate: !blockInternal,
+        blockMetadataIps: true,
         signal: options.signal,
       });
       const finalParsed = new URL(probe.finalUrl);

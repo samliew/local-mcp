@@ -783,6 +783,7 @@ export class MountSemanticIndex {
 
     /** @type {Map<string, { chunk: IndexedChunk, bm25Rank: number | null, bm25Score: number, vecRank: number | null, vecScore: number }>} */
     const combined = new Map();
+    const sgEnabled = this._getSecretGuardEnabled();
 
     // 1. BM25 keyword search via Orama
     if (modeUsed === 'keyword' || modeUsed === 'hybrid') {
@@ -795,6 +796,7 @@ export class MountSemanticIndex {
         let rank = 1;
         for (const hit of res.hits) {
           const doc = /** @type {IndexedChunk} */ (hit.document);
+          if (checkSecretGuard(doc.relPath, { enabled: sgEnabled }).blocked) continue;
           if (globRe && !globRe.test(doc.relPath)) continue;
           if (extFilter && doc.ext !== extFilter) continue;
           const prev = combined.get(doc.id);
@@ -848,6 +850,7 @@ export class MountSemanticIndex {
         });
         const doc = /** @type {IndexedChunk | undefined} */ (lookup.hits[0]?.document);
         if (!doc) continue;
+        if (checkSecretGuard(doc.relPath, { enabled: sgEnabled }).blocked) continue;
         if (globRe && !globRe.test(doc.relPath)) continue;
         if (extFilter && doc.ext !== extFilter) continue;
         combined.set(doc.id, {
@@ -1106,6 +1109,7 @@ export class MountSemanticIndex {
       rootPath: state.rootPath,
       embeddingsMode: state.embeddingsMode,
       embeddingModel: state.embeddingModel,
+      secretGuardEnabled: Boolean(this._getSecretGuardEnabled()),
       totalContentBytes: state.totalContentBytes,
       overflowed: state.overflowed,
       lastUpdatedAt: state.lastUpdatedAt,
@@ -1148,6 +1152,9 @@ export class MountSemanticIndex {
       return null;
     }
     if (parsed.embeddingsMode !== settings.embeddingsMode || parsed.embeddingModel !== settings.embeddingModel) {
+      return null;
+    }
+    if (this._getSecretGuardEnabled() && parsed.secretGuardEnabled === false) {
       return null;
     }
 

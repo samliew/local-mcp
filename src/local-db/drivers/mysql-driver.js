@@ -49,10 +49,29 @@ export function validateMysqlConnectionString(dsn, requireSsl) {
   if (parsed.protocol !== 'mysql:') {
     throw new Error(`Unsupported MySQL connectionString scheme "${parsed.protocol}".`);
   }
-  if (requireSsl) {
-    const ssl = (parsed.searchParams.get('ssl') || parsed.searchParams.get('sslmode') || '').toLowerCase();
-    if (ssl === 'false' || ssl === 'disable' || ssl === 'disabled') {
-      throw new Error(`connectionString ssl="${ssl}" conflicts with TLS enabled.`);
+  const forbiddenParams = new Set(['multiplestatements', 'localinfile', 'flags']);
+  for (const [k, rawVal] of parsed.searchParams.entries()) {
+    const key = k.toLowerCase();
+    if (forbiddenParams.has(key)) {
+      throw new Error(`MySQL connectionString parameter "${k}" is forbidden for security.`);
+    }
+    if (key === 'ssl' || key === 'sslmode') {
+      const val = rawVal.trim().toLowerCase();
+      if (val.startsWith('{') || val.includes('rejectunauthorized')) {
+        throw new Error(`MySQL connectionString parameter "${k}" must not contain JSON or weaken TLS verification.`);
+      }
+      if (
+        requireSsl &&
+        (val === 'false' ||
+          val === '0' ||
+          val === 'disable' ||
+          val === 'disabled' ||
+          val === 'skip-verify' ||
+          val === 'none' ||
+          val === 'preferred')
+      ) {
+        throw new Error(`connectionString ssl="${rawVal}" conflicts with TLS enabled.`);
+      }
     }
   }
 }

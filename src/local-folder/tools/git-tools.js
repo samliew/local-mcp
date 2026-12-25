@@ -1,6 +1,7 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { processRegistry } from '../../shared/process-registry.js';
+import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
@@ -33,6 +34,7 @@ async function runGit(cwd, args, signal) {
         cwd,
         shell: false,
         windowsHide: true,
+        env: buildMinimalSubprocessEnv({ GIT_TERMINAL_PROMPT: '0' }),
         timeout: 15_000,
         maxBuffer: 2 * 1024 * 1024,
         signal,
@@ -131,7 +133,7 @@ async function validateGitRef(ref, mountName, ctx, sgEnabled, toolName) {
       throw new Error(`Invalid git ref "${ref}".`);
     }
     const resolved = await ctx.mounts.resolvePath({ mount: mountName, path: blobPath });
-    if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+    if (checkSecretGuard(resolved.relPath, { enabled: sgEnabled }).blocked) {
       throw new Error(`Secret Guard blocked ${toolName} on sensitive path.`);
     }
   }
@@ -212,7 +214,7 @@ export function createGitTools() {
           if (resolved.relPath.startsWith(':')) {
             throw new Error('Git pathspec magic syntax is not allowed.');
           }
-          if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+          if (checkSecretGuard(resolved.relPath, { enabled: sgEnabled }).blocked) {
             throw new Error('Secret Guard blocked git_diff on sensitive path.');
           }
           gitArgs.push('--', resolved.relPath);
@@ -262,12 +264,24 @@ export function createGitTools() {
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const ref = String(args.ref || 'HEAD').trim();
+        if (ref.includes(':')) {
+          throw new Error('git_show only accepts commit references; blob specifiers (":") are blocked.');
+        }
         await validateGitRef(ref, mount.name, ctx, sgEnabled, 'git_show');
+        const resolvedCommit = (
+          await runGit(absPath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], ctx.signal)
+        ).trim();
+        if (!/^[0-9a-f]{40,64}$/i.test(resolvedCommit)) {
+          throw new Error(`git_show ref "${ref}" did not resolve to a valid commit object.`);
+        }
         const rawOutput = await runGit(
           absPath,
-          ['show', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--relative', ref, '--', '.'],
+          ['show', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--relative', resolvedCommit, '--', '.'],
           ctx.signal
         );
+        if (!rawOutput.startsWith('commit ')) {
+          throw new Error(`git_show refused non-commit output for ref "${ref}".`);
+        }
         const output = filterDiffBySecretGuard(rawOutput, sgEnabled);
         return { mount: mount.name, output: output.slice(0, 64 * 1024) };
       },
@@ -335,7 +349,7 @@ export function createGitTools() {
             if (resolved.relPath.startsWith(':')) {
               throw new Error('Git pathspec magic syntax is not allowed.');
             }
-            if (sgEnabled && checkSecretGuard(resolved.relPath).blocked) {
+            if (checkSecretGuard(resolved.relPath, { enabled: sgEnabled }).blocked) {
               throw new Error('Secret Guard blocked git_inspect on sensitive path.');
             }
             safePaths.push(resolved.relPath);

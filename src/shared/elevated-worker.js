@@ -871,8 +871,17 @@ export async function createElevatedWorkerRuntime(options) {
             : []),
         ].filter(Boolean);
         const normBin = canonicalBin.replace(/\\/g, '/').toLowerCase();
-        const inAllowedDir = allowedDirsRaw.some((dir) => {
-          const normDir = path.resolve(dir).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const resolvedAllowedDirs = await Promise.all(
+          allowedDirsRaw.map(async (dir) => {
+            try {
+              return await realpath(dir);
+            } catch {
+              return path.resolve(dir);
+            }
+          })
+        );
+        const inAllowedDir = resolvedAllowedDirs.some((dir) => {
+          const normDir = dir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
           return normBin.startsWith(`${normDir}/`);
         });
         if (!inAllowedDir) {
@@ -881,22 +890,27 @@ export async function createElevatedWorkerRuntime(options) {
         const flag = action === 'install' ? '-fullinstall' : '-fulluninstall';
         const timeoutMs = Math.min(180_000, Math.max(5_000, Number(params.timeoutMs) || 120_000));
         return await new Promise((resolve) => {
-          execFile(filePath, [flag], { shell: false, windowsHide: true, timeout: timeoutMs }, (err, stdout, stderr) => {
-            if (err) {
-              const code =
-                typeof (/** @type {{ code?: unknown }} */ (err).code) === 'number'
-                  ? /** @type {{ code: number }} */ (err).code
-                  : 1;
-              resolve({
-                ok: false,
-                exitCode: code,
-                stdout: String(stdout ?? ''),
-                stderr: String(stderr ?? '') || (err instanceof Error ? err.message : String(err)),
-              });
-              return;
+          execFile(
+            canonicalBin,
+            [flag],
+            { shell: false, windowsHide: true, timeout: timeoutMs },
+            (err, stdout, stderr) => {
+              if (err) {
+                const code =
+                  typeof (/** @type {{ code?: unknown }} */ (err).code) === 'number'
+                    ? /** @type {{ code: number }} */ (err).code
+                    : 1;
+                resolve({
+                  ok: false,
+                  exitCode: code,
+                  stdout: String(stdout ?? ''),
+                  stderr: String(stderr ?? '') || (err instanceof Error ? err.message : String(err)),
+                });
+                return;
+              }
+              resolve({ ok: true, exitCode: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
             }
-            resolve({ ok: true, exitCode: 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
-          });
+          );
         });
       }
     }

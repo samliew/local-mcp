@@ -248,10 +248,13 @@ export class LocalDbService extends McpServiceBase {
       this._onStatusChanged();
       return { connectionId: conn.id, driver: conn.driver, ...res };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      let msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
+      for (const sec of this.getRedactSecrets()) {
+        if (sec && msg.includes(sec)) msg = msg.split(sec).join('[REDACTED]');
+      }
       this._connectionStore.recordTestResult(conn.id, false, msg);
       this._onStatusChanged();
-      throw err;
+      throw new Error(msg);
     }
   }
 
@@ -292,20 +295,32 @@ export class LocalDbService extends McpServiceBase {
    */
   _sanitizeAuditArgs(_toolName, args) {
     const secrets = this.getRedactSecrets();
-    /** @type {Record<string, unknown>} */
-    const out = {};
-    for (const [k, v] of Object.entries(args ?? {})) {
-      if (typeof v === 'string') {
-        let s = redactInlineCredentials(v);
+    /**
+     * @param {unknown} val
+     * @param {number} [depth]
+     * @returns {unknown}
+     */
+    const scrub = (val, depth = 0) => {
+      if (depth > 8) return '[TRUNCATED]';
+      if (typeof val === 'string') {
+        let s = redactInlineCredentials(val);
         for (const sec of secrets) {
           if (sec && s.includes(sec)) s = s.split(sec).join('[REDACTED]');
         }
-        out[k] = s;
-      } else {
-        out[k] = v;
+        return s;
       }
-    }
-    return out;
+      if (Array.isArray(val)) return val.map((item) => scrub(item, depth + 1));
+      if (val && typeof val === 'object') {
+        /** @type {Record<string, unknown>} */
+        const nested = {};
+        for (const [nk, nv] of Object.entries(val)) {
+          nested[nk] = scrub(nv, depth + 1);
+        }
+        return nested;
+      }
+      return val;
+    };
+    return /** @type {Record<string, unknown>} */ (scrub(args ?? {}, 0));
   }
 
   async stop() {

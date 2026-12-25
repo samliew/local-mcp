@@ -136,11 +136,9 @@ export function createDocTools() {
           path: String(args.path || ''),
         });
         const sec = typeof ctx.getSecurity === 'function' ? ctx.getSecurity() : {};
-        if (sec.secretGuardEnabled !== false) {
-          const guard = checkSecretGuard(relPath);
-          if (guard.blocked) {
-            throw new Error(`Access blocked by Secret Guard: ${guard.reason || relPath}`);
-          }
+        const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
+        if (guard.blocked) {
+          throw new Error(`Access blocked by Secret Guard: ${guard.reason || relPath}`);
         }
         const info = await stat(absPath);
         if (!info.isFile()) {

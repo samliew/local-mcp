@@ -1,6 +1,7 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,6 +37,7 @@ export async function pickFolderNative(opts = {}) {
       const { stdout } = await runExec('powershell.exe', ['-NoProfile', '-STA', '-Command', script], {
         timeout: 120_000,
         windowsHide: true,
+        env: buildMinimalSubprocessEnv(),
       });
       const selected = stdout.trim();
       return selected || null;
@@ -49,7 +51,7 @@ export async function pickFolderNative(opts = {}) {
       const { stdout } = await runExec(
         'osascript',
         ['-e', 'POSIX path of (choose folder with prompt "Select a folder to mount in Local Folder MCP")'],
-        { timeout: 120_000 }
+        { timeout: 120_000, env: buildMinimalSubprocessEnv() }
       );
       return stdout.trim() || null;
     } catch {
@@ -60,6 +62,7 @@ export async function pickFolderNative(opts = {}) {
   try {
     const { stdout } = await runExec('zenity', ['--file-selection', '--directory', '--title=Select Folder'], {
       timeout: 120_000,
+      env: buildMinimalSubprocessEnv(),
     });
     return stdout.trim() || null;
   } catch {

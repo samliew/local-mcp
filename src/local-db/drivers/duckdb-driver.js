@@ -178,7 +178,7 @@ function isInsideMountedRoots(candidatePath, mountedRoots) {
  *
  * @param {string} sql
  * @param {{ allowMountedFiles?: boolean, mountedRoots?: string[] }} [opts]
- * @returns {{ usesMountedFiles: boolean }}
+ * @returns {{ usesMountedFiles: boolean, allowedPaths: string[] }}
  */
 export function validateDuckDbSqlPolicy(sql, opts = {}) {
   const { tokens, strippedSql } = lexSql(sql, { dialect: 'duckdb' });
@@ -191,10 +191,20 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
     }
   }
 
+  // Reject DuckDB replacement-scan string-literal table sources (e.g. FROM '/etc/passwd' or JOIN 'file.csv')
+  const withoutComments = strippedSql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+  if (/\b(?:FROM|JOIN)\s+'[^']*'/i.test(withoutComments)) {
+    throw new Error(
+      "DuckDB string-literal table replacement scans (FROM/JOIN 'path') are blocked; use validated mounted file functions."
+    );
+  }
+
   let usesMountedFiles = false;
+  /** @type {string[]} */
+  const allowedPaths = [];
   const hasMountedFn = tokens.some((t) => MOUNTED_FILE_FUNCTIONS.has(t));
   if (!hasMountedFn) {
-    return { usesMountedFiles: false };
+    return { usesMountedFiles: false, allowedPaths };
   }
 
   if (!opts.allowMountedFiles) {
@@ -264,6 +274,7 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
       throw new Error(`Access denied: "${path.basename(resolved)}" is outside configured Local Folder mounts.`);
     }
     usesMountedFiles = true;
+    if (!allowedPaths.includes(canonical)) allowedPaths.push(canonical);
   }
 
   // Ensure every token occurrence was matched by the strict call-site regex
@@ -272,7 +283,7 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
     throw new Error('DuckDB mounted file function call must use simple static single-quoted path arguments.');
   }
 
-  return { usesMountedFiles };
+  return { usesMountedFiles, allowedPaths };
 }
 
 /** @type {Map<string, Promise<any>>} */
@@ -282,12 +293,13 @@ const inflightPoolCreates = new Map();
  * Acquires (or reuses) the single-writer pooled DuckDB connection for a resolved file path.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
- * @param {{ requireExternalAccess?: boolean }} [opts]
+ * @param {{ requireExternalAccess?: boolean, allowedPaths?: string[] }} [opts]
  * @returns {Promise<{ instance: any, connection: any, filePath: string }>}
  */
 async function acquireDuckDbPool(conn, opts = {}) {
   const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   const wantExternal = Boolean(opts.requireExternalAccess && conn.allowMountedFiles);
+  const allowedPaths = Array.isArray(opts.allowedPaths) ? opts.allowedPaths : [];
 
   // Wait for any in-flight open on the same file path (Windows enforces exclusive per-file locks)
   while (inflightPoolCreates.has(resolvedPath)) {
@@ -310,8 +322,13 @@ async function acquireDuckDbPool(conn, opts = {}) {
       const mod = await loadDuckDbModule();
       const instance = await mod.DuckDBInstance.create(resolvedPath, {
         enable_external_access: wantExternal ? 'true' : 'false',
+        autoinstall_known_extensions: 'false',
+        autoload_known_extensions: 'false',
       });
       const connection = await instance.connect();
+      if (wantExternal) {
+        await connection.run("SET disabled_filesystems = 'HTTPFileSystem'");
+      }
       const created = {
         instance,
         connection,
@@ -331,6 +348,11 @@ async function acquireDuckDbPool(conn, opts = {}) {
   }
 
   if (!entry) throw new Error(`Failed to acquire DuckDB pool for ${resolvedPath}`);
+  if (wantExternal) {
+    const quoted = allowedPaths.map((p) => `'${p.replace(/'/g, "''")}'`).join(', ');
+    await entry.connection.run('SET allowed_directories = []');
+    await entry.connection.run(`SET allowed_paths = [${quoted}]`);
+  }
   entry.connIds.add(conn.id);
   pathByConnId.set(conn.id, resolvedPath);
   return entry;
@@ -506,7 +528,10 @@ export async function queryDuckDb(conn, sql, params, maxRows, opts = {}) {
     allowMountedFiles: Boolean(conn.allowMountedFiles),
     mountedRoots: opts.mountedRoots ?? [],
   });
-  const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: policy.usesMountedFiles });
+  const { connection } = await acquireDuckDbPool(conn, {
+    requireExternalAccess: policy.usesMountedFiles,
+    allowedPaths: policy.allowedPaths,
+  });
   const res = await runDuckDbQuery(connection, sql, params);
   const truncated = res.rows.length > maxRows;
   return {
@@ -529,7 +554,10 @@ export async function explainDuckDb(conn, sql, params = [], opts = {}) {
     allowMountedFiles: Boolean(conn.allowMountedFiles),
     mountedRoots: opts.mountedRoots ?? [],
   });
-  const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: policy.usesMountedFiles });
+  const { connection } = await acquireDuckDbPool(conn, {
+    requireExternalAccess: policy.usesMountedFiles,
+    allowedPaths: policy.allowedPaths,
+  });
   const res = await runDuckDbQuery(connection, `EXPLAIN ${sql}`, params);
   return res.rows;
 }

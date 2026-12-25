@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile);
 const ALLOWED_SHARE_TYPES = new Set(['desktop', 'desktop,files']);
 const ALLOWED_CONSENT_MODES = new Set(['notify', 'prompt']);
 const ALLOWED_POWER_ACTIONS = new Set(['sleep', 'reset', 'off']);
-const VALID_SHARE_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const VALID_SHARE_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{3,63}$/;
 
 /**
  * Rejects leading dashes and control characters in CLI option values.

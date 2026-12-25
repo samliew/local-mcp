@@ -677,6 +677,13 @@ export class LlmProviderRouter {
     /** @type {Record<string, string>} */
     const headers = {};
     if (spec.id === 'custom_local') {
+      const ssrfCheck = await validateOutboundUrl(baseUrl, {
+        allowPrivate: true,
+        blockMetadataIps: true,
+      });
+      if (!ssrfCheck.ok) {
+        return { online: false, baseUrl, models: [], error: `Blocked custom_local URL: ${ssrfCheck.reason}` };
+      }
       const apiKey = this._secretsStore.getSecret('custom_local').value;
       if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     }
@@ -1205,10 +1212,13 @@ export class LlmProviderRouter {
       body: JSON.stringify(body),
       signal,
     };
-    if (candidate.id === 'custom_cloud') {
-      const ssrfCheck = await validateOutboundUrl(endpoint);
+    if (candidate.id === 'custom_cloud' || candidate.id === 'custom_local') {
+      const ssrfCheck = await validateOutboundUrl(
+        endpoint,
+        candidate.id === 'custom_local' ? { allowPrivate: true, blockMetadataIps: true } : undefined
+      );
       if (!ssrfCheck.ok) {
-        throw new Error(`Custom cloud URL blocked by SSRF guard: ${ssrfCheck.reason}`);
+        throw new Error(`${candidate.name} URL blocked by SSRF guard: ${ssrfCheck.reason}`);
       }
       fetchOpts.redirect = 'error';
       if (this._fetch === fetch && ssrfCheck.resolvedIps.length > 0) {
@@ -1994,10 +2004,13 @@ export class LlmProviderRouter {
           body: JSON.stringify({ model: cand.model, input: texts }),
           signal: ac.signal,
         };
-        if (cand.providerId === 'custom_cloud') {
-          const ssrfCheck = await validateOutboundUrl(url);
+        if (cand.providerId === 'custom_cloud' || cand.providerId === 'custom_local') {
+          const ssrfCheck = await validateOutboundUrl(
+            url,
+            cand.providerId === 'custom_local' ? { allowPrivate: true, blockMetadataIps: true } : undefined
+          );
           if (!ssrfCheck.ok) {
-            throw new Error(`Custom cloud embedding URL blocked by SSRF guard: ${ssrfCheck.reason}`);
+            throw new Error(`${cand.providerId} embedding URL blocked by SSRF guard: ${ssrfCheck.reason}`);
           }
           fetchOpts.redirect = 'error';
           if (this._fetch === fetch && ssrfCheck.resolvedIps.length > 0) {

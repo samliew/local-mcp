@@ -167,14 +167,16 @@ describe('config parsing', () => {
     assert.throws(() => parseConfig(['--rate-limit-window', '0'], {}), /at least 1000ms/);
     assert.throws(() => parseConfig(['--rate-limit-lockout', '500ms'], {}), /at least 1000ms/);
 
-    // Validate buildPlaywrightEnv injects or clears PLAYWRIGHT_MCP_EXTENSION_TOKEN
-    assert.equal(buildPlaywrightEnv('', { FOO: 'bar' }), undefined);
-    assert.deepEqual(buildPlaywrightEnv('  tok-123  ', { FOO: 'bar' }), {
-      FOO: 'bar',
+    // Validate buildPlaywrightEnv uses a strict allowlist and injects/clears PLAYWRIGHT_MCP_EXTENSION_TOKEN
+    assert.deepEqual(buildPlaywrightEnv('', { PATH: '/usr/bin', FOO: 'bar', OPENAI_API_KEY: 'sk-1' }), {
+      PATH: '/usr/bin',
+    });
+    assert.deepEqual(buildPlaywrightEnv('  tok-123  ', { PATH: '/usr/bin', FOO: 'bar' }), {
+      PATH: '/usr/bin',
       PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'tok-123',
     });
-    assert.deepEqual(buildPlaywrightEnv('', { FOO: 'bar', PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'old' }), {
-      FOO: 'bar',
+    assert.deepEqual(buildPlaywrightEnv('', { PATH: '/usr/bin', FOO: 'bar', PLAYWRIGHT_MCP_EXTENSION_TOKEN: 'old' }), {
+      PATH: '/usr/bin',
     });
   });
 

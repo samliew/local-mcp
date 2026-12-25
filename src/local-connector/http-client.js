@@ -32,6 +32,11 @@ export function buildSecretScrubList(secrets) {
   for (const val of Object.values(secrets)) {
     if (typeof val === 'string') addVariants(val);
   }
+  if (secrets.env && typeof secrets.env === 'object') {
+    for (const val of Object.values(secrets.env)) {
+      if (typeof val === 'string') addVariants(val);
+    }
+  }
   if (secrets.username && secrets.password) {
     const b64 = Buffer.from(`${secrets.username}:${secrets.password}`, 'utf8').toString('base64');
     addVariants(b64);

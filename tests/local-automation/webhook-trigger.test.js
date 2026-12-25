@@ -339,9 +339,10 @@ describe('local-automation inbound HMAC-SHA256 webhooks', () => {
     assert.equal(notifications.length, 1);
 
     // 4. Async 202 records audit log and triggers notifyOn: 'always'
+    const asyncBody = Buffer.from('{"ok":true,"run":"async"}', 'utf8');
     const rAsync = createRes();
     await handleInboundWebhook(
-      createReq(body, { 'x-hub-signature-256': sign(secret, body), 'x-hub-delivery': 'deliv-async-1' }),
+      createReq(asyncBody, { 'x-hub-signature-256': sign(secret, asyncBody), 'x-hub-delivery': 'deliv-async-1' }),
       rAsync.res,
       'wf-adv',
       {

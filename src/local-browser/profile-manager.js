@@ -1,5 +1,5 @@
 // @ts-check
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defaultProfileDirForEngine, VALID_BROWSER_ENGINES } from '../shared/config.js';
@@ -80,6 +80,10 @@ function assertConfined(baseDir, targetPath, label) {
   let probeTarget = resolvedTarget;
   while (probeTarget !== path.dirname(probeTarget)) {
     try {
+      const lst = lstatSync(probeTarget);
+      if (lst.isSymbolicLink()) {
+        throw new Error(`Refusing ${label} symbolic link outside confined directory.`);
+      }
       const realProbe = realpathSync(probeTarget);
       const effectiveTarget = path.join(realProbe, path.relative(probeTarget, resolvedTarget));
       if (!effectiveTarget.startsWith(realBase + path.sep) && effectiveTarget !== realBase) {
@@ -205,6 +209,7 @@ export async function listNamedProfiles(dataDir, engine) {
  */
 export async function createNamedProfile(dataDir, engine, name) {
   const dir = resolveNamedProfileDir(dataDir, engine, name);
+  await assertNotSymlink(dir, 'profile creation');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
@@ -307,6 +312,8 @@ export async function listStorageStates(dataDir, engine) {
  */
 export async function deleteStorageState(dataDir, engine, name) {
   const filePath = resolveStorageStatePath(dataDir, engine, name);
+  const exists = await assertNotSymlink(filePath, 'storageState deletion');
+  if (!exists) return false;
   try {
     await unlink(filePath);
     return true;

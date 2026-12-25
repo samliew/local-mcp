@@ -922,6 +922,9 @@ async function pinnedHttpProbe(targetUrl, pinned, method, headers, timeoutMs, si
  *   headers: Record<string, string>,
  *   stripAuthHeaders?: string[],
  *   lookupFn?: typeof lookup,
+ *   allowPrivate?: boolean,
+ *   blockedLocalPorts?: Set<number> | (() => Set<number>),
+ *   blockMetadataIps?: boolean,
  *   signal?: AbortSignal,
  *   requestFn?: PinnedProbeRequestFn,
  * }} opts
@@ -935,7 +938,12 @@ async function walkPinnedProbe(rawUrl, method, opts) {
     if (opts.deadline - Date.now() <= 0) {
       throw new Error(`Request timed out after ${opts.timeoutMs}ms`);
     }
-    const check = await validateOutboundUrl(currentUrl, { lookupFn: opts.lookupFn });
+    const check = await validateOutboundUrl(currentUrl, {
+      lookupFn: opts.lookupFn,
+      allowPrivate: opts.allowPrivate,
+      blockedLocalPorts: opts.blockedLocalPorts,
+      blockMetadataIps: opts.blockMetadataIps,
+    });
     if (!check.ok) {
       throw new Error(check.reason);
     }
@@ -1010,6 +1018,9 @@ async function walkPinnedProbe(rawUrl, method, opts) {
  *   headers?: Record<string, string>,
  *   stripAuthHeaders?: string[],
  *   lookupFn?: typeof lookup,
+ *   allowPrivate?: boolean,
+ *   blockedLocalPorts?: Set<number> | (() => Set<number>),
+ *   blockMetadataIps?: boolean,
  *   signal?: AbortSignal,
  *   requestFn?: PinnedProbeRequestFn,
  * }} [options]
@@ -1028,6 +1039,9 @@ export async function pinnedProbe(rawUrl, options = {}) {
     headers: baseHeaders,
     stripAuthHeaders: options.stripAuthHeaders,
     lookupFn: options.lookupFn,
+    allowPrivate: options.allowPrivate,
+    blockedLocalPorts: options.blockedLocalPorts,
+    blockMetadataIps: options.blockMetadataIps,
     signal: options.signal,
     requestFn: options.requestFn,
   });
@@ -1050,6 +1064,9 @@ export async function pinnedProbe(rawUrl, options = {}) {
     headers: rangeHeaders,
     stripAuthHeaders: options.stripAuthHeaders,
     lookupFn: options.lookupFn,
+    allowPrivate: options.allowPrivate,
+    blockedLocalPorts: options.blockedLocalPorts,
+    blockMetadataIps: options.blockMetadataIps,
     signal: options.signal,
     requestFn: options.requestFn,
   });

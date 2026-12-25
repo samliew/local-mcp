@@ -191,13 +191,12 @@ export class WebhookSecretStore {
       return { ok: false, reason: 'signature_mismatch' };
     }
 
+    const signedReplayKey = tsRaw ? `${workflowId}:ts:${tsRaw}:${providedHex}` : `${workflowId}:sig:${providedHex}`;
+    if (this._isReplay(signedReplayKey, nowMs)) {
+      return { ok: false, reason: 'replay_detected' };
+    }
     const deliveryId = typeof opts.deliveryId === 'string' ? opts.deliveryId.trim() : '';
-    const replayKey = deliveryId
-      ? `${workflowId}:delivery:${deliveryId}`
-      : tsRaw
-        ? `${workflowId}:ts:${tsRaw}:${providedHex}`
-        : `${workflowId}:sig:${providedHex}`;
-    if (this._isReplay(replayKey, nowMs)) {
+    if (deliveryId && this._isReplay(`${workflowId}:delivery:${deliveryId}`, nowMs)) {
       return { ok: false, reason: 'replay_detected' };
     }
 

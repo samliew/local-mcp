@@ -249,22 +249,29 @@ export class ElevatedHelper extends EventEmitter {
   async _writeAtomicBootstrap(targetPath, payload) {
     await mkdir(this._runtimeDir, { recursive: true, mode: 0o700 });
     if (this._platform === 'win32') {
-      const user = process.env.USERNAME;
-      if (user) {
-        try {
-          await this._execFileFn('icacls.exe', [
-            this._runtimeDir,
-            '/inheritance:r',
-            '/grant:r',
-            `${user}:(OI)(CI)F`,
-            '*S-1-5-32-544:(OI)(CI)F',
-            '*S-1-5-18:(OI)(CI)F',
-          ]);
-        } catch (err) {
-          throw new Error(
-            `Failed to harden elevated bootstrap directory ACLs: ${err instanceof Error ? err.message : String(err)}`
-          );
-        }
+      let user;
+      try {
+        user = os.userInfo().username || '';
+      } catch {
+        user = '';
+      }
+      if (!user) user = String(process.env.USERNAME || '').trim();
+      if (!user) {
+        throw new Error('Failed to resolve current Windows username for elevated bootstrap directory ACL hardening.');
+      }
+      try {
+        await this._execFileFn('icacls.exe', [
+          this._runtimeDir,
+          '/inheritance:r',
+          '/grant:r',
+          `${user}:(OI)(CI)F`,
+          '*S-1-5-32-544:(OI)(CI)F',
+          '*S-1-5-18:(OI)(CI)F',
+        ]);
+      } catch (err) {
+        throw new Error(
+          `Failed to harden elevated bootstrap directory ACLs: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
     const tmpPath = `${targetPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;

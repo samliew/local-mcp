@@ -990,6 +990,14 @@ async function syncStagedDir(srcDir, destDir, isRoot = true) {
     const from = path.join(srcDir, entry.name);
     const to = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
+      try {
+        const destStat = await lstat(to);
+        if (destStat.isSymbolicLink()) {
+          throw new Error(`Refusing to sync staged directory through destination symlink "${entry.name}".`);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('Refusing ')) throw err;
+      }
       await syncStagedDir(from, to, false);
     } else if (entry.isFile()) {
       try {

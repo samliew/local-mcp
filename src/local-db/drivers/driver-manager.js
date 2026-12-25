@@ -68,18 +68,50 @@ export async function resetDbPool(id) {
 }
 
 /**
- * Checks if any identifier token in a SQL query references a blocked table.
+ * Matches an unqualified or schema-qualified table reference against a connection's `blockedTables` list.
+ *
+ * @param {Set<string>} blocked
+ * @param {string} tableName
+ * @param {string} [schemaName]
+ * @returns {boolean}
+ */
+function isTableBlocked(blocked, tableName, schemaName) {
+  const tbl = String(tableName || '')
+    .trim()
+    .toLowerCase();
+  if (!tbl) return false;
+  if (blocked.has(tbl)) return true;
+  if (schemaName) {
+    const qualified = `${String(schemaName).trim().toLowerCase()}.${tbl}`;
+    if (blocked.has(qualified)) return true;
+  }
+  const dotIdx = tbl.lastIndexOf('.');
+  if (dotIdx !== -1 && blocked.has(tbl.slice(dotIdx + 1))) return true;
+  return false;
+}
+
+/**
+ * Checks if any identifier token (unqualified or schema-qualified) in a SQL query references a blocked table.
  *
  * @param {string} sql
  * @param {string[]} blockedTables
+ * @param {'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis'} [dialect]
  */
-export function assertNoBlockedTablesInSql(sql, blockedTables) {
+export function assertNoBlockedTablesInSql(sql, blockedTables, dialect) {
   if (!Array.isArray(blockedTables) || blockedTables.length === 0) return;
   const blocked = new Set(blockedTables.map((t) => t.trim().toLowerCase()).filter(Boolean));
   if (blocked.size === 0) return;
-  for (const ident of extractSqlIdentifiers(sql)) {
-    if (blocked.has(ident)) {
+  const idents = extractSqlIdentifiers(sql, dialect ? { dialect } : undefined);
+  for (let i = 0; i < idents.length; i += 1) {
+    const ident = idents[i];
+    if (isTableBlocked(blocked, ident)) {
       throw new Error(`Access denied: table "${ident}" is in blockedTables for this connection.`);
+    }
+    if (i + 1 < idents.length) {
+      const pair = `${ident}.${idents[i + 1]}`;
+      if (blocked.has(pair)) {
+        throw new Error(`Access denied: table "${pair}" is in blockedTables for this connection.`);
+      }
     }
   }
 }
@@ -169,8 +201,8 @@ export async function listDbSchemas(conn) {
     throw new Error('Redis connections do not use SQL schemas; use db_redis_scan instead.');
   else throw new Error(`Unsupported driver "${conn.driver}".`);
 
-  const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()));
-  return items.filter((item) => !blocked.has(item.name.toLowerCase()));
+  const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+  return items.filter((item) => !isTableBlocked(blocked, item.name, item.schema));
 }
 
 /**
@@ -181,8 +213,10 @@ export async function listDbSchemas(conn) {
  * @param {string} [schemaName]
  */
 export async function describeDbTable(conn, tableName, schemaName) {
-  const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()));
-  if (blocked.has(tableName.trim().toLowerCase())) {
+  const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+  const defaultSchema =
+    schemaName || (conn.driver === 'postgres' ? 'public' : conn.driver === 'duckdb' ? 'main' : undefined);
+  if (isTableBlocked(blocked, tableName, defaultSchema)) {
     throw new Error(`Access denied: table "${tableName}" is in blockedTables for this connection.`);
   }
   if (conn.driver === 'sqlite') return describeSqliteTable(conn, tableName);
@@ -213,7 +247,7 @@ export async function queryDb(conn, sql, opts = {}) {
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries are permitted.');
   }
-  assertNoBlockedTablesInSql(sql, conn.blockedTables);
+  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver);
 
   const limitCap =
     opts.maxOutputBytes && opts.maxOutputBytes > MAX_QUERY_OUTPUT_BYTES ? MAX_EXPORT_ROWS : MAX_QUERY_ROWS;
@@ -260,7 +294,7 @@ export async function explainDb(conn, sql, params = [], opts = {}) {
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries can be explained.');
   }
-  assertNoBlockedTablesInSql(sql, conn.blockedTables);
+  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver);
 
   if (conn.driver === 'sqlite') return explainSqlite(conn, sql, params);
   if (conn.driver === 'postgres') return explainPostgres(conn, sql, params);
@@ -287,7 +321,7 @@ export async function executeDbWrite(conn, sql, params = []) {
   if (!info.firstKeyword) {
     throw new Error('SQL statement is empty.');
   }
-  assertNoBlockedTablesInSql(sql, conn.blockedTables);
+  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver);
 
   if (conn.driver === 'sqlite') return executeSqliteWrite(conn, sql, params);
   if (conn.driver === 'postgres') return executePostgresWrite(conn, sql, params);

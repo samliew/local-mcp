@@ -591,16 +591,28 @@ export function createDbTools(deps) {
           throw new Error(`Exported payload (${byteLen} bytes) exceeds the 5 MiB safety cap.`);
         }
 
+        await mounts.verifyWithinMount(path.dirname(resolved.absPath), resolved.mount.name);
         await fs.mkdir(path.dirname(resolved.absPath), { recursive: true });
         await mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
-        const tmpPath = `${resolved.absPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-        try {
-          await fs.writeFile(tmpPath, payload, 'utf8');
-          await mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
-          await fs.rename(tmpPath, resolved.absPath);
-        } catch (err) {
-          await fs.rm(tmpPath, { force: true }).catch(() => {});
-          throw err;
+        if (!args.overwrite) {
+          try {
+            await fs.writeFile(resolved.absPath, payload, { encoding: 'utf8', flag: 'wx' });
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
+              throw new Error(`Output file "${resolved.relPath}" already exists. Pass overwrite: true to replace it.`);
+            }
+            throw err;
+          }
+        } else {
+          const tmpPath = `${resolved.absPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+          try {
+            await fs.writeFile(tmpPath, payload, 'utf8');
+            await mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
+            await fs.rename(tmpPath, resolved.absPath);
+          } catch (err) {
+            await fs.rm(tmpPath, { force: true }).catch(() => {});
+            throw err;
+          }
         }
 
         store.recordUse(conn.id);
