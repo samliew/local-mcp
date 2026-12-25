@@ -170,7 +170,7 @@ export function renderDeveloperHubView(state) {
                 <div>${escapeHtml(t.label)}</div>
                 <div class="muted" data-maintenance-detail="${escapeHtml(t.id)}">${escapeHtml(t.detail)}</div>
               </dt>
-              <dd class="row" style="gap:8px;align-items:center;justify-content:flex-end;">
+              <dd class="row row-end">
                 <span class="${pillCls}" data-maintenance-pill="${escapeHtml(t.id)}">${escapeHtml(pillTxt)}</span>
                 <button
                   type="button"
@@ -400,7 +400,7 @@ export function renderDeveloperHubView(state) {
           <h2>Sidecars &amp; Dependencies</h2>
           <button type="button" id="btn-hub-refresh-maintenance" class="btn">Refresh Status</button>
         </div>
-        <p class="muted" style="margin-top:0;">
+        <p class="muted mt-0">
           Install, update, or repair Local MCP sidecars (MDM, yt-dlp/ffmpeg helpers, MeshAgent, cloudflared) and runtime dependencies (npm packages, Playwright Chromium). Available on loopback and allowlisted LAN devices when LAN access is enabled.
         </p>
         <dl class="hub-meta-list" id="hub-maintenance-list">

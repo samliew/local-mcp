@@ -823,12 +823,12 @@ ${
               <table>
                 <thead>
                   <tr>
-                    <th class="col-md">Guest</th>
-                    <th class="nowrap">Share ID</th>
-                    <th class="col-md">Access</th>
-                    <th class="col-sm">Approval</th>
-                    <th class="col-md">Expires</th>
-                    <th class="nowrap">Actions</th>
+                    <th scope="col" class="col-md">Guest</th>
+                    <th scope="col" class="nowrap">Share ID</th>
+                    <th scope="col" class="col-md">Access</th>
+                    <th scope="col" class="col-sm">Approval</th>
+                    <th scope="col" class="col-md">Expires</th>
+                    <th scope="col" class="nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="mc-shares-tbody">

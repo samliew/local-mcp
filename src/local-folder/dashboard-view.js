@@ -139,7 +139,7 @@ export function renderFolderDashboardView(state) {
   const semMounts = state.semanticIndex?.mounts ?? [];
   const semRowsHtml =
     semMounts.length > 0
-      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table><thead><tr><th>Mount</th><th>Files</th><th>Chunks</th><th>Vectors</th><th>Updated</th></tr></thead><tbody>${semMounts
+      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table><thead><tr><th scope="col">Mount</th><th scope="col">Files</th><th scope="col">Chunks</th><th scope="col">Vectors</th><th scope="col">Updated</th></tr></thead><tbody>${semMounts
           .map(
             (m) =>
               `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td>${m.lastUpdatedAt ? escapeHtml(m.lastUpdatedAt) : 'Not indexed'}</td></tr>`
@@ -170,7 +170,7 @@ export function renderFolderDashboardView(state) {
     state.mounts.length === 0
       ? '<p class="muted">No folders mounted yet. Click <strong>Pick Folder…</strong> or enter a path below.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="col-md">Workspace Alias</th><th class="col-xl">Local Path</th><th class="nowrap">Mode</th><th class="text-right nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="col-md">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.mounts
               .map(
@@ -189,7 +189,7 @@ export function renderFolderDashboardView(state) {
     state.presets.length === 0
       ? '<p class="muted">No command presets configured. Add a safe preset or click <strong>Suggest from Mount</strong>.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="col-md">Name</th><th class="col-lg">Command</th><th class="col-md">CWD</th><th class="text-right nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="col-md">CWD</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.presets
               .map(
@@ -208,7 +208,7 @@ export function renderFolderDashboardView(state) {
     jobs.length === 0
       ? '<p class="muted">No active or recent background jobs.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="col-md">Job ID</th><th class="col-lg">Command</th><th class="nowrap">Status</th><th class="nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="col-md">Job ID</th><th scope="col" class="col-lg">Command</th><th scope="col" class="nowrap">Status</th><th scope="col" class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${jobs
               .map(
@@ -231,7 +231,7 @@ export function renderFolderDashboardView(state) {
     state.snapshots.length === 0
       ? '<p class="muted">No file edits recorded yet.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="nowrap">Time</th><th class="col-md">Tool</th><th class="col-lg">File</th><th class="nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="nowrap">Time</th><th scope="col" class="col-md">Tool</th><th scope="col" class="col-lg">File</th><th scope="col" class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.snapshots
               .map((s) => {
@@ -355,7 +355,7 @@ export function renderFolderDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
         <div class="sec-body">
-          <div class="grid mb-0" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="grid mb-0 stat-grid-compact">
             <div>
               <div class="meta">Total Requests</div>
               <div class="metric" id="tel-total-requests">${tel.totalRequests}</div>
@@ -515,9 +515,9 @@ export function renderFolderDashboardView(state) {
         <div class="sec-body">
           ${presetsHtml}
           <div class="row mt-10">
-            <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" style="max-width:160px;" />
+            <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" class="max-w-160" />
             <input type="text" id="preset-cmd" class="search-input" aria-label="Preset command" placeholder="Command (e.g. npm test)" />
-            <input type="text" id="preset-cwd" aria-label="Optional mount alias" placeholder="Optional mount alias" style="max-width:160px;" />
+            <input type="text" id="preset-cwd" aria-label="Optional mount alias" placeholder="Optional mount alias" class="max-w-160" />
             <button type="button" class="btn" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
             <button type="button" class="btn btn-sm" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest</button>
           </div>

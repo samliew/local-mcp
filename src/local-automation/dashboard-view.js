@@ -162,7 +162,7 @@ function renderWorkflowRowsHtml(workflows) {
       const hasWebhookSecret = Boolean(wf.webhookSecretConfigured);
       const scheduleHuman = typeof wf.scheduleHuman === 'string' && wf.scheduleHuman ? wf.scheduleHuman : '';
       const schedPill = schedule
-        ? `<span class="pill ${schedule.enabled ? 'ok' : ''}"${scheduleHuman ? ` data-tooltip="${escapeHtml(scheduleHuman)}"` : ''}>${escapeHtml(String(schedule.cron || ''))}</span>${scheduleHuman ? `<div class="muted" style="font-size:12px;margin-top:2px;">${escapeHtml(scheduleHuman)}</div>` : ''}`
+        ? `<span class="pill ${schedule.enabled ? 'ok' : ''}"${scheduleHuman ? ` data-tooltip="${escapeHtml(scheduleHuman)}"` : ''}>${escapeHtml(String(schedule.cron || ''))}</span>${scheduleHuman ? `<div class="muted text-xs-mt2">${escapeHtml(scheduleHuman)}</div>` : ''}`
         : '<span class="muted">Manual</span>';
       const webhookPath = `/automation/hook/${id}`;
       const webhookPill = webhook?.enabled
@@ -436,12 +436,12 @@ export function renderAutomationDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th>Workflow</th>
-                  <th>Steps</th>
-                  <th>Safety / Macro</th>
-                  <th>Schedule</th>
-                  <th>Status</th>
-                  <th class="text-right">Actions</th>
+                  <th scope="col">Workflow</th>
+                  <th scope="col">Steps</th>
+                  <th scope="col">Safety / Macro</th>
+                  <th scope="col">Schedule</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" class="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -472,21 +472,21 @@ export function renderAutomationDashboardView(data) {
             <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
           </div>
 
-          <dialog id="wf-webhook-secret-dialog" class="lmcp-payload-dialog" data-idiomorph-ignore="true" aria-labelledby="wf-webhook-secret-title">
+          <dialog id="wf-webhook-secret-dialog" class="lmcp-payload-dialog" data-idiomorph-ignore="true" aria-modal="true" aria-labelledby="wf-webhook-secret-title">
             <div class="modal-card">
               <h3 id="wf-webhook-secret-title">Inbound Webhook Signing Secret</h3>
               <p class="field-desc mt-8">This HMAC-SHA256 secret is shown once and cannot be retrieved later. Store it securely in your webhook sender (e.g. GitHub Actions, n8n, Zapier, or Home Assistant).</p>
               <div class="field mt-10">
                 <label for="wf-webhook-endpoint-value">Inbound Endpoint Path</label>
                 <div class="controls mt-4">
-                  <input id="wf-webhook-endpoint-value" type="text" readonly class="mono" style="flex:1" />
+                  <input id="wf-webhook-endpoint-value" type="text" readonly class="mono flex-1" />
                   <button type="button" class="btn" id="wf-webhook-endpoint-copy">Copy Path</button>
                 </div>
               </div>
               <div class="field mt-10">
                 <label for="wf-webhook-secret-value">HMAC-SHA256 Secret</label>
                 <div class="controls mt-4">
-                  <input id="wf-webhook-secret-value" type="text" readonly class="mono" style="flex:1" />
+                  <input id="wf-webhook-secret-value" type="text" readonly class="mono flex-1" />
                   <button type="button" class="btn primary" id="wf-webhook-secret-copy">Copy Secret</button>
                 </div>
               </div>
@@ -503,10 +503,10 @@ export function renderAutomationDashboardView(data) {
               <table>
                 <thead>
                   <tr>
-                    <th>Pick</th>
-                    <th>Service</th>
-                    <th>Tool</th>
-                    <th>Arguments Summary</th>
+                    <th scope="col">Pick</th>
+                    <th scope="col">Service</th>
+                    <th scope="col">Tool</th>
+                    <th scope="col">Arguments Summary</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -532,12 +532,12 @@ export function renderAutomationDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th>Workflow</th>
-                  <th>Cron</th>
-                  <th>Timezone</th>
-                  <th>State</th>
-                  <th>Next Run</th>
-                  <th class="text-right">Actions</th>
+                  <th scope="col">Workflow</th>
+                  <th scope="col">Cron</th>
+                  <th scope="col">Timezone</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Next Run</th>
+                  <th scope="col" class="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -559,12 +559,12 @@ export function renderAutomationDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th>Run ID</th>
-                  <th>Workflow</th>
-                  <th>Trigger</th>
-                  <th>Status</th>
-                  <th>Started</th>
-                  <th class="text-right">Duration / Action</th>
+                  <th scope="col">Run ID</th>
+                  <th scope="col">Workflow</th>
+                  <th scope="col">Trigger</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Started</th>
+                  <th scope="col" class="text-right">Duration / Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -925,8 +925,10 @@ export function renderAutomationDashboardView(data) {
             if (closeBtn) {
               closeBtn.onclick = () => dlg.close();
             }
+            const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             dlg.onclose = () => {
               secInput.value = '';
+              if (prevFocus && prevFocus.isConnected) prevFocus.focus();
             };
             dlg.showModal();
           } else {

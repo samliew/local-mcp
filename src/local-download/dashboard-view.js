@@ -601,12 +601,12 @@ export function renderDownloadDashboardView(state) {
             <table>
               <thead>
                 <tr>
-                  <th class="col-xl">File</th>
-                  <th class="nowrap">Status</th>
-                  <th class="col-md">Progress</th>
-                  <th class="nowrap">Speed</th>
-                  <th class="col-md">Category / Queue</th>
-                  <th class="text-right nowrap">Actions</th>
+                  <th scope="col" class="col-xl">File</th>
+                  <th scope="col" class="nowrap">Status</th>
+                  <th scope="col" class="col-md">Progress</th>
+                  <th scope="col" class="nowrap">Speed</th>
+                  <th scope="col" class="col-md">Category / Queue</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody id="dl-queue-tbody">

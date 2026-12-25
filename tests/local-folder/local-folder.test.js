@@ -420,7 +420,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(roHtml, /id="btn-clear-folder-audit"/);
   assert.match(
     roHtml,
-    /<th class="col-md">RPC Method \/ Tool<\/th>[\s\S]*?<th class="nowrap text-right">Latency<\/th>/
+    /<th scope="col" class="col-md">RPC Method \/ Tool<\/th>[\s\S]*?<th scope="col" class="nowrap text-right">Latency<\/th>/
   );
 });
 

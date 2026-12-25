@@ -188,7 +188,8 @@ describe('Dashboard UI markup and inline script contract', () => {
       'local-folder/dashboard-view.js should update in place instead of calling location.reload()'
     );
     assert.match(html, /id="shots-empty" class="meta"/);
-    assert.match(html, /grid-template-columns:repeat\(auto-fit, minmax\(160px, 1fr\)\)/);
+    assert.match(html, /class="grid mb-0 stat-grid-compact"/);
+    assert.match(commonCss, /\.stat-grid-compact\s*\{[^}]*minmax\(min\(160px,\s*100%\),\s*1fr\)/s);
 
     assert.match(html, /<h2>Extra Tools<\/h2>/);
     assert.match(html, /id="set-humanize-mode"/);

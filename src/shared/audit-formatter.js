@@ -326,13 +326,13 @@ export function summarizeAuditPayload(entry) {
 export function renderAuditTableHeadHtml() {
   return `<thead>
                 <tr>
-                  <th class="nowrap">Time</th>
-                  <th class="nowrap">Status</th>
-                  <th class="nowrap">Client IP</th>
-                  <th class="nowrap">Transport</th>
-                  <th class="col-md">RPC Method / Tool</th>
-                  <th class="col-lg">Args / Note</th>
-                  <th class="nowrap text-right">Latency</th>
+                  <th scope="col" class="nowrap">Time</th>
+                  <th scope="col" class="nowrap">Status</th>
+                  <th scope="col" class="nowrap">Client IP</th>
+                  <th scope="col" class="nowrap">Transport</th>
+                  <th scope="col" class="col-md">RPC Method / Tool</th>
+                  <th scope="col" class="col-lg">Args / Note</th>
+                  <th scope="col" class="nowrap text-right">Latency</th>
                 </tr>
               </thead>`;
 }

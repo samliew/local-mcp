@@ -98,7 +98,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
         <div class="sec-body">
-          <div class="grid mb-0" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="grid mb-0 stat-grid-compact">
             <div>
               <div class="meta">Total Requests</div>
               <div class="metric" id="tel-total-requests">0</div>
@@ -321,12 +321,12 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <input id="set-pw-caps" type="text" data-save-on-change-only="true" placeholder="vision,pdf" />
                 <label for="set-pw-redact" class="mt-6">Redact URL Params (comma-separated)</label>
                 <input id="set-pw-redact" type="text" data-save-on-change-only="true" placeholder="access_token,code,token,key,secret" />
-                <label for="set-pw-ext-token" style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+                <label for="set-pw-ext-token" class="label-between mt-6">
                   <span>Extension Token</span>
                   <span id="pw-ext-token-status" class="mono muted nowrap">NOT SET</span>
                 </label>
                 <div class="row-inline">
-                  <input id="set-pw-ext-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Paste PLAYWRIGHT_MCP_EXTENSION_TOKEN" style="flex:1;min-width:0;" />
+                  <input id="set-pw-ext-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Paste PLAYWRIGHT_MCP_EXTENSION_TOKEN" class="flex-1" />
                   <button type="button" class="btn" id="btn-clear-pw-ext-token" hidden data-tooltip="Clear saved Playwright extension token">Clear</button>
                 </div>
                 <div class="field-desc">In extension mode, bypasses the browser extension "Allow" approval prompt.</div>
@@ -338,17 +338,17 @@ export function renderDashboardHtml(navItems, opts = {}) {
               </summary>
               <div class="sec-body">
                 <div class="controls mt-8">
-                  <select id="pw-engine-select" aria-label="Browser Engine" style="min-width:110px;">
+                  <select id="pw-engine-select" aria-label="Browser Engine" class="min-w-110">
                     <option value="chrome">Chrome</option>
                     <option value="chromium">Chromium</option>
                     <option value="msedge">Edge</option>
                     <option value="firefox">Firefox</option>
                     <option value="webkit">WebKit</option>
                   </select>
-                  <select id="pw-profile-select" aria-label="Browser Profile" style="min-width:110px;">
+                  <select id="pw-profile-select" aria-label="Browser Profile" class="min-w-110">
                     <option value="default">default</option>
                   </select>
-                  <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" style="width:120px;" aria-label="New profile name" />
+                  <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" class="w-120" aria-label="New profile name" />
                   <button type="button" id="btn-pw-profile-create" class="btn" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
                   <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled data-tooltip="Delete the selected non-default browser profile.">Delete</button>
                   <select id="pw-mode-select" aria-label="Browser Mode">
@@ -363,7 +363,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   </select>
                 </div>
                 <div class="controls mt-6">
-                  <select id="pw-storage-state-select" aria-label="Saved Session State" style="min-width:160px;">
+                  <select id="pw-storage-state-select" aria-label="Saved Session State" class="min-w-160">
                     <option value="">Session State: None</option>
                   </select>
                   <input id="pw-storage-state-file" type="file" accept=".json,application/json" hidden />
@@ -596,11 +596,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
 
       ${renderToolTogglesHtml.toString()}
 
-      function fmtBytes(b) {
-        const n = Number(b || 0);
-        if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
-        return Math.round(n / 1024) + ' KB';
-      }
+      const fmtBytes = (b) => (typeof window.lmcpFmtBytes === 'function' ? window.lmcpFmtBytes(b) : Math.round(Number(b || 0) / 1024) + ' KB');
 
       function populateSettingsForm() {
         const s = state?.settings;
@@ -1069,8 +1065,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const thead = document.createElement('thead');
         const headRow = document.createElement('tr');
         const thTool = document.createElement('th');
+        thTool.scope = 'col';
         thTool.textContent = 'Tool';
         const thType = document.createElement('th');
+        thType.scope = 'col';
         thType.className = 'nowrap text-right';
         thType.textContent = 'Type';
         headRow.append(thTool, thType);

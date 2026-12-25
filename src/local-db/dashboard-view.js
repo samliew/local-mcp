@@ -402,12 +402,12 @@ export function renderDbDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th class="col-xl">Connection</th>
-                  <th class="nowrap">Driver</th>
-                  <th class="nowrap">Policy</th>
-                  <th class="col-md">Limits</th>
-                  <th class="nowrap">Health</th>
-                  <th class="text-right nowrap">Actions</th>
+                  <th scope="col" class="col-xl">Connection</th>
+                  <th scope="col" class="nowrap">Driver</th>
+                  <th scope="col" class="nowrap">Policy</th>
+                  <th scope="col" class="col-md">Limits</th>
+                  <th scope="col" class="nowrap">Health</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody>${renderDbConnectionRowsHtml(connections)}</tbody>

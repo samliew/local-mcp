@@ -91,7 +91,7 @@ export function renderTerminalDashboardView(state) {
     presets.length === 0
       ? '<p class="muted">No command presets configured. Add a safe preset below.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="col-md">Name</th><th class="col-lg">Command</th><th class="text-right nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${presets
               .map(
@@ -109,7 +109,7 @@ export function renderTerminalDashboardView(state) {
     state.sessions.length === 0
       ? '<p class="muted">No active terminal sessions.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="nowrap">ID</th><th class="col-sm">Shell</th><th class="col-lg">CWD</th><th class="col-md">Backend (PID)</th><th class="nowrap">Status</th><th class="text-right nowrap">Action</th></tr></thead>
+          <thead><tr><th scope="col" class="nowrap">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Action</th></tr></thead>
           <tbody>${state.sessions
             .map(
               (s) =>

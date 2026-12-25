@@ -97,9 +97,9 @@ export function renderSharedDashboardView(state) {
   const webhookTargets = Array.isArray(webhooksSettings.targets) ? webhooksSettings.targets : [];
   const webhookTargetsHtml =
     webhookTargets.length === 0
-      ? '<p class="muted" style="margin:6px 0 0;">No webhook targets configured yet.</p>'
-      : `<div class="table-wrap" style="margin-top:8px;"><table>
-          <thead><tr><th>Type</th><th>Endpoint / Chat</th><th>Secret</th><th class="text-right nowrap">Actions</th></tr></thead>
+      ? '<p class="muted mt-6 mb-0">No webhook targets configured yet.</p>'
+      : `<div class="table-wrap mt-8"><table>
+          <thead><tr><th scope="col">Type</th><th scope="col">Endpoint / Chat</th><th scope="col">Secret</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${webhookTargets
               .map(
@@ -230,7 +230,7 @@ export function renderSharedDashboardView(state) {
     state.oauthClients.length === 0
       ? '<p class="muted">No OAuth 2.1 clients registered yet.</p>'
       : `<div class="table-wrap"><table>
-          <thead><tr><th class="col-md">Client</th><th class="col-md">Client ID</th><th class="nowrap">Active Tokens</th><th class="nowrap">Last Used</th><th class="nowrap">Actions</th></tr></thead>
+          <thead><tr><th scope="col" class="col-md">Client</th><th scope="col" class="col-md">Client ID</th><th scope="col" class="nowrap">Active Tokens</th><th scope="col" class="nowrap">Last Used</th><th scope="col" class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
               .map((c) => {
@@ -453,7 +453,7 @@ export function renderSharedDashboardView(state) {
                     <span class="muted">Allow Elevated Terminal in Task Policy</span>
                     <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" data-no-autosave="true"${elevatedTaskTerminal ? ' checked' : ''}${!isSameMachine || readOnlyMode ? ' disabled' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="row mt-8" style="gap:8px;flex-wrap:wrap;">
+                  <div class="row mt-8 row-wrap">
                     <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task' : 'Install Task'}</button>
                     <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskInstalled ? '' : ' hidden'}${!isSameMachine ? ' disabled title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : ' data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file."'}>Remove</button>
                   </div>
@@ -491,7 +491,7 @@ export function renderSharedDashboardView(state) {
             <div class="field">
               <label for="set-shared-retention">Audit Log Retention (Days)</label>
               <input id="set-shared-retention" type="number" min="1" max="365" data-shared-setting="auditRetentionDays" value="${escapeHtml(String(auditRetentionDays))}" />
-              <div class="field-desc" style="margin-top:6px;">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
+              <div class="field-desc mt-6">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
             </div>
             <div class="field">
               <div class="toggle-list">
@@ -508,13 +508,13 @@ export function renderSharedDashboardView(state) {
             <div class="field">
               <label for="set-shared-lan-allowlist">Allowed Local Network IPs (Optional)</label>
               <input id="set-shared-lan-allowlist" type="text" placeholder="192.168.4.0/24, 192.168.4.50" data-shared-setting="dashboardLanAllowlist" value="${escapeHtml(dashboardLanAllowlist)}" />
-              <div class="field-desc" style="margin-top:6px;">Comma-separated IP addresses or ranges allowed when local network access is ON. Leave blank to allow all private network devices. This computer is always allowed.</div>
+              <div class="field-desc mt-6">Comma-separated IP addresses or ranges allowed when local network access is ON. Leave blank to allow all private network devices. This computer is always allowed.</div>
             </div>
           </div>
 
-          <div class="subpanel" id="sec-shared-webhooks" style="margin-top:14px;">
+          <div class="subpanel mt-14" id="sec-shared-webhooks">
             <div class="subpanel-title">Alert Webhooks (ntfy / Discord / Telegram / Generic)</div>
-            <div class="toggle-list" style="margin-top:6px;">
+            <div class="toggle-list mt-6">
               <div class="toggle-field">
                 <label class="toggle-row" for="set-webhooks-enabled">
                   <span class="toggle-title">Enable Outbound Webhook Alerts</span>
@@ -523,23 +523,23 @@ export function renderSharedDashboardView(state) {
                 <div class="field-desc">Sends SSRF-checked alerts when approvals are pending, tunnels fail, or background jobs finish.</div>
               </div>
             </div>
-            <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;">
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
+            <div class="row mt-8 row-wrap-10">
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested" aria-label="Webhook alert for pending approvals"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed" aria-label="Webhook alert for tunnel failures"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed" aria-label="Webhook alert for background jobs"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
               <button type="button" class="btn btn-sm" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Test Alert</button>
             </div>
             ${webhookTargetsHtml}
-            <div class="row mt-10" style="gap:8px;flex-wrap:wrap;">
-              <select id="new-webhook-type" aria-label="Webhook type" style="width:auto;">
+            <div class="row mt-10 row-wrap">
+              <select id="new-webhook-type" aria-label="Webhook type" class="w-auto">
                 <option value="ntfy">ntfy</option>
                 <option value="discord">Discord</option>
                 <option value="telegram">Telegram</option>
                 <option value="generic">Generic JSON</option>
               </select>
-              <input id="new-webhook-url" type="url" aria-label="Webhook URL" placeholder="https://ntfy.sh/my-topic (optional for Telegram)" style="flex:1;min-width:200px;" />
-              <input id="new-webhook-chat-id" type="text" aria-label="Telegram Chat ID" placeholder="Chat ID (Telegram only)" style="width:150px;" />
-              <input id="new-webhook-secret" type="password" aria-label="Webhook token or signing secret" placeholder="Token / Secret (optional)" style="width:180px;" />
+              <input id="new-webhook-url" type="url" aria-label="Webhook URL" placeholder="https://ntfy.sh/my-topic (optional for Telegram)" class="flex-1 min-w-160" />
+              <input id="new-webhook-chat-id" type="text" aria-label="Telegram Chat ID" placeholder="Chat ID (Telegram only)" class="w-150" />
+              <input id="new-webhook-secret" type="password" aria-label="Webhook token or signing secret" placeholder="Token / Secret (optional)" class="w-150" />
               <button type="button" class="btn" data-action="add-webhook">Add</button>
             </div>
             <script type="application/json" id="shared-webhooks-data">${JSON.stringify({ enabled: webhooksEnabled, events: [...webhookEvents], targets: webhookTargets }).replace(/</g, '\\u003c')}</script>
@@ -554,16 +554,16 @@ export function renderSharedDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>AI Providers</span>
         </summary>
         <div class="sec-body">
-          <div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="row mb-12 row-between">
             <div id="shared-agent-summary" class="muted">Configure local AI apps and cloud providers used by Task Agents.</div>
-            <div class="row" style="gap:8px;">
+            <div class="row row-gap-8">
               <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Scan this computer for running local AI apps.">Scan AI</button>
               <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready AI provider.">Test AI</button>
             </div>
           </div>
-          <h3 style="margin:0 0 6px;font-size:14px;color:var(--text);">Local AI Providers (Auto-Detected — Toggle On/Off &amp; Select Model)</h3>
+          <h3 class="subheading-sm">Local AI Providers (Auto-Detected — Toggle On/Off &amp; Select Model)</h3>
           <div id="local-runners-grid" class="provider-grid"></div>
-          <h3 style="margin:14px 0 6px;font-size:14px;color:var(--text);">Cloud AI Providers (Select Model &amp; Add API Key)</h3>
+          <h3 class="subheading-sm-mt14">Cloud AI Providers (Select Model &amp; Add API Key)</h3>
           <div id="cloud-providers-grid" class="provider-grid"></div>
         </div>
       </details>
@@ -602,12 +602,12 @@ export function renderSharedDashboardView(state) {
             </div>
             <div id="cf-named-box" class="mt-10"${state.tunnel.provider === 'cloudflare-named' ? '' : ' hidden'}>
               <div class="row mt-8">
-                <input type="text" id="cf-hostname" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" style="flex:1;min-width:160px;" />
-                <input type="password" id="cf-token" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" style="flex:1;min-width:160px;" />
+                <input type="text" id="cf-hostname" class="flex-1 min-w-160" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" />
+                <input type="password" id="cf-token" class="flex-1 min-w-160" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" />
               </div>
             </div>
             <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
-            ${state.tunnel.lastError ? `<p class="pill err" style="margin-top:8px;">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
+            ${state.tunnel.lastError ? `<p class="pill err mt-8">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
           </div>`,
     })}
 
@@ -631,12 +631,12 @@ export function renderSharedDashboardView(state) {
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
           <div class="table-wrap"><table>
             <thead>
-              <tr><th class="col-md">Key Name</th><th class="col-md">Key</th><th class="col-lg">Allowed Services</th><th class="nowrap">Actions</th></tr>
+              <tr><th scope="col" class="col-md">Key Name</th><th scope="col" class="col-md">Key</th><th scope="col" class="col-lg">Allowed Services</th><th scope="col" class="nowrap">Actions</th></tr>
             </thead>
             <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
             <tfoot>
               <tr>
-                <td><input type="text" id="new-key-name" aria-label="New key label" placeholder="Key label (e.g. Claude Desktop)" style="max-width:260px;" /></td>
+                <td><input type="text" id="new-key-name" class="max-w-260" aria-label="New key label" placeholder="Key label (e.g. Claude Desktop)" /></td>
                 <td class="muted">—</td>
                 <td>
                   <div class="row">
@@ -704,14 +704,14 @@ export function renderSharedDashboardView(state) {
             <table class="telemetry-tools-table">
               <thead>
                 <tr>
-                  <th class="col-md">Tool</th>
-                  <th class="col-sm">Service</th>
-                  <th class="num nowrap">Calls</th>
-                  <th class="num nowrap">Error %</th>
-                  <th class="num nowrap">Avg ms</th>
-                  <th class="num nowrap">P95 ms</th>
-                  <th class="num nowrap">Max ms</th>
-                  <th class="num nowrap">Avg Payload</th>
+                  <th scope="col" class="col-md">Tool</th>
+                  <th scope="col" class="col-sm">Service</th>
+                  <th scope="col" class="num nowrap">Calls</th>
+                  <th scope="col" class="num nowrap">Error %</th>
+                  <th scope="col" class="num nowrap">Avg ms</th>
+                  <th scope="col" class="num nowrap">P95 ms</th>
+                  <th scope="col" class="num nowrap">Max ms</th>
+                  <th scope="col" class="num nowrap">Avg Payload</th>
                 </tr>
               </thead>
               <tbody id="telemetry-tools-tbody">
@@ -770,7 +770,7 @@ export function renderSharedDashboardView(state) {
           <p class="field-desc">
             Download your current settings as a portable JSON file, or upload a previously exported JSON file (max 64 KB) to validate and apply immediately.
           </p>
-          <label class="cursor-pointer mt-8" style="display:inline-flex;align-items:center;gap:8px;">
+          <label class="cursor-pointer mt-8 inline-label-row">
             <input type="checkbox" id="export-include-secrets" checked class="w-auto" />
             <span>Include secrets &amp; API keys</span>
           </label>
@@ -2359,7 +2359,7 @@ export function renderSharedDashboardView(state) {
           .join('\\n');
         wrap.innerHTML =
           '<div class="table-wrap"><table>' +
-          '<thead><tr><th>Client</th><th>Client ID</th><th>Active Tokens</th><th>Last Used</th><th>Actions</th></tr></thead>' +
+          '<thead><tr><th scope="col">Client</th><th scope="col">Client ID</th><th scope="col">Active Tokens</th><th scope="col">Last Used</th><th scope="col">Actions</th></tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
           '</table></div>';
       }
@@ -2511,7 +2511,7 @@ export function renderSharedDashboardView(state) {
                     ).join('')
                   + '</select></div>';
               } else if (p.id !== 'custom_local' && p.baseUrl) {
-                cardControlsHtml += '<div class="mono meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escAttr(p.baseUrl) + '</div>';
+                cardControlsHtml += '<div class="mono meta truncate">' + escAttr(p.baseUrl) + '</div>';
               }
               if (p.id === 'custom_local') {
                 cardControlsHtml +=
@@ -2551,9 +2551,9 @@ export function renderSharedDashboardView(state) {
               const secretInputId = 'field-' + escAttr(p.id) + '-secret';
               cardControlsHtml +=
                 '<div class="card-field">'
-                + '<label for="' + secretInputId + '" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
+                + '<label for="' + secretInputId + '" class="label-between">'
                 + '<span>API Key</span>'
-                + '<span class="mono ' + (secretConfigured ? 'status-set' : 'text-muted') + '" style="font-size:12px;">' + escAttr(secretStatus) + '</span>'
+                + '<span class="mono text-xs ' + (secretConfigured ? 'status-set' : 'text-muted') + '">' + escAttr(secretStatus) + '</span>'
                 + '</label>'
                 + '<input id="' + secretInputId + '" type="password" autocomplete="off" aria-label="' + escAttr(p.name) + ' API key" data-secret-provider="' + escAttr(p.id) + '" placeholder="' + escAttr(secretPlaceholder) + '" />'
                 + '</div>';

@@ -253,7 +253,7 @@ export function renderScreenshotGallerySectionHtml(opts) {
           <span class="summary-left"><span class="chevron">▾</span>Screenshots</span>
         </summary>
         <div class="sec-body">
-          <div class="controls" style="margin-top:0;margin-bottom:10px;">
+          <div class="controls mt-0 mb-10">
             <button type="button" id="${idPrefix}btn-clear-shots" class="btn btn-sm" data-tooltip="Clear all captured screenshots from this live gallery.">Clear</button>
           </div>
           <div id="${idPrefix}shots-empty" class="meta"${shots.length > 0 ? ' style="display:none"' : ''}>${escapeHtml(opts.emptyText)}</div>
@@ -290,12 +290,7 @@ export function renderScreenshotGalleryClientScript(opts) {
       let lastShotsKey = '';
       let lastLightboxTrigger = null;
 
-      function fmtBytes(n) {
-        if (!n || n <= 0) return '0 B';
-        if (n < 1024) return n + ' B';
-        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-        return (n / (1024 * 1024)).toFixed(2) + ' MB';
-      }
+      const fmtBytes = (n) => (typeof window.lmcpFmtBytes === 'function' ? window.lmcpFmtBytes(n) : String(n || 0) + ' B');
 
       function esc(v) {
         return typeof window.escapeHtml === 'function'
@@ -502,8 +497,8 @@ export function renderExtraToolsCardHtml(extraTools) {
                 <table class="synthetic-tools-table">
                   <thead>
                     <tr>
-                      <th>Tool</th>
-                      <th class="nowrap text-right">Type</th>
+                      <th scope="col">Tool</th>
+                      <th scope="col" class="nowrap text-right">Type</th>
                     </tr>
                   </thead>
                   <tbody>${rowsHtml}</tbody>
@@ -648,7 +643,7 @@ export function renderTelemetrySection(opts) {
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
         <div class="sec-body">
-          <div class="grid mb-0" style="grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));">
+          <div class="grid mb-0 stat-grid-compact">
             <div>
               <div class="meta">Total Requests</div>
               <div class="metric">${opts.totalRequests}</div>
@@ -726,9 +721,9 @@ export function renderConnectionSection(opts) {
             </div>
             <div class="qr-box">
               <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <div id="${idPrefix}-qr-placeholder" class="qr-placeholder" role="button" tabindex="0" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="display:${hasTokenInUrl ? 'flex' : 'none'};">
+              <button type="button" id="${idPrefix}-qr-placeholder" class="qr-placeholder" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="display:${hasTokenInUrl ? 'flex' : 'none'};">
                 Token hidden<br />Click to show (30s)
-              </div>
+              </button>
               <div id="${idPrefix}-qr-caption" class="qr-caption">Scan for ${escapeHtml(opts.serviceLabel)} MCP URL</div>
             </div>
             <script type="application/json" id="${idPrefix}-urls-data">${JSON.stringify({ publicMcp: opts.publicUrl ?? null, publicSse: opts.publicSseUrl ?? null, localMcp: opts.localUrl, activeConnectUrl: activeUrl }).replace(/</g, '\\u003c')}</script>
@@ -759,9 +754,9 @@ export function renderOpenApiToggleHtml(opts) {
   const maskedUrl = openApiUrl ? maskConnectorUrl(openApiUrl) : `/${serviceId}/openapi.json`;
   const urlRow =
     enableOpenApi && openApiUrl
-      ? `<div class="mt-6 row-inline" style="gap:8px;align-items:center;">
+      ? `<div class="mt-6 row-inline row-gap-8">
          <span class="muted">Schema URL:</span>
-         <code class="mono" style="font-size:12px;">${escapeHtml(maskedUrl)}</code>
+         <code class="mono text-xs">${escapeHtml(maskedUrl)}</code>
          <button type="button" class="btn btn-icon" data-copy-text="${escapeHtml(openApiUrl)}" title="Copy OpenAPI Schema URL" aria-label="Copy OpenAPI Schema URL">${COPY_ICON_SVG}</button>
        </div>`
       : '';
@@ -834,7 +829,7 @@ export function renderToolTogglesHtml(
           const tooltip = desc && reason ? desc + ' ' + reason : reason || desc;
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
           return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input type="checkbox" class="w-auto" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            <span class="switch switch-sm"><input type="checkbox" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
@@ -847,7 +842,7 @@ export function renderToolTogglesHtml(
     .filter(Boolean)
     .join('\n');
 
-  return `<div style="margin-top:12px;">
+  return `<div class="mt-12">
     <div class="subpanel-title">Per-Tool Access</div>
     <div class="field-desc">Turn individual tools on or off without restarting the service.</div>
     ${groupsHtml}
@@ -924,7 +919,7 @@ export function renderAuditSection(opts) {
 export function renderFallbackOrderListsHtml(opts = {}) {
   const localId = escapeHtml(opts.localListId || 'local-fallback-order');
   const cloudId = escapeHtml(opts.cloudListId || 'cloud-fallback-order');
-  return `<div class="fallback-lists" style="margin-top:14px;margin-bottom:14px;">
+  return `<div class="fallback-lists my-14">
             <div class="fallback-box">
               <div class="fallback-box-title">Local AI Priority</div>
               <div class="field-desc">Drag and drop (or use arrows) to set the order for trying enabled local AI providers.</div>
@@ -999,10 +994,10 @@ export function renderTaskAgentSectionHtml(opts) {
       : 'No enabled local or cloud AI provider found (tools hidden)';
 
   const statusRowHtml = showStatusRow
-    ? `<div class="row mb-12" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+    ? `<div class="row mb-12 row-between">
             <div>
               <span class="pill ${!ta.enabled ? '' : probe?.available ? 'ok' : 'warn'}" id="${prefix}agent-status">${escapeHtml(statusLabel)}</span>
-              <span class="muted" id="${prefix}agent-meta" style="margin-left:8px;">${escapeHtml(statusDetail)}</span>
+              <span class="muted ml-8" id="${prefix}agent-meta">${escapeHtml(statusDetail)}</span>
             </div>
           </div>`
     : '';

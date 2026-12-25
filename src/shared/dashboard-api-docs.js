@@ -239,7 +239,7 @@ export function renderApiDocsParts() {
       paramsSection.innerHTML =
         '<h4>Parameters</h4>' +
         '<div class="table-wrap"><table class="apidocs-param-table">' +
-        '<thead><tr><th>Name</th><th>In</th><th>Type</th><th>Required</th><th>Description</th></tr></thead>' +
+        '<thead><tr><th scope="col">Name</th><th scope="col">In</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>' +
         '<tbody>' +
         ep.params
           .map(

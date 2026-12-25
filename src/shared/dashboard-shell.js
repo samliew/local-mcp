@@ -154,7 +154,7 @@ export function renderDashboardShell(options) {
       const badgeHtml = item.badge
         ? `<span class="nav-status-wrap" data-nav-badge="${escapeHtml(item.id)}" data-tooltip="${escapeHtml(item.label)}: ${escapeHtml(item.badge)}"><span class="nav-status-dot ${dotClass}" aria-hidden="true"></span>${showTextTag ? `<span class="nav-status-tag${badgeClass}">${escapeHtml(item.badge)}</span>` : ''}</span>`
         : '';
-      return `<a class="brand-menu-item${isActive ? ' active' : ''}" href="${escapeHtml(item.href)}" role="menuitem">
+      return `<a class="brand-menu-item${isActive ? ' active' : ''}" href="${escapeHtml(item.href)}" role="menuitem"${isActive ? ' aria-current="page"' : ''}>
         <span>${escapeHtml(item.label)}</span>
         ${badgeHtml}
       </a>`;
@@ -173,7 +173,7 @@ export function renderDashboardShell(options) {
   <div class="container">
     <a href="#main-content" class="skip-link">Skip to main content</a>
     <header class="topbar">
-      <div class="brand-switcher">
+      <nav class="brand-switcher" aria-label="Services">
         <h1 class="brand-h1">
           <button
             type="button"
@@ -190,7 +190,7 @@ export function renderDashboardShell(options) {
         <div id="brand-switcher-menu" class="brand-menu" role="menu" aria-labelledby="brand-switcher-btn">
           ${menuItemsHtml}
         </div>
-      </div>
+      </nav>
       <div class="topbar-actions">
         ${renderCommandPaletteTriggerHtml()}
         <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>${topbarActions}
@@ -214,7 +214,7 @@ export function renderDashboardShell(options) {
       </a>
     </footer>
   </div>
-  <dialog id="lmcp-approval-preview-dialog" class="lmcp-payload-dialog lmcp-diff-dialog" aria-labelledby="lmcp-diff-dialog-title">
+  <dialog id="lmcp-approval-preview-dialog" class="lmcp-payload-dialog lmcp-diff-dialog" aria-modal="true" aria-labelledby="lmcp-diff-dialog-title">
     <div class="lmcp-diff-header">
       <div class="lmcp-diff-title-wrap">
         <h2 id="lmcp-diff-dialog-title" class="lmcp-diff-title">Approval Preview</h2>
@@ -307,7 +307,6 @@ export function renderDashboardShell(options) {
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
       };
-
       window.showToast = function (msg, opts) {
         const el = document.getElementById('toast');
         if (!el) return;
@@ -2060,7 +2059,7 @@ ${getAuditClientScript()}
       function renderDiffTableHtml(unifiedDiff, mode) {
         const rows = parseUnifiedDiffRows(unifiedDiff);
         if (rows.length === 0) {
-          return '<div class="muted" style="padding:12px;">No textual diff hunks to display.</div>';
+          return '<div class="muted p-12">No textual diff hunks to display.</div>';
         }
         if (mode === 'unified') {
           return (
@@ -2176,7 +2175,7 @@ ${getAuditClientScript()}
                 entries
                   .map(
                     ([k, v]) =>
-                      '<tr><th class="diff-field-key mono">' +
+                      '<tr><th scope="row" class="diff-field-key mono">' +
                       window.escapeHtml(k) +
                       '</th><td class="diff-code mono">' +
                       window.escapeHtml(v) +
@@ -2184,9 +2183,11 @@ ${getAuditClientScript()}
                   )
                   .join('') +
                 '</tbody></table>'
-              : '<div class="muted" style="padding:12px;">No structured preview fields.</div>';
+              : '<div class="muted p-12">No structured preview fields.</div>';
         }
       }
+
+      let prevApprovalPreviewFocus = null;
 
       function closeApprovalPreview() {
         const dlg = document.getElementById('lmcp-approval-preview-dialog');
@@ -2197,7 +2198,17 @@ ${getAuditClientScript()}
         }
       }
 
+      document.getElementById('lmcp-approval-preview-dialog')?.addEventListener('close', () => {
+        activePreviewApprovalId = null;
+        activePreviewItem = null;
+        if (prevApprovalPreviewFocus && prevApprovalPreviewFocus.isConnected) {
+          prevApprovalPreviewFocus.focus();
+        }
+        prevApprovalPreviewFocus = null;
+      });
+
       window.lmcpOpenApprovalPreview = function (item) {
+        prevApprovalPreviewFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const dlg = document.getElementById('lmcp-approval-preview-dialog');
         const titleEl = document.getElementById('lmcp-diff-dialog-title');
         const metaEl = document.getElementById('lmcp-diff-meta');

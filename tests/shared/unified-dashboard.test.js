@@ -184,7 +184,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(sharedHtml, /id="btn-clear-shared-audit"/);
   assert.match(
     sharedHtml,
-    /<th class="col-md">RPC Method \/ Tool<\/th>\s*<th class="col-lg">Args \/ Note<\/th>\s*<th class="nowrap text-right">Latency<\/th>/
+    /<th scope="col" class="col-md">RPC Method \/ Tool<\/th>\s*<th scope="col" class="col-lg">Args \/ Note<\/th>\s*<th scope="col" class="nowrap text-right">Latency<\/th>/
   );
   assert.doesNotMatch(sharedHtml, /<th>Outcome<\/th>/);
   assert.match(sharedHtml, /Pause Access/);

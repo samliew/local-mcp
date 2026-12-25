@@ -85,7 +85,7 @@ export function renderCommandPaletteTriggerHtml() {
  * @returns {string}
  */
 export function renderCommandPaletteHtml() {
-  return `<dialog id="lmcp-cmd-palette" class="cmd-palette" aria-label="Command palette">
+  return `<dialog id="lmcp-cmd-palette" class="cmd-palette" aria-modal="true" aria-label="Command palette">
     <div class="cmd-palette-header">
       <input
         type="text"

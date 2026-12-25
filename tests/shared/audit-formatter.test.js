@@ -160,10 +160,10 @@ describe('audit-formatter & full payload storage', () => {
   it('renderAuditTableHeadHtml & renderAuditRowHtml omit Outcome, style Status pill, strip ms, and prevent wrapping', () => {
     const head = renderAuditTableHeadHtml();
     assert.ok(!head.includes('Outcome'), 'Outcome column header must be removed');
-    assert.match(head, /<th class="nowrap">Time<\/th>/);
-    assert.match(head, /<th class="nowrap">Status<\/th>/);
-    assert.match(head, /<th class="nowrap">Client IP<\/th>/);
-    assert.match(head, /<th class="nowrap text-right">Latency<\/th>/);
+    assert.match(head, /<th scope="col" class="nowrap">Time<\/th>/);
+    assert.match(head, /<th scope="col" class="nowrap">Status<\/th>/);
+    assert.match(head, /<th scope="col" class="nowrap">Client IP<\/th>/);
+    assert.match(head, /<th scope="col" class="nowrap text-right">Latency<\/th>/);
 
     const row = renderAuditRowHtml(
       {

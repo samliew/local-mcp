@@ -296,7 +296,7 @@ describe('Shared Dashboard View', () => {
     );
 
     // OAuth Clients table shows Last Used column
-    assert.match(html, /<th>Last Used<\/th>/);
+    assert.match(html, /<th\b[^>]*>Last Used<\/th>/);
     const oauthWithLastUsed = renderSharedDashboardView({
       ...base,
       oauthClients: [

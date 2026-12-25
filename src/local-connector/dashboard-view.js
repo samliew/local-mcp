@@ -516,12 +516,12 @@ export function renderConnectorDashboardView(state) {
             <table>
               <thead>
                 <tr>
-                  <th class="col-xl">Connection</th>
-                  <th class="nowrap">Preset / Kind</th>
-                  <th class="col-md">Auth</th>
-                  <th class="nowrap">Policy</th>
-                  <th class="nowrap">Health</th>
-                  <th class="text-right nowrap">Actions</th>
+                  <th scope="col" class="col-xl">Connection</th>
+                  <th scope="col" class="nowrap">Preset / Kind</th>
+                  <th scope="col" class="col-md">Auth</th>
+                  <th scope="col" class="nowrap">Policy</th>
+                  <th scope="col" class="nowrap">Health</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody id="conn-table-tbody">
@@ -827,12 +827,12 @@ export function renderConnectorDashboardView(state) {
                   <table>
                     <thead>
                       <tr>
-                        <th class="col-md">Server</th>
-                        <th class="nowrap">Transport</th>
-                        <th class="nowrap">State</th>
-                        <th class="nowrap">Tools</th>
-                        <th class="nowrap">Projection</th>
-                        <th class="text-right nowrap">Actions</th>
+                        <th scope="col" class="col-md">Server</th>
+                        <th scope="col" class="nowrap">Transport</th>
+                        <th scope="col" class="nowrap">State</th>
+                        <th scope="col" class="nowrap">Tools</th>
+                        <th scope="col" class="nowrap">Projection</th>
+                        <th scope="col" class="text-right nowrap">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -876,11 +876,11 @@ export function renderConnectorDashboardView(state) {
             <table>
               <thead>
                 <tr>
-                  <th class="col-md">Preset</th>
-                  <th class="nowrap">Kind</th>
-                  <th class="col-sm">Auth</th>
-                  <th class="col-xl">Base URL / Docs</th>
-                  <th class="text-right nowrap">Actions</th>
+                  <th scope="col" class="col-md">Preset</th>
+                  <th scope="col" class="nowrap">Kind</th>
+                  <th scope="col" class="col-sm">Auth</th>
+                  <th scope="col" class="col-xl">Base URL / Docs</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody>
