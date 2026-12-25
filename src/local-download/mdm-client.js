@@ -339,7 +339,6 @@ export class MdmIpcClient {
       const timer = setTimeout(() => {
         fail(new MdmIpcError(`MDM IPC request timed out after ${timeoutMs}ms.`, 'timeout', true));
       }, timeoutMs);
-      timer.unref?.();
 
       socket.once('connect', () => {
         socket.write(wireLine, 'utf8');
@@ -519,8 +518,7 @@ export class MdmIpcClient {
           busyAttempt += 1;
           const jitter = this._jitter ? Math.floor(Math.random() * Math.max(10, Math.round(baseDelay * 0.25))) : 0;
           await new Promise((resolve) => {
-            const t = setTimeout(resolve, baseDelay + jitter);
-            t.unref?.();
+            setTimeout(resolve, baseDelay + jitter);
           });
           continue;
         }
@@ -1093,7 +1091,6 @@ export class MdmCliClient {
         terminateChild();
         cleanup(() => reject(new Error(`Video download timed out after ${timeoutMs}ms.`)));
       }, timeoutMs);
-      timer.unref?.();
 
       /**
        * @param {string} rawLine

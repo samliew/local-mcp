@@ -333,9 +333,6 @@ export class DesktopTray {
           }),
           new Promise((r) => {
             readyTimer = setTimeout(r, 3000);
-            if (typeof readyTimer.unref === 'function') {
-              readyTimer.unref();
-            }
           }),
         ]);
       } finally {

@@ -472,7 +472,7 @@ async function streamResponseToFileWithSha256(res, destFile, maxBytes) {
         if (!ws.destroyed) {
           ws.destroy();
         } else {
-          setTimeout(() => resolve(undefined), 500).unref?.();
+          setTimeout(() => resolve(undefined), 500);
         }
       });
       throw err;

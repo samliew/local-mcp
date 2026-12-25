@@ -830,7 +830,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--data-dir': {
         const dir = path.resolve(nextValue(arg));
         if (!customProfileDir) {
-          profileDir = path.join(dir, 'chrome-profile');
+          profileDir = defaultProfileDirForEngine(dir, browserEngine);
         }
         break;
       }

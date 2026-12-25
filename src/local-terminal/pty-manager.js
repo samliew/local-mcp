@@ -741,7 +741,6 @@ export class PtyManager {
           }
         }
       }, timeoutMs);
-      timer.unref?.();
 
       const onAbort = () => {
         if (settled) return;

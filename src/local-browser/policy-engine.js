@@ -137,7 +137,6 @@ async function cachedDnsLookup(hostname) {
     timer = setTimeout(() => {
       reject(new Error(`DNS lookup timed out after ${DNS_LOOKUP_TIMEOUT_MS}ms for "${key}"`));
     }, DNS_LOOKUP_TIMEOUT_MS);
-    timer.unref();
   });
   /** @type {Array<{ address: string, family: number }>} */
   let results;

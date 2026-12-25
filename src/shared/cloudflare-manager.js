@@ -493,7 +493,6 @@ export class CloudflareManager {
           done();
         }
       }, graceMs);
-      killTimer.unref?.();
       child.once('exit', done);
       try {
         child.kill('SIGTERM');

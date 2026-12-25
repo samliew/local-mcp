@@ -38,7 +38,7 @@ import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
  * Reads runtime state metadata if an instance is running.
  *
  * @param {string} stateFile
- * @returns {Promise<{ pid?: number, dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, playwrightPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null, trackedProcesses?: Array<{ pid?: number, name?: string, label?: string }> } | null>}
+ * @returns {Promise<{ pid?: number, dashboardPort?: number, funnelHttpsPort?: 443 | 8443 | 10000, funnelPath?: string, proxyPort?: number, internalProxyPort?: number, playwrightPort?: number, meshcentralPort?: number, mdmPid?: number | null, mdmIpcPort?: number | null, cloudflaredPid?: number | null, trackedProcesses?: Array<{ pid?: number, name?: string, label?: string }> } | null>}
  */
 async function readStateFile(stateFile) {
   try {
@@ -549,6 +549,7 @@ async function main() {
         }
         for (const p of [
           state?.proxyPort ?? config.proxyPort,
+          typeof state?.internalProxyPort === 'number' ? state.internalProxyPort : null,
           state?.playwrightPort ?? config.playwrightPort,
           typeof state?.meshcentralPort === 'number' ? state.meshcentralPort : null,
           fallbackMdmPort,
@@ -606,6 +607,7 @@ async function main() {
       for (const p of [
         state.dashboardPort,
         state.proxyPort,
+        state.internalProxyPort,
         state.playwrightPort,
         state.meshcentralPort,
         fallbackMdmPort,

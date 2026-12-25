@@ -834,9 +834,6 @@ export class AuthProxyServer {
           }
           fail(timeoutErr);
         }, timeoutMs);
-        if (typeof timer.unref === 'function') {
-          timer.unref();
-        }
       }
 
       signal?.addEventListener('abort', onAbort, { once: true });

@@ -48,10 +48,9 @@ async function lookupFtpHost(hostname, lookupFn = lookup) {
     timer = setTimeout(() => {
       reject(new Error(`DNS lookup timed out after ${DNS_LOOKUP_TIMEOUT_MS}ms for "${hostname}".`));
     }, DNS_LOOKUP_TIMEOUT_MS);
-    timer.unref?.();
   });
   try {
-    return /** @type {Promise<Array<{ address: string, family: number }>>} */ (
+    return await /** @type {Promise<Array<{ address: string, family: number }>>} */ (
       Promise.race([lookupFn(hostname, { all: true, verbatim: true }), timeoutPromise])
     );
   } finally {

@@ -1,10 +1,37 @@
 // @ts-check
 import { execFile } from 'node:child_process';
+import { statSync } from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveTaskAgentSettings, VALID_VERTEX_LOCATION_RE } from './settings-store.js';
 import { getPinnedPool, validateOutboundUrl } from './ssrf-guard.js';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Resolves `gcloud.exe` or `gcloud.cmd` from explicit absolute directories on `PATH`,
+ * excluding empty/relative CWD entries so Windows never executes a CWD-hijacked binary.
+ *
+ * @param {string} [pathEnv]
+ * @returns {string | null}
+ */
+export function resolveGcloudBinaryWin32(pathEnv = process.env.PATH || process.env.Path || '') {
+  const dirs = String(pathEnv || '')
+    .split(';')
+    .map((d) => d.trim().replace(/^"+|"+$/g, ''))
+    .filter((d) => d.length > 0 && d !== '.' && path.win32.isAbsolute(d));
+  for (const dir of dirs) {
+    for (const name of ['gcloud.exe', 'gcloud.cmd']) {
+      const candidate = path.win32.join(dir, name);
+      try {
+        if (statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Not present in this PATH directory.
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * @typedef {import('./settings-store.js').LocalRunnerId} LocalRunnerId
@@ -435,7 +462,6 @@ function createTimeoutAbortSignal(timeoutMs, callerSignal) {
   const timer = setTimeout(() => {
     controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
   }, timeoutMs);
-  if (typeof timer.unref === 'function') timer.unref();
 
   const onCallerAbort = () => {
     controller.abort(callerSignal?.reason ?? new Error('Aborted'));
@@ -761,13 +787,22 @@ export class LlmProviderRouter {
       return this._adcTokenCache.token;
     }
     try {
+      const resolvedWinGcloud = process.platform === 'win32' ? resolveGcloudBinaryWin32() : null;
+      if (process.platform === 'win32' && !resolvedWinGcloud && this._execFile === execFileAsync) {
+        this._adcTokenCache = { token: null, expiresAt: Date.now() + 60_000 };
+        return null;
+      }
       const { stdout } =
-        process.platform === 'win32'
-          ? await this._execFile(
-              process.env.ComSpec || 'cmd.exe',
-              ['/d', '/s', '/c', 'gcloud auth application-default print-access-token'],
-              { timeout: 3500 }
-            )
+        process.platform === 'win32' && resolvedWinGcloud
+          ? resolvedWinGcloud.toLowerCase().endsWith('.exe')
+            ? await this._execFile(resolvedWinGcloud, ['auth', 'application-default', 'print-access-token'], {
+                timeout: 3500,
+              })
+            : await this._execFile(
+                process.env.ComSpec || 'cmd.exe',
+                ['/d', '/s', '/c', `""${resolvedWinGcloud}" auth application-default print-access-token"`],
+                { timeout: 3500 }
+              )
           : await this._execFile('gcloud', ['auth', 'application-default', 'print-access-token'], {
               timeout: 3500,
             });
@@ -1986,7 +2021,7 @@ export class LlmProviderRouter {
     for (const cand of candidates) {
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), timeoutMs);
-      timer.unref?.();
+      // Keep awaited timer ref'd until cleared in finally (Node 22 safety).
       const onCallerAbort = () => ac.abort();
       opts.signal?.addEventListener('abort', onCallerAbort, { once: true });
 

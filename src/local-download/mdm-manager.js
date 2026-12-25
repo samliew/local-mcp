@@ -230,8 +230,7 @@ export function isLocalLoopbackPortOpen(port, timeoutMs = 350) {
  */
 function delayMs(ms) {
   return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t.unref?.();
+    setTimeout(resolve, ms);
   });
 }
 
@@ -999,7 +998,6 @@ export class MdmManager extends EventEmitter {
         exitPromise,
         new Promise((resolve) => {
           timer = setTimeout(resolve, Math.max(50, timeoutMs));
-          timer.unref?.();
         }),
       ]);
     } finally {

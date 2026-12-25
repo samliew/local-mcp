@@ -283,7 +283,6 @@ export async function readBoundedRawBody(req, maxBytes = 2 * 1024 * 1024, opts =
           // Ignore stream destroy errors.
         }
       }, timeoutMs);
-      timer.unref?.();
     }
 
     const onData = (/** @type {Buffer | string} */ chunk) => {

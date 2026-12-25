@@ -737,6 +737,7 @@ export class LocalBrowserMcpOrchestrator {
       dataDir: this.config.dataDir,
       auditLog: this.auditLog,
       auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
+      getAuditStore: () => /** @type {any} */ (this.auditLog)._store ?? null,
       approvalQueue: this.approvalQueue,
       webhookNotifier: this.webhookNotifier,
       settingsStore: this.settingsStore,
@@ -767,23 +768,25 @@ export class LocalBrowserMcpOrchestrator {
         const target = /** @type {any} */ (this.registry.get(service));
         if (!target) throw new Error(`Target service "${service}" is not registered.`);
         if (!target.enabled) throw new Error(`Target service "${service}" is disabled.`);
-        const invoke = () =>
-          target._dispatchRpc(
-            {
-              jsonrpc: '2.0',
-              id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
-              method: 'tools/call',
-              params: { name: tool, arguments: args },
-            },
-            {
-              method: 'token',
-              scopes: ctx.scopes,
-            },
-            '127.0.0.1',
-            'POST',
-            '/automation',
-            { signal: ctx.signal }
-          );
+        const rpcReq = {
+          jsonrpc: '2.0',
+          id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
+          method: 'tools/call',
+          params: { name: tool, arguments: args },
+        };
+        const rpcAuth = {
+          method: /** @type {'token'} */ ('token'),
+          scopes: ctx.scopes,
+        };
+        const invoke = () => {
+          const unified = this.gateway?.getUnifiedMcp?.();
+          if (unified && typeof unified._invokePluginRpc === 'function') {
+            return unified._invokePluginRpc(target, rpcReq, rpcAuth, '127.0.0.1', 'POST', '/automation', {
+              signal: ctx.signal,
+            });
+          }
+          return target._dispatchRpc(rpcReq, rpcAuth, '127.0.0.1', 'POST', '/automation', { signal: ctx.signal });
+        };
         const rpcRes =
           ctx.grantToken && verifyWorkflowApprovalGrant(ctx.grantToken, ctx.workflowRunId, ctx.stepId)
             ? await this.approvalQueue.runWithWorkflowGrant({ runId: ctx.workflowRunId, stepId: ctx.stepId }, invoke)
@@ -806,7 +809,7 @@ export class LocalBrowserMcpOrchestrator {
       oauth: this.oauthServer,
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
-      getExtraRedactSecrets: () => this.connectorService.getRedactSecrets(),
+      getExtraRedactSecrets: () => [...this.connectorService.getRedactSecrets(), ...this.dbService.getRedactSecrets()],
       isPaused: () => this.proxy.isPaused(),
       getPublicBaseUrl: () => this._getPublicBaseUrl(),
       isOpenApiEnabled: (serviceId) => {
@@ -2522,6 +2525,9 @@ export class LocalBrowserMcpOrchestrator {
             this.terminalService.notifyToolsListChanged();
             this.desktopService.notifyToolsListChanged();
             this.downloadService.notifyToolsListChanged();
+            this.connectorService.notifyToolsListChanged();
+            this.dbService.notifyToolsListChanged();
+            this.automationService.notifyToolsListChanged();
             this.gateway.getUnifiedMcp().notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
@@ -3613,6 +3619,9 @@ export class LocalBrowserMcpOrchestrator {
       this.terminalService.notifyToolsListChanged();
       this.desktopService.notifyToolsListChanged();
       this.downloadService.notifyToolsListChanged();
+      this.connectorService.notifyToolsListChanged();
+      this.dbService.notifyToolsListChanged();
+      this.automationService.notifyToolsListChanged();
     }
     if ('dashboardLanEnabled' in patchObj || 'dashboardLanAllowlist' in patchObj) {
       this._syncDashboardLan(updated);
@@ -3761,6 +3770,9 @@ export class LocalBrowserMcpOrchestrator {
           this.terminalService.notifyToolsListChanged();
           this.desktopService.notifyToolsListChanged();
           this.downloadService.notifyToolsListChanged();
+          this.connectorService.notifyToolsListChanged();
+          this.dbService.notifyToolsListChanged();
+          this.automationService.notifyToolsListChanged();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           this._syncTray();
           this._scheduleStateBroadcast();
@@ -4844,6 +4856,60 @@ export class LocalBrowserMcpOrchestrator {
       }
       assertNotStopping();
 
+      if (loadedSettings.services.connector?.enabled) {
+        const connRes = await runBoundedStep({
+          component: 'service:connector',
+          startFn: () => this.connectorService.start(),
+          repairFn: async () => {
+            await this.connectorService.stop().catch(() => {});
+            return 'Stopped Local Connector service and retried startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (connRes.diagnostic) this._startupDiagnostics.push(connRes.diagnostic);
+        if (!connRes.ok) {
+          this._log(`[startup] Local Connector degraded: ${connRes.error?.message ?? 'unknown error'}`);
+        }
+      }
+      assertNotStopping();
+
+      if (loadedSettings.services.db?.enabled) {
+        const dbRes = await runBoundedStep({
+          component: 'service:db',
+          startFn: () => this.dbService.start(),
+          repairFn: async () => {
+            await this.dbService.stop().catch(() => {});
+            return 'Stopped Local DB service and retried startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (dbRes.diagnostic) this._startupDiagnostics.push(dbRes.diagnostic);
+        if (!dbRes.ok) {
+          this._log(`[startup] Local DB degraded: ${dbRes.error?.message ?? 'unknown error'}`);
+        }
+      }
+      assertNotStopping();
+
+      if (loadedSettings.services.automation?.enabled) {
+        const autoRes = await runBoundedStep({
+          component: 'service:automation',
+          startFn: () => this.automationService.start(),
+          repairFn: async () => {
+            await this.automationService.stop().catch(() => {});
+            return 'Stopped Local Automation service and retried startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (autoRes.diagnostic) this._startupDiagnostics.push(autoRes.diagnostic);
+        if (!autoRes.ok) {
+          this._log(`[startup] Local Automation degraded: ${autoRes.error?.message ?? 'unknown error'}`);
+        }
+      }
+      assertNotStopping();
+
       const gatewayPort = await this._startServerWithPortRepair('gateway', this.config.proxyPort, () =>
         this.gateway.start()
       );
@@ -4995,6 +5061,7 @@ export class LocalBrowserMcpOrchestrator {
       startedAt: this._startedAt,
       playwrightPort: this.config.playwrightPort,
       proxyPort: this.gateway.port || this.proxy.getPort(),
+      internalProxyPort: this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
       meshcentralPort: this.meshcentral.getSnapshot().port,
       mdmPid: mdmSnap.pid,
@@ -5090,6 +5157,9 @@ export class LocalBrowserMcpOrchestrator {
     }
 
     await safeStop('gateway', () => this.gateway.stop());
+    await safeStop('automationService', () => this.automationService.stop());
+    await safeStop('dbService', () => this.dbService.stop());
+    await safeStop('connectorService', () => this.connectorService.stop());
     await safeStop('folderService', () => this.folderService.stop());
     await safeStop('terminalService', () => this.terminalService.stop());
     await safeStop('desktopService', () => this.desktopService.stop());

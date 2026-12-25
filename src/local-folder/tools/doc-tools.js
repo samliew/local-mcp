@@ -55,7 +55,6 @@ async function extractDocumentInWorker(opts) {
     timedOut = true;
     taskAc.abort();
   }, DOCUMENT_TIMEOUT_MS);
-  timer.unref?.();
 
   const onCallerAbort = () => {
     cancelled = true;

@@ -35,6 +35,7 @@ export class WorkflowStore {
    *   dataDir?: string,
    *   workflowsDir?: string,
    *   auditStore?: import('../shared/audit-store.js').AuditStore | null,
+   *   getAuditStore?: () => import('../shared/audit-store.js').AuditStore | null,
    *   onDelete?: (id: string) => void,
    * }} [opts]
    */
@@ -42,6 +43,7 @@ export class WorkflowStore {
     const baseDataDir = opts.dataDir ?? path.join(os.homedir(), '.local-mcp');
     this._workflowsDir = opts.workflowsDir ?? path.join(baseDataDir, 'automation', 'workflows');
     this._auditStore = opts.auditStore ?? null;
+    this._getAuditStore = opts.getAuditStore ?? (() => this._auditStore);
     this._onDelete = opts.onDelete ?? null;
     /** @type {Map<string, import('./schema.js').WorkflowDefinition>} */
     this._workflows = new Map();
@@ -223,9 +225,10 @@ export class WorkflowStore {
    * @param {import('./schema.js').WorkflowRunRecord} record
    */
   recordRun(record) {
-    if (this._auditStore && typeof this._auditStore.saveWorkflowRun === 'function') {
+    const store = this._getAuditStore();
+    if (store && typeof store.saveWorkflowRun === 'function') {
       try {
-        this._auditStore.saveWorkflowRun(record, MAX_WORKFLOW_RUN_HISTORY);
+        store.saveWorkflowRun(record, MAX_WORKFLOW_RUN_HISTORY);
         return;
       } catch {
         // Fallback to in-memory ring buffer if SQLite is unavailable
@@ -250,9 +253,10 @@ export class WorkflowStore {
    */
   listRuns(opts = {}) {
     const limit = Math.max(1, Math.min(MAX_WORKFLOW_RUN_HISTORY, Number(opts.limit) || 50));
-    if (this._auditStore && typeof this._auditStore.listWorkflowRuns === 'function') {
+    const store = this._getAuditStore();
+    if (store && typeof store.listWorkflowRuns === 'function') {
       try {
-        return this._auditStore.listWorkflowRuns({ workflowId: opts.workflowId, limit });
+        return store.listWorkflowRuns({ workflowId: opts.workflowId, limit });
       } catch {
         // fallback below
       }

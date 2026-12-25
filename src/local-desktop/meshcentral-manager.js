@@ -264,8 +264,7 @@ export async function waitForLocalPortRelease(port, timeoutMs = 3_000, probeFn =
     const open = await probeFn(port).catch(() => false);
     if (!open) return;
     await new Promise((r) => {
-      const t = setTimeout(r, 100);
-      t.unref?.();
+      setTimeout(r, 100);
     });
   }
 }
@@ -873,8 +872,7 @@ export class MeshCentralManager extends EventEmitter {
       let portBusy = await this._isPortOpen(startPort);
       if (portBusy) {
         await new Promise((r) => {
-          const t = setTimeout(r, 250);
-          t.unref?.();
+          setTimeout(r, 250);
         });
         if (this._startAbortRequested || ac.signal.aborted) {
           throw new Error('MeshCentral startup aborted due to stop request.');
@@ -1251,7 +1249,6 @@ export class MeshCentralManager extends EventEmitter {
           exitPromise,
           new Promise((resolve) => {
             exitTimer = setTimeout(resolve, this.stopTimeoutMs);
-            exitTimer.unref?.();
           }),
         ]);
       } finally {

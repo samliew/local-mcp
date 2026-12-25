@@ -69,7 +69,6 @@ export function killChildProcessTree(child) {
         }
         finish();
       }, 1500);
-      forceTimer.unref?.();
       child.once?.('exit', onExit);
       try {
         process.kill(-pid, 'SIGTERM');

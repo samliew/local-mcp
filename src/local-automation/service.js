@@ -51,6 +51,7 @@ export class LocalAutomationService extends McpServiceBase {
    *   workflowsDir?: string,
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
    *   auditStore?: import('../shared/audit-store.js').AuditStore | null,
+   *   getAuditStore?: () => import('../shared/audit-store.js').AuditStore | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
    *   approvalTimeoutMs?: number,
    *   webhookNotifier?: import('../shared/webhook-notifier.js').WebhookNotifier | null,
@@ -110,6 +111,7 @@ export class LocalAutomationService extends McpServiceBase {
         dataDir,
         workflowsDir: options.workflowsDir,
         auditStore: options.auditStore ?? null,
+        getAuditStore: options.getAuditStore,
         onDelete: (id) => {
           this._webhookSecrets.deleteSecret(id);
         },

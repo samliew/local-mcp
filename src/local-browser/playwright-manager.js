@@ -1185,7 +1185,6 @@ export class PlaywrightManager extends EventEmitter {
             }
           }
         }, 3000);
-        forceTimer.unref();
         /** @type {ReturnType<typeof setTimeout> | undefined} */
         let waitTimer;
         try {
@@ -1193,9 +1192,6 @@ export class PlaywrightManager extends EventEmitter {
             exitPromise,
             new Promise((r) => {
               waitTimer = setTimeout(r, 3500);
-              if (typeof waitTimer.unref === 'function') {
-                waitTimer.unref();
-              }
             }),
           ]);
         } finally {
@@ -1213,9 +1209,6 @@ export class PlaywrightManager extends EventEmitter {
           exitPromise,
           new Promise((r) => {
             postKillTimer = setTimeout(r, 2000);
-            if (typeof postKillTimer.unref === 'function') {
-              postKillTimer.unref();
-            }
           }),
         ]);
       } finally {
@@ -1268,7 +1261,6 @@ export class PlaywrightManager extends EventEmitter {
     const timeoutMs = options.timeoutMs ?? 20_000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    if (typeof timer.unref === 'function') timer.unref();
 
     const baseUrl = `http://127.0.0.1:${this.options.port}/mcp`;
     const headers = {

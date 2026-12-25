@@ -47,6 +47,56 @@ import { DatabaseSync } from 'node:sqlite';
  * @property {ToolTelemetryRow[]} tools
  */
 
+const UNPREFIXED_FOLDER_TOOLS = new Set([
+  'list_mounts',
+  'project_summary',
+  'list_directory',
+  'list_directories',
+  'get_file_info',
+  'read_file',
+  'read_files',
+  'read_slices',
+  'file_outline',
+  'read_symbol',
+  'find_files',
+  'search_files',
+  'write_file',
+  'write_files',
+  'edit_file',
+  'apply_patch',
+  'create_directory',
+  'move_file',
+  'delete_file',
+  'git_status',
+  'git_diff',
+  'git_log',
+  'git_show',
+  'git_branches',
+  'git_inspect',
+  'execute_command',
+  'start_job',
+  'job_status',
+  'stop_job',
+  'list_jobs',
+  'fetch_url',
+  'batch_edit',
+  'batch_search',
+  'batch_stat',
+  'batch_file_ops',
+  'ast_search',
+  'ast_replace',
+  'read_document',
+  'data_inspect',
+  'data_query',
+  'pdf_inspect_form',
+  'pdf_fill_form',
+  'pdf_merge',
+  'pdf_stamp',
+  'semantic_search',
+  'index_status',
+  'index_rebuild',
+]);
+
 /**
  * Infers the service name from an `AuditEntry`'s toolName or path.
  *
@@ -56,7 +106,7 @@ import { DatabaseSync } from 'node:sqlite';
  */
 export function inferService(toolName, reqPath) {
   const t = String(toolName || '');
-  if (t.startsWith('folder_')) return 'folder';
+  if (t.startsWith('folder_') || UNPREFIXED_FOLDER_TOOLS.has(t)) return 'folder';
   if (t.startsWith('terminal_')) return 'terminal';
   if (
     t.startsWith('desktop_') ||
@@ -325,8 +375,11 @@ export class AuditStore {
       params.push(filter.service);
     }
     if (filter.tool) {
-      clauses.push('tool_name LIKE ?');
-      params.push(`%${filter.tool}%`);
+      const escapedTool = String(filter.tool)
+        .slice(0, 200)
+        .replace(/[\\%_]/g, '\\$&');
+      clauses.push("tool_name LIKE ? ESCAPE '\\'");
+      params.push(`%${escapedTool}%`);
     }
     if (filter.outcome && filter.outcome !== 'all') {
       clauses.push('outcome = ?');
