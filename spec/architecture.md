@@ -6,7 +6,7 @@
 - **Key Runtime Dependencies**:
   - Browser & UI: `@playwright/mcp`, `sharp`, `uqr`, `open`, `systray2`, `node-notifier`, `idiomorph`.
   - Local Folder: `@parcel/watcher`, `@vscode/ripgrep`, `tinyglobby`, `ignore`, `diff`, `linkedom`, `@mozilla/readability`, `turndown`, `unpdf`, `officeparser`, `@orama/orama`.
-  - Local Terminal / Desktop / DB / Connector / Automation: `node-pty`, `strip-ansi`, `tree-kill`, `@xterm/*`, `clipboardy`, `screenshot-desktop`, `meshcentral`, `koffi`, `@clack/prompts`, `@duckdb/node-api`, `ioredis`, `@modelcontextprotocol/sdk`, `croner`, `yaml`.
+  - Local Terminal / Desktop / DB / Connector / Automation: `node-pty`, `strip-ansi`, `tree-kill`, `@xterm/*`, `clipboardy`, `screenshot-desktop`, `meshcentral`, `koffi`, `@clack/prompts`, `@duckdb/node-api`, `ioredis`, `@modelcontextprotocol/sdk`, `croner`, `yaml`, `ssh2`.
 - **Dev Dependencies**: `@eslint/js`, `eslint`, `prettier`, `@types/node`, `@types/turndown`, `@modelcontextprotocol/ext-apps`, `esbuild`, `sass`, `typescript`.
 
 ## 2. Module Boundaries
@@ -44,7 +44,7 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
 ## 5. Request Lifecycle (`GatewayServer`)
 1. Extract client IP (rightmost `X-Forwarded-For` IP only when socket peer is loopback) and enforce `RateLimiter` (`429`).
 2. Route root OAuth 2.1 discovery/authorisation/token/registration endpoints (`/.well-known/*`, `/authorize`, `/token`, `/register`).
-3. Match unified root `/(mcp|sse|messages)(?:/<TOKEN>)?` (`UnifiedMcpGateway`) or service prefix (`/(browser|folder|terminal|desktop|download|connector|db|automation)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`404`).
+3. Match unified root `/(mcp|sse|messages)(?:/<TOKEN>)?` (`UnifiedMcpGateway`) or service prefix (`/(browser|folder|terminal|desktop|download|connector|db|automation|ssh)/(mcp|sse|messages)(?:/<TOKEN>)?`). Unmatched paths fail closed (`404`).
 4. Authenticate via Bearer OAuth token or path/header Master Keyring secret (`crypto.timingSafeEqual` on SHA-256 digests) and verify service + scope permissions.
 5. Check global Pause Kill-Switch (`503`) and dispatch to `BrowserProxy` (Playwright `127.0.0.1:8931` with `Host` rewrite + per-boot `x-lmcp-internal-secret`) or in-process `McpServiceBase`.
 6. Apply per-service `readOnly`, `PolicyEngine` / `MountManager` / `ApprovalQueue` checks, compress responses (`br`/`gzip`), and emit redacted `AuditEntry` records to JSONL + dashboard SSE.

@@ -1,12 +1,12 @@
 # Product Requirements & Project Scope
 
 ## 1. Overview
-`local-mcp` is an extensible multi-service local MCP gateway that exposes local capabilities (**Local Browser**, **Local Folder**, **Local Terminal**, **Local Desktop**, **Local Download**, **Local Connector**, **Local DB**, and **Local Automation**) to cloud-hosted and local AI clients over an authenticating reverse proxy (`127.0.0.1:8932`), optional **Tailscale Funnel** / **Cloudflare Tunnel** HTTPS URLs, and a loopback-only operator dashboard (`127.0.0.1:8933`).
+`local-mcp` is an extensible multi-service local MCP gateway that exposes local capabilities (**Local Browser**, **Local Folder**, **Local Terminal**, **Local Desktop**, **Local Download**, **Local Connector**, **Local DB**, **Local Automation**, and **Local SSH**) to cloud-hosted and local AI clients over an authenticating reverse proxy (`127.0.0.1:8932`), optional **Tailscale Funnel** / **Cloudflare Tunnel** HTTPS URLs, and a loopback-only operator dashboard (`127.0.0.1:8933`).
 
 ## 2. Core Requirements
 
 ### 2.1 Multi-Service Gateway & Tunnel Exposure
-- **Service Isolation & Routing**: Route services under dedicated path prefixes (`/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/db`, `/automation`) behind a single gateway (`127.0.0.1:8932`), plus the unified `/mcp` aggregator. Each service can be independently enabled, disabled, quick-restarted, or full-restarted.
+- **Service Isolation & Routing**: Route services under dedicated path prefixes (`/browser`, `/folder`, `/terminal`, `/desktop`, `/download`, `/connector`, `/db`, `/automation`, `/ssh`) behind a single gateway (`127.0.0.1:8932`), plus the unified `/mcp` aggregator. Each service can be independently enabled, disabled, quick-restarted, or full-restarted.
 - **Tunnel Coexistence & Conflict Guard**: Support **Tailscale Funnel** (`https://<node>.ts.net`) and **Cloudflare Tunnel** (quick `trycloudflare.com` with periodic health probing & auto-recovery, or named tunnel via `local-mcp tunnel setup`). Before enabling Tailscale Funnel, inspect `tailscale funnel status --json` and refuse to clobber unrelated mounts. Tear down only our own `(port, path)` with `off` — never `tailscale funnel reset`.
 
 ### 2.2 Authentication & MCP Transports
@@ -23,6 +23,7 @@
 - **Local Connector**: *(Disabled by default)* Authenticated REST/GraphQL APIs, OAuth 2.0 (PKCE S256 & Client Credentials), outbound webhooks, 12 built-in presets, Saved Actions, External MCP Server Federation (`mcp-stdio` & `mcp-http` with fail-closed `trustUpstreamAnnotations: false`, allow/blocklists, self-federation block, idle teardown, and dynamic `mcp_<slug>_<tool>` projection), origin lock, cross-origin auth-header stripping, cloud-metadata/self-port SSRF guards, secret scrubbing, and `connector_run_task`.
 - **Local DB**: *(Disabled by default)* Named SQLite, PostgreSQL, MySQL, DuckDB (`@duckdb/node-api` with mounted-file static-literal guards and `ATTACH`/`COPY`/`INSTALL` lockout), and Redis (`ioredis` with safe command allowlist, bounded `SCAN`, and multi-key `blockedKeyPrefixes`) connections, encrypted credentials, `blockedTables`/`redactedColumns`, SQL approval previews, and CSV/JSON export.
 - **Local Automation**: *(Disabled by default)* In-process cross-service DAG workflow runner (`workflow_runs` SQLite history, safe `{{ }}` template engine, static scope-union preflight, aggregated `ApprovalQueue` with unforgeable in-process grants, dynamic `macro_<id>` tools) and timezone-aware `croner` scheduler with fail-closed unattended write gating, restart dedupe (`lastScheduledSlot`), and webhook alerts.
+- **Local SSH**: *(Disabled by default)* Managed SSH & SFTP (`ssh2`) with TOFU SHA-256 host-key pinning, `ProxyJump` chaining, `~/.ssh/config` import, multi-host fan-out (`ssh_exec_batch`), SFTP reads/writes (`ssh_list_dir`, `ssh_read_file`, `ssh_upload_file`, `ssh_download_file`) strictly confined to `Local Folder` mounts (10 MB cap, `~/.local-mcp` blocked), encrypted credentials, per-host remote-exposure opt-in, Read-Only Mode, and `ApprovalQueue` gating.
 - **Cross-Cutting Controls**: Per-IP `429` rate limiting (rightmost-XFF when behind loopback proxy), instant Pause Kill-Switch (`503`), scoped time-boxed Approval Grants (auto-revoked on kill switch or Read-Only), opt-in Alert Webhooks, and secret-redacted daily-rotated JSONL + SQLite FTS5 audit logs.
 
 ### 2.4 CLI & Loopback-Only Unified Dashboard
