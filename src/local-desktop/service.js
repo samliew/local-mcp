@@ -179,6 +179,8 @@ export class LocalDesktopService extends McpServiceBase {
         getMeshCentralManager: () => this._meshcentral,
         getMeshCtrlClient: () => this.meshctrl,
         getMeshCentralSettings: () => this._getMeshCentralSettings(),
+        getInputAdapter: () => this.inputAdapter,
+        getHudController: () => this.hudController,
       }),
     ]) {
       this.registerTool(t);
@@ -497,6 +499,9 @@ export class LocalDesktopService extends McpServiceBase {
     ) {
       return false;
     }
+    if (tool.name === 'desktop_run_task' && (!this.allowDesktopInput || !this.allowScreenCapture)) {
+      return false;
+    }
     return true;
   }
 
@@ -547,6 +552,7 @@ export class LocalDesktopService extends McpServiceBase {
       });
     }
     for (const key of [
+      'goal',
       'reason',
       'context',
       'question',
@@ -599,7 +605,12 @@ export class LocalDesktopService extends McpServiceBase {
     if (tool.name === 'remote_desktop_message') this._telemetry.remoteMessagesSent += 1;
     if (tool.name === 'remote_desktop_open_url') this._telemetry.remoteUrlsOpened += 1;
     if (tool.name === 'remote_desktop_power') this._telemetry.remotePowerActions += 1;
-    if (tool.name === 'desktop_mouse' || tool.name === 'desktop_keyboard' || tool.name === 'desktop_input_batch') {
+    if (
+      tool.name === 'desktop_mouse' ||
+      tool.name === 'desktop_keyboard' ||
+      tool.name === 'desktop_input_batch' ||
+      tool.name === 'desktop_run_task'
+    ) {
       this._telemetry.inputActions += 1;
     }
   }

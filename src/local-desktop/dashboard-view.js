@@ -539,7 +539,7 @@ export function renderDesktopDashboardView(state) {
     desktopBlockedReasons.clipboard_write = 'Blocked because Allow Clipboard Write is OFF.';
   }
   if (!state.allowDesktopInput) {
-    for (const n of ['desktop_mouse', 'desktop_keyboard', 'desktop_input_batch']) {
+    for (const n of ['desktop_mouse', 'desktop_keyboard', 'desktop_input_batch', 'desktop_run_task']) {
       desktopBlockedReasons[n] = 'Blocked because Allow Desktop Input is OFF.';
     }
   }
@@ -1066,7 +1066,7 @@ ${
       sectionId: 'sec-desktop-agent',
       enabledLabel: 'Enable Desktop Task Agent Tools',
       enabledDesc:
-        'Enables desktop_analyze_screen, desktop_watch_screen, clipboard_transform, remote_desktop_guided_handoff, and remote_desktop_diagnose when an AI provider is ready.',
+        'Enables desktop_analyze_screen, desktop_watch_screen, desktop_run_task, clipboard_transform, remote_desktop_guided_handoff, and remote_desktop_diagnose when an AI provider is ready.',
       showVisionToggle: true,
       taskAgent: state.taskAgent,
       agentProbe: state.agent,

@@ -115,6 +115,8 @@ export const TOOL_LAYMAN_DESCRIPTIONS = {
   desktop_mouse: 'Moves, clicks, scrolls, or drags the mouse on your desktop screen.',
   desktop_open_panel: 'Opens the interactive Local Desktop panel inside the chat.',
   desktop_snapshot: 'Captures a quick overview of open windows and desktop layout.',
+  desktop_run_task:
+    'Autonomously observes screenshots and performs bounded mouse/keyboard steps to complete a desktop goal (opt-in, requires operator approval).',
   desktop_watch_screen: 'Watches the screen until something changes or a timeout is reached.',
   remote_desktop_devices: 'Lists remote desktop devices known to this gateway.',
   remote_desktop_diagnose: 'Checks connectivity and health of the remote desktop setup.',

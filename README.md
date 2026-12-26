@@ -1,4 +1,4 @@
-# Local MCP
+# Local MCP (`local-mcp`)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://samliew.github.io/local-mcp/)
@@ -6,9 +6,9 @@
 [![npm version](https://img.shields.io/npm/v/%40samliew%2Flocal-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
 
 [![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
-[![MCP Rush](https://mcprush.com/badge/samliew-local-mcp/card.svg)](https://mcprush.com/to/samliew-local-mcp)
+[![Local MCP](https://mcprush.com/badge/samliew-local-mcp/card.svg)](https://mcprush.com/to/samliew-local-mcp)
 
-Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, **authenticated API/webhook & external MCP connectors**, **databases**, **scheduled DAG automations**, and **managed SSH/SFTP** — to cloud and local AI clients (Claude, ChatGPT, Gemini, Antigravity, etc.) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and manage and approve everything from a live dashboard.
+Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, **authenticated API/webhook & external MCP connectors**, **local databases**, **scheduled DAG automations**, and **managed SSH/SFTP** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
 
 ## Contents
 
@@ -98,7 +98,7 @@ Cross-cutting:
 | Native input (opt-in) | `desktop_cursor_position`, `desktop_mouse`, `desktop_keyboard`, `desktop_input_batch` (gated by `allowDesktopInput` + optional Elevated Access; supports `image` & `normalized_1000` coordinate spaces, pre-flight batch validation, `postScreenshot`, `ESC` kill-switch, `(0, 0)` corner failsafe, rolling rate limit, and opt-in Win32 live HUD overlay) |
 | Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_inspect_host`, `remote_desktop_events`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` & `remote_desktop_revoke_all` (allowed in Read-Only mode), `remote_desktop_handoff` (ApprovalQueue gated), `remote_desktop_toast`, `remote_desktop_message`, `remote_desktop_open_url` (SSRF + ApprovalQueue gated), `remote_desktop_power` (opt-in OFF by default, ApprovalQueue gated) |
 | MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
-| 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
+| 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `desktop_run_task` (opt-in vision-action loop, ApprovalQueue gated), `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
 
 ### Local Download
 
