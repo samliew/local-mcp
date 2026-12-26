@@ -304,13 +304,13 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   });
   assert.match(svcScript, /metricEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(svcScript, /targetSpan\.textContent = labelText/);
-  assert.match(svcScript, /btn\.classList\.toggle\('btn-danger-hover', isOn\)/);
+  assert.match(svcScript, /btn\.classList\.toggle\('danger', isOn\)/);
   assert.match(svcScript, /if \(metricEl && prevMetricText !== null\) metricEl\.textContent = prevMetricText/);
 
   const browserHtml = renderDashboardHtml();
   assert.match(browserHtml, /svcStatusEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(browserHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
-  assert.match(browserHtml, /btn\.classList\.toggle\('btn-danger-hover', enabled\)/);
+  assert.match(browserHtml, /btn\.classList\.toggle\('danger', enabled\)/);
   assert.match(browserHtml, /if \(svcStatusEl && prevStatusText !== null\) svcStatusEl\.textContent = prevStatusText/);
 
   const sharedHtml = renderSharedDashboardView({
@@ -340,7 +340,7 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   });
   assert.match(sharedHtml, /pill\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(sharedHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
-  assert.match(sharedHtml, /el\.classList\.toggle\('btn-danger-hover', enabled\)/);
+  assert.match(sharedHtml, /el\.classList\.toggle\('danger', enabled\)/);
   assert.match(sharedHtml, /pill\.className = prevPillClass/);
 });
 

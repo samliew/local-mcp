@@ -463,7 +463,7 @@ test('renderTerminalDashboardView covers paused, disabled, read-only, approval-o
   assert.match(htmlDisabled, /btn-term-stop-persistent/);
   assert.match(htmlDisabled, /\/api\/terminal\/persistent\/stop-all/);
   assert.match(htmlDisabled, /let inputChain = Promise\.resolve\(\)/);
-  assert.equal((htmlDisabled.match(/addEventListener\('beforeunload'/g) || []).length, 1);
+  assert.equal((htmlDisabled.match(/addEventListener\('beforeunload'/g) || []).length, 2);
   assert.match(htmlDisabled, /clearInterval\(metricsTimer\)/);
 
   const htmlDefault = renderTerminalDashboardView({

@@ -570,14 +570,6 @@ export function renderTerminalDashboardView(state) {
       es = null;
     }
   });
-  window.addEventListener('beforeunload', () => {
-    if (es) {
-      try {
-        es.close();
-      } catch {}
-      es = null;
-    }
-  });
 
   function bindSearchControls() {
     const input = document.getElementById('xterm-search-input');
