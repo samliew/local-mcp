@@ -762,4 +762,62 @@ describe('OAuthServer branch coverage', () => {
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  it('aborts in-flight refresh_token rotation if revokeAllSessions runs concurrently (CODE-04)', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-revoke-race-')));
+    /** @type {http.Server | null} */
+    let server = null;
+    const keyring = new KeyringStore(path.join(tmp, 'keys.json'));
+    const rateLimiter = new RateLimiter({ maxFailures: 5, windowMs: 60_000, lockoutMs: 60_000 });
+    const oauth = new OAuthServer({
+      oauthFile: path.join(tmp, 'oauth.json'),
+      keyring,
+      rateLimiter,
+    });
+    try {
+      await keyring.ensure();
+      await oauth.load();
+      const initial = await oauth._issueTokenPair('client-race', ['browser:read'], null);
+      const origPersist = oauth.persist.bind(oauth);
+      let firstCall = true;
+      oauth.persist = async () => {
+        if (firstCall) {
+          firstCall = false;
+          await oauth.revokeAllSessions();
+        }
+        return origPersist();
+      };
+      server = http.createServer((req, res) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1');
+        void oauth.handleRequest(req, res, url, { publicBaseUrl: 'https://example.ts.net' }).then((handled) => {
+          if (!handled) {
+            res.writeHead(404);
+            res.end();
+          }
+        });
+      });
+      await new Promise((resolve) => server?.listen(0, '127.0.0.1', () => resolve(undefined)));
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const resp = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: String(initial.refresh_token),
+          client_id: 'client-race',
+        }),
+      });
+      assert.equal(resp.status, 400);
+      assert.equal(oauth.accessTokens.size, 0);
+      assert.equal(oauth.refreshTokens.size, 0);
+    } finally {
+      if (server) {
+        await new Promise((resolve) => server?.close(() => resolve(undefined)));
+      }
+      await oauth.flush();
+      await keyring.flush();
+      await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });

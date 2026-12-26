@@ -295,4 +295,52 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects oversized ssh_upload_file before reading file contents (CODE-03)', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-size-'));
+    try {
+      const { mkdir, truncate, writeFile } = await import('node:fs/promises');
+      const mountDir = path.join(tmpDir, 'mount');
+      await mkdir(mountDir, { recursive: true });
+      const bigFile = path.join(mountDir, 'big.bin');
+      await writeFile(bigFile, Buffer.alloc(0));
+      await truncate(bigFile, 11 * 1024 * 1024);
+
+      const settings = new SettingsStore(path.join(tmpDir, 'config.json'));
+      await settings.load();
+      await settings.update({
+        services: /** @type {any} */ ({
+          ssh: {
+            enabled: true,
+            allowAiFiles: true,
+          },
+        }),
+      });
+      const fakeMounts = /** @type {any} */ ({
+        resolvePath: async () => ({ absPath: bigFile, mount: { name: 'work', readOnly: false } }),
+      });
+      const svc = new LocalSshService({
+        enabled: true,
+        settingsStore: settings,
+        approvalQueue: /** @type {any} */ ({ requestApproval: async () => ({ approved: true }) }),
+        getFolderMounts: () => fakeMounts,
+      });
+      await svc.hostStore.upsertHost({
+        name: 'box',
+        hostname: '10.0.0.1',
+        username: 'u',
+        enabled: true,
+        allowAiFiles: true,
+      });
+      const uploadTool = /** @type {any} */ (svc)._tools.get('ssh_upload_file');
+      assert.ok(uploadTool);
+      const ctx = svc._buildToolContext({});
+      await assert.rejects(
+        () => uploadTool.handler({ host: 'box', mount: 'work', localPath: 'big.bin', remotePath: '/tmp/big.bin' }, ctx),
+        /exceeds maximum SFTP transfer size/i
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

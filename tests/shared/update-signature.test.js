@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { verifyReleaseSignature } from '../../src/shared/update-manager.js';
+import { executeUpdate, verifyReleaseSignature } from '../../src/shared/update-manager.js';
 
 describe('Phase 7 — Signed Self-Update Verification (Ed25519 + SHA-256)', () => {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -84,5 +84,38 @@ describe('Phase 7 — Signed Self-Update Verification (Ed25519 + SHA-256)', () =
     assert.equal(res.ok, true);
     assert.equal(res.verified, false);
     assert.equal(res.sha256, sha256);
+  });
+
+  it('refuses unsigned manual tarball without SRI by default (CODE-01)', async () => {
+    const gz = Buffer.from([0x1f, 0x8b, 0x08, 0x00]);
+    /** @type {any} */
+    const fetchFn = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-length': String(gz.byteLength) }),
+      arrayBuffer: async () => gz.buffer.slice(gz.byteOffset, gz.byteOffset + gz.byteLength),
+    });
+    await assert.rejects(
+      () =>
+        executeUpdate({
+          packageRoot: process.cwd(),
+          dataDir: process.cwd(),
+          logsDir: process.cwd(),
+          installMethod: 'manual',
+          release: {
+            version: '9.9.9',
+            tagName: 'v9.9.9',
+            releaseUrl: 'https://github.com/samliew/local-mcp/releases/tag/v9.9.9',
+            publishedAt: '2026-12-26T00:00:00Z',
+            releaseNotes: '',
+            releaseNotesTruncated: false,
+            tarballUrl: 'https://github.com/samliew/local-mcp/archive/refs/tags/v9.9.9.tar.gz',
+            integrity: null,
+            source: 'github',
+          },
+          fetchFn,
+        }),
+      /Refusing unsigned tarball update/i
+    );
   });
 });

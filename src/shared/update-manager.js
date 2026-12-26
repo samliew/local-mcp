@@ -1433,19 +1433,22 @@ export async function executeUpdate(opts) {
       throw new Error('Downloaded tarball failed SRI integrity verification');
     }
     const relAny = /** @type {Record<string, any>} */ (opts.release);
+    const optsAny = /** @type {Record<string, any>} */ (opts);
+    const hasSriIntegrity = typeof opts.release.integrity === 'string' && opts.release.integrity.trim().length > 0;
     if (relAny.sha256SumsUrl && relAny.signatureUrl) {
-      if (!isAllowedDownloadUrl(String(relAny.sha256SumsUrl)) || !isAllowedDownloadUrl(String(relAny.signatureUrl))) {
-        throw new Error('Release signature URLs are not on an allowed host');
-      }
-      const [sumsRes, sigRes] = await Promise.all([
-        fetchFn(String(relAny.sha256SumsUrl)),
-        fetchFn(String(relAny.signatureUrl)),
+      const [sumsBuf, sigBuf] = await Promise.all([
+        downloadValidatedTarball(String(relAny.sha256SumsUrl), {
+          fetchFn,
+          currentVersion: opts.currentVersion,
+          maxBytes: 64 * 1024,
+        }),
+        downloadValidatedTarball(String(relAny.signatureUrl), {
+          fetchFn,
+          currentVersion: opts.currentVersion,
+          maxBytes: 64 * 1024,
+        }),
       ]);
-      if (!sumsRes.ok || !sigRes.ok) {
-        throw new Error('Failed to download release SHA256SUMS or Ed25519 signature');
-      }
-      const sumsText = await sumsRes.text();
-      const sigBuf = Buffer.from(await sigRes.arrayBuffer());
+      const sumsText = sumsBuf.toString('utf8');
       const assetName =
         typeof relAny.tarballAssetName === 'string' && relAny.tarballAssetName
           ? relAny.tarballAssetName
@@ -1455,13 +1458,13 @@ export async function executeUpdate(opts) {
         filename: assetName,
         checksumsText: sumsText,
         signatureBuffer: sigBuf,
-        publicKeyPem: typeof relAny.publicKeyPem === 'string' ? relAny.publicKeyPem : undefined,
+        publicKeyPem: typeof optsAny.publicKeyPem === 'string' ? optsAny.publicKeyPem : undefined,
         requireSignedUpdates: true,
       });
       logLine(`Verified Ed25519 release signature for ${assetName}`);
-    } else if (/** @type {Record<string, any>} */ (opts).requireSignedUpdates === true) {
+    } else if (optsAny.requireSignedUpdates === true || (!hasSriIntegrity && optsAny.requireSignedUpdates !== false)) {
       throw new Error(
-        'Refusing unsigned tarball update: requireSignedUpdates is enabled but release has no SHA256SUMS signature.'
+        'Refusing unsigned tarball update: release has no verified Ed25519 SHA256SUMS signature or SRI integrity hash.'
       );
     }
 

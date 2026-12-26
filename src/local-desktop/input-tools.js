@@ -288,7 +288,8 @@ export function createDesktopInputTools(options) {
             if (
               liveSec?.readOnly ||
               liveSec?.allowDesktopInput === false ||
-              (!approvedElevated && adapter.isElevated)
+              (!approvedElevated && adapter.isElevated) ||
+              (approvedElevated && liveSec?.allowElevated === false)
             ) {
               results.push({
                 index: i,

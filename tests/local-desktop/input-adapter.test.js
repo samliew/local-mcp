@@ -584,6 +584,10 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     assert.equal(winHud.start(), true);
     winHud.setEnabled(false);
     assert.equal(winHud.getStatus().active, false);
+    // CODE-05: does not terminate synchronously before worker acknowledges Win32 cleanup
+    assert.equal(terminated, false);
+    assert.ok(sent.some((m) => m.type === 'stop'));
+    activeWorker.emit('message', { type: 'stopped' });
     assert.equal(terminated, true);
   });
 });

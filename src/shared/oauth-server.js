@@ -241,6 +241,7 @@ export class OAuthServer {
     this._recentRefreshRotations = new Map();
     /** @type {Map<string, { clientId: string, promise: Promise<Record<string, unknown>> }>} */
     this._inFlightRefreshRotations = new Map();
+    this._revocationEpoch = 0;
     /** @type {Promise<void>} */
     this._persistQueue = Promise.resolve();
     this._lastUsedPersistAt = 0;
@@ -487,6 +488,7 @@ export class OAuthServer {
    * @returns {Promise<void>}
    */
   async revokeClient(clientId) {
+    this._revocationEpoch += 1;
     this.clients.delete(clientId);
     this.pendingClients.delete(clientId);
     for (const [reqId, pending] of this.pendingAuths.entries()) {
@@ -513,6 +515,7 @@ export class OAuthServer {
    * @returns {Promise<void>}
    */
   async revokeAllSessions() {
+    this._revocationEpoch += 1;
     this.accessTokens.clear();
     this.refreshTokens.clear();
     this._recentRefreshRotations.clear();
@@ -1164,18 +1167,40 @@ export class OAuthServer {
         }
         this.refreshTokens.delete(refreshToken);
         this.rateLimiter?.recordSuccess(clientIp);
+        const revocationEpochAtStart = this._revocationEpoch;
         const rotationPromise = this._issueTokenPair(rec.clientId, grantedScopes, rec.resource, {
           allowedServices: rec.allowedServices,
           toolProfile: rec.toolProfile,
           allowedTools: rec.allowedTools,
           dynamicTools: rec.dynamicTools,
+          revocationEpochAtStart,
         });
         this._inFlightRefreshRotations.set(refreshToken, { clientId: rec.clientId, promise: rotationPromise });
         let issued;
         try {
           issued = await rotationPromise;
+        } catch (err) {
+          if (err && /** @type {any} */ (err).code === 'OAUTH_REVOKED') {
+            recordTokenFailure(400, 'OAuth refresh_token failed: Session revoked during rotation');
+            this._sendJson(res, 400, {
+              error: 'invalid_grant',
+              error_description: 'Session was revoked',
+            });
+            return true;
+          }
+          throw err;
         } finally {
           this._inFlightRefreshRotations.delete(refreshToken);
+        }
+        if (this._revocationEpoch !== revocationEpochAtStart) {
+          this.accessTokens.delete(issued.access_token);
+          this.refreshTokens.delete(issued.refresh_token);
+          recordTokenFailure(400, 'OAuth refresh_token failed: Session revoked during rotation');
+          this._sendJson(res, 400, {
+            error: 'invalid_grant',
+            error_description: 'Session was revoked',
+          });
+          return true;
         }
         capMap(this._recentRefreshRotations, MAX_REFRESH_TOKENS);
         this._recentRefreshRotations.set(refreshToken, {
@@ -1199,9 +1224,16 @@ export class OAuthServer {
    * @param {string} clientId
    * @param {string[]} scopes
    * @param {string | null} resource
-   * @param {{ allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean }} [restrictions]
+   * @param {{ allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, revocationEpochAtStart?: number }} [restrictions]
    */
   async _issueTokenPair(clientId, scopes, resource, restrictions = {}) {
+    if (
+      typeof restrictions.revocationEpochAtStart === 'number' &&
+      this._revocationEpoch !== restrictions.revocationEpochAtStart
+    ) {
+      const revokedErr = Object.assign(new Error('OAuth session was revoked'), { code: 'OAUTH_REVOKED' });
+      throw revokedErr;
+    }
     const now = Date.now();
     this._pruneExpired(now);
     capMap(this.accessTokens, MAX_ACCESS_TOKENS);
@@ -1244,6 +1276,16 @@ export class OAuthServer {
     this._touchClientLastUsed(clientId, true);
     this._lastUsedPersistAt = now;
     await this.persist();
+    if (
+      typeof restrictions.revocationEpochAtStart === 'number' &&
+      this._revocationEpoch !== restrictions.revocationEpochAtStart
+    ) {
+      this.accessTokens.delete(accessToken);
+      this.refreshTokens.delete(refreshToken);
+      await this.persist().catch(() => {});
+      const revokedErr = Object.assign(new Error('OAuth session was revoked'), { code: 'OAUTH_REVOKED' });
+      throw revokedErr;
+    }
     return {
       access_token: accessToken,
       token_type: 'Bearer',

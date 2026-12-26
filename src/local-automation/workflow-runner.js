@@ -424,27 +424,20 @@ export class WorkflowRunner {
         clientIp: '127.0.0.1',
         timeoutMs: 60_000,
         grantable: false,
-        preview: /** @type {any} */ ({
+        preview: {
           kind: 'structured',
           title: `Approve Workflow: ${workflow.name}`,
-          fields: [
-            { label: 'Workflow ID', value: workflow.id },
-            { label: 'Trigger', value: trigger },
-            {
-              label: 'Write Steps',
-              value: analysis.writeSteps.map((w) => `${w.id} (${w.service}.${w.tool})`).join(', '),
-            },
+          fields: {
+            'Workflow ID': workflow.id,
+            Trigger: trigger,
+            'Write Steps': analysis.writeSteps.map((w) => `${w.id} (${w.service}.${w.tool})`).join(', '),
             ...(dynamicCount > 0
-              ? [
-                  {
-                    label: 'Dynamic Args Warning',
-                    value: `${dynamicCount} write step(s) interpolate {{ steps.* }} runtime outputs.`,
-                  },
-                ]
-              : []),
-          ],
-          data: { writeSteps: analysis.writeSteps },
-        }),
+              ? {
+                  'Dynamic Args Warning': `${dynamicCount} write step(s) interpolate {{ steps.* }} runtime outputs.`,
+                }
+              : {}),
+          },
+        },
         signal: opts.signal,
       });
       if (!decision.approved) {

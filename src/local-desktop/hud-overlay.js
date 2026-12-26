@@ -163,23 +163,50 @@ export class DesktopHudController {
     this._scheduleIdleHide();
   }
 
-  /** Stops the HUD overlay worker cleanly. */
+  /** Stops the HUD overlay worker cleanly, allowing Win32 handle cleanup before forceful termination. */
   stop() {
     this._clearIdleTimer();
     const w = this._worker;
     this._worker = null;
     this._active = false;
     if (!w) return;
+    let settled = false;
+    const forceTerminate = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const term = w.terminate?.();
+        if (term && typeof term.catch === 'function') term.catch(() => {});
+      } catch {
+        // Ignore termination errors.
+      }
+    };
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(graceTimer);
+    };
+    const graceTimer = setTimeout(forceTerminate, 750);
+    if (typeof graceTimer.unref === 'function') graceTimer.unref();
+    if (typeof w.on === 'function') {
+      w.on('exit', cleanup);
+      w.on('message', (/** @type {any} */ msg) => {
+        if (msg && msg.type === 'stopped') {
+          cleanup();
+          try {
+            const term = w.terminate?.();
+            if (term && typeof term.catch === 'function') term.catch(() => {});
+          } catch {
+            // Ignore termination errors.
+          }
+        }
+      });
+    }
     try {
       w.postMessage?.({ type: 'stop' });
     } catch {
-      // Ignore if worker already exited.
-    }
-    try {
-      const term = w.terminate?.();
-      if (term && typeof term.catch === 'function') term.catch(() => {});
-    } catch {
-      // Ignore termination errors.
+      clearTimeout(graceTimer);
+      forceTerminate();
     }
   }
 

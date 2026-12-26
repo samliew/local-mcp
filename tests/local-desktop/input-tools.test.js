@@ -245,6 +245,39 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
       /Elevated Access was disabled while awaiting approval/i
     );
 
+    // Mid-batch allowElevated revoke halts remaining steps (CODE-06)
+    const aqBatchElev = new ApprovalQueue();
+    const mockBatchElev = createMockBackend();
+    const svcBatchElev = new LocalDesktopService({
+      allowDesktopInput: true,
+      allowElevated: true,
+      elevatedHelper: fakeHelper,
+      approvalQueue: aqBatchElev,
+      inputAdapter: new DesktopInputAdapter({ backend: mockBatchElev.backend, elevatedHelper: fakeHelper }),
+    });
+    aqBatchElev.on('requested', (item) => aqBatchElev.decide(item.id, true));
+    const origMoveElev = mockBatchElev.backend.mouseMove;
+    mockBatchElev.backend.mouseMove = async (nx, ny) => {
+      await origMoveElev(nx, ny);
+      svcBatchElev.allowElevated = false;
+    };
+    const batchElevRes = /** @type {Record<string, any>} */ (
+      await svcBatchElev.callTool(
+        'desktop_input_batch',
+        {
+          steps: [
+            { kind: 'mouse', action: 'move', x: 10, y: 10 },
+            { kind: 'mouse', action: 'move', x: 20, y: 20 },
+          ],
+        },
+        { scopes: ['desktop:write'] }
+      )
+    );
+    assert.equal(batchElevRes.ok, false);
+    assert.equal(batchElevRes.results?.[0]?.ok, true);
+    assert.equal(batchElevRes.results?.[1]?.ok, false);
+    assert.match(String(batchElevRes.results?.[1]?.error || ''), /revoked input permission mid-batch/i);
+
     // Mid-batch policy revoke halts remaining steps
     const aqBatch = new ApprovalQueue();
     const mockBatch = createMockBackend();

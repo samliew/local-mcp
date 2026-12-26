@@ -117,11 +117,17 @@ export function sanitizeApprovalPreview(raw) {
     budget = Math.max(0, budget - Buffer.byteLength(capped.text, 'utf8'));
   }
 
-  if (obj.fields && typeof obj.fields === 'object' && !Array.isArray(obj.fields)) {
+  if (obj.fields && typeof obj.fields === 'object') {
     /** @type {Record<string, string>} */
     const cleanFields = {};
     let count = 0;
-    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (obj.fields))) {
+    /** @type {Array<[string, unknown]>} */
+    const rawEntries = Array.isArray(obj.fields)
+      ? obj.fields
+          .filter((item) => item && typeof item === 'object' && typeof (/** @type {any} */ (item).label) === 'string')
+          .map((item) => [String(/** @type {any} */ (item).label), /** @type {any} */ (item).value])
+      : Object.entries(/** @type {Record<string, unknown>} */ (obj.fields));
+    for (const [k, v] of rawEntries) {
       if (count >= MAX_PREVIEW_FIELDS || budget <= 0) {
         truncated = true;
         break;

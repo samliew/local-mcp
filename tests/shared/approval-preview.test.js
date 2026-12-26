@@ -68,6 +68,19 @@ describe('Approval preview sanitisation & queue integration', () => {
     assert.equal(Object.keys(structured.fields || {}).length, 40);
   });
 
+  it('normalises array-form { label, value } preview fields (CODE-02)', () => {
+    const clean = sanitizeApprovalPreview({
+      kind: 'structured',
+      title: 'Approve Workflow: Deploy',
+      fields: /** @type {any} */ ([
+        { label: 'Workflow ID', value: 'wf_deploy' },
+        { label: 'Trigger', value: 'manual' },
+      ]),
+    });
+    assert.ok(clean);
+    assert.deepEqual(clean.fields, { 'Workflow ID': 'wf_deploy', Trigger: 'manual' });
+  });
+
   it('attaches sanitised preview to requested event and getPending() snapshot', async () => {
     const queue = new ApprovalQueue();
     /** @type {import('../../src/shared/approval-queue.js').PendingApprovalSnapshot[]} */

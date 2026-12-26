@@ -1,5 +1,5 @@
 // @ts-check
-import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -328,6 +328,13 @@ export function createSshTools(options) {
           localPath: args.localPath,
           remotePath: args.remotePath,
         });
+        const fileStat = await stat(absPath);
+        if (!fileStat.isFile()) {
+          throw new Error('ssh_upload_file target must be a regular file.');
+        }
+        if (fileStat.size > MAX_TRANSFER_BYTES) {
+          throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
+        }
         const data = await readFile(absPath);
         if (data.length > MAX_TRANSFER_BYTES) {
           throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
