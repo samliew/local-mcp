@@ -611,10 +611,17 @@ describe('update-manager — semver, cache, preflight, safe tar.gz, lockfile, an
     );
   });
 
-  it('detects placeholder release public key and fails closed with actionable guidance', () => {
-    assert.equal(isPlaceholderReleasePublicKey(PINNED_RELEASE_PUBLIC_KEY_PEM), true);
+  it('pins a real Ed25519 release public key and still fails closed on placeholder keys', () => {
+    assert.equal(isPlaceholderReleasePublicKey(PINNED_RELEASE_PUBLIC_KEY_PEM), false);
     assert.equal(isPlaceholderReleasePublicKey(''), true);
     assert.equal(isPlaceholderReleasePublicKey(null), true);
+
+    const placeholderPem = [
+      '-----BEGIN PUBLIC KEY-----',
+      'MCowBQYDK2VwAyEAu7Q2rS1xX9p8J4kL2mN5vW8zC3fG6hJ9kM0pQ2rS4tU=',
+      '-----END PUBLIC KEY-----',
+    ].join('\n');
+    assert.equal(isPlaceholderReleasePublicKey(placeholderPem), true);
 
     const { publicKey } = crypto.generateKeyPairSync('ed25519');
     const realPubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -627,6 +634,7 @@ describe('update-manager — semver, cache, preflight, safe tar.gz, lockfile, an
           checksumsText: `${'0'.repeat(64)}  local-mcp-2.4.0.tgz\n`,
           signatureBuffer: Buffer.alloc(64, 1),
           filename: 'local-mcp-2.4.0.tgz',
+          publicKeyPem: placeholderPem,
           requireSignedUpdates: true,
         }),
       /scripts\/generate-release-key\.mjs/

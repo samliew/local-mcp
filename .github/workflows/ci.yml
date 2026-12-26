@@ -36,5 +36,36 @@ jobs:
       - name: Verify CI suite
         run: npm run ci
 
+      - name: Verify release signing secret matches pinned public key
+        if: github.event_name == 'push' && matrix.os == 'ubuntu-latest' && matrix.node-version == 24
+        env:
+          RELEASE_SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY_PEM }}
+        run: |
+          node --input-type=module -e "
+            import crypto from 'node:crypto';
+            import { PINNED_RELEASE_PUBLIC_KEY_PEM, isPlaceholderReleasePublicKey, verifyReleaseSignature } from './src/shared/update-manager.js';
+            const pem = process.env.RELEASE_SIGNING_KEY_PEM || '';
+            if (!pem.trim()) {
+              console.error('RELEASE_SIGNING_KEY_PEM secret is missing or empty.');
+              process.exit(1);
+            }
+            if (isPlaceholderReleasePublicKey(PINNED_RELEASE_PUBLIC_KEY_PEM)) {
+              console.error('PINNED_RELEASE_PUBLIC_KEY_PEM is still a placeholder key.');
+              process.exit(1);
+            }
+            const privateKey = crypto.createPrivateKey(pem);
+            const derivedPub = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString().trim();
+            if (derivedPub !== PINNED_RELEASE_PUBLIC_KEY_PEM.trim()) {
+              console.error('RELEASE_SIGNING_KEY_PEM does not match PINNED_RELEASE_PUBLIC_KEY_PEM.');
+              process.exit(1);
+            }
+            const payload = Buffer.from('ci-signing-key-smoke-test');
+            const sha = crypto.createHash('sha256').update(payload).digest('hex');
+            const sums = sha + '  smoke.tgz\n';
+            const sig = crypto.sign(null, Buffer.from(sums, 'utf8'), privateKey);
+            verifyReleaseSignature({ tarballBuffer: payload, filename: 'smoke.tgz', checksumsText: sums, signatureBuffer: sig, requireSignedUpdates: true });
+            console.log('RELEASE_SIGNING_KEY_PEM verified against PINNED_RELEASE_PUBLIC_KEY_PEM.');
+          "
+
       - name: Dependency audit (high+)
         run: npm audit --omit=optional --audit-level=high
