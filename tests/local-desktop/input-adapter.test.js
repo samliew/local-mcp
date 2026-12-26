@@ -7,6 +7,9 @@ import {
   resolveInputCoordinates,
   validateBatchSteps,
 } from '../../src/local-desktop/input-adapter.js';
+import { EventEmitter } from 'node:events';
+import { DesktopHudController } from '../../src/local-desktop/hud-overlay.js';
+import { HUD_BANNER_TEXT, renderHudFrameBgra } from '../../src/local-desktop/hud-worker.js';
 import { createDarwinInputBackend, resolveDarwinKeycode } from '../../src/local-desktop/input-darwin.js';
 import {
   buildWin32TypeEvents,
@@ -503,5 +506,84 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
       await rlAdapter.keyboard({ action: 'press', key: 'a' });
     }
     await assert.rejects(() => rlAdapter.keyboard({ action: 'press', key: 'a' }), /RATE_LIMIT_EXCEEDED/);
+  });
+
+  it('renders premultiplied BGRA HUD border, pill banner, and cursor ring in hud-worker', () => {
+    const w = 320;
+    const h = 180;
+    const buf = new Uint8Array(w * h * 4);
+    renderHudFrameBgra(buf, w, h, { cursorX: 160, cursorY: 110, pulseActive: true });
+
+    // Top-left border pixel (0, 0) has bright electric-blue alpha > 0
+    assert.ok(buf[3] > 150, 'border alpha should be visible');
+    assert.ok(buf[0] > buf[2], 'blue channel should exceed red channel on border');
+
+    // Interior pixel away from border, pill, and cursor ring should be fully transparent
+    const interiorIdx = (150 * w + 40) * 4;
+    assert.equal(buf[interiorIdx + 3], 0);
+
+    // Cursor ring pixel at (160 + 14, 110) should be drawn
+    const ringIdx = (110 * w + 174) * 4;
+    assert.ok(buf[ringIdx + 3] > 100, 'cursor ring alpha should be visible');
+
+    // Top-centre pill area should have non-zero translucent dark fill
+    const pillIdx = (18 * w + Math.floor(w / 2)) * 4;
+    assert.ok(buf[pillIdx + 3] > 150, 'banner pill should be rendered');
+    assert.ok(HUD_BANNER_TEXT.includes('ESC'));
+  });
+
+  it('manages DesktopHudController worker lifecycle, ESC abort callback, and non-Windows graceful no-op', () => {
+    // Non-Windows no-op
+    const linuxHud = new DesktopHudController({ enabled: true, platform: 'linux' });
+    assert.equal(linuxHud.supported, false);
+    assert.equal(linuxHud.start(), false);
+    linuxHud.notifyActivity({ kind: 'mouse' });
+    assert.equal(linuxHud.getStatus().active, false);
+
+    // Windows with mock worker
+    /** @type {Array<Record<string, unknown>>} */
+    const sent = [];
+    let terminated = false;
+    let escapeCalls = 0;
+    /** @type {any} */
+    let activeWorker = null;
+
+    const winHud = new DesktopHudController({
+      enabled: true,
+      platform: 'win32',
+      idleHideMs: 5_000,
+      onEscape: () => {
+        escapeCalls += 1;
+      },
+      workerFactory: () => {
+        const ee = new EventEmitter();
+        activeWorker = Object.assign(ee, {
+          postMessage: (/** @type {Record<string, unknown>} */ msg) => sent.push(msg),
+          terminate: async () => {
+            terminated = true;
+          },
+        });
+        return activeWorker;
+      },
+    });
+
+    assert.equal(winHud.supported, true);
+    winHud.notifyActivity({ kind: 'mouse', action: 'click' });
+    assert.equal(winHud.getStatus().active, true);
+    assert.ok(sent.some((m) => m.type === 'activity' && m.action === 'click'));
+
+    // Simulated ESC from worker triggers onEscape and marks escaped=true
+    activeWorker.emit('message', { type: 'escaped' });
+    assert.equal(escapeCalls, 1);
+    assert.equal(winHud.isEscaped(), true);
+    assert.equal(winHud.getStatus().active, false);
+
+    // Reset escape, restart, and stop via setEnabled(false)
+    winHud.resetEscape();
+    assert.equal(winHud.isEscaped(), false);
+    assert.equal(winHud.start(), true);
+    winHud.setEnabled(false);
+    assert.equal(winHud.getStatus().active, false);
+    assert.equal(terminated, true);
   });
 });
