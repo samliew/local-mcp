@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -256,6 +256,56 @@ describe('MCP Client Config Generator', () => {
       );
     } finally {
       await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports ssh service, normalizes relative workspace paths, passes -- to git check-ignore, and chmods .bak to 0o600', async () => {
+    const sshCfg = buildClientConfigPayload({
+      client: 'cursor',
+      service: 'ssh',
+      gatewayPort: 8932,
+      token: 'lmcp_ssh_tok_1234567890',
+      reveal: true,
+    });
+    assert.equal(sshCfg.serverName, 'local-mcp-ssh');
+    assert.equal(sshCfg.url, 'http://127.0.0.1:8932/ssh/mcp/lmcp_ssh_tok_1234567890');
+
+    assert.equal(isWorkspaceLocalConfigPath('.cursor/mcp.json'), true);
+    assert.equal(isWorkspaceLocalConfigPath('./.cursor/mcp.json'), true);
+    assert.equal(isWorkspaceLocalConfigPath('.vscode/mcp.json'), true);
+    assert.equal(isWorkspaceLocalConfigPath('.cursor\\mcp.json'), true);
+    assert.equal(isWorkspaceLocalConfigPath('/home/user/.cursor/mcp.json'), true);
+    assert.equal(isWorkspaceLocalConfigPath('other/mcp.json'), false);
+
+    /** @type {string[][]} */
+    const gitArgCalls = [];
+    assert.equal(
+      isPathGitignored('-leading-dash.json', (_file, args) => {
+        gitArgCalls.push(args);
+        return '';
+      }),
+      true
+    );
+    assert.deepEqual(gitArgCalls[0], ['check-ignore', '-q', '--', '-leading-dash.json']);
+
+    if (process.platform !== 'win32') {
+      const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-bak-mode-'));
+      try {
+        const target = path.join(tmp, 'config.json');
+        await writeFile(target, '{"mcpServers":{}}\n', { encoding: 'utf8', mode: 0o644 });
+        const res = await writeClientConfigFile({
+          targetPath: target,
+          client: 'cursor',
+          serverName: 'local-mcp-ssh',
+          rootKey: 'mcpServers',
+          payload: sshCfg.payload,
+        });
+        assert.ok(res.backupPath);
+        const st = await stat(res.backupPath);
+        assert.equal(st.mode & 0o777, 0o600);
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
     }
   });
 });

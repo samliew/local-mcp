@@ -4,6 +4,7 @@ import { formatAuditArgs } from './audit-log.js';
 import { PayloadTooLargeError, readBoundedBody, sendJson } from './http-utils.js';
 import { generateOpenApiSpec } from './openapi-generator.js';
 import { extractClientIp } from './rate-limiter.js';
+import { normalizeCallerFlags } from './remote-exposure.js';
 
 const MAX_REST_BODY_BYTES = 1024 * 1024; // 1 MB
 const OPENAPI_ROUTE_RE = /^\/([a-z0-9-]+)\/openapi\.json(?:\/([^/]+))?\/?$/;
@@ -69,7 +70,7 @@ function classifyToolError(msg, rpcCode) {
  * @property {(serviceId: string) => boolean} isOpenApiEnabled
  * @property {() => string | null} getPublicBaseUrl
  * @property {() => number} getProxyPort
- * @property {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, cleanSubPath: string, rawPathToken: string | null, target: { serviceId: string | null, plugins: import('./service-plugin.js').McpServicePlugin[] }) => { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string } | null} authenticate
+ * @property {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, cleanSubPath: string, rawPathToken: string | null, target: { serviceId: string | null, plugins: import('./service-plugin.js').McpServicePlugin[] }) => { method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, allowedServices?: string[] | null, toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean } | null} authenticate
  * @property {() => string[]} getRedactSecrets
  * @property {() => void} [onActivity]
  */
@@ -165,14 +166,10 @@ export class RestRouter {
       clientId: auth.clientId,
       allowedServices: auth.allowedServices ?? null,
       pathToken: auth.pathToken,
-      isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
-      isRemoteClient: Boolean(
-        /** @type {{ isRemoteClient?: boolean, isLocalhost?: boolean }} */ (auth).isRemoteClient ??
-        /** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost === false
-      ),
+      ...normalizeCallerFlags(auth),
     };
 
-    const tools = await this._listServiceTools(plugin, svcAuthContext);
+    const tools = await this._listServiceTools(plugin, svcAuthContext, extractClientIp(req));
     const serverUrl = this._getPublicBaseUrl() || `http://127.0.0.1:${this._getProxyPort()}`;
     const readOnly = Boolean(status.details?.readOnly);
 
@@ -279,16 +276,13 @@ export class RestRouter {
       clientId: auth.clientId,
       allowedServices: auth.allowedServices ?? null,
       pathToken: auth.pathToken,
-      isLocalhost: Boolean(/** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost),
-      isRemoteClient: Boolean(
-        /** @type {{ isRemoteClient?: boolean, isLocalhost?: boolean }} */ (auth).isRemoteClient ??
-        /** @type {{ isLocalhost?: boolean }} */ (auth).isLocalhost === false
-      ),
+      ...normalizeCallerFlags(auth),
     };
 
+    const clientIp = extractClientIp(req);
     let matchedTool;
     if (auth.toolProfile === 'readonly') {
-      const tools = await this._listServiceTools(plugin, svcAuthContext);
+      const tools = await this._listServiceTools(plugin, svcAuthContext, clientIp);
       matchedTool = tools.find((t) => t.name === toolName);
     }
 
@@ -309,7 +303,6 @@ export class RestRouter {
 
     if (this._onActivity) this._onActivity();
 
-    const clientIp = extractClientIp(req);
     const reply = await this._unifiedMcp._invokePluginRpc(
       plugin,
       {
@@ -364,9 +357,10 @@ export class RestRouter {
   /**
    * @param {import('./service-plugin.js').McpServicePlugin} plugin
    * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, clientId?: string, pathToken?: string }} svcAuthContext
+   * @param {string} [clientIp]
    * @returns {Promise<import('./openapi-generator.js').McpToolDefinition[]>}
    */
-  async _listServiceTools(plugin, svcAuthContext) {
+  async _listServiceTools(plugin, svcAuthContext, clientIp = '127.0.0.1') {
     /** @type {import('./openapi-generator.js').McpToolDefinition[]} */
     const tools = [];
     /** @type {string | undefined} */
@@ -381,7 +375,7 @@ export class RestRouter {
           params: cursor ? { cursor } : {},
         },
         svcAuthContext,
-        '127.0.0.1',
+        clientIp,
         'GET',
         `/${plugin.id}/openapi.json`,
         {}

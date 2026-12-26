@@ -47,6 +47,12 @@ describe('Phase 4 — Parameterised Command Presets ({{param:default}})', () => 
       () => resolvePresetArgs(['checkout', '{{branch}}'], { branch: 'main\0bad' }),
       /disallowed control characters/
     );
+    for (const bad of ['main\tbad', 'main\x07bad', 'main\x1b[31m', 'main\x7fbad']) {
+      assert.throws(
+        () => resolvePresetArgs(['checkout', '{{branch}}'], { branch: bad }),
+        /disallowed control characters/
+      );
+    }
     assert.throws(
       () => resolvePresetArgs(['checkout', '{{branch}}'], { branch: '--upload-pack=evil' }),
       /cannot start with "-"/

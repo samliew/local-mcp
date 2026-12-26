@@ -46,10 +46,14 @@ export function redactWebhookText(text, secrets = []) {
   for (const s of secrets) {
     if (typeof s === 'string' && s.length >= 4) {
       out = out.split(s).join('[REDACTED]');
+      const encoded = encodeURIComponent(s);
+      if (encoded !== s) {
+        out = out.split(encoded).join('[REDACTED]');
+      }
     }
   }
-  // Redact Telegram bot tokens in URLs
-  out = out.replace(/\/bot[0-9A-Za-z:_-]+/g, '/bot[REDACTED]');
+  // Redact Telegram bot tokens in URLs (including percent-encoded tokens)
+  out = out.replace(/\/bot(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z:_-])+/g, '/bot[REDACTED]');
   // Redact Discord webhook tokens in URLs
   out = out.replace(/(\/api\/webhooks\/\d+\/)[^/\s?]+/g, '$1[REDACTED]');
   // Redact query strings / hashes
@@ -59,20 +63,23 @@ export function redactWebhookText(text, secrets = []) {
 
 /**
  * Strips ASCII control characters (except newline for message body) and caps length.
+ * When `asciiOnly` is true, strips characters outside printable ASCII (`0x20–0x7E`)
+ * so HTTP header values never throw `TypeError: ByteString`.
  *
  * @param {string} value
  * @param {number} maxLen
  * @param {boolean} allowNewlines
+ * @param {boolean} [asciiOnly]
  * @returns {string}
  */
-function sanitizeAlertText(value, maxLen, allowNewlines) {
+function sanitizeAlertText(value, maxLen, allowNewlines, asciiOnly = false) {
   let out = '';
   const src = String(value ?? '');
   for (let i = 0; i < src.length && out.length < maxLen; i++) {
     const code = src.charCodeAt(i);
     if (code === 10 && allowNewlines) {
       out += '\n';
-    } else if (code >= 32 && code !== 127) {
+    } else if (code >= 32 && code !== 127 && (!asciiOnly || code <= 0x7e)) {
       out += src[i];
     }
   }
@@ -97,7 +104,7 @@ export function buildWebhookRequest(target, alert) {
     /** @type {Record<string, string>} */
     const headers = {
       'content-type': 'text/plain; charset=utf-8',
-      title,
+      title: sanitizeAlertText(title, 120, false, true) || 'Local MCP Alert',
       priority: alert.event === 'approval_requested' ? '4' : alert.event === 'tunnel_failed' ? '4' : '3',
     };
     if (target.secret && target.secret.trim()) {

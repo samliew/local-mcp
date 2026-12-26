@@ -1,6 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { execFile as execFileCb, spawn as spawnCb } from 'node:child_process';
+import { execFile as execFileCb } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import {
   appendFile,
@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+import { runStreamingSubprocess } from './subprocess-runner.js';
 
 const gunzipAsync = promisify(zlib.gunzip);
 
@@ -37,14 +38,33 @@ export const MAX_EXTRACTED_BYTES = 150 * 1024 * 1024;
 export const MAX_EXTRACTED_FILES = 10_000;
 export const MAX_RELEASE_NOTES_BYTES = 32 * 1024;
 
+const PLACEHOLDER_PUBLIC_KEY_BODY = 'MCowBQYDK2VwAyEAu7Q2rS1xX9p8J4kL2mN5vW8zC3fG6hJ9kM0pQ2rS4tU=';
+
 /**
  * Pinned Ed25519 release signing public key for official GitHub Release tarballs.
  */
 export const PINNED_RELEASE_PUBLIC_KEY_PEM = [
   '-----BEGIN PUBLIC KEY-----',
-  'MCowBQYDK2VwAyEAu7Q2rS1xX9p8J4kL2mN5vW8zC3fG6hJ9kM0pQ2rS4tU=',
+  PLACEHOLDER_PUBLIC_KEY_BODY,
   '-----END PUBLIC KEY-----',
 ].join('\n');
+
+/**
+ * Returns `true` when `pem` is empty or matches the built-in placeholder Ed25519
+ * release public key (before a real release signing keypair has been pinned).
+ *
+ * @param {string | null | undefined} pem
+ * @returns {boolean}
+ */
+export function isPlaceholderReleasePublicKey(pem) {
+  if (typeof pem !== 'string' || !pem.trim()) return true;
+  const body = pem
+    .replace(/\r?\n/g, '\n')
+    .replace(/-----BEGIN PUBLIC KEY-----/g, '')
+    .replace(/-----END PUBLIC KEY-----/g, '')
+    .replace(/\s+/g, '');
+  return body === PLACEHOLDER_PUBLIC_KEY_BODY;
+}
 
 /**
  * Verifies an Ed25519 signature over `SHA256SUMS` and confirms the tarball's
@@ -75,6 +95,14 @@ export function verifyReleaseSignature(opts) {
   }
 
   const keyPem = opts.publicKeyPem || PINNED_RELEASE_PUBLIC_KEY_PEM;
+  if (isPlaceholderReleasePublicKey(keyPem)) {
+    throw new Error(
+      'Signed release verification failed: PINNED_RELEASE_PUBLIC_KEY_PEM is still a placeholder key. ' +
+        'Generate a real Ed25519 keypair with "node scripts/generate-release-key.mjs", configure ' +
+        'RELEASE_SIGNING_KEY_PEM in GitHub Actions, and update PINNED_RELEASE_PUBLIC_KEY_PEM in src/shared/update-manager.js.'
+    );
+  }
+
   let sigValid;
   try {
     sigValid = crypto.verify(
@@ -124,6 +152,7 @@ export const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'api.github.com',
   'codeload.github.com',
   'github.com',
+  'objects.githubusercontent.com',
   'registry.npmjs.org',
 ]);
 
@@ -149,6 +178,9 @@ export const ALLOWED_DOWNLOAD_HOSTS = new Set([
  * @property {string} releaseNotes
  * @property {boolean} releaseNotesTruncated
  * @property {string | null} tarballUrl
+ * @property {string | null} [sha256SumsUrl]
+ * @property {string | null} [signatureUrl]
+ * @property {string | null} [tarballAssetName]
  * @property {string | null} integrity
  * @property {'github' | 'npm'} source
  */
@@ -452,60 +484,33 @@ export function defaultExecFile(file, args, options = {}) {
 }
 
 /**
- * Runs a command via `spawn` with streaming output forwarded to `logFn` and a bounded timeout.
+ * Runs a command via `runStreamingSubprocess` with UTF-8-safe streaming output forwarded
+ * to `logFn`, bounded tail capture, and process-tree termination on timeout.
  *
  * @param {string} bin
  * @param {string[]} args
- * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, logFn?: (line: string) => void, spawnFn?: typeof spawnCb, timeoutMs?: number }} [opts]
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv, logFn?: (line: string) => void, spawnFn?: typeof import('node:child_process').spawn, timeoutMs?: number }} [opts]
  * @returns {Promise<{ exitCode: number, outputTail: string }>}
  */
-function runStreamingCommand(bin, args, opts = {}) {
-  const spawnFn = opts.spawnFn ?? spawnCb;
+async function runStreamingCommand(bin, args, opts = {}) {
   const logFn = opts.logFn ?? (() => {});
   const timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : 600_000;
-  return new Promise((resolve, reject) => {
-    const child = spawnFn(bin, args, {
-      cwd: opts.cwd,
-      env: opts.env ?? buildMinimalSubprocessEnv(),
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let settled = false;
-    let tail = '';
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore kill errors.
-      }
-      reject(new Error(`Command timed out after ${Math.round(timeoutMs / 1000)}s: ${bin}`));
-    }, timeoutMs);
-    /** @param {Buffer | string} chunk */
-    const onData = (chunk) => {
-      const text = String(chunk);
-      tail = (tail + text).slice(-4096);
-      for (const line of text.split(/\r?\n/)) {
-        if (line.trim()) logFn(line);
-      }
-    };
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
-    child.once('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.once('exit', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ exitCode: typeof code === 'number' ? code : 1, outputTail: tail });
-    });
+  /** @param {string} text */
+  const forwardLines = (text) => {
+    for (const line of text.split(/\r?\n/)) {
+      if (line.trim()) logFn(line);
+    }
+  };
+  const res = await runStreamingSubprocess(bin, args, {
+    cwd: opts.cwd,
+    env: opts.env ?? buildMinimalSubprocessEnv(),
+    timeoutMs,
+    maxOutputBytes: 4096,
+    onStdout: forwardLines,
+    onStderr: forwardLines,
+    spawnFn: opts.spawnFn,
   });
+  return { exitCode: res.exitCode, outputTail: res.outputTail };
 }
 
 /**
@@ -585,8 +590,36 @@ export async function checkForLatestRelease(opts) {
             typeof data.html_url === 'string' && data.html_url.startsWith('https://')
               ? data.html_url
               : `https://github.com/${GITHUB_REPO_SLUG}/releases/tag/${encodeURIComponent(tagName)}`;
+          /** @type {Array<{ name?: unknown, browser_download_url?: unknown }>} */
+          const assets = Array.isArray(data.assets) ? data.assets : [];
+          /** @type {string | null} */
+          let sha256SumsUrl = null;
+          /** @type {string | null} */
+          let signatureUrl = null;
+          /** @type {string | null} */
+          let tarballAssetName = null;
+          /** @type {string | null} */
+          let assetTarballUrl = null;
+          for (const asset of assets) {
+            if (!asset || typeof asset !== 'object') continue;
+            const name = typeof asset.name === 'string' ? asset.name.trim() : '';
+            const dlUrl =
+              typeof asset.browser_download_url === 'string' && isAllowedDownloadUrl(asset.browser_download_url)
+                ? asset.browser_download_url
+                : null;
+            if (!name || !dlUrl) continue;
+            if (name === 'SHA256SUMS') {
+              sha256SumsUrl = dlUrl;
+            } else if (name === 'SHA256SUMS.sig') {
+              signatureUrl = dlUrl;
+            } else if (!tarballAssetName && /\.(tar\.gz|tgz)$/i.test(name)) {
+              tarballAssetName = name;
+              assetTarballUrl = dlUrl;
+            }
+          }
           const tarballUrl =
-            typeof data.tarball_url === 'string' && isAllowedDownloadUrl(data.tarball_url) ? data.tarball_url : null;
+            assetTarballUrl ??
+            (typeof data.tarball_url === 'string' && isAllowedDownloadUrl(data.tarball_url) ? data.tarball_url : null);
           release = {
             version: parsed.normalized,
             tagName,
@@ -595,6 +628,9 @@ export async function checkForLatestRelease(opts) {
             releaseNotes: notes.text,
             releaseNotesTruncated: notes.truncated,
             tarballUrl,
+            sha256SumsUrl,
+            signatureUrl,
+            tarballAssetName,
             integrity: null,
             source: 'github',
           };
@@ -755,21 +791,42 @@ export async function runUpdatePreflight(opts) {
       };
     }
 
-    // Refuse force-reset if local unpushed commits exist on main/master.
+    // Refuse force-reset if local unpushed commits exist or upstream cannot be verified.
     const aheadRes = await execFileFn('git', ['rev-list', '--count', '@{u}..HEAD'], { cwd: opts.packageRoot });
-    if (aheadRes.exitCode === 0) {
-      const aheadCount = Number.parseInt(aheadRes.stdout.trim(), 10);
-      if (Number.isFinite(aheadCount) && aheadCount > 0) {
-        return {
-          ok: false,
-          installMethod,
-          branch,
-          dirty: true,
-          forceCleanGit: false,
-          reason: 'unpushed_commits',
-          message: `Local branch "${branch}" has ${aheadCount} unpushed commit(s). Push or back them up before updating.`,
-        };
-      }
+    if (aheadRes.exitCode !== 0) {
+      return {
+        ok: false,
+        installMethod,
+        branch,
+        dirty: true,
+        forceCleanGit: false,
+        reason: 'unverified_upstream',
+        message: `Unable to verify unpushed commits against upstream branch (${aheadRes.stderr.trim() || 'no upstream tracking branch'}). Push or stash local changes before updating.`,
+      };
+    }
+    const aheadCount = Number.parseInt(aheadRes.stdout.trim(), 10);
+    if (!Number.isFinite(aheadCount) || aheadCount < 0) {
+      return {
+        ok: false,
+        installMethod,
+        branch,
+        dirty: true,
+        forceCleanGit: false,
+        reason: 'unverified_upstream',
+        message:
+          'Unable to parse unpushed commit count against upstream branch. Push or stash local changes before updating.',
+      };
+    }
+    if (aheadCount > 0) {
+      return {
+        ok: false,
+        installMethod,
+        branch,
+        dirty: true,
+        forceCleanGit: false,
+        reason: 'unpushed_commits',
+        message: `Local branch "${branch}" has ${aheadCount} unpushed commit(s). Push or back them up before updating.`,
+      };
     }
 
     return { ok: true, installMethod, branch, dirty: true, forceCleanGit: true };
@@ -805,19 +862,23 @@ export async function runUpdatePreflight(opts) {
 function parsePaxHeaders(buf) {
   /** @type {Record<string, string>} */
   const headers = {};
-  const text = buf.toString('utf8');
   let offset = 0;
-  while (offset < text.length) {
-    const spaceIdx = text.indexOf(' ', offset);
+  while (offset < buf.length) {
+    const spaceIdx = buf.indexOf(0x20, offset);
     if (spaceIdx === -1) break;
-    const recLen = Number.parseInt(text.slice(offset, spaceIdx), 10);
-    if (!Number.isFinite(recLen) || recLen <= 0) break;
-    const record = text.slice(spaceIdx + 1, offset + recLen);
-    const eqIdx = record.indexOf('=');
+    const lenStr = buf.subarray(offset, spaceIdx).toString('ascii');
+    if (!/^\d+$/.test(lenStr)) break;
+    const recLen = Number.parseInt(lenStr, 10);
+    if (!Number.isFinite(recLen) || recLen <= spaceIdx - offset + 1 || offset + recLen > buf.length) break;
+    const recordBuf = buf.subarray(spaceIdx + 1, offset + recLen);
+    const eqIdx = recordBuf.indexOf(0x3d);
     if (eqIdx > 0) {
-      const key = record.slice(0, eqIdx);
-      const value = record.slice(eqIdx + 1).replace(/\n$/, '');
-      headers[key] = value;
+      const key = recordBuf.subarray(0, eqIdx).toString('utf8');
+      let valueBuf = recordBuf.subarray(eqIdx + 1);
+      if (valueBuf.length > 0 && valueBuf[valueBuf.length - 1] === 0x0a) {
+        valueBuf = valueBuf.subarray(0, valueBuf.length - 1);
+      }
+      headers[key] = valueBuf.toString('utf8');
     }
     offset += recLen;
   }
@@ -1001,6 +1062,9 @@ export async function downloadValidatedTarball(url, opts = {}) {
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
+      if (res.body && typeof res.body.cancel === 'function') {
+        await res.body.cancel().catch(() => {});
+      }
       if (!location) throw new Error(`Redirect response (${res.status}) missing Location header`);
       currentUrl = new URL(location, currentUrl).toString();
       continue;
@@ -1097,7 +1161,39 @@ async function syncStagedDir(srcDir, destDir, isRoot = true) {
 }
 
 /**
- * Acquires a PID-based update lockfile (`~/.local-mcp/update.lock`) with stale-lock recovery.
+ * Evaluates whether a lockfile's JSON payload represents a live, non-stale owner.
+ *
+ * @param {string} raw
+ * @param {number} nowMs
+ * @param {number} staleMs
+ * @returns {{ stale: boolean, existingPid?: number }}
+ */
+function inspectUpdateLockContent(raw, nowMs, staleMs) {
+  try {
+    const parsed = /** @type {{ pid?: number, createdAt?: number }} */ (JSON.parse(raw));
+    const existingPid = typeof parsed.pid === 'number' ? parsed.pid : null;
+    const age = typeof parsed.createdAt === 'number' ? nowMs - parsed.createdAt : Infinity;
+    let alive = false;
+    if (existingPid && existingPid > 0) {
+      try {
+        process.kill(existingPid, 0);
+        alive = true;
+      } catch (e) {
+        alive = /** @type {NodeJS.ErrnoException} */ (e)?.code === 'EPERM';
+      }
+    }
+    if (alive && age < staleMs) {
+      return { stale: false, existingPid: existingPid ?? undefined };
+    }
+    return { stale: true, existingPid: existingPid ?? undefined };
+  } catch {
+    return { stale: true };
+  }
+}
+
+/**
+ * Acquires a PID-based update lockfile (`~/.local-mcp/update.lock`) with atomic
+ * stale-lock takeover (`O_EXCL` takeover guard + identity re-check before unlink).
  *
  * @param {string} dataDir
  * @param {{ pid?: number, nowFn?: () => number, staleMs?: number }} [opts]
@@ -1109,9 +1205,10 @@ export async function acquireUpdateLock(dataDir, opts = {}) {
   const staleMs = opts.staleMs ?? 30 * 60 * 1000;
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const lockPath = path.join(dataDir, UPDATE_LOCK_FILENAME);
+  const takeoverPath = `${lockPath}.takeover`;
 
   const tryCreate = async () => {
-    const payload = `${JSON.stringify({ pid, createdAt: nowFn() })}\n`;
+    const payload = `${JSON.stringify({ pid, createdAt: nowFn(), nonce: crypto.randomBytes(8).toString('hex') })}\n`;
     await writeFile(lockPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   };
 
@@ -1122,34 +1219,63 @@ export async function acquireUpdateLock(dataDir, opts = {}) {
     if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'EEXIST') throw err;
   }
 
-  // Check if existing lock is stale or belongs to a dead process.
+  /** @type {string | null} */
+  let rawBefore = null;
+  let inoBefore = 0;
   try {
-    const raw = await readFile(lockPath, 'utf8');
-    const parsed = /** @type {{ pid?: number, createdAt?: number }} */ (JSON.parse(raw));
-    const existingPid = typeof parsed.pid === 'number' ? parsed.pid : null;
-    const age = typeof parsed.createdAt === 'number' ? nowFn() - parsed.createdAt : Infinity;
-    let alive = false;
-    if (existingPid && existingPid > 0) {
+    const st = await lstat(lockPath);
+    inoBefore = st.ino;
+    rawBefore = await readFile(lockPath, 'utf8');
+    const initial = inspectUpdateLockContent(rawBefore, nowFn(), staleMs);
+    if (!initial.stale) {
+      return { acquired: false, existingPid: initial.existingPid };
+    }
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
       try {
-        process.kill(existingPid, 0);
-        alive = true;
-      } catch (e) {
-        alive = /** @type {NodeJS.ErrnoException} */ (e)?.code === 'EPERM';
+        await tryCreate();
+        return { acquired: true };
+      } catch {
+        return { acquired: false };
       }
     }
-    if (alive && age < staleMs) {
-      return { acquired: false, existingPid: existingPid ?? undefined };
-    }
-  } catch {
-    // Corrupt lockfile; replace it.
+    // Corrupt/unreadable lockfile; proceed to guarded takeover.
   }
 
-  await unlink(lockPath).catch(() => {});
+  // Acquire exclusive takeover guard so two contenders cannot both unlink each other's fresh lock.
   try {
-    await tryCreate();
-    return { acquired: true };
+    const guardPayload = `${JSON.stringify({ pid, createdAt: nowFn() })}\n`;
+    await writeFile(takeoverPath, guardPayload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   } catch {
     return { acquired: false };
+  }
+
+  try {
+    try {
+      const stAfter = await lstat(lockPath);
+      const rawAfter = await readFile(lockPath, 'utf8');
+      const recheck = inspectUpdateLockContent(rawAfter, nowFn(), staleMs);
+      if (!recheck.stale) {
+        return { acquired: false, existingPid: recheck.existingPid };
+      }
+      if (rawBefore !== null && (rawAfter !== rawBefore || (inoBefore !== 0 && stAfter.ino !== inoBefore))) {
+        return { acquired: false, existingPid: recheck.existingPid };
+      }
+      await unlink(lockPath).catch(() => {});
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') {
+        return { acquired: false };
+      }
+    }
+
+    try {
+      await tryCreate();
+      return { acquired: true };
+    } catch {
+      return { acquired: false };
+    }
+  } finally {
+    await unlink(takeoverPath).catch(() => {});
   }
 }
 
@@ -1259,16 +1385,18 @@ export async function readUpdateLogTail(logsDir, maxLines = 150) {
  *   installMethod?: InstallMethod,
  *   preflight?: UpdatePreflightResult,
  *   execFileFn?: ExecResultFn,
- *   spawnFn?: typeof spawnCb,
+ *   spawnFn?: typeof import('node:child_process').spawn,
  *   fetchFn?: typeof fetch,
  *   currentVersion?: string,
+ *   publicKeyPem?: string,
+ *   requireSignedUpdates?: boolean,
  * }} opts
  * @returns {Promise<{ ok: boolean, installMethod: InstallMethod, targetVersion: string, backupPatchPath?: string }>}
  */
 export async function executeUpdate(opts) {
   const installMethod = opts.installMethod ?? detectInstallMethod(opts.packageRoot);
   const execFileFn = opts.execFileFn ?? defaultExecFile;
-  const spawnFn = opts.spawnFn ?? spawnCb;
+  const spawnFn = opts.spawnFn;
   const fetchFn = opts.fetchFn ?? fetch;
   const env = buildMinimalSubprocessEnv();
 

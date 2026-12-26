@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { McpServiceBase, negotiateProtocolVersion } from './mcp-service-base.js';
 import { paginate } from './cursor.js';
+import { normalizeCallerFlags } from './remote-exposure.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -767,8 +768,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           keyId: authContext.keyId,
           clientId: authContext.clientId,
           pathToken: authContext.pathToken,
-          isLocalhost: Boolean(authContext.isLocalhost),
-          isRemoteClient: Boolean(authContext.isRemoteClient ?? authContext.isLocalhost === false),
+          ...normalizeCallerFlags(authContext),
           ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
         },
       });
@@ -1628,8 +1628,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
         { ...rpc, params: { ...params, name: target.originalName } },
         {
           ...target.svcAuthContext,
-          isLocalhost: Boolean(authContext.isLocalhost),
-          isRemoteClient: Boolean(authContext.isRemoteClient ?? authContext.isLocalhost === false),
+          ...normalizeCallerFlags(authContext),
           ...(authContext.toolProfile ? { toolProfile: authContext.toolProfile } : {}),
         },
         clientIp,

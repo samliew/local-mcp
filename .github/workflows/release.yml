@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -31,6 +31,64 @@ jobs:
 
       - name: Verify CI suite
         run: npm run ci
+
+      - name: Generate and sign release checksums (Ed25519)
+        if: github.event_name == 'release'
+        env:
+          RELEASE_SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY_PEM }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          TAG="${RELEASE_TAG:-v${PKG_VERSION}}"
+          mkdir -p dist-release
+          rm -f dist-release/*
+          TARBALL_NAME="local-mcp-${PKG_VERSION}.tgz"
+          PACKED_FILE="$(npm pack --silent --pack-destination dist-release | tail -n 1)"
+          mv "dist-release/${PACKED_FILE}" "dist-release/${TARBALL_NAME}"
+          (cd dist-release && sha256sum "${TARBALL_NAME}" > SHA256SUMS)
+          if [ -z "${RELEASE_SIGNING_KEY_PEM}" ]; then
+            if [ "${IS_PRERELEASE}" = "true" ] || [[ "${TAG}" == *-* ]]; then
+              echo "::warning::RELEASE_SIGNING_KEY_PEM is not configured; skipping Ed25519 signing for prerelease tag ${TAG}."
+              exit 0
+            fi
+            echo "::error::RELEASE_SIGNING_KEY_PEM secret is required to sign stable release tag ${TAG}. Generate a keypair with 'node scripts/generate-release-key.mjs' and configure the secret."
+            exit 1
+          fi
+          node -e "
+            const fs = require('node:fs');
+            const crypto = require('node:crypto');
+            const pem = process.env.RELEASE_SIGNING_KEY_PEM;
+            if (!pem || !pem.trim()) {
+              console.error('RELEASE_SIGNING_KEY_PEM is empty.');
+              process.exit(1);
+            }
+            const checksums = fs.readFileSync('dist-release/SHA256SUMS');
+            const privateKey = crypto.createPrivateKey(pem);
+            const sig = crypto.sign(null, checksums, privateKey);
+            fs.writeFileSync('dist-release/SHA256SUMS.sig', sig);
+          "
+          ls -la dist-release
+
+      - name: Upload signed release assets to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          FILES=()
+          for f in dist-release/*.tgz dist-release/SHA256SUMS dist-release/SHA256SUMS.sig; do
+            if [ -f "$f" ]; then
+              FILES+=("$f")
+            fi
+          done
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No release assets to upload."
+            exit 0
+          fi
+          gh release upload "${RELEASE_TAG}" "${FILES[@]}" --clobber
 
       - name: Publish package to npm (Trusted Publishing OIDC)
         run: |

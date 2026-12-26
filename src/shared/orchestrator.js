@@ -90,6 +90,8 @@ import {
   SERVICE_LABELS,
   runServiceSelfRepair as runServiceSelfRepairImpl,
 } from './service-self-repair.js';
+import { runWithConcurrency } from './mcp-service-base.js';
+import { SERVICE_IDS } from './service-catalog.js';
 import { ServiceRegistry } from './service-plugin.js';
 import { resolveTaskAgentSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
@@ -733,6 +735,7 @@ export class LocalBrowserMcpOrchestrator {
       },
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
       isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
     });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
@@ -1200,6 +1203,7 @@ export class LocalBrowserMcpOrchestrator {
               terminal: {
                 readOnly: this.terminalService.readOnly,
                 approvalRequired: this.terminalService.approvalRequired,
+                persistSessionsAcrossRestarts: this.terminalService.persistSessionsAcrossRestarts,
                 maxSessions: this.terminalService.pty.maxSessions,
                 idleTimeoutMs: this.terminalService.pty.idleTimeoutMs,
                 disabledTools: Array.from(this.terminalService.disabledTools),
@@ -1372,70 +1376,76 @@ export class LocalBrowserMcpOrchestrator {
               throw err;
             }
           }
-          if (typeof patch.readOnly === 'boolean') this.desktopService.readOnly = patch.readOnly;
-          if (typeof patch.allowScreenCapture === 'boolean') {
-            this.desktopService.allowScreenCapture = patch.allowScreenCapture;
-          }
-          if (typeof patch.allowClipboardWrite === 'boolean') {
-            this.desktopService.allowClipboardWrite = patch.allowClipboardWrite;
-          }
-          if (typeof patch.allowDesktopInput === 'boolean') {
-            this.desktopService.allowDesktopInput = patch.allowDesktopInput;
-            if (!patch.allowDesktopInput) {
-              await this.desktopService.inputAdapter.abortAll().catch(() => {});
-              this.desktopService.hudController.stop();
-            }
-          }
-          if (typeof patch.hudOverlayEnabled === 'boolean') {
-            this.desktopService.hudOverlayEnabled = patch.hudOverlayEnabled;
-          }
-          if (typeof patch.cornerFailsafeEnabled === 'boolean') {
-            this.desktopService.cornerFailsafeEnabled = patch.cornerFailsafeEnabled;
-          }
-          if (typeof patch.escapeKillSwitchEnabled === 'boolean') {
-            this.desktopService.escapeKillSwitchEnabled = patch.escapeKillSwitchEnabled;
-          }
-          if (typeof patch.blockAltF4 === 'boolean') {
-            this.desktopService.blockAltF4 = patch.blockAltF4;
-          }
-          if (typeof patch.maxInputActionsPerMinute === 'number' && Number.isFinite(patch.maxInputActionsPerMinute)) {
-            this.desktopService.maxInputActionsPerMinute = Math.min(
-              1000,
-              Math.max(10, Math.round(patch.maxInputActionsPerMinute))
-            );
-          }
-          this.desktopService.syncInputSafetySettings();
-          if (typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)) {
-            this.desktopService.maxImageWidth = Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)));
-          }
-          if (typeof patch.imageQuality === 'number' && Number.isFinite(patch.imageQuality)) {
-            this.desktopService.imageQuality = Math.min(100, Math.max(20, Math.round(patch.imageQuality)));
-          }
-          if (Array.isArray(patch.disabledTools)) {
-            this.desktopService.disabledTools = new Set(patch.disabledTools.map(String));
-          }
+          const nextDesktopPatch = {
+            readOnly: typeof patch.readOnly === 'boolean' ? patch.readOnly : this.desktopService.readOnly,
+            allowScreenCapture:
+              typeof patch.allowScreenCapture === 'boolean'
+                ? patch.allowScreenCapture
+                : this.desktopService.allowScreenCapture,
+            allowClipboardWrite:
+              typeof patch.allowClipboardWrite === 'boolean'
+                ? patch.allowClipboardWrite
+                : this.desktopService.allowClipboardWrite,
+            allowDesktopInput:
+              typeof patch.allowDesktopInput === 'boolean'
+                ? patch.allowDesktopInput
+                : this.desktopService.allowDesktopInput,
+            hudOverlayEnabled:
+              typeof patch.hudOverlayEnabled === 'boolean'
+                ? patch.hudOverlayEnabled
+                : this.desktopService.hudOverlayEnabled,
+            cornerFailsafeEnabled:
+              typeof patch.cornerFailsafeEnabled === 'boolean'
+                ? patch.cornerFailsafeEnabled
+                : this.desktopService.cornerFailsafeEnabled,
+            escapeKillSwitchEnabled:
+              typeof patch.escapeKillSwitchEnabled === 'boolean'
+                ? patch.escapeKillSwitchEnabled
+                : this.desktopService.escapeKillSwitchEnabled,
+            blockAltF4: typeof patch.blockAltF4 === 'boolean' ? patch.blockAltF4 : this.desktopService.blockAltF4,
+            maxInputActionsPerMinute:
+              typeof patch.maxInputActionsPerMinute === 'number' && Number.isFinite(patch.maxInputActionsPerMinute)
+                ? Math.min(1000, Math.max(10, Math.round(patch.maxInputActionsPerMinute)))
+                : this.desktopService.maxInputActionsPerMinute,
+            maxImageWidth:
+              typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)
+                ? Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)))
+                : this.desktopService.maxImageWidth,
+            imageQuality:
+              typeof patch.imageQuality === 'number' && Number.isFinite(patch.imageQuality)
+                ? Math.min(100, Math.max(20, Math.round(patch.imageQuality)))
+                : this.desktopService.imageQuality,
+            disabledTools: Array.isArray(patch.disabledTools)
+              ? patch.disabledTools.map(String)
+              : Array.from(this.desktopService.disabledTools),
+            ...(typeof patch.enableOpenApi === 'boolean' ? { enableOpenApi: patch.enableOpenApi } : {}),
+            ...(patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)
+              ? { meshcentral: patch.meshcentral }
+              : {}),
+          };
           const updated = await this.settingsStore.update({
             services: /** @type {any} */ ({
-              desktop: {
-                readOnly: this.desktopService.readOnly,
-                allowScreenCapture: this.desktopService.allowScreenCapture,
-                allowClipboardWrite: this.desktopService.allowClipboardWrite,
-                allowDesktopInput: this.desktopService.allowDesktopInput,
-                hudOverlayEnabled: this.desktopService.hudOverlayEnabled,
-                cornerFailsafeEnabled: this.desktopService.cornerFailsafeEnabled,
-                escapeKillSwitchEnabled: this.desktopService.escapeKillSwitchEnabled,
-                blockAltF4: this.desktopService.blockAltF4,
-                maxInputActionsPerMinute: this.desktopService.maxInputActionsPerMinute,
-                maxImageWidth: this.desktopService.maxImageWidth,
-                imageQuality: this.desktopService.imageQuality,
-                disabledTools: Array.from(this.desktopService.disabledTools),
-                ...(typeof patch.enableOpenApi === 'boolean' ? { enableOpenApi: patch.enableOpenApi } : {}),
-                ...(patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)
-                  ? { meshcentral: patch.meshcentral }
-                  : {}),
-              },
+              desktop: nextDesktopPatch,
             }),
           });
+          const persistedDesktop = updated.services.desktop;
+          this.desktopService.readOnly = persistedDesktop.readOnly;
+          this.desktopService.allowScreenCapture = persistedDesktop.allowScreenCapture;
+          this.desktopService.allowClipboardWrite = persistedDesktop.allowClipboardWrite;
+          this.desktopService.allowDesktopInput = persistedDesktop.allowDesktopInput;
+          this.desktopService.hudOverlayEnabled = persistedDesktop.hudOverlayEnabled;
+          this.desktopService.cornerFailsafeEnabled = persistedDesktop.cornerFailsafeEnabled;
+          this.desktopService.escapeKillSwitchEnabled = persistedDesktop.escapeKillSwitchEnabled;
+          this.desktopService.blockAltF4 = persistedDesktop.blockAltF4;
+          this.desktopService.maxInputActionsPerMinute = persistedDesktop.maxInputActionsPerMinute;
+          this.desktopService.maxImageWidth = persistedDesktop.maxImageWidth;
+          this.desktopService.imageQuality = persistedDesktop.imageQuality;
+          this.desktopService.disabledTools = new Set(persistedDesktop.disabledTools);
+          this.desktopService.syncInputSafetySettings();
+          if (!persistedDesktop.allowDesktopInput || persistedDesktop.readOnly || updated.readOnlyMode) {
+            await this.desktopService.inputAdapter.abortAll().catch(() => {});
+            this.desktopService.hudController.stop();
+          }
           /** @type {string | undefined} */
           let warning;
           if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
@@ -1956,35 +1966,38 @@ export class LocalBrowserMcpOrchestrator {
         },
         sshExecBatch: async (hostIds, command) => {
           const startedAt = Date.now();
+          if (this.sshService.readOnly || this.settingsStore.get().readOnlyMode) {
+            this.sshService._telemetry.blockedRequests += 1;
+            const err = new Error('SSH batch execution is blocked while Local SSH or global Read-Only mode is active.');
+            /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+            throw err;
+          }
           const targets = hostIds.slice(0, 10);
           const concurrency = Math.min(3, Math.max(1, targets.length));
-          /** @type {Array<Record<string, unknown>>} */
-          const results = new Array(targets.length);
-          let cursor = 0;
-          const worker = async () => {
-            while (cursor < targets.length) {
-              const idx = cursor++;
-              const ref = targets[idx];
-              const host = this.sshService.hostStore.resolveHost(ref);
-              if (!host) {
-                results[idx] = { ok: false, hostId: ref, host: ref, stderr: 'Host not found', exitCode: -1 };
-                continue;
-              }
-              try {
-                const r = await this.sshService.sshClient.execCommand(host, command);
-                results[idx] = { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
-              } catch (err) {
-                results[idx] = {
-                  ok: false,
-                  hostId: host.id,
-                  host: host.name,
-                  stderr: err instanceof Error ? err.message : String(err),
-                  exitCode: -1,
-                };
-              }
+          const results = await runWithConcurrency(targets, concurrency, async (ref) => {
+            const host = this.sshService.hostStore.resolveHost(ref);
+            if (!host) {
+              this.sshService._telemetry.blockedRequests += 1;
+              return { ok: false, hostId: ref, host: ref, stderr: 'Host not found', exitCode: -1 };
             }
-          };
-          await Promise.all(Array.from({ length: concurrency }, () => worker()));
+            if (host.enabled === false) {
+              this.sshService._telemetry.blockedRequests += 1;
+              return { ok: false, hostId: host.id, host: host.name, stderr: 'Host is disabled', exitCode: -1 };
+            }
+            try {
+              this.sshService._telemetry.commandsExecuted += 1;
+              const r = await this.sshService.sshClient.execCommand(host, command);
+              return { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
+            } catch (err) {
+              return {
+                ok: false,
+                hostId: host.id,
+                host: host.name,
+                stderr: err instanceof Error ? err.message : String(err),
+                exitCode: -1,
+              };
+            }
+          });
           const failedHostIds = results.filter((r) => !r.ok).map((r) => String(r.hostId));
           const succeeded = results.length - failedHostIds.length;
           this.auditLog.record({
@@ -2792,15 +2805,18 @@ export class LocalBrowserMcpOrchestrator {
           }
           const prevEnabled = Boolean(/** @type {{ enabled?: boolean }} */ (svc).enabled);
           /** @type {{ enabled?: boolean }} */ (svc).enabled = enabled;
+          const setServiceFlag = (/** @type {Record<string, any>} */ cur, /** @type {boolean} */ value) => {
+            if (
+              SERVICE_IDS.includes(/** @type {import('./service-catalog.js').ServiceId} */ (serviceId)) &&
+              Object.hasOwn(cur, serviceId) &&
+              cur[serviceId] &&
+              typeof cur[serviceId] === 'object'
+            ) {
+              cur[serviceId].enabled = value;
+            }
+          };
           await this._updateServicesSettings((cur) => {
-            if (serviceId === 'browser') cur.browser.enabled = enabled;
-            if (serviceId === 'folder') cur.folder.enabled = enabled;
-            if (serviceId === 'terminal') cur.terminal.enabled = enabled;
-            if (serviceId === 'desktop') cur.desktop.enabled = enabled;
-            if (serviceId === 'download') cur.download.enabled = enabled;
-            if (serviceId === 'connector') cur.connector.enabled = enabled;
-            if (serviceId === 'db') cur.db.enabled = enabled;
-            if (serviceId === 'automation') cur.automation.enabled = enabled;
+            setServiceFlag(cur, enabled);
           });
           if (serviceId === 'download') {
             this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -2818,14 +2834,7 @@ export class LocalBrowserMcpOrchestrator {
           } catch (err) {
             /** @type {{ enabled?: boolean }} */ (svc).enabled = prevEnabled;
             await this._updateServicesSettings((cur) => {
-              if (serviceId === 'browser') cur.browser.enabled = prevEnabled;
-              if (serviceId === 'folder') cur.folder.enabled = prevEnabled;
-              if (serviceId === 'terminal') cur.terminal.enabled = prevEnabled;
-              if (serviceId === 'desktop') cur.desktop.enabled = prevEnabled;
-              if (serviceId === 'download') cur.download.enabled = prevEnabled;
-              if (serviceId === 'connector') cur.connector.enabled = prevEnabled;
-              if (serviceId === 'db') cur.db.enabled = prevEnabled;
-              if (serviceId === 'automation') cur.automation.enabled = prevEnabled;
+              setServiceFlag(cur, prevEnabled);
             }).catch(() => null);
             if (serviceId === 'download') {
               this.mdmManager.updateSettings(this.settingsStore.get().services.download);
@@ -3610,6 +3619,8 @@ export class LocalBrowserMcpOrchestrator {
 
     if (updated.readOnlyMode) {
       this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
+      await this.desktopService.inputAdapter.abortAll().catch(() => {});
+      this.desktopService.hudController.stop();
       await this.elevatedHelper.onGlobalReadOnly();
     }
 
@@ -3732,6 +3743,10 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.blockAltF4 = updated.services.desktop.blockAltF4;
       this.desktopService.maxInputActionsPerMinute = updated.services.desktop.maxInputActionsPerMinute;
       this.desktopService.syncInputSafetySettings();
+      if (!updated.services.desktop.allowDesktopInput || updated.services.desktop.readOnly || updated.readOnlyMode) {
+        await this.desktopService.inputAdapter.abortAll().catch(() => {});
+        this.desktopService.hudController.stop();
+      }
       if (!updated.services.desktop.allowElevated && this.desktopService.allowElevated) {
         this.desktopService.allowElevated = false;
         await this.desktopService.inputAdapter.abortAll().catch(() => {});
@@ -3788,41 +3803,43 @@ export class LocalBrowserMcpOrchestrator {
       }
       this.downloadService.notifyToolsListChanged();
 
-      this.connectorService.enabled = updated.services.connector.enabled;
-      this.connectorService.trayEnabled = updated.services.connector.trayEnabled;
-      this.connectorService.readOnly = updated.services.connector.readOnly;
-      this.connectorService.disabledTools = new Set(updated.services.connector.disabledTools);
-      const connWasRunning = this.connectorService.state !== 'stopped';
-      if (updated.services.connector.enabled && !connWasRunning) {
-        await this.connectorService.start().catch(() => {});
-      } else if (!updated.services.connector.enabled && connWasRunning) {
-        await this.connectorService.stop().catch(() => {});
+      /** @type {Record<import('./service-catalog.js').ServiceId, any>} */
+      const serviceInstances = {
+        browser: this.browserService,
+        folder: this.folderService,
+        terminal: this.terminalService,
+        desktop: this.desktopService,
+        download: this.downloadService,
+        connector: this.connectorService,
+        db: this.dbService,
+        automation: this.automationService,
+        ssh: this.sshService,
+      };
+      for (const svcId of SERVICE_IDS) {
+        if (
+          svcId === 'browser' ||
+          svcId === 'folder' ||
+          svcId === 'terminal' ||
+          svcId === 'desktop' ||
+          svcId === 'download'
+        ) {
+          continue;
+        }
+        const svc = serviceInstances[svcId];
+        const cfg = /** @type {Record<string, any>} */ (updated.services)[svcId];
+        if (!svc || !cfg) continue;
+        svc.enabled = Boolean(cfg.enabled);
+        svc.trayEnabled = Boolean(cfg.trayEnabled);
+        svc.readOnly = Boolean(cfg.readOnly);
+        svc.disabledTools = new Set(Array.isArray(cfg.disabledTools) ? cfg.disabledTools : []);
+        const wasRunning = svc.state !== 'stopped';
+        if (cfg.enabled && !wasRunning) {
+          await svc.start().catch(() => {});
+        } else if (!cfg.enabled && wasRunning) {
+          await svc.stop().catch(() => {});
+        }
+        svc.notifyToolsListChanged();
       }
-      this.connectorService.notifyToolsListChanged();
-
-      this.dbService.enabled = updated.services.db.enabled;
-      this.dbService.trayEnabled = updated.services.db.trayEnabled;
-      this.dbService.readOnly = updated.services.db.readOnly;
-      this.dbService.disabledTools = new Set(updated.services.db.disabledTools);
-      const dbWasRunning = this.dbService.state !== 'stopped';
-      if (updated.services.db.enabled && !dbWasRunning) {
-        await this.dbService.start().catch(() => {});
-      } else if (!updated.services.db.enabled && dbWasRunning) {
-        await this.dbService.stop().catch(() => {});
-      }
-      this.dbService.notifyToolsListChanged();
-
-      this.automationService.enabled = updated.services.automation.enabled;
-      this.automationService.trayEnabled = updated.services.automation.trayEnabled;
-      this.automationService.readOnly = updated.services.automation.readOnly;
-      this.automationService.disabledTools = new Set(updated.services.automation.disabledTools);
-      const autoWasRunning = this.automationService.state !== 'stopped';
-      if (updated.services.automation.enabled && !autoWasRunning) {
-        await this.automationService.start().catch(() => {});
-      } else if (!updated.services.automation.enabled && autoWasRunning) {
-        await this.automationService.stop().catch(() => {});
-      }
-      this.automationService.notifyToolsListChanged();
       this.gateway.getUnifiedMcp().clearBridgeSessions();
     }
 
@@ -4449,6 +4466,7 @@ export class LocalBrowserMcpOrchestrator {
       connector: this.connectorService,
       db: this.dbService,
       automation: this.automationService,
+      ssh: this.sshService,
     };
 
     const runOp = async () => {
@@ -4463,6 +4481,7 @@ export class LocalBrowserMcpOrchestrator {
         connectorService: this.connectorService,
         dbService: this.dbService,
         automationService: this.automationService,
+        sshService: this.sshService,
         playwright: this.playwright,
         playwrightManager: this.playwright,
         playwrightPort: this.playwright.options?.port || this.config.playwrightPort,
@@ -5644,15 +5663,16 @@ export class LocalBrowserMcpOrchestrator {
       void (async () => {
         try {
           await this.stop();
-          await releaseUpdateLock(this.config.dataDir);
           await this._spawnUpdateDaemon({
             targetVersion: release.version,
             forceCleanGit: Boolean(preflight.forceCleanGit),
           });
         } catch (err) {
-          await releaseUpdateLock(this.config.dataDir).catch(() => {});
           this._log(`[update] Failed to launch detached updater: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
+          // Release only after spawn succeeds or fails (since update-manager.js checks PID liveness
+          // with no handoff token yet, the parent releases right before exiting).
+          await releaseUpdateLock(this.config.dataDir).catch(() => {});
           this._onShutdown();
         }
       })();

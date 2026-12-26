@@ -69,7 +69,7 @@ function findCheck(res, id) {
 }
 
 describe('service-self-repair', () => {
-  it('exports all 8 service IDs and display labels', () => {
+  it('exports all 9 service IDs and display labels', () => {
     assert.deepEqual(SELF_REPAIR_SERVICE_IDS, [
       'browser',
       'folder',
@@ -79,6 +79,7 @@ describe('service-self-repair', () => {
       'connector',
       'db',
       'automation',
+      'ssh',
     ]);
     for (const id of SELF_REPAIR_SERVICE_IDS) {
       assert.equal(typeof SERVICE_LABELS[id], 'string');
@@ -1387,6 +1388,63 @@ describe('service-self-repair', () => {
       } finally {
         await rm(tmpMc, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('repairSsh', () => {
+    it('reports ok for empty hosts, warns when store missing, and surfaces EACCES guidance', async () => {
+      const noStore = await repair('ssh', { sshService: makeMockService('ssh') });
+      assert.equal(findCheck(noStore, 'ssh_hosts')?.status, 'warn');
+
+      const emptyRes = await repair('ssh', {
+        sshService: makeMockService('ssh'),
+        hostStore: {
+          listHosts: () => [],
+          getSettings: () => ({ knownHostKeys: {} }),
+        },
+      });
+      assert.equal(emptyRes.ok, true);
+      assert.equal(findCheck(emptyRes, 'ssh_hosts')?.status, 'ok');
+
+      const eaccesRes = await repair('ssh', {
+        sshService: makeMockService('ssh'),
+        platform: 'linux',
+        dataDir: '/home/u/.local-mcp',
+        hostStore: {
+          listHosts: () => {
+            throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+          },
+        },
+      });
+      assert.equal(findCheck(eaccesRes, 'ssh_hosts')?.status, 'action_required');
+      assert.match(eaccesRes.manualCommand ?? '', /sudo chown -R/);
+    });
+
+    it('probes enabled hosts when testSshHostFn is provided and classifies auth/host-key errors as action_required', async () => {
+      const res = await repair('ssh', {
+        sshService: makeMockService('ssh'),
+        hostStore: {
+          listHosts: () => [
+            { id: 'ok1', name: 'Prod', host: '10.0.0.1', enabled: true },
+            { id: 'auth1', name: 'AuthFail', host: '10.0.0.2', enabled: true },
+            { id: 'down1', name: 'Offline', host: '10.0.0.3', enabled: true },
+            { id: 'dis1', name: 'Disabled', host: '10.0.0.4', enabled: false },
+          ],
+          getSettings: () => ({ knownHostKeys: { '10.0.0.1:22': 'SHA256:abc' } }),
+        },
+        testSshHostFn: async (host) => {
+          if (host.id === 'ok1') return { ok: true };
+          if (host.id === 'auth1') return { ok: false, error: 'Host key fingerprint mismatch' };
+          if (host.id === 'down1') throw new Error('ETIMEDOUT');
+          throw new Error('should not probe disabled host');
+        },
+      });
+      assert.equal(findCheck(res, 'ssh_hosts')?.status, 'ok');
+      assert.match(findCheck(res, 'ssh_hosts')?.detail ?? '', /4 SSH host\(s\) \(3 enabled, 1 pinned host key/);
+      assert.equal(findCheck(res, 'ssh_host:ok1')?.status, 'ok');
+      assert.equal(findCheck(res, 'ssh_host:auth1')?.status, 'action_required');
+      assert.equal(findCheck(res, 'ssh_host:down1')?.status, 'warn');
+      assert.equal(findCheck(res, 'ssh_host:dis1'), undefined);
     });
   });
 });

@@ -67,13 +67,33 @@ describe('WebhookNotifier & Alert Webhooks (Priority 6B)', () => {
   });
 
   it('redactWebhookText strips secrets, Telegram bot tokens, Discord webhook tokens, and query strings', () => {
-    const sample = `Failed ${buildUrl('https', 'tg.example.test', '/bot999:SECRET_TOK/sendMessage')} and ${buildUrl('https', 'discord.example.test', '/api/webhooks/123/abcDEF?wait=true')} with mySecretKey`;
-    const out = redactWebhookText(sample, ['mySecretKey']);
+    const sample = `Failed ${buildUrl('https', 'tg.example.test', '/bot999:SECRET_TOK/sendMessage')} and ${buildUrl('https', 'tg.example.test', '/bot999%3AENCODED_TOK/sendMessage')} and ${buildUrl('https', 'discord.example.test', '/api/webhooks/123/abcDEF?wait=true')} with mySecretKey and sec%2Fret`;
+    const out = redactWebhookText(sample, ['mySecretKey', 'sec/ret']);
     assert.equal(out.includes('SECRET_TOK'), false);
+    assert.equal(out.includes('ENCODED_TOK'), false);
     assert.equal(out.includes('abcDEF'), false);
     assert.equal(out.includes('mySecretKey'), false);
+    assert.equal(out.includes('sec%2Fret'), false);
     assert.equal(out.includes('wait=true'), false);
+    assert.ok(out.includes('/bot[REDACTED]/sendMessage'));
     assert.ok(out.includes('[REDACTED]'));
+  });
+
+  it('buildWebhookRequest sanitizes ntfy title header to printable ASCII', () => {
+    const ntfyUrl = buildUrl('https', 'ntfy.example.test', '/lmcp-alerts');
+    const req = buildWebhookRequest(
+      { id: 'w-ascii', type: 'ntfy', url: ntfyUrl },
+      { event: 'approval_requested', title: '🚨 Approval — café tool', message: 'Body keeps café 🚀' }
+    );
+    assert.match(req.headers.title, /^[\x20-\x7e]+$/);
+    assert.equal(req.headers.title, 'Approval  caf tool');
+    assert.equal(req.body, 'Body keeps café 🚀');
+
+    const emojiOnly = buildWebhookRequest(
+      { id: 'w-emoji', type: 'ntfy', url: ntfyUrl },
+      { event: 'job_completed', title: '🚀🔥', message: 'ok' }
+    );
+    assert.equal(emojiOnly.headers.title, 'Local MCP Alert');
   });
 
   it('blocks private/loopback URLs via SSRF guard, enforces cooldown throttling, and redacts delivery errors', async () => {

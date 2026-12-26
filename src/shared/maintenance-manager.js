@@ -1,15 +1,12 @@
 // @ts-check
-import { execFile as execFileCb } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { redactInlineCredentials } from './audit-log.js';
+import { runStreamingSubprocess } from './subprocess-runner.js';
 import { buildMinimalSubprocessEnv, resolveNpmInvocation } from './update-manager.js';
-
-const execFileAsync = promisify(execFileCb);
 
 const SHARED_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PACKAGE_ROOT = path.resolve(SHARED_DIR, '..', '..');
@@ -143,6 +140,7 @@ export class MaintenanceManager {
    * @param {{
    *   packageRoot?: string,
    *   execFileFn?: ExecFileRunner,
+   *   runSubprocessFn?: typeof runStreamingSubprocess,
    *   existsFn?: (p: string) => boolean,
    *   readFileFn?: typeof readFile,
    *   execPath?: string,
@@ -160,22 +158,8 @@ export class MaintenanceManager {
    */
   constructor(options = {}) {
     this.packageRoot = path.resolve(options.packageRoot ?? DEFAULT_PACKAGE_ROOT);
-    this._execFile =
-      options.execFileFn ??
-      (async (file, args, execOpts) => {
-        const res = await execFileAsync(file, args, {
-          cwd: execOpts.cwd,
-          env: execOpts.env,
-          timeout: execOpts.timeout,
-          windowsHide: execOpts.windowsHide ?? true,
-          maxBuffer: execOpts.maxBuffer ?? MAX_OUTPUT_BUFFER_BYTES,
-          shell: false,
-        });
-        return {
-          stdout: typeof res.stdout === 'string' ? res.stdout : String(res.stdout ?? ''),
-          stderr: typeof res.stderr === 'string' ? res.stderr : String(res.stderr ?? ''),
-        };
-      });
+    this._execFile = options.execFileFn ?? null;
+    this._runStreamingSubprocess = options.runSubprocessFn ?? runStreamingSubprocess;
     this._exists = options.existsFn ?? existsSync;
     this._readFile = options.readFileFn ?? readFile;
     this._execPath = options.execPath ?? process.execPath;
@@ -352,11 +336,18 @@ export class MaintenanceManager {
         result = await this._runPlaywrightInstall();
       }
 
-      this._recordAudit(targetId, opts.clientIp || 'unknown', result.ok, Date.now() - startedAt, result.error);
+      this._recordAudit(
+        targetId,
+        opts.clientIp || 'unknown',
+        result.ok,
+        result.statusCode,
+        Date.now() - startedAt,
+        result.error
+      );
       return { ...result, target: targetId };
     } catch (err) {
       const msg = err instanceof Error ? redactInlineCredentials(err.message) : String(err);
-      this._recordAudit(targetId, opts.clientIp || 'unknown', false, Date.now() - startedAt, msg);
+      this._recordAudit(targetId, opts.clientIp || 'unknown', false, 500, Date.now() - startedAt, msg);
       return {
         ok: false,
         statusCode: 500,
@@ -442,6 +433,66 @@ export class MaintenanceManager {
   }
 
   /**
+   * Executes a shell-free subprocess via `runStreamingSubprocess` (streaming + tree-kill + bounded tail),
+   * or falls back to the injected `execFileFn` test hook when provided.
+   *
+   * @param {string} bin
+   * @param {string[]} args
+   * @param {NodeJS.ProcessEnv} env
+   * @param {string} defaultErrMsg
+   * @returns {Promise<{ ok: true, stdout: string, stderr: string } | { ok: false, error: string, stdout: string, stderr: string }>}
+   */
+  async _runSubprocess(bin, args, env, defaultErrMsg) {
+    if (this._execFile) {
+      try {
+        const { stdout, stderr } = await this._execFile(bin, args, {
+          cwd: this.packageRoot,
+          env,
+          timeout: this._commandTimeoutMs,
+          windowsHide: true,
+          maxBuffer: MAX_OUTPUT_BUFFER_BYTES,
+        });
+        return { ok: true, stdout, stderr };
+      } catch (err) {
+        const e = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
+        return {
+          ok: false,
+          error: redactInlineCredentials(e.message || defaultErrMsg),
+          stdout: e.stdout || '',
+          stderr: e.stderr || '',
+        };
+      }
+    }
+    try {
+      const res = await this._runStreamingSubprocess(bin, args, {
+        cwd: this.packageRoot,
+        env,
+        timeoutMs: this._commandTimeoutMs,
+        windowsHide: true,
+        maxOutputBytes: MAX_OUTPUT_BUFFER_BYTES,
+      });
+      if (res.exitCode !== 0) {
+        const signalNote = res.signal ? ` (signal ${res.signal})` : ` (exit code ${res.exitCode ?? 'unknown'})`;
+        return {
+          ok: false,
+          error: redactInlineCredentials(`${defaultErrMsg}${signalNote}`),
+          stdout: res.stdoutTail,
+          stderr: res.stderrTail,
+        };
+      }
+      return { ok: true, stdout: res.stdoutTail, stderr: res.stderrTail };
+    } catch (err) {
+      const e = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
+      return {
+        ok: false,
+        error: redactInlineCredentials(e.message || defaultErrMsg),
+        stdout: e.stdout || '',
+        stderr: e.stderr || '',
+      };
+    }
+  }
+
+  /**
    * @returns {Promise<MaintenanceInstallResult>}
    */
   async _runNpmDepsInstall() {
@@ -451,29 +502,21 @@ export class MaintenanceManager {
       existsFn: this._exists,
     });
     const env = buildMinimalSubprocessEnv(process.env);
-    try {
-      const { stdout, stderr } = await this._execFile(invocation.bin, invocation.args, {
-        cwd: this.packageRoot,
-        env,
-        timeout: this._commandTimeoutMs,
-        windowsHide: true,
-        maxBuffer: MAX_OUTPUT_BUFFER_BYTES,
-      });
+    const res = await this._runSubprocess(invocation.bin, invocation.args, env, 'npm install failed.');
+    if (res.ok) {
       return {
         ok: true,
         statusCode: 200,
         message: 'Node.js dependencies installed/repaired successfully.',
-        output: formatMaintenanceOutput(stdout, stderr),
-      };
-    } catch (err) {
-      const e = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
-      return {
-        ok: false,
-        statusCode: 500,
-        error: redactInlineCredentials(e.message || 'npm install failed.'),
-        output: formatMaintenanceOutput(e.stdout || '', e.stderr || ''),
+        output: formatMaintenanceOutput(res.stdout, res.stderr),
       };
     }
+    return {
+      ok: false,
+      statusCode: 500,
+      error: res.error,
+      output: formatMaintenanceOutput(res.stdout, res.stderr),
+    };
   }
 
   /**
@@ -493,29 +536,26 @@ export class MaintenanceManager {
     if (typeof process.env.PLAYWRIGHT_BROWSERS_PATH === 'string' && process.env.PLAYWRIGHT_BROWSERS_PATH.trim()) {
       env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH.trim();
     }
-    try {
-      const { stdout, stderr } = await this._execFile(this._execPath, [cliPath, 'install', 'chromium'], {
-        cwd: this.packageRoot,
-        env,
-        timeout: this._commandTimeoutMs,
-        windowsHide: true,
-        maxBuffer: MAX_OUTPUT_BUFFER_BYTES,
-      });
+    const res = await this._runSubprocess(
+      this._execPath,
+      [cliPath, 'install', 'chromium'],
+      env,
+      'Playwright browser install failed.'
+    );
+    if (res.ok) {
       return {
         ok: true,
         statusCode: 200,
         message: 'Playwright Chromium browser installed/updated successfully.',
-        output: formatMaintenanceOutput(stdout, stderr),
-      };
-    } catch (err) {
-      const e = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
-      return {
-        ok: false,
-        statusCode: 500,
-        error: redactInlineCredentials(e.message || 'Playwright browser install failed.'),
-        output: formatMaintenanceOutput(e.stdout || '', e.stderr || ''),
+        output: formatMaintenanceOutput(res.stdout, res.stderr),
       };
     }
+    return {
+      ok: false,
+      statusCode: 500,
+      error: res.error,
+      output: formatMaintenanceOutput(res.stdout, res.stderr),
+    };
   }
 
   /**
@@ -545,10 +585,11 @@ export class MaintenanceManager {
    * @param {MaintenanceTargetId} target
    * @param {string} clientIp
    * @param {boolean} ok
+   * @param {number} statusCode
    * @param {number} durationMs
    * @param {string} [error]
    */
-  _recordAudit(target, clientIp, ok, durationMs, error) {
+  _recordAudit(target, clientIp, ok, statusCode, durationMs, error) {
     if (!this._auditLog || typeof this._auditLog.record !== 'function') return;
     try {
       this._auditLog.record({
@@ -559,7 +600,7 @@ export class MaintenanceManager {
         rpcMethod: null,
         toolName: 'maintenance:install',
         argsSummary: `target=${target}`,
-        statusCode: ok ? 200 : 500,
+        statusCode,
         durationMs,
         outcome: ok ? 'allowed' : 'error',
         note: error || null,

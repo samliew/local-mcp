@@ -320,3 +320,60 @@ describe('AuditStore.getLatencyPercentiles', () => {
     store.close();
   });
 });
+
+describe('AuditStore Wave 2 hardening', () => {
+  it('handles NaN limits via clampInt, creates idx_audit_service_ts, and persists webhook replay hashes across restarts', async (t) => {
+    const dir = await createTempDir('lmcp-audit-w2-', t);
+    const dbPath = path.join(dir, 'audit.db');
+    const store = new AuditStore(dbPath);
+    try {
+      store.insert(
+        /** @type {any} */ ({
+          timestamp: new Date().toISOString(),
+          service: 'folder',
+          toolName: 'read_file',
+          durationMs: 10,
+          outcome: 'allowed',
+        })
+      );
+      assert.equal(store.query({ limit: Number.NaN, offset: Number.NaN }).entries.length, 1);
+      assert.equal(store.queryToolTelemetry({ limit: Number.NaN }).tools.length, 1);
+      assert.equal(store.getLatencyPercentiles({ limit: Number.NaN }).count, 1);
+      assert.deepEqual(store.listWorkflowRuns({ limit: Number.NaN }), []);
+
+      const idxRows = /** @type {Array<{ name: string }>} */ (
+        /** @type {any} */ (store)._db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_audit_service_ts'")
+          .all()
+      );
+      assert.equal(idxRows.length, 1);
+
+      const now = 1_700_000_000_000;
+      assert.equal(store.hasWebhookReplay('sig-1', now), false);
+      assert.equal(store.recordWebhookReplay('sig-1', now + 60_000, now), true);
+      assert.equal(store.hasWebhookReplay('sig-1', now + 1000), true);
+      assert.equal(store.recordWebhookReplay('sig-1', now + 120_000, now + 1000), false);
+      // Expired key is no longer active and can be re-recorded atomically
+      assert.equal(store.hasWebhookReplay('sig-1', now + 60_001), false);
+      assert.equal(store.recordWebhookReplay('sig-1', now + 120_000, now + 60_001), true);
+      // Record another key that persists across reopen
+      assert.equal(store.recordWebhookReplay('sig-persist', now + 300_000, now + 60_001), true);
+      assert.equal(store.recordWebhookReplay('sig-old', now + 1000, now), true);
+    } finally {
+      store.close();
+    }
+
+    const reopened = new AuditStore(dbPath);
+    try {
+      const now = 1_700_000_060_001;
+      assert.equal(reopened.hasWebhookReplay('sig-persist', now), true);
+      assert.equal(reopened.recordWebhookReplay('sig-persist', now + 300_000, now), false);
+      const pruned = reopened.pruneWebhookReplays(now);
+      assert.equal(pruned, 1); // sig-old
+      assert.equal(reopened.hasWebhookReplay('sig-old', 1_700_000_000_500), false);
+      assert.equal(reopened.hasWebhookReplay('sig-persist', now), true);
+    } finally {
+      reopened.close();
+    }
+  });
+});

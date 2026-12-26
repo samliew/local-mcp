@@ -11,6 +11,20 @@ const DEFAULT_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_REDIRECTS = 3;
 const VALID_PINNED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+const CONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+const BODY_HEADERS_ON_GET_REWRITE = new Set([
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'transfer-encoding',
+]);
 
 /** @type {LruCache<Pool>} */
 const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000, (pool) => {
@@ -59,8 +73,8 @@ export function getPinnedPool(targetUrl, pinned) {
  */
 export async function closePinnedFetchAgent() {
   const pools = [];
-  for (const entry of PINNED_POOL_CACHE._map.values()) {
-    pools.push(entry.value.close().catch(() => {}));
+  for (const [, pool] of PINNED_POOL_CACHE.entries()) {
+    pools.push(pool.close().catch(() => {}));
   }
   PINNED_POOL_CACHE.clear();
   await Promise.all(pools);
@@ -288,11 +302,21 @@ export function isCloudMetadataIp(rawIp) {
     ) {
       return true;
     }
-    // IPv4-mapped ::ffff:169.254.169.254 / IPv4-translated / IPv4-compatible
-    const embedded = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+    // IPv4-mapped ::ffff:169.254.169.254 / IPv4-translated / IPv4-compatible / NAT64 / 6to4
+    const embeddedIpv4 = (/** @type {number} */ hi, /** @type {number} */ lo) =>
+      `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    const embedded = embeddedIpv4(g[6], g[7]);
     const isAllZero = (/** @type {number} */ count) => g.slice(0, count).every((v) => v === 0);
     if ((isAllZero(5) && g[5] === 0xffff) || (isAllZero(4) && g[4] === 0xffff && g[5] === 0) || isAllZero(6)) {
       return embedded === '169.254.169.254';
+    }
+    // NAT64 well-known prefix 64:ff9b::/96
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return embedded === '169.254.169.254';
+    }
+    // 6to4 2002::/16
+    if (g[0] === 0x2002) {
+      return embeddedIpv4(g[1], g[2]) === '169.254.169.254';
     }
   }
   return false;
@@ -678,14 +702,7 @@ export async function pinnedFetch(rawUrl, options = {}) {
       } catch (err) {
         lastIpErr = err instanceof Error ? err : new Error(String(err));
         const code = /** @type {{ code?: string }} */ (lastIpErr).code;
-        const isIdempotentMethod = currentMethod === 'GET' || currentMethod === 'HEAD' || currentMethod === 'OPTIONS';
-        const isConnectErr =
-          code === 'ECONNREFUSED' ||
-          code === 'EHOSTUNREACH' ||
-          code === 'ENETUNREACH' ||
-          code === 'ENOTFOUND' ||
-          code === 'EAI_AGAIN' ||
-          (isIdempotentMethod && (code === 'ETIMEDOUT' || code === 'ECONNRESET'));
+        const isConnectErr = typeof code === 'string' && CONNECT_ERROR_CODES.has(code);
         if (!isConnectErr || options.signal?.aborted) {
           break;
         }
@@ -708,10 +725,12 @@ export async function pinnedFetch(rawUrl, options = {}) {
           }
           currentMethod = 'GET';
           currentBody = undefined;
+          currentHeaders = stripBodyHeaders(currentHeaders);
         }
       } else if (!is307Or308 && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
         currentMethod = 'GET';
         currentBody = undefined;
+        currentHeaders = stripBodyHeaders(currentHeaders);
       }
       currentUrl = res.redirect;
       continue;
@@ -790,6 +809,22 @@ function stripCrossOriginAuthHeaders(headers, extraHeaderNames) {
     const lower = k.toLowerCase();
     if (lower === 'authorization' || lower === 'cookie' || lower === 'proxy-authorization' || extra.has(lower))
       continue;
+    stripped[k] = v;
+  }
+  return stripped;
+}
+
+/**
+ * Strips request body framing headers when a redirect rewrites a non-GET/HEAD request to `GET`.
+ *
+ * @param {Record<string, string>} headers
+ * @returns {Record<string, string>}
+ */
+function stripBodyHeaders(headers) {
+  /** @type {Record<string, string>} */
+  const stripped = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (BODY_HEADERS_ON_GET_REWRITE.has(k.toLowerCase())) continue;
     stripped[k] = v;
   }
   return stripped;
@@ -965,14 +1000,7 @@ async function walkPinnedProbe(rawUrl, method, opts) {
       } catch (err) {
         lastIpErr = err instanceof Error ? err : new Error(String(err));
         const code = /** @type {{ code?: string }} */ (lastIpErr).code;
-        const isConnectErr =
-          code === 'ECONNREFUSED' ||
-          code === 'EHOSTUNREACH' ||
-          code === 'ENETUNREACH' ||
-          code === 'ETIMEDOUT' ||
-          code === 'ECONNRESET' ||
-          code === 'ENOTFOUND' ||
-          code === 'EAI_AGAIN';
+        const isConnectErr = typeof code === 'string' && CONNECT_ERROR_CODES.has(code);
         if (!isConnectErr || opts.signal?.aborted) {
           break;
         }

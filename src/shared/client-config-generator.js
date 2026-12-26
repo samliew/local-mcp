@@ -9,35 +9,20 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { applyEdits, modify, parse as parseJsonc, printParseErrorCode } from 'jsonc-parser';
+import { SERVICE_BY_ID, SERVICE_CATALOG } from './service-catalog.js';
 
 export const SUPPORTED_CLIENTS = ['claude-desktop', 'cursor', 'windsurf', 'vscode', 'antigravity', 'generic'];
 
-export const SUPPORTED_SERVICES = [
-  'shared',
-  'browser',
-  'folder',
-  'terminal',
-  'desktop',
-  'download',
-  'connector',
-  'db',
-  'automation',
-];
+export const SUPPORTED_SERVICES = Object.freeze(['shared', ...SERVICE_CATALOG.map((svc) => svc.id)]);
 
+/** @type {Readonly<Record<string, string>>} */
 const SERVICE_ROUTE_MAP = Object.freeze({
   shared: '',
-  browser: '/browser',
-  folder: '/folder',
-  terminal: '/terminal',
-  desktop: '/desktop',
-  download: '/download',
-  connector: '/connector',
-  db: '/db',
-  automation: '/automation',
+  ...Object.fromEntries(SERVICE_CATALOG.map((svc) => [svc.id, SERVICE_BY_ID[svc.id].mcpPath])),
 });
 
 /**
@@ -85,8 +70,13 @@ export function getDefaultClientConfigPath(client, opts = {}) {
  * @returns {boolean}
  */
 export function isWorkspaceLocalConfigPath(targetPath) {
-  const norm = targetPath.replace(/\\/g, '/').toLowerCase();
-  return norm.endsWith('/.vscode/mcp.json') || norm.endsWith('/.cursor/mcp.json');
+  const norm = targetPath.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  return (
+    norm === '.vscode/mcp.json' ||
+    norm === '.cursor/mcp.json' ||
+    norm.endsWith('/.vscode/mcp.json') ||
+    norm.endsWith('/.cursor/mcp.json')
+  );
 }
 
 /**
@@ -98,7 +88,7 @@ export function isWorkspaceLocalConfigPath(targetPath) {
  */
 export function isPathGitignored(targetPath, execFn = execFileSync) {
   try {
-    execFn('git', ['check-ignore', '-q', targetPath], {
+    execFn('git', ['check-ignore', '-q', '--', targetPath], {
       cwd: path.dirname(targetPath),
       stdio: 'ignore',
       timeout: 2000,
@@ -305,11 +295,17 @@ export async function writeClientConfigFile(opts) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     backupPath = `${targetPath}.${stamp}.bak`;
     await copyFile(targetPath, backupPath);
+    await chmod(backupPath, 0o600);
   }
 
   const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  await writeFile(tmpPath, outputText, { encoding: 'utf8', mode: 0o600 });
-  await rename(tmpPath, targetPath);
+  try {
+    await writeFile(tmpPath, outputText, { encoding: 'utf8', mode: 0o600 });
+    await rename(tmpPath, targetPath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
   return { targetPath, backupPath };
 }
 

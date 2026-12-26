@@ -20,13 +20,16 @@ import {
   extractTarGzSafely,
   isAllowedDownloadUrl,
   isNewerStableRelease,
+  isPlaceholderReleasePublicKey,
   isReleaseOlderThanDays,
   parseSemver,
+  PINNED_RELEASE_PUBLIC_KEY_PEM,
   readLastUpdateError,
   readUpdateLogTail,
   releaseUpdateLock,
   resolveNpmInvocation,
   runUpdatePreflight,
+  verifyReleaseSignature,
   verifySriIntegrity,
   writeLastUpdateError,
 } from '../../src/shared/update-manager.js';
@@ -92,7 +95,8 @@ function makeMockSpawn(exitCode = 0, stdoutText = 'ok\n') {
     /** @type {any} */ (child).stderr = stderr;
     queueMicrotask(() => {
       if (stdoutText) stdout.emit('data', Buffer.from(stdoutText, 'utf8'));
-      child.emit('exit', exitCode);
+      child.emit('exit', exitCode, null);
+      child.emit('close', exitCode, null);
     });
     return child;
   };
@@ -550,5 +554,221 @@ describe('update-manager — semver, cache, preflight, safe tar.gz, lockfile, an
     });
     assert.equal(res.ok, true);
     assert.equal(res.forceCleanGit, true);
+  });
+
+  it('allowlists objects.githubusercontent.com and parses signed release assets from GitHub API', async () => {
+    assert.equal(
+      isAllowedDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset-123/tarball.tgz'),
+      true
+    );
+    const dataDir = path.join(tmpRoot, 'signed-assets-cache');
+    /** @type {any} */
+    const fetchWithAssets = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: 'v2.4.0',
+        html_url: 'https://github.com/samliew/local-mcp/releases/tag/v2.4.0',
+        published_at: '2026-12-25T00:00:00Z',
+        body: 'Signed release',
+        tarball_url: 'https://api.github.com/repos/samliew/local-mcp/tarball/v2.4.0',
+        assets: [
+          {
+            name: 'local-mcp-2.4.0.tgz',
+            browser_download_url: 'https://github.com/samliew/local-mcp/releases/download/v2.4.0/local-mcp-2.4.0.tgz',
+          },
+          {
+            name: 'SHA256SUMS',
+            browser_download_url: 'https://github.com/samliew/local-mcp/releases/download/v2.4.0/SHA256SUMS',
+          },
+          {
+            name: 'SHA256SUMS.sig',
+            browser_download_url: 'https://github.com/samliew/local-mcp/releases/download/v2.4.0/SHA256SUMS.sig',
+          },
+        ],
+        draft: false,
+        prerelease: false,
+      }),
+    });
+    const res = await checkForLatestRelease({
+      currentVersion: '2.1.0',
+      dataDir,
+      bypassCache: true,
+      fetchFn: fetchWithAssets,
+    });
+    assert.equal(
+      res.release?.tarballUrl,
+      'https://github.com/samliew/local-mcp/releases/download/v2.4.0/local-mcp-2.4.0.tgz'
+    );
+    assert.equal(res.release?.tarballAssetName, 'local-mcp-2.4.0.tgz');
+    assert.equal(
+      res.release?.sha256SumsUrl,
+      'https://github.com/samliew/local-mcp/releases/download/v2.4.0/SHA256SUMS'
+    );
+    assert.equal(
+      res.release?.signatureUrl,
+      'https://github.com/samliew/local-mcp/releases/download/v2.4.0/SHA256SUMS.sig'
+    );
+  });
+
+  it('detects placeholder release public key and fails closed with actionable guidance', () => {
+    assert.equal(isPlaceholderReleasePublicKey(PINNED_RELEASE_PUBLIC_KEY_PEM), true);
+    assert.equal(isPlaceholderReleasePublicKey(''), true);
+    assert.equal(isPlaceholderReleasePublicKey(null), true);
+
+    const { publicKey } = crypto.generateKeyPairSync('ed25519');
+    const realPubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    assert.equal(isPlaceholderReleasePublicKey(realPubPem), false);
+
+    assert.throws(
+      () =>
+        verifyReleaseSignature({
+          tarballBuffer: Buffer.from('payload', 'utf8'),
+          checksumsText: `${'0'.repeat(64)}  local-mcp-2.4.0.tgz\n`,
+          signatureBuffer: Buffer.alloc(64, 1),
+          filename: 'local-mcp-2.4.0.tgz',
+          requireSignedUpdates: true,
+        }),
+      /scripts\/generate-release-key\.mjs/
+    );
+  });
+
+  it('parses PAX extended headers with multi-byte UTF-8 filenames using byte offsets', async () => {
+    const utf8Path = 'pkg/café-日本語-file.txt';
+    const recordBody = Buffer.from(` path=${utf8Path}\n`, 'utf8');
+    // Compute exact PAX record length (decimal length prefix + body)
+    let totalLen = recordBody.length + String(recordBody.length).length;
+    while (totalLen !== recordBody.length + String(totalLen).length) {
+      totalLen = recordBody.length + String(totalLen).length;
+    }
+    const paxData = Buffer.concat([Buffer.from(String(totalLen), 'ascii'), recordBody]);
+    assert.equal(paxData.length, totalLen);
+
+    const tarGz = buildTarGz([
+      { name: 'PaxHeader/entry', typeflag: 'x', content: paxData },
+      { name: 'pkg/fallback-name.txt', typeflag: '0', content: 'utf8-ok' },
+    ]);
+    const dest = path.join(tmpRoot, 'tar-pax-utf8');
+    const res = await extractTarGzSafely(tarGz, dest);
+    assert.equal(res.extractedFiles, 1);
+    assert.equal(await readFile(path.join(dest, 'café-日本語-file.txt'), 'utf8'), 'utf8-ok');
+  });
+
+  it('fails closed in runUpdatePreflight when upstream commit count cannot be verified', async () => {
+    const failUpstream = await runUpdatePreflight({
+      packageRoot: tmpRoot,
+      installMethod: 'git',
+      forceClean: true,
+      execFileFn: async (_file, args) => {
+        const joined = args.join(' ');
+        if (joined.includes('rev-parse --abbrev-ref')) return { stdout: 'main\n', stderr: '', exitCode: 0 };
+        if (joined.includes('status --porcelain')) return { stdout: ' M README.md\n', stderr: '', exitCode: 0 };
+        if (joined.includes('rev-list --count')) {
+          return { stdout: '', stderr: 'fatal: no upstream configured', exitCode: 128 };
+        }
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+    });
+    assert.equal(failUpstream.ok, false);
+    assert.equal(failUpstream.reason, 'unverified_upstream');
+    assert.equal(failUpstream.forceCleanGit, false);
+
+    const badCount = await runUpdatePreflight({
+      packageRoot: tmpRoot,
+      installMethod: 'git',
+      forceClean: true,
+      execFileFn: async (_file, args) => {
+        const joined = args.join(' ');
+        if (joined.includes('rev-parse --abbrev-ref')) return { stdout: 'main\n', stderr: '', exitCode: 0 };
+        if (joined.includes('status --porcelain')) return { stdout: ' M README.md\n', stderr: '', exitCode: 0 };
+        if (joined.includes('rev-list --count')) return { stdout: 'not-a-number\n', stderr: '', exitCode: 0 };
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+    });
+    assert.equal(badCount.ok, false);
+    assert.equal(badCount.reason, 'unverified_upstream');
+  });
+
+  it('cancels response body streams on 3xx redirects in downloadValidatedTarball', async () => {
+    let cancelCount = 0;
+    const expected = Buffer.from('final-tarball-bytes');
+    let hop = 0;
+    /** @type {any} */
+    const redirectFetch = async () => {
+      hop += 1;
+      if (hop === 1) {
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location: 'https://objects.githubusercontent.com/github-production-release-asset-1/local-mcp.tgz',
+          }),
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array([1, 2, 3]));
+            },
+            cancel() {
+              cancelCount += 1;
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(expected.byteLength) }),
+        arrayBuffer: async () => expected.buffer.slice(expected.byteOffset, expected.byteOffset + expected.byteLength),
+      };
+    };
+    const buf = await downloadValidatedTarball(
+      'https://github.com/samliew/local-mcp/releases/download/v2.4.0/local-mcp-2.4.0.tgz',
+      { fetchFn: redirectFetch }
+    );
+    assert.equal(cancelCount, 1);
+    assert.deepEqual(buf, expected);
+  });
+
+  it('allows only one contender to take over a stale update lock atomically', async () => {
+    const dataDir = path.join(tmpRoot, 'lock-race');
+    await mkdir(dataDir, { recursive: true });
+    const lockPath = path.join(dataDir, 'update.lock');
+    // Dead/stale lock (PID 999999999 and old timestamp)
+    await writeFile(lockPath, `${JSON.stringify({ pid: 999999999, createdAt: 1000 })}\n`, 'utf8');
+
+    const results = await Promise.all([
+      acquireUpdateLock(dataDir, { pid: process.pid, nowFn: () => 2_000_000_000 }),
+      acquireUpdateLock(dataDir, { pid: process.pid + 1, nowFn: () => 2_000_000_000 }),
+      acquireUpdateLock(dataDir, { pid: process.pid + 2, nowFn: () => 2_000_000_000 }),
+      acquireUpdateLock(dataDir, { pid: process.pid + 3, nowFn: () => 2_000_000_000 }),
+    ]);
+    const winners = results.filter((r) => r.acquired);
+    assert.equal(winners.length, 1);
+    const saved = JSON.parse(await readFile(lockPath, 'utf8'));
+    assert.equal(typeof saved.pid, 'number');
+    assert.equal(typeof saved.nonce, 'string');
+    await releaseUpdateLock(dataDir, saved.pid);
+  });
+
+  it('generate-release-key.mjs refuses paths inside git repo and writes mode 0600 outside repo', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const scriptPath = path.resolve(process.cwd(), 'scripts', 'generate-release-key.mjs');
+
+    await assert.rejects(() =>
+      execFileAsync(process.execPath, [scriptPath, path.join(process.cwd(), 'tmp-test-key.pem')])
+    );
+
+    const outKey = path.join(tmpRoot, 'offline-release-key.pem');
+    const { stdout } = await execFileAsync(process.execPath, [scriptPath, outKey]);
+    assert.match(stdout, /BEGIN PUBLIC KEY/);
+    assert.match(stdout, /RELEASE_SIGNING_KEY_PEM/);
+    assert.match(stdout, /PINNED_RELEASE_PUBLIC_KEY_PEM/);
+    if (process.platform !== 'win32') {
+      const st = await lstat(outKey);
+      assert.equal(st.mode & 0o777, 0o600);
+    }
+    const keyPem = await readFile(outKey, 'utf8');
+    assert.match(keyPem, /BEGIN PRIVATE KEY/);
   });
 });

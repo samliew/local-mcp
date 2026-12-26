@@ -2,6 +2,7 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { clampInt } from './mcp-service-base.js';
 
 /**
  * @typedef {Object} AuditQueryFilter
@@ -210,6 +211,7 @@ export class AuditStore {
         note TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_entries (timestamp DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_service_ts ON audit_entries (service, timestamp DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_svc_tool ON audit_entries (service, tool_name);
       CREATE INDEX IF NOT EXISTS idx_audit_tool_ts ON audit_entries (tool_name, timestamp DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_outcome ON audit_entries (outcome, status_code);
@@ -237,6 +239,12 @@ export class AuditStore {
       );
       CREATE INDEX IF NOT EXISTS idx_workflow_runs_started ON workflow_runs (started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs (workflow_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS webhook_replays (
+        replay_key TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_webhook_replays_expires ON webhook_replays (expires_at);
     `);
 
     const cols = /** @type {Array<{ name: string }>} */ (this._db.prepare('PRAGMA table_info(audit_entries)').all());
@@ -262,6 +270,18 @@ export class AuditStore {
         total_ms = telemetry_rollups.total_ms + excluded.total_ms,
         max_ms = MAX(telemetry_rollups.max_ms, excluded.max_ms)
     `);
+
+    this._hasWebhookReplayStmt = this._db.prepare(
+      'SELECT 1 FROM webhook_replays WHERE replay_key = ? AND expires_at > ? LIMIT 1'
+    );
+    this._recordWebhookReplayStmt = this._db.prepare(`
+      INSERT INTO webhook_replays (replay_key, expires_at)
+      VALUES (?, ?)
+      ON CONFLICT(replay_key) DO UPDATE SET
+        expires_at = excluded.expires_at
+      WHERE webhook_replays.expires_at <= ?
+    `);
+    this._pruneWebhookReplaysStmt = this._db.prepare('DELETE FROM webhook_replays WHERE expires_at <= ?');
   }
 
   /**
@@ -426,10 +446,8 @@ export class AuditStore {
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rawLimit = Number(filter.limit ?? 100);
-    const limit = Math.min(500, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 100));
-    const rawOffset = Number(filter.offset ?? 0);
-    const offset = Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
+    const limit = clampInt(filter.limit, 1, 500, 100);
+    const offset = clampInt(filter.offset, 0, Number.MAX_SAFE_INTEGER, 0);
 
     const countRow = /** @type {{ cnt: number }} */ (
       this._db.prepare(`SELECT COUNT(*) AS cnt FROM audit_entries ${where}`).get(...params)
@@ -502,8 +520,7 @@ export class AuditStore {
   queryToolTelemetry(options = {}) {
     const rawHours = Number(options.hours ?? 24);
     const hours = Number.isFinite(rawHours) ? Math.min(720, Math.max(1, rawHours)) : 24;
-    const rawLimit = Number(options.limit ?? 15);
-    const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.round(rawLimit))) : 15;
+    const limit = clampInt(options.limit, 1, 100, 15);
     const service = options.service && options.service !== 'all' ? String(options.service) : undefined;
     const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
 
@@ -628,7 +645,7 @@ export class AuditStore {
         Number(record.durationMs ?? 0),
         JSON.stringify(record)
       );
-    const keep = Math.max(10, Math.min(1000, Math.round(maxRows)));
+    const keep = clampInt(maxRows, 10, 1000, 200);
     this._db
       .prepare(
         `DELETE FROM workflow_runs
@@ -646,7 +663,7 @@ export class AuditStore {
    * @returns {import('../local-automation/schema.js').WorkflowRunRecord[]}
    */
   listWorkflowRuns(opts = {}) {
-    const limit = Math.max(1, Math.min(200, Number(opts.limit ?? 50)));
+    const limit = clampInt(opts.limit, 1, 200, 50);
     const rows = opts.workflowId
       ? /** @type {Array<{ record_json: string }>} */ (
           this._db
@@ -668,7 +685,51 @@ export class AuditStore {
     return out;
   }
 
-  /** Closes the SQLite database connection cleanly. */
+  /**
+   * Checks whether an unexpired webhook replay key is already recorded.
+   *
+   * @param {string} key
+   * @param {number} [nowMs]
+   * @returns {boolean}
+   */
+  hasWebhookReplay(key, nowMs = Date.now()) {
+    const safeKey = String(key ?? '');
+    if (!safeKey) return false;
+    const safeNow = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    return Boolean(this._hasWebhookReplayStmt?.get(safeKey, safeNow));
+  }
+
+  /**
+   * Atomically records a webhook replay key if absent or already expired.
+   * Returns `true` when newly recorded, or `false` if an unexpired entry already exists (replay).
+   *
+   * @param {string} key
+   * @param {number} expiresAtMs
+   * @param {number} [nowMs]
+   * @returns {boolean}
+   */
+  recordWebhookReplay(key, expiresAtMs, nowMs = Date.now()) {
+    const safeKey = String(key ?? '');
+    if (!safeKey) return false;
+    const safeNow = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    const safeExpiresAt = Number.isFinite(expiresAtMs) ? Math.floor(expiresAtMs) : safeNow;
+    if (safeExpiresAt <= safeNow) return false;
+    const res = this._recordWebhookReplayStmt?.run(safeKey, safeExpiresAt, safeNow);
+    return Number(res?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Deletes expired webhook replay keys from persistent storage.
+   *
+   * @param {number} [nowMs]
+   * @returns {number} Count of pruned replay rows.
+   */
+  pruneWebhookReplays(nowMs = Date.now()) {
+    const safeNow = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+    const res = this._pruneWebhookReplaysStmt?.run(safeNow);
+    return Number(res?.changes ?? 0);
+  }
+
   /**
    * Computes tool latency percentiles (`p50`, `p95`, `p99`, `avg`, `max`) over recent audit entries.
    *
@@ -689,7 +750,7 @@ export class AuditStore {
       where.push('timestamp >= ?');
       params.push(String(opts.sinceIso));
     }
-    const limit = Math.max(1, Math.min(50_000, Number(opts.limit ?? 5000)));
+    const limit = clampInt(opts.limit, 1, 50_000, 5000);
     params.push(limit);
     const rows = /** @type {Array<{ duration_ms: number }>} */ (
       this._db
@@ -713,6 +774,7 @@ export class AuditStore {
     };
   }
 
+  /** Closes the SQLite database connection cleanly. */
   close() {
     try {
       this._db.close();

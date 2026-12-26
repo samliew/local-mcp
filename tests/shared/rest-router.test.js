@@ -190,16 +190,52 @@ test('RestRouter serves OpenAPI spec and enforces disabled/stopped states', asyn
   );
   assert.equal(resStopped.statusCode, 503);
 
-  const ok = makeRouter({ publicBaseUrl: 'https://example.test' });
+  /** @type {Array<{ clientIp: string, authCtx: any }>} */
+  const listCalls = [];
+  const ok = makeRouter({
+    publicBaseUrl: 'https://example.test',
+    authenticate: () => ({
+      method: 'token',
+      scopes: ['demo:read'],
+      keyId: 'key-1',
+      isRemoteClient: true,
+    }),
+    invokePluginRpc: async (
+      /** @type {any} */ _p,
+      /** @type {any} */ rpc,
+      /** @type {any} */ authCtx,
+      /** @type {string} */ clientIp
+    ) => {
+      listCalls.push({ clientIp, authCtx });
+      return {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: {
+          tools: [
+            {
+              name: 'echo_tool',
+              description: 'Echoes text',
+              inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+            },
+          ],
+        },
+      };
+    },
+  });
+  const reqOk = makeReq('GET', '/demo/openapi.json');
+  reqOk.socket.remoteAddress = '203.0.113.42';
   const resOk = makeRes();
   await ok.router.handleRequest(
-    /** @type {any} */ (makeReq('GET', '/demo/openapi.json')),
+    /** @type {any} */ (reqOk),
     /** @type {any} */ (resOk),
     new URL('http://127.0.0.1:8765/demo/openapi.json')
   );
   assert.equal(resOk.statusCode, 200);
   assert.equal(resOk.json.openapi, '3.1.0');
   assert.ok(resOk.json.paths['/demo/call/echo_tool']);
+  assert.equal(listCalls[0]?.clientIp, '203.0.113.42');
+  assert.equal(listCalls[0]?.authCtx.isLocalhost, false);
+  assert.equal(listCalls[0]?.authCtx.isRemoteClient, true);
 });
 
 test('RestRouter rejects paused, stopped, invalid JSON, missing tool, and non-object arguments', async () => {

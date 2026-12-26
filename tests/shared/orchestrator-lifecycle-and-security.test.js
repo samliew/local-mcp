@@ -295,4 +295,108 @@ describe('LocalBrowserMcpOrchestrator lifecycle, serialisation, and security gat
       orch.playwright.restart = origRestart;
     }
   });
+
+  it('updateTerminalSettings persists persistSessionsAcrossRestarts', async () => {
+    const ctrl = /** @type {any} */ (orch.dashboard)._controller;
+    await ctrl.updateTerminalSettings({ persistSessionsAcrossRestarts: true });
+    assert.equal(orch.terminalService.persistSessionsAcrossRestarts, true);
+    assert.equal(orch.settingsStore.get().services.terminal.persistSessionsAcrossRestarts, true);
+  });
+
+  it('setServiceEnabled and applySettings sync sshService', async () => {
+    const ctrl = /** @type {any} */ (orch.dashboard)._controller;
+    await ctrl.setServiceEnabled('ssh', true);
+    assert.equal(orch.sshService.enabled, true);
+    assert.equal(orch.settingsStore.get().services.ssh?.enabled, true);
+
+    await orch.applySettings({ services: { ssh: { readOnly: true, trayEnabled: true, disabledTools: ['ssh_exec'] } } });
+    assert.equal(orch.sshService.readOnly, true);
+    assert.equal(orch.sshService.trayEnabled, true);
+    assert.equal(orch.sshService.disabledTools.has('ssh_exec'), true);
+
+    await ctrl.setServiceEnabled('ssh', false);
+    assert.equal(orch.sshService.enabled, false);
+    assert.equal(orch.settingsStore.get().services.ssh?.enabled, false);
+  });
+
+  it('sshExecBatch enforces readOnly and skips disabled hosts while recording telemetry', async () => {
+    const ctrl = /** @type {any} */ (orch.dashboard)._controller;
+    const origReadOnly = orch.sshService.readOnly;
+    const origResolve = orch.sshService.hostStore.resolveHost.bind(orch.sshService.hostStore);
+    const origExec = orch.sshService.sshClient.execCommand.bind(orch.sshService.sshClient);
+    const getTelemetry = () =>
+      /** @type {{ commandsExecuted?: number, blockedRequests?: number }} */ (
+        orch.sshService.getHealth().details?.telemetry ?? {}
+      );
+    try {
+      orch.sshService.readOnly = true;
+      await assert.rejects(
+        () => ctrl.sshExecBatch(['h1'], 'uptime'),
+        (err) => {
+          assert.equal(/** @type {any} */ (err).statusCode, 403);
+          return true;
+        }
+      );
+
+      orch.sshService.readOnly = false;
+      await orch.settingsStore.update({ readOnlyMode: false });
+      /** @type {string[]} */
+      const executed = [];
+      orch.sshService.hostStore.resolveHost = (id) => {
+        if (id === 'h-disabled') return /** @type {any} */ ({ id, name: 'Disabled', enabled: false });
+        if (id === 'h-ok') return /** @type {any} */ ({ id, name: 'OK Host', enabled: true });
+        return null;
+      };
+      orch.sshService.sshClient.execCommand = async (host) => {
+        executed.push(host.id);
+        return /** @type {any} */ ({ exitCode: 0, stdout: 'up', stderr: '' });
+      };
+      const beforeExec = getTelemetry().commandsExecuted ?? 0;
+      const beforeBlocked = getTelemetry().blockedRequests ?? 0;
+      const res = await ctrl.sshExecBatch(['h-disabled', 'h-ok', 'missing'], 'uptime');
+      assert.equal(res.ok, false);
+      assert.deepEqual(executed, ['h-ok']);
+      assert.equal(res.results[0].stderr, 'Host is disabled');
+      assert.equal(res.results[1].ok, true);
+      assert.equal(res.results[2].stderr, 'Host not found');
+      assert.equal((getTelemetry().commandsExecuted ?? 0) - beforeExec, 1);
+      assert.equal((getTelemetry().blockedRequests ?? 0) - beforeBlocked, 2);
+    } finally {
+      orch.sshService.readOnly = origReadOnly;
+      orch.sshService.hostStore.resolveHost = origResolve;
+      orch.sshService.sshClient.execCommand = origExec;
+    }
+  });
+
+  it('updateDesktopSettings persists before mutating and aborts input on readOnly', async () => {
+    const ctrl = /** @type {any} */ (orch.dashboard)._controller;
+    const origUpdate = orch.settingsStore.update.bind(orch.settingsStore);
+    const origAbortAll = orch.desktopService.inputAdapter.abortAll.bind(orch.desktopService.inputAdapter);
+    const origHudStop = orch.desktopService.hudController.stop.bind(orch.desktopService.hudController);
+    let aborted = 0;
+    let hudStopped = 0;
+    orch.desktopService.inputAdapter.abortAll = async () => {
+      aborted += 1;
+    };
+    orch.desktopService.hudController.stop = () => {
+      hudStopped += 1;
+    };
+    try {
+      const prevQuality = orch.desktopService.imageQuality;
+      orch.settingsStore.update = async () => {
+        throw new Error('disk full');
+      };
+      await assert.rejects(() => ctrl.updateDesktopSettings({ imageQuality: 42 }), /disk full/);
+      assert.equal(orch.desktopService.imageQuality, prevQuality);
+
+      orch.settingsStore.update = origUpdate;
+      await ctrl.updateDesktopSettings({ readOnly: true });
+      assert.ok(aborted >= 1);
+      assert.ok(hudStopped >= 1);
+    } finally {
+      orch.settingsStore.update = origUpdate;
+      orch.desktopService.inputAdapter.abortAll = origAbortAll;
+      orch.desktopService.hudController.stop = origHudStop;
+    }
+  });
 });

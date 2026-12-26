@@ -1228,5 +1228,48 @@ describe('self-repair helpers', () => {
         store.close();
       }
     });
+
+    it('resolvePortConflict() kills verified PIDs directly before falling back to forceKillPortFn', async () => {
+      /** @type {number[]} */
+      const treeKills = [];
+      let portKills = 0;
+      const directOk = await resolvePortConflict({
+        serviceId: 'desktop',
+        port: 4430,
+        forceKillPortConflict: true,
+        inspectListenersFn: async () => [
+          { pid: 4001, name: 'caddy.exe', commandLine: 'caddy run', isOrphanedSidecar: false },
+        ],
+        killTreeFn: async (pid) => {
+          treeKills.push(pid);
+        },
+        forceKillPortFn: async () => {
+          portKills += 1;
+        },
+        waitPortFreeFn: async () => true,
+      });
+      assert.equal(directOk.resolved, true);
+      assert.deepEqual(treeKills, [4001]);
+      assert.equal(portKills, 0);
+
+      const deniedErr = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+      const deniedRes = await resolvePortConflict({
+        serviceId: 'desktop',
+        port: 4430,
+        forceKillPortConflict: true,
+        inspectListenersFn: async () => [
+          { pid: 4002, name: 'caddy.exe', commandLine: 'caddy run', isOrphanedSidecar: false },
+        ],
+        killTreeFn: async () => {
+          throw deniedErr;
+        },
+        forceKillPortFn: async () => {
+          portKills += 1;
+        },
+      });
+      assert.equal(deniedRes.resolved, false);
+      assert.equal(deniedRes.check.status, 'action_required');
+      assert.equal(portKills, 0);
+    });
   });
 }

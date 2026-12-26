@@ -832,4 +832,103 @@ describe('OAuthServer branch coverage', () => {
       await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  it('maps OAUTH_REVOKED to 400 invalid_grant for concurrent callers and rolls back maps when persist throws', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-w2-')));
+    /** @type {http.Server | null} */
+    let server = null;
+    const keyring = new KeyringStore(path.join(tmp, 'keys.json'));
+    const rateLimiter = new RateLimiter({ maxFailures: 5, windowMs: 60_000, lockoutMs: 60_000 });
+    const oauth = new OAuthServer({
+      oauthFile: path.join(tmp, 'oauth.json'),
+      keyring,
+      rateLimiter,
+    });
+    try {
+      await keyring.ensure();
+      await oauth.load();
+      const initial = await oauth._issueTokenPair('client-w2', ['browser:read'], null);
+      const origPersist = oauth.persist.bind(oauth);
+
+      // 1. Concurrent callers awaiting inFlight rotation both get 400 invalid_grant on OAUTH_REVOKED
+      let revokeOnce = true;
+      oauth.persist = async () => {
+        if (revokeOnce) {
+          revokeOnce = false;
+          await new Promise((r) => setTimeout(r, 40));
+          await oauth.revokeAllSessions();
+        }
+        return origPersist();
+      };
+      server = http.createServer((req, res) => {
+        const url = new URL(req.url || '/', 'http://127.0.0.1');
+        void oauth.handleRequest(req, res, url, { publicBaseUrl: 'https://example.ts.net' }).then((handled) => {
+          if (!handled) {
+            res.writeHead(404);
+            res.end();
+          }
+        });
+      });
+      await new Promise((resolve) => server?.listen(0, '127.0.0.1', () => resolve(undefined)));
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: String(initial.refresh_token),
+        client_id: 'client-w2',
+      });
+      const [resA, resB] = await Promise.all([
+        fetch(`http://127.0.0.1:${port}/oauth/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body,
+        }),
+        fetch(`http://127.0.0.1:${port}/oauth/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body,
+        }),
+      ]);
+      assert.equal(resA.status, 400);
+      assert.equal(resB.status, 400);
+      assert.equal((await resA.json()).error, 'invalid_grant');
+      assert.equal((await resB.json()).error, 'invalid_grant');
+
+      // 2. Rollback in _issueTokenPair and refresh_token rotation when persist() fails
+      oauth.persist = origPersist;
+      const fresh = await oauth._issueTokenPair('client-w2', ['browser:read'], null);
+      const beforeAccessCount = oauth.accessTokens.size;
+      const beforeRefreshCount = oauth.refreshTokens.size;
+      oauth.persist = async () => {
+        throw new Error('ENOSPC disk full');
+      };
+      await assert.rejects(() => oauth._issueTokenPair('client-w2', ['browser:read'], null), /ENOSPC/);
+      assert.equal(oauth.accessTokens.size, beforeAccessCount);
+      assert.equal(oauth.refreshTokens.size, beforeRefreshCount);
+      assert.equal(oauth.refreshTokens.has(String(fresh.refresh_token)), true);
+
+      // Failed refresh_token rotation via HTTP returns 500 server_error and restores the original refresh token
+      const failRefreshRes = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: String(fresh.refresh_token),
+          client_id: 'client-w2',
+        }),
+      });
+      assert.equal(failRefreshRes.status, 500);
+      assert.equal((await failRefreshRes.json()).error, 'server_error');
+      assert.equal(oauth.refreshTokens.has(String(fresh.refresh_token)), true);
+      assert.equal(oauth.accessTokens.size, beforeAccessCount);
+      oauth.persist = origPersist;
+    } finally {
+      if (server) {
+        await new Promise((resolve) => server?.close(() => resolve(undefined)));
+      }
+      await oauth.flush();
+      await keyring.flush();
+      await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });

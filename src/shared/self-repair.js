@@ -906,7 +906,32 @@ export async function resolvePortConflict(opts) {
    * @returns {Promise<{ accessDenied: boolean }>}
    */
   const forceKillVerifiedListeners = async (listenersToKill) => {
-    if (opts.forceKillPortFn) {
+    let accessDenied = false;
+    let needsPortFallback = false;
+    for (const listener of listenersToKill) {
+      if (opts.killTreeFn) {
+        try {
+          await opts.killTreeFn(listener.pid);
+          continue;
+        } catch (err) {
+          if (isAccessDeniedError(err)) {
+            accessDenied = true;
+            continue;
+          }
+          needsPortFallback = true;
+          continue;
+        }
+      }
+      const res = listener.name.trim()
+        ? await forceKillPidWithStatus(listener.pid, listener.name, exec, platform)
+        : await killProcessTreeWithStatus(listener.pid, { exec, platform });
+      if (res.reason === 'access_denied') {
+        accessDenied = true;
+      } else if (res.reason === 'not_found' || res.reason === 'failed') {
+        needsPortFallback = true;
+      }
+    }
+    if (!accessDenied && needsPortFallback && opts.forceKillPortFn) {
       try {
         await opts.forceKillPortFn(port);
         return { accessDenied: false };
@@ -914,13 +939,6 @@ export async function resolvePortConflict(opts) {
         if (isAccessDeniedError(err)) return { accessDenied: true };
         throw err;
       }
-    }
-    let accessDenied = false;
-    for (const listener of listenersToKill) {
-      const res = listener.name.trim()
-        ? await forceKillPidWithStatus(listener.pid, listener.name, exec, platform)
-        : await killProcessTreeWithStatus(listener.pid, { exec, platform });
-      if (res.reason === 'access_denied') accessDenied = true;
     }
     return { accessDenied };
   };

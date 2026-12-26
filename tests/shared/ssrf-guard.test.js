@@ -312,6 +312,11 @@ describe('ssrf-guard branch coverage', () => {
     assert.equal(isCloudMetadataIp('100.100.100.200'), false);
     assert.equal(isCloudMetadataIp('fd00:ec2::254'), true);
     assert.equal(isCloudMetadataIp('::ffff:169.254.169.254'), true);
+    assert.equal(isCloudMetadataIp('64:ff9b::169.254.169.254'), true);
+    assert.equal(isCloudMetadataIp('64:ff9b::a9fe:a9fe'), true);
+    assert.equal(isCloudMetadataIp('64:ff9b::93.184.216.34'), false);
+    assert.equal(isCloudMetadataIp('2002:a9fe:a9fe::'), true);
+    assert.equal(isCloudMetadataIp('2002:5db8:d822::'), false);
     assert.equal(isCloudMetadataIp('93.184.216.34'), false);
 
     // Local host IP checks
@@ -364,5 +369,118 @@ describe('pinnedFetch method validation (CODE-14)', () => {
       () => pinnedFetch('https://example.com/', { method: /** @type {any} */ ('CONNECT') }),
       /Unsupported HTTP method/i
     );
+  });
+
+  it('strips body framing headers on 301/302/303 POST->GET redirect and restricts IP failover to connect errors', async () => {
+    const http = await import('node:http');
+    /** @type {Record<string, string | string[] | undefined>} */
+    let seenHeaders = {};
+    let seenMethod = '';
+    const server = http.createServer((req, res) => {
+      if (req.url === '/redirect') {
+        req.resume();
+        res.writeHead(303, { location: '/landing' });
+        res.end();
+        return;
+      }
+      seenMethod = req.method || '';
+      seenHeaders = req.headers;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('landed');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+
+    let getResetHits = 0;
+    const resetServer = http.createServer((req, res) => {
+      getResetHits += 1;
+      req.socket.destroy();
+      res.destroy();
+    });
+    await new Promise((resolve) => resetServer.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const resetPort = /** @type {import('node:net').AddressInfo} */ (resetServer.address()).port;
+
+    try {
+      const res = await pinnedFetch(`http://127.0.0.1:${port}/redirect`, {
+        allowPrivate: true,
+        method: 'POST',
+        maxRedirects: 2,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+          'X-Keep': 'yes',
+        },
+        body: '{}',
+      });
+      assert.equal(res.status, 200);
+      assert.equal(seenMethod, 'GET');
+      assert.equal(seenHeaders['content-type'], undefined);
+      assert.equal(seenHeaders['content-length'], undefined);
+      assert.equal(seenHeaders['content-encoding'], undefined);
+      assert.equal(seenHeaders['transfer-encoding'], undefined);
+      assert.equal(seenHeaders['x-keep'], 'yes');
+
+      await assert.rejects(() =>
+        pinnedFetch(`http://127.0.0.1:${resetPort}/drop`, {
+          allowPrivate: true,
+          method: 'GET',
+          lookupFn: /** @type {any} */ (
+            async () => [
+              { address: '127.0.0.1', family: 4 },
+              { address: '127.0.0.1', family: 4 },
+            ]
+          ),
+        })
+      );
+      assert.equal(getResetHits, 1, 'GET must not fail over to another IP on ECONNRESET');
+
+      for (const code of ['ETIMEDOUT', 'ECONNRESET']) {
+        let attempts = 0;
+        await assert.rejects(
+          () =>
+            pinnedProbe('https://multi.example.com/file', {
+              lookupFn: /** @type {any} */ (
+                async () => [
+                  { address: '93.184.216.34', family: 4 },
+                  { address: '93.184.216.35', family: 4 },
+                ]
+              ),
+              requestFn: async () => {
+                attempts += 1;
+                throw Object.assign(new Error(code), { code });
+              },
+            }),
+          new RegExp(code)
+        );
+        assert.equal(attempts, 1, `pinnedProbe must not fail over on ${code}`);
+      }
+
+      let timeoutConnectAttempts = 0;
+      const okProbe = await pinnedProbe('https://multi.example.com/file', {
+        lookupFn: /** @type {any} */ (
+          async () => [
+            { address: '93.184.216.34', family: 4 },
+            { address: '93.184.216.35', family: 4 },
+          ]
+        ),
+        requestFn: async () => {
+          timeoutConnectAttempts += 1;
+          if (timeoutConnectAttempts === 1) {
+            throw Object.assign(new Error('connect timeout'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
+          }
+          return {
+            statusCode: 200,
+            headers: { 'content-length': '12' },
+            body: { destroy: () => {} },
+          };
+        },
+      });
+      assert.equal(timeoutConnectAttempts, 2);
+      assert.equal(okProbe.status, 200);
+    } finally {
+      server.close();
+      resetServer.close();
+      await closePinnedFetchAgent();
+    }
   });
 });

@@ -258,5 +258,143 @@ describe('prepareBackupRestoreSettings merge vs replace & crypto edge cases', ()
     badKdf.kdf.N = 131072;
     badKdf.kdf.r = 16;
     await assert.rejects(() => decryptBackupBundle(badKdf, 'correct-horse-battery-staple'), /outside safe bounds/);
+
+    // Boundary case: 128 * N * r === SCRYPT_MAXMEM (old check passed), but 128 * r * (N + p + 2) > SCRYPT_MAXMEM
+    const boundaryKdf = structuredClone(bundle);
+    boundaryKdf.kdf.N = 131072;
+    boundaryKdf.kdf.r = 8;
+    boundaryKdf.kdf.p = 1;
+    await assert.rejects(() => decryptBackupBundle(boundaryKdf, 'correct-horse-battery-staple'), /outside safe bounds/);
+  });
+
+  it('merges workflows, presets, ssh.groups, and webhooks.targets while preserving/restoring webhook secrets', () => {
+    const current = {
+      webhooks: {
+        enabled: true,
+        events: ['approval_requested'],
+        targets: [
+          { id: 'wh1', type: 'generic', url: 'https://hooks.example.com/a', secret: 'keep-secret-1', enabled: true },
+          { id: 'wh2', type: 'ntfy', url: 'https://ntfy.example.com/topic', secret: 'old-secret-2', enabled: true },
+        ],
+      },
+      services: {
+        folder: { presets: [{ id: 'fp1', name: 'lint', command: 'npm', args: ['run', 'lint'] }] },
+        terminal: { presets: [{ id: 'tp1', name: 'status', command: 'git', args: ['status'] }] },
+        automation: { workflows: [{ id: 'wf1', name: 'nightly' }] },
+        ssh: {
+          groups: {
+            prod: { label: 'Production', allowAiCommands: false },
+            staging: { label: 'Staging', allowAiCommands: true },
+          },
+        },
+      },
+    };
+    const incoming = {
+      webhooks: {
+        enabled: true,
+        events: ['approval_requested', 'job_completed'],
+        targets: [
+          { id: 'wh1', type: 'generic', url: 'https://hooks.example.com/a', enabled: true },
+          { id: 'wh2', type: 'ntfy', url: 'https://ntfy.example.com/topic-new', secret: 'new-secret-2', enabled: true },
+          {
+            id: 'wh3',
+            type: 'discord',
+            url: 'https://discord.com/api/webhooks/1/abc',
+            secret: 'wh3-secret',
+            enabled: true,
+          },
+        ],
+      },
+      services: {
+        folder: {
+          presets: [
+            { id: 'fp1', name: 'lint-updated', command: 'npm', args: ['run', 'lint'] },
+            { id: 'fp2', name: 'test', command: 'npm', args: ['test'] },
+          ],
+        },
+        terminal: { presets: [{ id: 'tp2', name: 'log', command: 'git', args: ['log'] }] },
+        automation: { workflows: [{ id: 'wf2', name: 'backup' }] },
+        ssh: {
+          groups: {
+            prod: { label: 'Prod Updated', allowAiCommands: false },
+            dev: { label: 'Dev', allowAiCommands: true },
+          },
+        },
+      },
+    };
+
+    const merged = prepareBackupRestoreSettings(current, incoming, 'merge');
+    assert.equal(merged.services.folder.presets.length, 2);
+    assert.equal(merged.services.folder.presets.find((/** @type {any} */ p) => p.id === 'fp1').name, 'lint-updated');
+    assert.equal(merged.services.terminal.presets.length, 2);
+    assert.equal(merged.services.automation.workflows.length, 2);
+    assert.equal(merged.services.ssh.groups.prod.label, 'Prod Updated');
+    assert.equal(merged.services.ssh.groups.staging.label, 'Staging');
+    assert.equal(merged.services.ssh.groups.dev.label, 'Dev');
+
+    assert.equal(merged.webhooks.targets.length, 3);
+    assert.equal(merged.webhooks.targets.find((/** @type {any} */ t) => t.id === 'wh1').secret, 'keep-secret-1');
+    assert.equal(merged.webhooks.targets.find((/** @type {any} */ t) => t.id === 'wh2').secret, 'new-secret-2');
+    assert.equal(merged.webhooks.targets.find((/** @type {any} */ t) => t.id === 'wh3').secret, 'wh3-secret');
+
+    const extracted = extractBackupSecrets({
+      exportedAt: '2026-12-26T00:00:00.000Z',
+      appVersion: '2.1.0',
+      settings: merged,
+    });
+    assert.equal(extracted.filter((s) => s.category === 'Webhooks').length, 3);
+    assert.equal(extracted.find((s) => s.path === 'webhooks.targets.wh3.secret')?.value, 'wh3-secret');
+  });
+
+  it('merges webhooks.targets by url when id is absent', () => {
+    const merged = prepareBackupRestoreSettings(
+      { webhooks: { targets: [{ url: 'https://a.example/hook', type: 'generic', secret: 's-a', enabled: true }] } },
+      {
+        webhooks: {
+          targets: [
+            { url: 'https://a.example/hook', type: 'generic', enabled: false },
+            { url: 'https://b.example/hook', type: 'generic', secret: 's-b', enabled: true },
+          ],
+        },
+      },
+      'merge'
+    );
+    assert.equal(merged.webhooks.targets.length, 2);
+    assert.equal(merged.webhooks.targets[0].enabled, false);
+    assert.equal(merged.webhooks.targets[0].secret, 's-a');
+    assert.equal(merged.webhooks.targets[1].secret, 's-b');
+  });
+
+  it('strips __proto__, constructor, and prototype keys in mergeKnownHosts and prepareBackupRestoreSettings', () => {
+    const maliciousKnown = JSON.parse(
+      '{"__proto__":{"polluted":"yes"},"constructor":"bad","prototype":"bad","safe.host:22":"SHA256:ok"}'
+    );
+    const mergedHosts = mergeBackupKnownHosts(undefined, maliciousKnown);
+    assert.equal(Object.hasOwn(mergedHosts, '__proto__'), false);
+    assert.equal(Object.hasOwn(mergedHosts, 'constructor'), false);
+    assert.equal(Object.hasOwn(mergedHosts, 'prototype'), false);
+    assert.equal(mergedHosts['safe.host:22'], 'SHA256:ok');
+    assert.equal(/** @type {any} */ ({}).polluted, undefined);
+
+    const maliciousSettings = JSON.parse(
+      '{"__proto__":{"p1":1},"constructor":{"p2":2},"prototype":{"p3":3},"services":{"__proto__":{"p4":4},"ssh":{"groups":{"__proto__":{"p5":5},"safe":{"label":"Safe"}}}},"agentSecrets":{"__proto__":{"p6":6},"openai":"sk-ok"}}'
+    );
+    const merged = prepareBackupRestoreSettings({}, maliciousSettings, 'merge');
+    assert.equal(Object.hasOwn(merged, '__proto__'), false);
+    assert.equal(Object.hasOwn(merged, 'constructor'), false);
+    assert.equal(Object.hasOwn(merged, 'prototype'), false);
+    assert.equal(Object.hasOwn(merged.services, '__proto__'), false);
+    assert.equal(Object.hasOwn(merged.services.ssh.groups, '__proto__'), false);
+    assert.equal(Object.hasOwn(merged.agentSecrets, '__proto__'), false);
+    assert.equal(merged.services.ssh.groups.safe.label, 'Safe');
+    assert.equal(merged.agentSecrets.openai, 'sk-ok');
+    assert.equal(/** @type {any} */ ({}).p1, undefined);
+    assert.equal(/** @type {any} */ ({}).p4, undefined);
+    assert.equal(/** @type {any} */ ({}).p5, undefined);
+    assert.equal(/** @type {any} */ ({}).p6, undefined);
+
+    const replaced = prepareBackupRestoreSettings({}, maliciousSettings, 'replace');
+    assert.equal(Object.hasOwn(replaced, '__proto__'), false);
+    assert.equal(Object.hasOwn(replaced.services.ssh.groups, '__proto__'), false);
   });
 });

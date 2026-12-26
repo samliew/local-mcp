@@ -8,6 +8,7 @@
  */
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
+import { isUnsafeObjectKey } from './mcp-service-base.js';
 
 const scryptAsync = promisify(crypto.scrypt);
 
@@ -187,7 +188,7 @@ export async function decryptBackupBundle(rawBundle, passphrase) {
     kdf.p < 1 ||
     kdf.p > 4 ||
     kdf.keyLen !== 32 ||
-    128 * kdf.N * kdf.r > SCRYPT_MAXMEM
+    128 * kdf.r * (kdf.N + kdf.p + 2) > SCRYPT_MAXMEM
   ) {
     throw new Error('Backup KDF parameters are outside safe bounds.');
   }
@@ -210,12 +211,22 @@ export async function decryptBackupBundle(rawBundle, passphrase) {
     throw new Error('Invalid backup cryptographic field lengths.');
   }
 
-  const key = await deriveKey(passphrase, salt, {
-    N: kdf.N,
-    r: kdf.r,
-    p: kdf.p,
-    keyLen: kdf.keyLen,
-  });
+  /** @type {Buffer} */
+  let key;
+  try {
+    key = await deriveKey(passphrase, salt, {
+      N: kdf.N,
+      r: kdf.r,
+      p: kdf.p,
+      keyLen: kdf.keyLen,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/memory limit|ERR_CRYPTO_INVALID_SCRYPT_PARAMS|maxmem/i.test(msg)) {
+      throw new Error(`Backup KDF memory limit exceeded: ${msg}`);
+    }
+    throw new Error(`Backup KDF key derivation failed: ${msg}`);
+  }
 
   /** @type {Buffer | null} */
   let decrypted = null;
@@ -331,6 +342,19 @@ export function extractBackupSecrets(payload) {
     }
   }
 
+  // Outbound webhook target secrets
+  const webhookTargets = Array.isArray(settings.webhooks?.targets) ? settings.webhooks.targets : [];
+  for (const target of webhookTargets) {
+    if (!target || typeof target !== 'object') continue;
+    const id = String(target.id || target.url || 'webhook');
+    push(
+      `webhooks.targets.${id}.secret`,
+      `Webhook "${target.id || target.url || id}" (secret)`,
+      'Webhooks',
+      target.secret
+    );
+  }
+
   return entries;
 }
 
@@ -388,6 +412,25 @@ function isValidKnownHostValue(v) {
 }
 
 /**
+ * Clones a JSON-like value while stripping unsafe prototype-pollution keys
+ * (`__proto__`, `constructor`, `prototype`).
+ *
+ * @param {any} value
+ * @returns {any}
+ */
+function cloneSafe(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => cloneSafe(item));
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (isUnsafeObjectKey(k)) continue;
+    out[k] = cloneSafe(v);
+  }
+  return out;
+}
+
+/**
  * Additively merges known host keys so existing pinned host keys on the target machine
  * are never overwritten by an older backup.
  *
@@ -400,12 +443,14 @@ export function mergeBackupKnownHosts(existingHostKeys, incomingHostKeys) {
   const merged = {};
   if (incomingHostKeys && typeof incomingHostKeys === 'object') {
     for (const [k, v] of Object.entries(incomingHostKeys)) {
-      if (isValidKnownHostValue(v)) merged[k] = typeof v === 'string' ? v : structuredClone(v);
+      if (isUnsafeObjectKey(k)) continue;
+      if (isValidKnownHostValue(v)) merged[k] = typeof v === 'string' ? v : cloneSafe(v);
     }
   }
   if (existingHostKeys && typeof existingHostKeys === 'object') {
     for (const [k, v] of Object.entries(existingHostKeys)) {
-      if (isValidKnownHostValue(v)) merged[k] = typeof v === 'string' ? v : structuredClone(v); // existing always wins
+      if (isUnsafeObjectKey(k)) continue;
+      if (isValidKnownHostValue(v)) merged[k] = typeof v === 'string' ? v : cloneSafe(v); // existing always wins
     }
   }
   return merged;
@@ -430,51 +475,112 @@ export function prepareBackupRestoreSettings(
   const cur = currentSettings && typeof currentSettings === 'object' ? currentSettings : {};
   const inc = incomingSettings && typeof incomingSettings === 'object' ? incomingSettings : {};
   const existingKnown = cur?.services?.ssh?.knownHostKeys;
-  const importedKnown = {
-    ...(incomingTopLevelKnownHosts && typeof incomingTopLevelKnownHosts === 'object' ? incomingTopLevelKnownHosts : {}),
-    ...(inc?.services?.ssh?.knownHostKeys && typeof inc.services.ssh.knownHostKeys === 'object'
-      ? inc.services.ssh.knownHostKeys
-      : {}),
-  };
+  /** @type {Record<string, any>} */
+  const importedKnown = {};
+  if (incomingTopLevelKnownHosts && typeof incomingTopLevelKnownHosts === 'object') {
+    for (const [k, v] of Object.entries(incomingTopLevelKnownHosts)) {
+      if (isUnsafeObjectKey(k)) continue;
+      importedKnown[k] = v;
+    }
+  }
+  if (inc?.services?.ssh?.knownHostKeys && typeof inc.services.ssh.knownHostKeys === 'object') {
+    for (const [k, v] of Object.entries(inc.services.ssh.knownHostKeys)) {
+      if (isUnsafeObjectKey(k)) continue;
+      importedKnown[k] = v;
+    }
+  }
 
   /** @type {Record<string, any>} */
   let result;
   if (mode === 'replace') {
-    result = structuredClone(inc);
+    result = cloneSafe(inc);
   } else {
-    result = structuredClone(cur);
+    result = cloneSafe(cur);
     for (const [k, v] of Object.entries(inc)) {
+      if (isUnsafeObjectKey(k)) continue;
       if (k === 'services' && v && typeof v === 'object' && !Array.isArray(v)) {
         result.services = { ...(result.services ?? {}) };
         for (const [svcKey, svcVal] of Object.entries(/** @type {Record<string, any>} */ (v))) {
+          if (isUnsafeObjectKey(svcKey)) continue;
           if (svcVal && typeof svcVal === 'object' && !Array.isArray(svcVal)) {
             const curSvc =
-              result.services[svcKey] && typeof result.services[svcKey] === 'object' ? result.services[svcKey] : {};
-            const mergedSvc = { ...curSvc, ...structuredClone(svcVal) };
-            // Additive merge by ID/name for array collections (mounts, connections, hosts)
-            for (const arrField of ['mounts', 'connections', 'hosts']) {
-              if (Array.isArray(curSvc[arrField]) && Array.isArray(svcVal[arrField])) {
+              result.services[svcKey] &&
+              typeof result.services[svcKey] === 'object' &&
+              !Array.isArray(result.services[svcKey])
+                ? cloneSafe(result.services[svcKey])
+                : {};
+            const incSvc = cloneSafe(svcVal);
+            const mergedSvc = { ...curSvc, ...incSvc };
+            // Additive merge by ID/name for array collections
+            for (const arrField of ['mounts', 'connections', 'hosts', 'workflows', 'presets']) {
+              if (Array.isArray(curSvc[arrField]) && Array.isArray(incSvc[arrField])) {
                 const byKey = new Map();
                 for (const item of curSvc[arrField]) {
                   const key = item?.id || item?.name;
-                  if (key) byKey.set(key, structuredClone(item));
+                  if (key) byKey.set(key, cloneSafe(item));
                 }
-                for (const item of svcVal[arrField]) {
+                for (const item of incSvc[arrField]) {
                   const key = item?.id || item?.name;
-                  if (key) byKey.set(key, structuredClone(item));
+                  if (key) byKey.set(key, cloneSafe(item));
                 }
                 mergedSvc[arrField] = Array.from(byKey.values());
               }
             }
+            if (
+              svcKey === 'ssh' &&
+              curSvc.groups &&
+              typeof curSvc.groups === 'object' &&
+              !Array.isArray(curSvc.groups) &&
+              incSvc.groups &&
+              typeof incSvc.groups === 'object' &&
+              !Array.isArray(incSvc.groups)
+            ) {
+              mergedSvc.groups = { ...curSvc.groups, ...incSvc.groups };
+            }
             result.services[svcKey] = mergedSvc;
           } else {
-            result.services[svcKey] = structuredClone(svcVal);
+            result.services[svcKey] = cloneSafe(svcVal);
           }
         }
+      } else if (k === 'webhooks' && v && typeof v === 'object' && !Array.isArray(v)) {
+        const curWebhooks =
+          result.webhooks && typeof result.webhooks === 'object' && !Array.isArray(result.webhooks)
+            ? cloneSafe(result.webhooks)
+            : {};
+        const incWebhooks = cloneSafe(v);
+        const mergedWebhooks = { ...curWebhooks, ...incWebhooks };
+        if (Array.isArray(curWebhooks.targets) && Array.isArray(incWebhooks.targets)) {
+          const byKey = new Map();
+          for (const item of curWebhooks.targets) {
+            if (!item || typeof item !== 'object') continue;
+            const key = item.id || item.url;
+            if (key) byKey.set(key, cloneSafe(item));
+          }
+          for (const item of incWebhooks.targets) {
+            if (!item || typeof item !== 'object') continue;
+            const key = item.id || item.url;
+            if (!key) continue;
+            const prev = byKey.get(key);
+            const nextItem = cloneSafe(item);
+            if (
+              prev &&
+              typeof prev.secret === 'string' &&
+              prev.secret.trim().length > 0 &&
+              nextItem.secret === undefined
+            ) {
+              nextItem.secret = prev.secret;
+            }
+            byKey.set(key, nextItem);
+          }
+          mergedWebhooks.targets = Array.from(byKey.values());
+        }
+        result.webhooks = mergedWebhooks;
       } else if ((k === 'agentSecrets' || k === 'sshSecrets') && v && typeof v === 'object' && !Array.isArray(v)) {
-        result[k] = { ...(result[k] ?? {}), ...structuredClone(v) };
+        const curObj =
+          result[k] && typeof result[k] === 'object' && !Array.isArray(result[k]) ? cloneSafe(result[k]) : {};
+        result[k] = { ...curObj, ...cloneSafe(v) };
       } else {
-        result[k] = structuredClone(v);
+        result[k] = cloneSafe(v);
       }
     }
   }

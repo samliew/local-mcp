@@ -10,21 +10,10 @@ import { resetDbPool } from '../local-db/drivers/driver-manager.js';
 import { diagnoseAndFixRemoteDesktop } from '../local-desktop/remote-desktop-doctor.js';
 import { defaultShell } from '../local-terminal/pty-manager.js';
 import { buildServiceSelfRepairResult, resolvePortConflict } from './self-repair.js';
+import { SELF_REPAIR_SERVICE_IDS } from './service-catalog.js';
+import { pinnedFetch } from './ssrf-guard.js';
 
-/**
- * Ordered list of all service IDs supported by unified self-repair.
- * @type {readonly ('browser' | 'folder' | 'terminal' | 'desktop' | 'download' | 'connector' | 'db' | 'automation')[]}
- */
-export const SELF_REPAIR_SERVICE_IDS = Object.freeze([
-  'browser',
-  'folder',
-  'terminal',
-  'desktop',
-  'download',
-  'connector',
-  'db',
-  'automation',
-]);
+export { SELF_REPAIR_SERVICE_IDS };
 
 /**
  * Human-readable display labels for every self-repairable service.
@@ -39,6 +28,7 @@ export const SERVICE_LABELS = Object.freeze({
   connector: 'Local Connector',
   db: 'Local DB',
   automation: 'Local Automation',
+  ssh: 'Local SSH',
 });
 
 /** @type {Set<string>} */
@@ -69,6 +59,7 @@ const SELF_REPAIR_SERVICE_ID_SET = new Set(SELF_REPAIR_SERVICE_IDS);
  * @property {any} [connectorService]
  * @property {any} [dbService]
  * @property {any} [automationService]
+ * @property {any} [sshService]
  * @property {any} [playwright]
  * @property {any} [playwrightManager]
  * @property {number} [playwrightPort]
@@ -85,6 +76,9 @@ const SELF_REPAIR_SERVICE_ID_SET = new Set(SELF_REPAIR_SERVICE_IDS);
  * @property {string} [shell]
  * @property {any} [connectionStore]
  * @property {Array<any>} [connections]
+ * @property {any} [hostStore]
+ * @property {Array<any>} [hosts]
+ * @property {(host: any) => Promise<any>} [testSshHostFn]
  * @property {any} [settings]
  * @property {string} [downloadDir]
  * @property {string} [dataDir]
@@ -388,13 +382,14 @@ async function repairBrowser(ctx, opts) {
         cdpDetail = probed?.detail || '';
       } else {
         const probeUrl = buildCdpVersionUrl(validatedEndpoint);
-        const res = await fetch(probeUrl, { signal: AbortSignal.timeout(3000) });
-        try {
-          cdpOk = res.ok;
-          cdpDetail = `HTTP ${res.status} from ${probeUrl}`;
-        } finally {
-          await res.body?.cancel().catch(() => {});
-        }
+        const res = await pinnedFetch(probeUrl, {
+          timeoutMs: 3000,
+          maxRedirects: 0,
+          maxBytes: 64 * 1024,
+          allowPrivate: true,
+        });
+        cdpOk = res.status >= 200 && res.status < 300;
+        cdpDetail = `HTTP ${res.status} from ${probeUrl}`;
       }
       if (cdpOk) {
         checks.push({
@@ -1407,6 +1402,140 @@ async function repairDb(ctx) {
 }
 
 /**
+ * Deep diagnostics & safe checks for Local SSH (host store readability, pinned host keys, optional connectivity probes, service).
+ *
+ * @param {ServiceSelfRepairContext} ctx
+ */
+async function repairSsh(ctx) {
+  /** @type {SelfRepairCheck[]} */
+  const checks = [];
+  const sshService = ctx.sshService ?? ctx.service ?? null;
+  const hostStore = ctx.hostStore ?? sshService?.hostStore ?? null;
+  const platform = ctx.platform ?? process.platform;
+
+  /** @type {Array<any> | null} */
+  let hosts = null;
+  /** @type {Record<string, unknown>} */
+  let knownHostKeys = {};
+  try {
+    if (hostStore && typeof hostStore.listHosts === 'function') {
+      hosts = hostStore.listHosts({ forAi: false });
+      const sshCfg = typeof hostStore.getSettings === 'function' ? hostStore.getSettings() : null;
+      if (sshCfg && typeof sshCfg.knownHostKeys === 'object' && sshCfg.knownHostKeys) {
+        knownHostKeys = sshCfg.knownHostKeys;
+      }
+    } else if (Array.isArray(ctx.hosts)) {
+      hosts = ctx.hosts;
+    }
+  } catch (err) {
+    if (isPermissionError(err)) {
+      const targetDir = ctx.dataDir || path.join(os.homedir(), '.local-mcp');
+      const manualCommand =
+        platform === 'win32' ? undefined : `sudo chown -R "$(id -un):$(id -gn)" ${quotePosixPath(targetDir)}`;
+      checks.push({
+        id: 'ssh_hosts',
+        label: 'SSH Host Store',
+        status: 'action_required',
+        detail: `Permission denied reading SSH host store: ${errorMessage(err)}`,
+      });
+      checks.push(await ensureServiceRunning(sshService, 'ssh', SERVICE_LABELS.ssh));
+      return buildServiceSelfRepairResult('ssh', SERVICE_LABELS.ssh, checks, {
+        ...(manualCommand ? { manualCommand } : {}),
+        steps: [
+          'Restore ownership of the Local MCP data directory to the current user (do not run Local MCP as root).',
+          'Re-run Local SSH Self-Repair.',
+        ],
+      });
+    }
+    throw err;
+  }
+
+  if (!hosts) {
+    checks.push({
+      id: 'ssh_hosts',
+      label: 'SSH Host Store',
+      status: 'warn',
+      detail: 'SSH host store is not attached.',
+    });
+  } else if (hosts.length === 0) {
+    checks.push({
+      id: 'ssh_hosts',
+      label: 'SSH Host Store',
+      status: 'ok',
+      detail: 'No SSH hosts configured.',
+    });
+  } else {
+    const enabledHosts = hosts.filter((h) => h && h.enabled !== false);
+    const pinnedCount = Object.keys(knownHostKeys).length;
+    checks.push({
+      id: 'ssh_hosts',
+      label: 'SSH Host Store',
+      status: 'ok',
+      detail: `Loaded ${hosts.length} SSH host(s) (${enabledHosts.length} enabled, ${pinnedCount} pinned host key(s)).`,
+    });
+
+    const testFn =
+      typeof ctx.testSshHostFn === 'function'
+        ? ctx.testSshHostFn
+        : typeof sshService?.sshClient?.testConnection === 'function'
+          ? (/** @type {any} */ host) => sshService.sshClient.testConnection(host)
+          : null;
+
+    if (testFn && enabledHosts.length > 0 && typeof ctx.testSshHostFn === 'function') {
+      const settled = await Promise.allSettled(
+        enabledHosts.map(async (host) => {
+          const hostId = String(host.id ?? host.name ?? 'unknown');
+          const hostLabel = host.name || host.host || hostId;
+          try {
+            const res = await testFn(host);
+            if (res && res.ok === false) {
+              const detail = String(res.error || res.message || 'SSH connection probe failed.');
+              const isSecurityOrAuth = /host\s*key|fingerprint|mismatch|auth|permission\s*denied/i.test(detail);
+              return /** @type {SelfRepairCheck} */ ({
+                id: `ssh_host:${hostId}`,
+                label: `SSH Host: ${hostLabel}`,
+                status: isSecurityOrAuth ? 'action_required' : 'warn',
+                detail,
+              });
+            }
+            return /** @type {SelfRepairCheck} */ ({
+              id: `ssh_host:${hostId}`,
+              label: `SSH Host: ${hostLabel}`,
+              status: 'ok',
+              detail: `SSH host "${hostLabel}" responded to connectivity check.`,
+            });
+          } catch (err) {
+            const msg = errorMessage(err);
+            const isSecurityOrAuth = /host\s*key|fingerprint|mismatch|auth|permission\s*denied/i.test(msg);
+            return /** @type {SelfRepairCheck} */ ({
+              id: `ssh_host:${hostId}`,
+              label: `SSH Host: ${hostLabel}`,
+              status: isSecurityOrAuth ? 'action_required' : 'warn',
+              detail: `SSH host "${hostLabel}" probe failed: ${msg}`,
+            });
+          }
+        })
+      );
+      for (const outcome of settled) {
+        if (outcome.status === 'fulfilled') {
+          checks.push(outcome.value);
+        } else {
+          checks.push({
+            id: 'ssh_host:unknown',
+            label: 'SSH Host',
+            status: 'warn',
+            detail: `Unexpected SSH check error: ${errorMessage(outcome.reason)}`,
+          });
+        }
+      }
+    }
+  }
+
+  checks.push(await ensureServiceRunning(sshService, 'ssh', SERVICE_LABELS.ssh));
+  return buildServiceSelfRepairResult('ssh', SERVICE_LABELS.ssh, checks);
+}
+
+/**
  * Runs deep diagnostics and safe auto-repairs for a single managed service.
  *
  * @param {string} serviceId
@@ -1470,6 +1599,8 @@ export async function runServiceSelfRepair(serviceId, ctx = {}, opts = {}) {
         return await repairDb(ctx);
       case 'automation':
         return await repairAutomation(ctx);
+      case 'ssh':
+        return await repairSsh(ctx);
       default:
         return buildServiceSelfRepairResult(
           id,

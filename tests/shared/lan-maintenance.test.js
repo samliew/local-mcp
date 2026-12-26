@@ -372,4 +372,47 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       delete process.env.TEST_SECRET_SHOULD_NOT_LEAK;
     }
   });
+
+  it('MaintenanceManager uses runSubprocessFn when execFileFn is omitted and logs actual statusCode', async () => {
+    /** @type {Array<{ statusCode?: number, outcome?: string, toolName?: string }>} */
+    const auditEntries = [];
+    const auditLog = /** @type {any} */ ({
+      record: (/** @type {any} */ entry) => auditEntries.push(entry),
+    });
+
+    const mgr = new MaintenanceManager({
+      packageRoot: '/tmp/fake-local-mcp',
+      existsFn: (p) => p.endsWith('node_modules') || p.endsWith('cli.js'),
+      runSubprocessFn: async (_cmd, args) => {
+        if ((args ?? []).includes('chromium')) {
+          return {
+            exitCode: 1,
+            signal: null,
+            stdoutTail: '',
+            stderrTail: 'install failed',
+            outputTail: '',
+            truncated: false,
+          };
+        }
+        return { exitCode: 0, signal: null, stdoutTail: 'ok', stderrTail: '', outputTail: 'ok', truncated: false };
+      },
+      auditLog,
+    });
+
+    const okRes = await mgr.runInstall('npm-deps', { authorized: true, clientIp: '127.0.0.1' });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(auditEntries.at(-1)?.statusCode, 200);
+
+    const failRes = await mgr.runInstall('playwright', { authorized: true, clientIp: '127.0.0.1' });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.statusCode, 500);
+    assert.match(failRes.error || '', /exit code 1/);
+    assert.equal(auditEntries.at(-1)?.statusCode, 500);
+
+    const unavailRes = await mgr.runInstall('cloudflared', { authorized: true, clientIp: '127.0.0.1' });
+    assert.equal(unavailRes.ok, false);
+    assert.equal(unavailRes.statusCode, 501);
+    assert.equal(auditEntries.at(-1)?.statusCode, 501);
+  });
 });

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { processRegistry } from './process-registry.js';
+import { assertNoControlChars } from './subprocess-runner.js';
 
 /**
  * Returns a scrubbed copy of `process.env` stripping API keys, secrets, tokens, passwords, and cloud/MCP vars
@@ -240,6 +241,9 @@ export function resolvePresetExecSpec(command, args, env) {
     }
 
     for (const a of args) {
+      if (a === '') {
+        throw new Error('Preset arguments cannot contain empty strings when invoking Windows cmd.exe.');
+      }
       if (/[\r\n\0"&|<>^%!\s()]/.test(a)) {
         throw new Error('Preset arguments contain disallowed Windows cmd.exe metacharacters.');
       }
@@ -310,7 +314,7 @@ export function parsePresetPlaceholders(rawArgs) {
 
 /**
  * Resolves `{{name}}` / `{{name:default}}` placeholders per argv element while preserving `shell: false` safety.
- * Rejects missing required parameters, control characters (NUL/CR/LF), leading-dash option injection
+ * Rejects missing required parameters, ASCII control characters (`< 32` or `127`), leading-dash option injection
  * (unless `allowLeadingDash: true`), and values failing an optional regex `pattern`.
  *
  * @param {string[]} rawArgs
@@ -352,7 +356,9 @@ export function resolvePresetArgs(rawArgs, paramValues, paramDefs) {
       missing.push(ph.name);
       continue;
     }
-    if (/[\0\r\n]/.test(val)) {
+    try {
+      assertNoControlChars(val, ph.name);
+    } catch {
       throw new Error(`Preset parameter "${ph.name}" contains disallowed control characters.`);
     }
     if (val.startsWith('-') && def?.allowLeadingDash !== true) {

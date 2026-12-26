@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { escapeHtml } from './audit-formatter.js';
 import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
 import { extractClientIp, RateLimiter } from './rate-limiter.js';
 
@@ -158,21 +159,6 @@ function capMap(map, limit) {
  */
 export function computePkceS256(verifier) {
   return crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
-}
-
-/**
- * Escapes HTML special characters for safe server-side rendering.
- *
- * @param {string} str
- * @returns {string}
- */
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 /**
@@ -1120,6 +1106,14 @@ export class OAuthServer {
             this.rateLimiter?.recordSuccess(clientIp);
             this._sendJson(res, 200, issued);
           } catch (err) {
+            if (err && /** @type {any} */ (err).code === 'OAUTH_REVOKED') {
+              recordTokenFailure(400, 'OAuth refresh_token failed: Session revoked during rotation');
+              this._sendJson(res, 400, {
+                error: 'invalid_grant',
+                error_description: 'Session was revoked',
+              });
+              return true;
+            }
             recordTokenFailure(500, `OAuth refresh_token failed: ${err instanceof Error ? err.message : String(err)}`);
             this._sendJson(res, 500, { error: 'server_error', error_description: 'Token refresh failed' });
           }
@@ -1188,7 +1182,12 @@ export class OAuthServer {
             });
             return true;
           }
-          throw err;
+          if (this._revocationEpoch === revocationEpochAtStart) {
+            this.refreshTokens.set(refreshToken, rec);
+          }
+          recordTokenFailure(500, `OAuth refresh_token failed: ${err instanceof Error ? err.message : String(err)}`);
+          this._sendJson(res, 500, { error: 'server_error', error_description: 'Token refresh failed' });
+          return true;
         } finally {
           this._inFlightRefreshRotations.delete(refreshToken);
         }
@@ -1236,6 +1235,14 @@ export class OAuthServer {
     }
     const now = Date.now();
     this._pruneExpired(now);
+    const prevAccessTokens = new Map(this.accessTokens);
+    const prevRefreshTokens = new Map(this.refreshTokens);
+    const prevPendingClients = new Map(this.pendingClients);
+    const prevClients = new Map(this.clients);
+    const existingClient = this.clients.get(clientId) ?? this.pendingClients.get(clientId);
+    const prevClientLastUsed = existingClient ? existingClient.lastUsedAt : undefined;
+    const prevLastUsedPersistAt = this._lastUsedPersistAt;
+
     capMap(this.accessTokens, MAX_ACCESS_TOKENS);
     capMap(this.refreshTokens, MAX_REFRESH_TOKENS);
     const accessToken = `lmcp_at_${crypto.randomBytes(32).toString('base64url')}`;
@@ -1275,7 +1282,27 @@ export class OAuthServer {
     }
     this._touchClientLastUsed(clientId, true);
     this._lastUsedPersistAt = now;
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (err) {
+      const revokedDuringPersist =
+        typeof restrictions.revocationEpochAtStart === 'number' &&
+        this._revocationEpoch !== restrictions.revocationEpochAtStart;
+      if (revokedDuringPersist) {
+        this.accessTokens.delete(accessToken);
+        this.refreshTokens.delete(refreshToken);
+      } else {
+        this.accessTokens = prevAccessTokens;
+        this.refreshTokens = prevRefreshTokens;
+        this.pendingClients = prevPendingClients;
+        this.clients = prevClients;
+        if (existingClient) {
+          existingClient.lastUsedAt = prevClientLastUsed;
+        }
+        this._lastUsedPersistAt = prevLastUsedPersistAt;
+      }
+      throw err;
+    }
     if (
       typeof restrictions.revocationEpochAtStart === 'number' &&
       this._revocationEpoch !== restrictions.revocationEpochAtStart
