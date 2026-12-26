@@ -5,6 +5,7 @@
 import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
+  renderFormModalHtml,
   renderAuditSection,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
@@ -193,6 +194,10 @@ export function renderSshDashboardHtml(state) {
       <details class="sec-details" data-section-id="sec-ssh-hosts"${sectionOpenAttr(collapsed, 'sec-ssh-hosts')}>
         <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>SSH Host Library (${hosts.length})</span></summary>
         <div class="sec-body">
+          <div class="controls mb-10">
+            <button type="button" class="btn primary sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
+            <button type="button" class="btn sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -208,9 +213,12 @@ export function renderSshDashboardHtml(state) {
             </table>
           </div>
 
-          <div class="card mt-12">
-            <h3>Add SSH Host</h3>
-            <div class="grid-2 mt-8">
+          ${renderFormModalHtml({
+            id: 'ssh-add-host-modal',
+            title: 'Add SSH Host',
+            subtitle: 'Add an SSH or SFTP host to your local library.',
+            size: 'lg',
+            bodyHtml: `<div class="grid-2">
               <label>Name <input type="text" id="ssh-host-name" placeholder="pq-vps" /></label>
               <label>Hostname / IP <input type="text" id="ssh-host-hostname" placeholder="203.0.113.10" /></label>
               <label>Port <input type="number" id="ssh-host-port" value="22" min="1" max="65535" /></label>
@@ -240,22 +248,26 @@ export function renderSshDashboardHtml(state) {
                 </label>
               </div>
             </div>
-            <div class="controls mt-10">
+            <div class="controls mt-12">
               <button type="button" class="btn primary" data-action="ssh-add-host">Save Host</button>
-            </div>
-          </div>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
+            </div>`,
+          })}
 
-          <div class="card mt-12">
-            <h3>Import Hosts (~/.ssh/config or Ansible INI)</h3>
-            <div class="controls mt-8">
+          ${renderFormModalHtml({
+            id: 'ssh-import-hosts-modal',
+            title: 'Import Hosts',
+            subtitle: 'Import from OpenSSH Config (~/.ssh/config) or Ansible INI Inventory.',
+            size: 'md',
+            bodyHtml: `<div class="controls">
               <select id="ssh-import-format" aria-label="Import format">
                 <option value="ssh-config">OpenSSH Config (~/.ssh/config)</option>
                 <option value="ansible">Ansible INI Inventory</option>
               </select>
-              <button type="button" class="btn" data-action="ssh-import-run">Import</button>
+              <button type="button" class="btn primary" data-action="ssh-import-run">Import</button>
             </div>
-            <textarea id="ssh-import-content" class="mt-8" rows="4" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>
-          </div>
+            <textarea id="ssh-import-content" class="mt-8" rows="6" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>`,
+          })}
         </div>
       </details>
     </div>
@@ -385,6 +397,7 @@ export function renderSshDashboardHtml(state) {
               allowRemoteMcp: Boolean(document.getElementById('ssh-host-allow-remote')?.checked),
             };
             await window.lmcpPostJson('/api/ssh/hosts', payload);
+            if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-add-host-modal');
             window.showToast('SSH host saved', { type: 'success' });
             if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
           } else if (action === 'ssh-delete') {
@@ -432,6 +445,7 @@ export function renderSshDashboardHtml(state) {
             const format = document.getElementById('ssh-import-format')?.value || 'ssh-config';
             const content = document.getElementById('ssh-import-content')?.value || '';
             const data = await window.lmcpPostJson('/api/ssh/import', { format, content: content.trim() ? content : undefined });
+            if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-import-hosts-modal');
             window.showToast('Imported ' + (data.added || 0) + ' new, ' + (data.updated || 0) + ' updated', { type: 'success' });
             if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
           } else if (action === 'ssh-batch-run' || action === 'ssh-batch-retry') {

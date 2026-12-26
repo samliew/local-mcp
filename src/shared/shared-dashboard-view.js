@@ -10,6 +10,7 @@ import {
   resolveServiceStatusPill,
 } from './dashboard-shell.js';
 import {
+  renderFormModalHtml,
   renderConnectionSection,
   renderExtraToolsCardHtml,
   renderReopenSetupButton,
@@ -781,14 +782,19 @@ export function renderSharedDashboardView(state) {
               Import Settings JSON…
               <input type="file" id="import-settings-file" accept=".json,application/json" hidden />
             </label>
+            <button type="button" class="btn" data-lmcp-modal-open="shared-backup-modal">Encrypted Backup &amp; Restore…</button>
           </div>
-          <div class="mt-16">
-            <h3>Encrypted Full Backup (AES-256-GCM)</h3>
-            <p class="muted mt-4">
-              Portable passphrase-encrypted archive containing settings and reversible secrets (LLM keys, DB &amp; Connector passwords, tunnel tokens). Inspect a backup to recover a forgotten secret without overwriting live settings.
+          ${renderFormModalHtml({
+            id: 'shared-backup-modal',
+            title: 'Encrypted Full Backup (AES-256-GCM)',
+            subtitle:
+              'Portable passphrase-encrypted archive containing settings and reversible secrets (LLM keys, DB & Connector passwords, tunnel tokens).',
+            size: 'md',
+            bodyHtml: `<p class="muted">
+              Inspect a backup to recover a forgotten secret without overwriting live settings, or restore an archive directly.
             </p>
             <div class="row mt-10">
-              <button type="button" class="btn" id="btn-export-encrypted-backup" data-action="export-encrypted-backup">Export Encrypted Backup</button>
+              <button type="button" class="btn primary" id="btn-export-encrypted-backup" data-action="export-encrypted-backup">Export Encrypted Backup</button>
               <label class="btn cursor-pointer">
                 Inspect Encrypted Backup…
                 <input type="file" id="inspect-backup-file" accept=".json,application/json" hidden />
@@ -798,8 +804,8 @@ export function renderSharedDashboardView(state) {
                 <input type="file" id="restore-backup-file" accept=".json,application/json" hidden />
               </label>
             </div>
-            <div id="encrypted-backup-inspect-out" class="mt-10"></div>
-          </div>
+            <div id="encrypted-backup-inspect-out" class="mt-10"></div>`,
+          })}
         </div>
       </details>
     </div>

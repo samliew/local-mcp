@@ -12,6 +12,7 @@
 import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
+  renderFormModalHtml,
   renderAuditSection,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
@@ -401,6 +402,10 @@ export function renderDbDashboardView(data) {
         </summary>
         <div class="sec-body">
           <script id="db-page-meta" type="application/json">${pageMetaJson}</script>
+          <div class="controls mb-10">
+            <button type="button" class="btn primary sm" data-action="db-open-new">+ Add Connection</button>
+            <button type="button" class="btn sm" data-lmcp-modal-open="db-secrets-modal">Update Credentials…</button>
+          </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Database Connections">
             <table>
               <thead>
@@ -417,12 +422,14 @@ export function renderDbDashboardView(data) {
             </table>
           </div>
 
-          <div id="db-editor-panel" class="subpanel">
-            <div class="svc-subpanel-header">
-              <div class="subpanel-title">Add / Edit Connection</div>
-              <div class="controls mt-0">
-                <button type="button" class="btn btn-sm" data-action="db-form-reset">New</button>
-              </div>
+          ${renderFormModalHtml({
+            id: 'db-editor-modal',
+            title: 'Add / Edit Database Connection',
+            subtitle: 'Configure driver, read/write policy, row limits, and column redaction rules.',
+            size: 'lg',
+            bodyHtml: `<div id="db-editor-panel">
+            <div class="controls mb-8">
+              <button type="button" class="btn sm" data-action="db-form-reset">Reset Form</button>
             </div>
             <div class="row mt-10">
               <div class="field">
@@ -552,15 +559,21 @@ export function renderDbDashboardView(data) {
               </div>
             </div>
 
-            <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="db-save">Save</button>
+            <div class="controls mt-12">
+              <button type="button" class="btn primary" data-action="db-save">Save Connection</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
             </div>
-          </div>
+          </div>`,
+          })}
 
-          <div id="db-secrets-panel" class="subpanel">
-            <div class="subpanel-title">Credentials &amp; Secrets</div>
-            <div class="field-desc">Select a PostgreSQL, MySQL, or Redis connection ID to update stored credentials. Values are write-only and never displayed.</div>
-            <div class="row mt-10">
+          ${renderFormModalHtml({
+            id: 'db-secrets-modal',
+            title: 'Credentials & Secrets',
+            subtitle:
+              'Update stored credentials for PostgreSQL, MySQL, or Redis. Values are write-only and never displayed.',
+            size: 'md',
+            bodyHtml: `<div id="db-secrets-panel">
+            <div class="row">
               <div class="field">
                 <label for="db-secret-id">Connection ID</label>
                 <input id="db-secret-id" type="text" data-no-autosave="true" placeholder="e.g. prod-replica" />
@@ -574,10 +587,12 @@ export function renderDbDashboardView(data) {
                 <input id="db-secret-dsn" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
             </div>
-            <div class="controls mt-10">
-              <button type="button" class="btn" data-action="db-save-secrets">Save</button>
+            <div class="controls mt-12">
+              <button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
             </div>
-          </div>
+          </div>`,
+          })}
         </div>
       </details>
     </div>
@@ -645,6 +660,11 @@ export function renderDbDashboardView(data) {
       }
     `,
     extraActionsJs: `
+      if (action === 'db-open-new') {
+        if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-editor-modal');
+        return;
+      }
       if (action === 'db-form-reset') {
         if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
         return;
@@ -652,11 +672,13 @@ export function renderDbDashboardView(data) {
       if (action === 'db-edit') {
         const cid = btn.getAttribute('data-conn-id') || '';
         if (window.lmcpDbHelpers) window.lmcpDbHelpers.populateById(cid);
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-editor-modal');
         return;
       }
       if (action === 'db-secret') {
         const cid = btn.getAttribute('data-conn-id') || '';
         if (window.lmcpDbHelpers) window.lmcpDbHelpers.focusSecretEditor(cid);
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-secrets-modal');
         return;
       }
       if (action === 'db-save') {
@@ -703,6 +725,7 @@ export function renderDbDashboardView(data) {
         try {
           await window.lmcpPostJson('/api/db/connections', payload);
           if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('db-editor-modal');
           window.showToast('Saved database connection "' + payload.id + '"', { type: 'success' });
           blurActiveInSection('sec-db-connections');
           await refreshView();
@@ -740,6 +763,7 @@ export function renderDbDashboardView(data) {
             const el = document.getElementById(fid);
             if (el && 'value' in el) el.value = '';
           });
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('db-secrets-modal');
           window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
           blurActiveInSection('sec-db-connections');
           await refreshView();

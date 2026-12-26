@@ -13,6 +13,7 @@ import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
+  renderFormModalHtml,
   renderAuditSection,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
@@ -433,6 +434,10 @@ export function renderAutomationDashboardView(data) {
           <span class="summary-left"><span class="chevron">▾</span>Workflows &amp; Macro Tools (${workflows.length})</span>
         </summary>
         <div class="sec-body">
+          <div class="controls mb-10">
+            <button type="button" class="btn primary sm" data-lmcp-modal-open="wf-editor-modal">+ New / Edit Workflow</button>
+            <button type="button" class="btn sm" data-lmcp-modal-open="wf-audit-macro-modal">Audit-to-Macro Builder…</button>
+          </div>
           <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
             <script id="automation-page-meta" type="application/json">${pageMetaJson}</script>
             <table>
@@ -451,10 +456,14 @@ export function renderAutomationDashboardView(data) {
               </tbody>
             </table>
           </div>
+          <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
 
-          <div class="subpanel mt-10">
-            <div class="subpanel-title">Create or Edit Workflow (YAML / JSON)</div>
-            <div class="field mt-8">
+          ${renderFormModalHtml({
+            id: 'wf-editor-modal',
+            title: 'Create or Edit Workflow (YAML / JSON)',
+            subtitle: 'Author multi-step workflows, enable inbound HMAC webhooks, or preview the execution DAG.',
+            size: 'xl',
+            bodyHtml: `<div class="field">
               <label for="wf-editor-format">Format</label>
               <select id="wf-editor-format" data-no-autosave="true">
                 <option value="yaml" selected>YAML</option>
@@ -463,16 +472,16 @@ export function renderAutomationDashboardView(data) {
             </div>
             <div class="field mt-8">
               <label for="wf-editor-source">Workflow Definition</label>
-              <textarea id="wf-editor-source" class="mono" rows="12" data-no-autosave="true" data-lmcp-editor="yaml">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
+              <textarea id="wf-editor-source" class="mono" rows="14" data-no-autosave="true" data-lmcp-editor="yaml">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
             </div>
-            <div class="controls">
+            <div class="controls mt-10">
               <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
               <button type="button" class="btn" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
               <button type="button" class="btn" data-action="wf-toggle-dag" id="wf-toggle-dag-btn" data-tooltip="Visualise workflow steps and dependencies as an interactive DAG">Preview DAG</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Close</button>
             </div>
-            <div id="wf-dag-preview" class="mt-10" style="display:none;" data-idiomorph-ignore="true"></div>
-            <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
-          </div>
+            <div id="wf-dag-preview" class="mt-10" style="display:none;" data-idiomorph-ignore="true"></div>`,
+          })}
 
           <dialog id="wf-webhook-secret-dialog" class="lmcp-payload-dialog" data-idiomorph-ignore="true" aria-modal="true" aria-labelledby="wf-webhook-secret-title">
             <div class="modal-card">
@@ -498,10 +507,13 @@ export function renderAutomationDashboardView(data) {
             </div>
           </dialog>
 
-          <div class="subpanel mt-10">
-            <div class="subpanel-title">Audit-to-Macro Builder</div>
-            <div class="field-desc">Select 2 or more recent successful tool calls from any service and click <strong>Save as Macro</strong> to pre-fill a draft workflow above.</div>
-            <div id="sec-automation-audit-macro" class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="Recent Tool Calls for Macro Builder">
+          ${renderFormModalHtml({
+            id: 'wf-audit-macro-modal',
+            title: 'Audit-to-Macro Builder',
+            subtitle:
+              'Select 2 or more recent successful tool calls from any service and click Save as Macro to pre-fill a draft workflow.',
+            size: 'lg',
+            bodyHtml: `<div id="sec-automation-audit-macro" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Recent Tool Calls for Macro Builder">
               <table>
                 <thead>
                   <tr>
@@ -516,10 +528,11 @@ export function renderAutomationDashboardView(data) {
                 </tbody>
               </table>
             </div>
-            <div class="controls mt-10">
-              <button type="button" class="btn" data-action="wf-from-audit">Save as Macro</button>
-            </div>
-          </div>
+            <div class="controls mt-12">
+              <button type="button" class="btn primary" data-action="wf-from-audit">Save as Macro</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
+            </div>`,
+          })}
         </div>
       </details>
     </div>
@@ -737,6 +750,7 @@ export function renderAutomationDashboardView(data) {
         try {
           const res = await window.lmcpPostJson('/api/automation/workflows', { source, format });
           showWfOutput(res);
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('wf-editor-modal');
           window.showToast('Workflow saved.', { type: 'success' });
           await refreshView();
         } catch (err) {
@@ -811,6 +825,8 @@ export function renderAutomationDashboardView(data) {
             textarea.value = lines.join('\\n') + '\\n';
           }
           textarea.focus();
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('wf-audit-macro-modal');
+          if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('wf-editor-modal');
           window.showToast('Draft macro loaded into editor. Review and click Save Workflow.', { type: 'success' });
         }
         return;
@@ -825,7 +841,7 @@ export function renderAutomationDashboardView(data) {
           const isYaml = Boolean(wf.sourceYaml);
           textarea.value = wf.sourceYaml || JSON.stringify(wf.definition || wf, null, 2);
           if (formatSel && 'value' in formatSel) formatSel.value = isYaml ? 'yaml' : 'json';
-          if (textarea.scrollIntoView) textarea.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('wf-editor-modal');
           textarea.focus();
         }
         return;
