@@ -319,4 +319,80 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.equal(contRes.completed, 1);
     assert.equal(contRes.failed, 1);
   });
+
+  it('enforces pre-flight batch validation and supports postScreenshot on desktop_input_batch', async () => {
+    const mock = createMockBackend();
+    const adapter = new DesktopInputAdapter({ backend: mock.backend, dragStepDelayMs: 0 });
+    const { default: sharp } = await import('sharp');
+    const pngBuf = await sharp({
+      create: { width: 320, height: 180, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    })
+      .png()
+      .toBuffer();
+
+    const svc = new LocalDesktopService({
+      allowDesktopInput: true,
+      allowScreenCapture: true,
+      approvalRequired: false,
+      inputAdapter: adapter,
+      providers: {
+        screenshot: {
+          listDisplays: async () => [{ id: '0', name: 'Main', left: 0, top: 0, width: 320, height: 180, dpiScale: 1 }],
+          capture: async () => pngBuf,
+        },
+        clipboard: { read: async () => '', write: async () => {} },
+      },
+    });
+
+    // Pre-flight rejects invalid step 1 BEFORE step 0 executes
+    await assert.rejects(
+      () =>
+        svc.callTool(
+          'desktop_input_batch',
+          {
+            steps: [
+              { kind: 'mouse', action: 'move', x: 40, y: 50 },
+              { kind: 'keyboard', action: 'hotkey', modifiers: ['ctrl', 'alt'], key: 'delete' },
+            ],
+          },
+          { scopes: ['desktop:write'] }
+        ),
+      /BLOCKED_HOTKEY/
+    );
+    assert.equal(mock.events.length, 0);
+
+    // Valid batch with postScreenshot returns __imageBlock and postScreenshot metadata
+    const res = /** @type {any} */ (
+      await svc.callTool(
+        'desktop_input_batch',
+        {
+          steps: [
+            { kind: 'mouse', action: 'move', x: 500, y: 500, coordinateSpace: 'normalized_1000' },
+            { kind: 'wait', ms: 10 },
+          ],
+          postScreenshot: { format: 'png', drawCursor: true, skipUnchanged: true },
+        },
+        { scopes: ['desktop:write', 'desktop:read'] }
+      )
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.completed, 2);
+    assert.ok(res.__imageBlock?.data);
+    assert.equal(res.postScreenshot?.unchanged, false);
+
+    // Second identical batch with postScreenshot deduplicates the unchanged screenshot
+    const res2 = /** @type {any} */ (
+      await svc.callTool(
+        'desktop_input_batch',
+        {
+          steps: [{ kind: 'wait', ms: 5 }],
+          postScreenshot: { format: 'png', drawCursor: true, skipUnchanged: true },
+        },
+        { scopes: ['desktop:write', 'desktop:read'] }
+      )
+    );
+    assert.equal(res2.ok, true);
+    assert.equal(res2.__imageBlock, undefined);
+    assert.equal(res2.postScreenshot?.unchanged, true);
+  });
 });

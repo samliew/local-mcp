@@ -5,6 +5,7 @@ import {
   DesktopInputAdapter,
   isBlockedHotkey,
   resolveInputCoordinates,
+  validateBatchSteps,
 } from '../../src/local-desktop/input-adapter.js';
 import { createDarwinInputBackend, resolveDarwinKeycode } from '../../src/local-desktop/input-darwin.js';
 import {
@@ -394,5 +395,113 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
       () => adapter.mouse({ action: 'drag', x: 10, y: 10, toX: 15, toY: 15, steps: 2 }),
       /emergency kill-switch/
     );
+  });
+
+  it('supports image and normalized_1000 coordinate spaces, NUL rejection, Alt+F4 opt-in block, ESC kill-switch, corner failsafe, and rate limiter', async () => {
+    const vp = {
+      physicalLeft: 100,
+      physicalTop: 50,
+      physicalWidth: 1000,
+      physicalHeight: 500,
+      imageWidth: 500,
+      imageHeight: 250,
+      scaleX: 2,
+      scaleY: 2,
+    };
+    const vb = { left: 0, top: 0, width: 1920, height: 1080 };
+
+    // image coordinate space maps via captureViewport
+    assert.deepEqual(
+      resolveInputCoordinates({ x: 50, y: 25, coordinateSpace: 'image', virtualBounds: vb, captureViewport: vp }),
+      { x: 200, y: 100 }
+    );
+    assert.throws(
+      () => resolveInputCoordinates({ x: 50, y: 25, coordinateSpace: 'image', virtualBounds: vb }),
+      /IMAGE_VIEWPORT_MISSING/
+    );
+
+    // normalized_1000 space
+    assert.deepEqual(
+      resolveInputCoordinates({
+        x: 500,
+        y: 500,
+        coordinateSpace: 'normalized_1000',
+        virtualBounds: vb,
+        captureViewport: vp,
+      }),
+      { x: 600, y: 300 }
+    );
+    assert.throws(
+      () => resolveInputCoordinates({ x: 1001, y: 0, coordinateSpace: 'normalized_1000', virtualBounds: vb }),
+      /\[0, 1000\]/
+    );
+
+    // Optional Alt+F4 blocking
+    assert.equal(isBlockedHotkey(['alt'], 'f4'), false);
+    assert.equal(isBlockedHotkey(['alt'], 'f4', { blockAltF4: true }), true);
+
+    // Pre-flight batch validation catches late errors before step 0 runs
+    assert.throws(
+      () =>
+        validateBatchSteps([
+          { kind: 'mouse', action: 'move', x: 10, y: 10 },
+          { kind: 'keyboard', action: 'type', text: 'bad\0nul' },
+        ]),
+      /NUL/
+    );
+    assert.throws(
+      () =>
+        validateBatchSteps([{ kind: 'keyboard', action: 'hotkey', modifiers: ['alt'], key: 'f4' }], {
+          blockAltF4: true,
+        }),
+      /BLOCKED_HOTKEY/
+    );
+
+    // Live safety guards on DesktopInputAdapter
+    let cur = { x: 200, y: 200 };
+    let escDown = false;
+    const mockBackend = {
+      name: 'mock',
+      getCursorPosition: async () => ({
+        x: cur.x,
+        y: cur.y,
+        virtualBounds: vb,
+      }),
+      mouseMove: async (/** @type {number} */ nx, /** @type {number} */ ny) => {
+        cur = { x: nx, y: ny };
+      },
+      mouseButton: async () => {},
+      mouseScroll: async () => {},
+      keyboardKey: async () => {},
+      keyboardType: async () => {},
+      isEscapeKeyDown: async () => escDown,
+    };
+
+    const adapter = new DesktopInputAdapter({ backend: mockBackend, dragStepDelayMs: 0 });
+    adapter.setLastCaptureViewport(vp);
+    const moved = await adapter.mouse({ action: 'move', x: 100, y: 50, coordinateSpace: 'image' });
+    assert.equal(moved.x, 300);
+    assert.equal(moved.y, 150);
+
+    // NUL byte rejected
+    await assert.rejects(() => adapter.keyboard({ action: 'type', text: 'hi\0there' }), /INVALID_TEXT/);
+
+    // ESC kill-switch aborts immediately
+    escDown = true;
+    await assert.rejects(() => adapter.mouse({ action: 'move', x: 50, y: 50 }), /USER_ESCAPED/);
+    escDown = false;
+
+    // Top-left (0, 0) corner failsafe aborts before action
+    cur = { x: 2, y: 2 };
+    await assert.rejects(() => adapter.mouse({ action: 'move', x: 50, y: 50 }), /FAILSAFE_CORNER/);
+    cur = { x: 200, y: 200 };
+
+    // Rolling rate limiter (fresh adapter so exact count is deterministic)
+    const rlAdapter = new DesktopInputAdapter({ backend: mockBackend, dragStepDelayMs: 0 });
+    rlAdapter.setSafetyConfig({ maxActionsPerMinute: 10 });
+    for (let i = 0; i < 10; i += 1) {
+      await rlAdapter.keyboard({ action: 'press', key: 'a' });
+    }
+    await assert.rejects(() => rlAdapter.keyboard({ action: 'press', key: 'a' }), /RATE_LIMIT_EXCEEDED/);
   });
 });

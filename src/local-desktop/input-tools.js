@@ -1,7 +1,7 @@
 // @ts-check
 import { z } from 'zod';
 import { zodToToolInputSchema } from '../shared/schemas.js';
-import { MAX_SCROLL_NOTCHES, MAX_TYPE_CHARS, MAX_TYPE_DELAY_MS } from './input-adapter.js';
+import { MAX_SCROLL_NOTCHES, MAX_TYPE_CHARS, MAX_TYPE_DELAY_MS, validateBatchSteps } from './input-adapter.js';
 
 const MAX_BATCH_STEPS = 25;
 const MAX_WAIT_MS = 5_000;
@@ -28,7 +28,7 @@ const desktopMouseSchema = z.object({
   toX: z.number().finite().optional(),
   toY: z.number().finite().optional(),
   button: z.enum(['left', 'right', 'middle']).optional(),
-  coordinateSpace: z.enum(['screen', 'display', 'normalized']).optional(),
+  coordinateSpace: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
   displayBounds: displayBoundsSchema.optional(),
   expectedBounds: boundsSchema.optional(),
   steps: z.number().int().min(1).max(50).optional(),
@@ -55,7 +55,7 @@ const batchStepSchema = z.discriminatedUnion('kind', [
     toX: z.number().finite().optional(),
     toY: z.number().finite().optional(),
     button: z.enum(['left', 'right', 'middle']).optional(),
-    coordinateSpace: z.enum(['screen', 'display', 'normalized']).optional(),
+    coordinateSpace: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
     displayBounds: displayBoundsSchema.optional(),
     expectedBounds: boundsSchema.optional(),
     steps: z.number().int().min(1).max(50).optional(),
@@ -78,9 +78,24 @@ const batchStepSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const postScreenshotSchema = z.union([
+  z.boolean(),
+  z.object({
+    screen: z.string().min(1).max(64).optional(),
+    format: z.enum(['jpeg', 'png']).optional(),
+    maxWidth: z.number().finite().min(320).max(3840).optional(),
+    quality: z.number().finite().min(20).max(100).optional(),
+    drawCursor: z.boolean().optional(),
+    showGrid: z.boolean().optional(),
+    skipUnchanged: z.boolean().optional(),
+    activeWindowOnly: z.boolean().optional(),
+  }),
+]);
+
 const desktopInputBatchSchema = z.object({
   steps: z.array(batchStepSchema).min(1).max(MAX_BATCH_STEPS),
   stopOnError: z.boolean().optional(),
+  postScreenshot: postScreenshotSchema.optional(),
 });
 
 /**
@@ -135,11 +150,15 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter 
 /**
  * Creates the native desktop mouse & keyboard MCP tools for `LocalDesktopService`.
  *
- * @param {{ getAdapter: () => import('./input-adapter.js').DesktopInputAdapter }} options
+ * @param {{
+ *   getAdapter: () => import('./input-adapter.js').DesktopInputAdapter,
+ *   captureScreen?: (args: Record<string, unknown>, ctx: Record<string, any>) => Promise<Record<string, any>>,
+ * }} options
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createDesktopInputTools(options) {
   const getAdapter = options.getAdapter;
+  const captureScreen = options.captureScreen;
 
   return [
     {
@@ -237,6 +256,13 @@ export function createDesktopInputTools(options) {
         const approvedElevated = adapter.isElevated;
         await enforceDesktopInputGate('desktop_input_batch', args, ctx, approvedElevated, adapter);
 
+        // Pre-flight validation before step 0 runs so invalid later steps never cause partial side effects.
+        const safetyCfg = adapter.getSafetyConfig();
+        validateBatchSteps(steps, {
+          blockAltF4: safetyCfg.blockAltF4,
+          hasCaptureViewport: Boolean(adapter.getLastCaptureViewport()),
+        });
+
         const startedAt = Date.now();
         /** @type {Array<{ index: number, kind: string, ok: boolean, result?: unknown, error?: string }>} */
         const results = [];
@@ -279,17 +305,23 @@ export function createDesktopInputTools(options) {
               }
               if (step.kind === 'wait') {
                 const ms = Math.min(MAX_WAIT_MS, Math.max(1, Math.trunc(step.ms)));
-                await new Promise((resolve, reject) => {
-                  const timer = setTimeout(() => {
-                    ctx?.signal?.removeEventListener('abort', onAbort);
-                    resolve(undefined);
-                  }, ms);
-                  const onAbort = () => {
-                    clearTimeout(timer);
-                    reject(new Error('Wait step aborted.'));
-                  };
-                  ctx?.signal?.addEventListener('abort', onAbort, { once: true });
-                });
+                const waitEnd = Date.now() + ms;
+                while (Date.now() < waitEnd) {
+                  if (ctx?.signal?.aborted) throw new Error('Wait step aborted.');
+                  await batchApi.checkEscapeKillSwitch();
+                  const chunk = Math.min(25, Math.max(1, waitEnd - Date.now()));
+                  await new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => {
+                      ctx?.signal?.removeEventListener('abort', onAbort);
+                      resolve(undefined);
+                    }, chunk);
+                    const onAbort = () => {
+                      clearTimeout(timer);
+                      reject(new Error('Wait step aborted.'));
+                    };
+                    ctx?.signal?.addEventListener('abort', onAbort, { once: true });
+                  });
+                }
                 results.push({ index: i, kind: 'wait', ok: true, result: { waitedMs: ms } });
               } else if (step.kind === 'mouse') {
                 const res = await batchApi.mouse({ ...step, signal: ctx?.signal });
@@ -311,7 +343,10 @@ export function createDesktopInputTools(options) {
                 ok: false,
                 error: errMsg,
               });
-              const isKillSwitch = /PHYSICAL_TAKEOVER|KILL_SWITCH|corner|aborted/i.test(errMsg);
+              const isKillSwitch =
+                /PHYSICAL_TAKEOVER|KILL_SWITCH|USER_ESCAPED|FAILSAFE_CORNER|RATE_LIMIT_EXCEEDED|corner|aborted/i.test(
+                  errMsg
+                );
               if (stopOnError || isKillSwitch) break;
             }
           }
@@ -319,7 +354,8 @@ export function createDesktopInputTools(options) {
 
         const completed = results.filter((r) => r.ok).length;
         const failed = results.length - completed;
-        return {
+        /** @type {Record<string, unknown>} */
+        const payload = {
           ok: failed === 0 && results.length === steps.length,
           totalSteps: steps.length,
           completed,
@@ -327,6 +363,27 @@ export function createDesktopInputTools(options) {
           elevated: adapter.isElevated,
           results,
         };
+
+        if (args.postScreenshot && typeof captureScreen === 'function') {
+          try {
+            const shotArgs =
+              typeof args.postScreenshot === 'object'
+                ? { skipUnchanged: true, ...args.postScreenshot }
+                : { skipUnchanged: true, drawCursor: true };
+            const shot = await captureScreen(shotArgs, ctx);
+            if (shot && typeof shot === 'object') {
+              if (shot.__imageBlock) {
+                payload.__imageBlock = shot.__imageBlock;
+              }
+              const { __imageBlock: _omit, ...meta } = shot;
+              payload.postScreenshot = meta;
+            }
+          } catch (err) {
+            payload.postScreenshotError = err instanceof Error ? err.message : String(err);
+          }
+        }
+
+        return payload;
       },
     },
   ];

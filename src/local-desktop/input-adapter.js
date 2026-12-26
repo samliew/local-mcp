@@ -4,6 +4,8 @@ import { createWin32InputBackend } from './input-win32.js';
 import { createX11InputBackend } from './input-x11.js';
 
 export const TAKEOVER_DEADBAND_PX = 24;
+export const DEFAULT_CORNER_FAILSAFE_PX = 4;
+export const DEFAULT_MAX_ACTIONS_PER_MINUTE = 300;
 export const MAX_SCROLL_NOTCHES = 20;
 export const MAX_TYPE_CHARS = 2_000;
 export const MAX_TYPE_DELAY_MS = 100;
@@ -11,13 +13,14 @@ export const DEFAULT_TYPE_DELAY_MS = 8;
 
 /**
  * Checks whether a hotkey combination is blocked because it breaks the OS desktop session
- * (`Win+L` / `Meta+L` or `Ctrl+Alt+Del`).
+ * (`Win+L` / `Meta+L`, `Ctrl+Alt+Del`, and optionally `Alt+F4`).
  *
  * @param {string[]} modifiers
  * @param {string} key
+ * @param {{ blockAltF4?: boolean }} [opts]
  * @returns {boolean}
  */
-export function isBlockedHotkey(modifiers, key) {
+export function isBlockedHotkey(modifiers, key, opts = {}) {
   const all = new Set(
     [...modifiers, key]
       .map((m) =>
@@ -32,25 +35,113 @@ export function isBlockedHotkey(modifiers, key) {
   const hasAlt = all.has('alt');
   if (hasMeta && all.has('l')) return true;
   if (hasCtrl && hasAlt && (all.has('delete') || all.has('del'))) return true;
+  if (opts.blockAltF4 && hasAlt && all.has('f4')) return true;
   return false;
 }
 
 /**
- * Resolves `screen`, `display`, or `normalized` coordinates into absolute virtual-screen pixel coordinates.
+ * Pre-flight validator for `desktop_input_batch` steps so an invalid later step never causes
+ * partial side effects.
+ *
+ * @param {Array<Record<string, any>>} steps
+ * @param {{ blockAltF4?: boolean, hasCaptureViewport?: boolean }} [opts]
+ */
+export function validateBatchSteps(steps, opts = {}) {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    throw new Error('PREFLIGHT_INVALID: Batch must contain at least one step.');
+  }
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') {
+      throw new Error(`PREFLIGHT_INVALID: Step ${i} must be an object.`);
+    }
+    if (step.kind === 'wait') {
+      if (!Number.isFinite(step.ms) || step.ms < 1) {
+        throw new Error(`PREFLIGHT_INVALID: Step ${i} wait.ms must be a positive number.`);
+      }
+      continue;
+    }
+    if (step.kind === 'mouse') {
+      if (step.action === 'move' && (step.x === undefined || step.y === undefined)) {
+        throw new Error(`PREFLIGHT_INVALID: Step ${i} mouse move requires x and y.`);
+      }
+      if (
+        step.action === 'drag' &&
+        (step.x === undefined || step.y === undefined || step.toX === undefined || step.toY === undefined)
+      ) {
+        throw new Error(`PREFLIGHT_INVALID: Step ${i} mouse drag requires x, y, toX, and toY.`);
+      }
+      const space = step.coordinateSpace ?? 'screen';
+      if (space === 'image' && !opts.hasCaptureViewport) {
+        throw new Error(
+          `PREFLIGHT_INVALID: Step ${i} uses coordinateSpace="image" before any screen_capture viewport has been recorded.`
+        );
+      }
+      const coords = [step.x, step.y, step.toX, step.toY].filter((v) => v !== undefined);
+      for (const c of coords) {
+        if (typeof c !== 'number' || !Number.isFinite(c)) {
+          throw new Error(`PREFLIGHT_INVALID: Step ${i} contains non-finite coordinates.`);
+        }
+        if (space === 'normalized' && (c < 0 || c > 1)) {
+          throw new Error(`PREFLIGHT_INVALID: Step ${i} normalized coordinates must be within [0.0, 1.0].`);
+        }
+        if (space === 'normalized_1000' && (c < 0 || c > 1000)) {
+          throw new Error(`PREFLIGHT_INVALID: Step ${i} normalized_1000 coordinates must be within [0, 1000].`);
+        }
+      }
+      continue;
+    }
+    if (step.kind === 'keyboard') {
+      if (step.action === 'type') {
+        const text = String(step.text ?? '');
+        if (text.includes('\0')) {
+          throw new Error(`PREFLIGHT_INVALID: Step ${i} typed text must not contain NUL characters.`);
+        }
+        if (text.length > MAX_TYPE_CHARS) {
+          throw new Error(`PREFLIGHT_INVALID: Step ${i} text exceeds maximum length of ${MAX_TYPE_CHARS} characters.`);
+        }
+      } else if (step.action === 'hotkey') {
+        const key = String(step.key ?? '').trim();
+        const mods = Array.isArray(step.modifiers) ? step.modifiers.map(String) : [];
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} hotkey requires a key.`);
+        if (isBlockedHotkey(mods, key, { blockAltF4: opts.blockAltF4 })) {
+          throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
+        }
+      } else if (step.action === 'press' || step.action === 'down' || step.action === 'up') {
+        if (!String(step.key ?? '').trim()) {
+          throw new Error(`PREFLIGHT_INVALID: Step ${i} ${step.action} requires a key.`);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Resolves `screen`, `display`, `normalized` (`0.0..1.0`), `normalized_1000` (`0..1000`),
+ * or `image` (pixels in the last captured screenshot) coordinates into absolute virtual-screen pixels.
  *
  * @param {{
  *   x: number,
  *   y: number,
- *   coordinateSpace?: 'screen' | 'display' | 'normalized',
+ *   coordinateSpace?: 'screen' | 'display' | 'normalized' | 'normalized_1000' | 'image',
  *   virtualBounds: { left: number, top: number, width: number, height: number },
  *   displayBounds?: { left: number, top: number, width: number, height: number } | null,
+ *   captureViewport?: import('./capture-helpers.js').CaptureViewport | null,
  *   expectedBounds?: { width: number, height: number } | null,
  * }} opts
  * @returns {{ x: number, y: number }}
  */
 export function resolveInputCoordinates(opts) {
   const space = opts.coordinateSpace ?? 'screen';
-  const refBounds = opts.displayBounds ?? opts.virtualBounds;
+  const vpBounds = opts.captureViewport
+    ? {
+        left: opts.captureViewport.physicalLeft,
+        top: opts.captureViewport.physicalTop,
+        width: opts.captureViewport.physicalWidth,
+        height: opts.captureViewport.physicalHeight,
+      }
+    : null;
+  const refBounds = opts.displayBounds ?? vpBounds ?? opts.virtualBounds;
 
   if (opts.expectedBounds) {
     if (
@@ -61,6 +152,29 @@ export function resolveInputCoordinates(opts) {
         `STALE_BOUNDS: Expected display bounds ${opts.expectedBounds.width}x${opts.expectedBounds.height}, but live bounds are ${refBounds.width}x${refBounds.height}.`
       );
     }
+  }
+
+  if (space === 'image') {
+    const vp = opts.captureViewport;
+    if (!vp) {
+      throw new Error('IMAGE_VIEWPORT_MISSING: Capture a screenshot first before using coordinateSpace="image".');
+    }
+    const cx = Math.max(0, Math.min(vp.imageWidth, opts.x));
+    const cy = Math.max(0, Math.min(vp.imageHeight, opts.y));
+    return {
+      x: Math.round(vp.physicalLeft + cx * vp.scaleX),
+      y: Math.round(vp.physicalTop + cy * vp.scaleY),
+    };
+  }
+
+  if (space === 'normalized_1000') {
+    if (opts.x < 0 || opts.x > 1000 || opts.y < 0 || opts.y > 1000) {
+      throw new Error('Normalized (0..1000) coordinates must be within [0, 1000].');
+    }
+    return {
+      x: Math.round(refBounds.left + (opts.x / 1000) * Math.max(0, refBounds.width - 1)),
+      y: Math.round(refBounds.top + (opts.y / 1000) * Math.max(0, refBounds.height - 1)),
+    };
   }
 
   if (space === 'normalized') {
@@ -96,6 +210,7 @@ export function resolveInputCoordinates(opts) {
  * @property {(key: string, phase: 'down' | 'up') => Promise<void>} keyboardKey
  * @property {(text: string, delayMs?: number, signal?: AbortSignal) => Promise<void>} keyboardType
  * @property {() => Promise<Record<string, unknown>>} [checkPermissions]
+ * @property {() => Promise<boolean>} [isEscapeKeyDown]
  */
 
 /**
@@ -139,6 +254,111 @@ export class DesktopInputAdapter {
     this._activeAbort = null;
     /** @type {boolean} */
     this._callAllowElevated = true;
+    /** @type {import('./capture-helpers.js').CaptureViewport | null} */
+    this._lastCaptureViewport = null;
+    /** @type {number[]} */
+    this._actionTimestamps = [];
+    this._safety = {
+      cornerFailsafeEnabled: true,
+      cornerFailsafePx: DEFAULT_CORNER_FAILSAFE_PX,
+      escapeKillSwitchEnabled: true,
+      blockAltF4: false,
+      maxActionsPerMinute: DEFAULT_MAX_ACTIONS_PER_MINUTE,
+    };
+    /** @type {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean } | null} */
+    this._hudController = null;
+  }
+
+  /** @param {import('./capture-helpers.js').CaptureViewport | null} viewport */
+  setLastCaptureViewport(viewport) {
+    this._lastCaptureViewport = viewport;
+  }
+
+  /** @returns {import('./capture-helpers.js').CaptureViewport | null} */
+  getLastCaptureViewport() {
+    return this._lastCaptureViewport;
+  }
+
+  /**
+   * @param {Partial<{
+   *   cornerFailsafeEnabled: boolean,
+   *   cornerFailsafePx: number,
+   *   escapeKillSwitchEnabled: boolean,
+   *   blockAltF4: boolean,
+   *   maxActionsPerMinute: number,
+   * }>} patch
+   */
+  setSafetyConfig(patch) {
+    if (!patch || typeof patch !== 'object') return;
+    if (typeof patch.cornerFailsafeEnabled === 'boolean') {
+      this._safety.cornerFailsafeEnabled = patch.cornerFailsafeEnabled;
+    }
+    if (typeof patch.cornerFailsafePx === 'number' && Number.isFinite(patch.cornerFailsafePx)) {
+      this._safety.cornerFailsafePx = Math.max(0, Math.min(32, Math.round(patch.cornerFailsafePx)));
+    }
+    if (typeof patch.escapeKillSwitchEnabled === 'boolean') {
+      this._safety.escapeKillSwitchEnabled = patch.escapeKillSwitchEnabled;
+    }
+    if (typeof patch.blockAltF4 === 'boolean') {
+      this._safety.blockAltF4 = patch.blockAltF4;
+    }
+    if (typeof patch.maxActionsPerMinute === 'number' && Number.isFinite(patch.maxActionsPerMinute)) {
+      this._safety.maxActionsPerMinute = Math.max(10, Math.min(1000, Math.round(patch.maxActionsPerMinute)));
+    }
+  }
+
+  getSafetyConfig() {
+    return { ...this._safety };
+  }
+
+  /** @param {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean } | null} hud */
+  setHudController(hud) {
+    this._hudController = hud;
+  }
+
+  /** Checks whether the user triggered the Escape kill-switch via backend or HUD. */
+  async checkEscapeKillSwitch() {
+    if (!this._safety.escapeKillSwitchEnabled) return;
+    if (this._hudController?.isEscaped?.()) {
+      throw new Error('USER_ESCAPED: Escape kill-switch pressed; automation halted.');
+    }
+    const backend = /** @type {DesktopInputBackend} */ (this._backend);
+    if (typeof backend.isEscapeKeyDown === 'function') {
+      const esc = await backend.isEscapeKeyDown();
+      if (esc) {
+        throw new Error('USER_ESCAPED: Escape kill-switch pressed; automation halted.');
+      }
+    }
+  }
+
+  /**
+   * Checks the top-left (0, 0) failsafe corner against a live cursor position.
+   *
+   * @param {{ x: number, y: number }} pos
+   */
+  _checkCornerFailsafe(pos) {
+    if (!this._safety.cornerFailsafeEnabled) return;
+    const corner = this._safety.cornerFailsafePx;
+    if (pos.x >= 0 && pos.x <= corner && pos.y >= 0 && pos.y <= corner) {
+      throw new Error(
+        `FAILSAFE_CORNER: Cursor is at (${pos.x}, ${pos.y}) in top-left failsafe corner; move mouse away from (0, 0) to resume.`
+      );
+    }
+  }
+
+  /** Rolling 60-second rate limiter to prevent runaway automation loops. */
+  _checkAndRecordRateLimit() {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    while (this._actionTimestamps.length > 0 && this._actionTimestamps[0] < cutoff) {
+      this._actionTimestamps.shift();
+    }
+    if (this._actionTimestamps.length >= this._safety.maxActionsPerMinute) {
+      throw new Error(
+        `RATE_LIMIT_EXCEEDED: ${this._actionTimestamps.length} desktop input actions in the last 60s (max ${this._safety.maxActionsPerMinute}).`
+      );
+    }
+    this._actionTimestamps.push(now);
   }
 
   /** @returns {string} */
@@ -215,6 +435,7 @@ export class DesktopInputAdapter {
    *   mouse: DesktopInputAdapter['mouse'],
    *   keyboard: DesktopInputAdapter['keyboard'],
    *   checkTakeover: (x: number, y: number) => Promise<void>,
+   *   checkEscapeKillSwitch: () => Promise<void>,
    * }) => Promise<T>} fn
    * @returns {Promise<T>}
    */
@@ -225,6 +446,7 @@ export class DesktopInputAdapter {
           mouse: (params) => this._mouseUnlocked(params),
           keyboard: (params) => this._keyboardUnlocked(params),
           checkTakeover: (x, y) => this._checkTakeover(x, y),
+          checkEscapeKillSwitch: () => this.checkEscapeKillSwitch(),
         });
       } finally {
         await this.releaseAllHeld();
@@ -338,7 +560,7 @@ export class DesktopInputAdapter {
    *   toX?: number,
    *   toY?: number,
    *   button?: 'left' | 'right' | 'middle',
-   *   coordinateSpace?: 'screen' | 'display' | 'normalized',
+   *   coordinateSpace?: 'screen' | 'display' | 'normalized' | 'normalized_1000' | 'image',
    *   displayBounds?: { left: number, top: number, width: number, height: number } | null,
    *   expectedBounds?: { width: number, height: number } | null,
    *   steps?: number,
@@ -364,7 +586,11 @@ export class DesktopInputAdapter {
    */
   async _mouseUnlocked(params) {
     const button = params.button ?? 'left';
+    await this.checkEscapeKillSwitch();
     const cur = await this._backend.getCursorPosition();
+    this._checkCornerFailsafe(cur);
+    this._checkAndRecordRateLimit();
+    this._hudController?.notifyActivity?.({ kind: 'mouse', action: params.action });
     const resolvePt = (/** @type {number} */ px, /** @type {number} */ py) =>
       resolveInputCoordinates({
         x: px,
@@ -372,6 +598,7 @@ export class DesktopInputAdapter {
         coordinateSpace: params.coordinateSpace,
         virtualBounds: cur.virtualBounds,
         displayBounds: params.displayBounds,
+        captureViewport: this._lastCaptureViewport,
         expectedBounds: params.expectedBounds,
       });
 
@@ -407,6 +634,7 @@ export class DesktopInputAdapter {
         let expectedY = start.y;
         for (let i = 1; i <= steps; i += 1) {
           if (localAc.signal.aborted) throw new Error('Drag aborted.');
+          await this.checkEscapeKillSwitch();
           await this._checkTakeover(expectedX, expectedY);
           const t = i / steps;
           expectedX = Math.round(start.x + (end.x - start.x) * t);
@@ -491,6 +719,9 @@ export class DesktopInputAdapter {
    * @param {Parameters<DesktopInputAdapter['keyboard']>[0]} params
    */
   async _keyboardUnlocked(params) {
+    await this.checkEscapeKillSwitch();
+    this._checkAndRecordRateLimit();
+    this._hudController?.notifyActivity?.({ kind: 'keyboard', action: params.action });
     const localAc = new AbortController();
     this._activeAbort = localAc;
     const onOuterAbort = () => localAc.abort();
@@ -499,6 +730,9 @@ export class DesktopInputAdapter {
     try {
       if (params.action === 'type') {
         const text = String(params.text ?? '');
+        if (text.includes('\0')) {
+          throw new Error('INVALID_TEXT: Typed text must not contain NUL characters.');
+        }
         if (text.length > MAX_TYPE_CHARS) {
           throw new Error(`Text exceeds maximum length of ${MAX_TYPE_CHARS} characters.`);
         }
@@ -511,7 +745,7 @@ export class DesktopInputAdapter {
         const modifiers = Array.isArray(params.modifiers) ? params.modifiers.map(String) : [];
         const key = String(params.key ?? '').trim();
         if (!key) throw new Error('hotkey requires a key.');
-        if (isBlockedHotkey(modifiers, key)) {
+        if (isBlockedHotkey(modifiers, key, { blockAltF4: this._safety.blockAltF4 })) {
           throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
         }
         for (const mod of modifiers) {
@@ -532,7 +766,7 @@ export class DesktopInputAdapter {
       const key = String(params.key ?? '').trim();
       if (!key) throw new Error(`${params.action} requires a key.`);
       if (params.action === 'down') {
-        if (isBlockedHotkey([...this._heldKeys], key)) {
+        if (isBlockedHotkey([...this._heldKeys], key, { blockAltF4: this._safety.blockAltF4 })) {
           throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
         }
         await this._dispatchKey(key, 'down');
@@ -545,7 +779,7 @@ export class DesktopInputAdapter {
         return { ok: true, action: 'up', key, elevated: this.isElevated };
       }
       if (params.action === 'press') {
-        if (isBlockedHotkey([...this._heldKeys], key)) {
+        if (isBlockedHotkey([...this._heldKeys], key, { blockAltF4: this._safety.blockAltF4 })) {
           throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
         }
         await this._dispatchKey(key, 'down');

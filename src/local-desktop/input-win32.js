@@ -153,6 +153,7 @@ export function buildWin32TypeEvents(text) {
  * @property {(inputs: Array<Record<string, unknown>>) => number} sendInput
  * @property {(x: number, y: number) => boolean} setCursorPos
  * @property {() => void} [ensureDpiAware]
+ * @property {() => boolean} [isEscapeKeyDown]
  */
 
 /**
@@ -198,6 +199,7 @@ async function loadWin32Bindings(loadKoffiFn) {
   const GetSystemMetrics = user32.func('int __stdcall GetSystemMetrics(int)');
   const SendInput = user32.func('uint32 __stdcall SendInput(uint32, LMCP_INPUT*, int)');
   const SetProcessDpiAwarenessContext = user32.func('bool __stdcall SetProcessDpiAwarenessContext(intptr)');
+  const GetAsyncKeyState = user32.func('short __stdcall GetAsyncKeyState(int)');
 
   let dpiSet = false;
   const ensureDpiAware = () => {
@@ -213,6 +215,13 @@ async function loadWin32Bindings(loadKoffiFn) {
 
   return {
     ensureDpiAware,
+    isEscapeKeyDown: () => {
+      try {
+        return (Number(GetAsyncKeyState(0x1b)) & 0x8000) !== 0;
+      } catch {
+        return false;
+      }
+    },
     getCursorPos: () => {
       ensureDpiAware();
       const pt = { x: 0, y: 0 };
@@ -363,6 +372,10 @@ export function createWin32InputBackend(opts = {}) {
           await new Promise((r) => setTimeout(r, delayMs));
         }
       }
+    },
+    async isEscapeKeyDown() {
+      const api = await ensureBindings();
+      return Boolean(api.isEscapeKeyDown?.());
     },
   };
 }

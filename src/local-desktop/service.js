@@ -130,7 +130,14 @@ export class LocalDesktopService extends McpServiceBase {
 
     for (const t of [
       ...createDesktopTools(options.providers),
-      ...createDesktopInputTools({ getAdapter: () => this.inputAdapter }),
+      ...createDesktopInputTools({
+        getAdapter: () => this.inputAdapter,
+        captureScreen: async (shotArgs, ctx) => {
+          const scTool = this._tools.get('screen_capture');
+          if (!scTool) throw new Error('screen_capture tool is unavailable.');
+          return /** @type {Promise<Record<string, any>>} */ (scTool.handler(shotArgs, ctx));
+        },
+      }),
       ...createRemoteDesktopTools({
         getManager: () => this._meshcentral,
         getClient: () => this.meshctrl,
