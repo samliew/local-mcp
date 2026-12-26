@@ -502,7 +502,7 @@ export function renderSharedDashboardView(state) {
                     <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets other devices on your local network open this dashboard and run maintenance actions (self-repair, sidecar/dependency installs, and updates) without signing in. Keep OFF on untrusted networks.</div>
-                  <div id="shared-lan-urls" class="field-desc mono" style="margin-top:6px;${dashboardLanEnabled ? '' : 'display:none;'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no local network IP detected).') : ''}</div>
+                  <div id="shared-lan-urls" class="field-desc mono mt-6${dashboardLanEnabled ? '' : ' hidden'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no local network IP detected).') : ''}</div>
                 </div>
               </div>
             </div>
@@ -747,7 +747,7 @@ export function renderSharedDashboardView(state) {
               <option value="paused">Paused (503)</option>
               <option value="error">Errors</option>
             </select>
-            <button type="button" id="btn-toggle-live-audit" class="btn btn-sm audit-live-badge" data-tooltip="Pause or resume live SSE audit updates.">Pause <span id="shared-audit-unread" class="pill" style="display:none;">0</span></button>
+            <button type="button" id="btn-toggle-live-audit" class="btn btn-sm audit-live-badge" data-tooltip="Pause or resume live SSE audit updates.">Pause <span id="shared-audit-unread" class="pill hidden">0</span></button>
             <a class="btn btn-sm" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn btn-sm" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-shared-audit" class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
@@ -877,6 +877,9 @@ export function renderSharedDashboardView(state) {
                 restoreFocus: true,
                 callbacks: {
                   beforeNodeMorphed(oldNode, newNode) {
+                    if (oldNode && typeof oldNode.hasAttribute === 'function' && oldNode.hasAttribute('data-idiomorph-ignore')) {
+                      return false;
+                    }
                     if (oldNode && oldNode.tagName === 'DIALOG' && oldNode.open) {
                       return false;
                     }
@@ -994,7 +997,7 @@ export function renderSharedDashboardView(state) {
         const secSetup = document.getElementById('sec-setup');
         const reopenBtn = document.getElementById('btn-reopen-setup');
         if (secSetup) secSetup.classList.toggle('hidden', dismissed);
-        if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+        if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
 
         const stepStates = s.dashboardSetupSteps || {};
         const tOnline = Boolean(st && st.tunnel && (st.tunnel.active || st.tunnel.publicBaseUrl));
@@ -1253,10 +1256,10 @@ export function renderSharedDashboardView(state) {
           if (lanUrlsEl) {
             if (st.settings.dashboardLanEnabled) {
               const urls = Array.isArray(st.dashboardLanUrls) ? st.dashboardLanUrls : [];
-              lanUrlsEl.style.display = '';
+              lanUrlsEl.classList.remove('hidden');
               lanUrlsEl.textContent = urls.length > 0 ? 'LAN URL(s): ' + urls.join(', ') : 'LAN enabled (no non-internal IPv4 interface detected).';
             } else {
-              lanUrlsEl.style.display = 'none';
+              lanUrlsEl.classList.add('hidden');
               lanUrlsEl.textContent = '';
             }
           }
@@ -1314,7 +1317,7 @@ export function renderSharedDashboardView(state) {
             const secSetup = document.getElementById('sec-setup');
             const reopenBtn = document.getElementById('btn-reopen-setup');
             if (secSetup) secSetup.classList.toggle('hidden', dismissed);
-            if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+            if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
             window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
           } else if (action === 'export-encrypted-backup') {
             const passphrase = await window.lmcpPrompt({ title: 'Encrypt Full Backup', message: 'Enter a passphrase (minimum 10 characters) to encrypt the backup:', placeholder: 'Minimum 10 characters' });
@@ -1971,7 +1974,7 @@ export function renderSharedDashboardView(state) {
         if (badge) {
           const n = sharedAuditBuffered.length;
           badge.textContent = n > 0 ? '+' + n : '0';
-          badge.style.display = sharedAuditLivePaused && n > 0 ? 'inline-flex' : 'none';
+          badge.classList.toggle('hidden', !(sharedAuditLivePaused && n > 0));
         }
       }
 

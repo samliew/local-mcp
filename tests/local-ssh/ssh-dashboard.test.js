@@ -41,8 +41,38 @@ describe('Local SSH Dashboard & Service', () => {
 
     assert.match(html, /pq-vps/);
     assert.match(html, /203\.0\.113\.10/);
+    assert.match(html, /data-setup-page="ssh"/);
+    assert.match(html, /id="ssh-secret-modal"/);
+    assert.match(html, /ssh-secret-clear-password/);
+    assert.match(html, /ssh-secret-clear-privatekey/);
+    assert.match(html, /ssh-secret-clear-passphrase/);
+    assert.match(html, /merge:\s*true/);
+    assert.match(html, /class="col-host"/);
+    assert.match(html, /class="col-badges"/);
+    assert.match(html, /class="chip-wrap"/);
+    assert.match(html, /class="row-actions"/);
+    assert.match(html, /class="btn primary btn-sm"/);
+    assert.match(html, /async function refreshSshView\(\)/);
     assert.doesNotMatch(html, /<style[\s>]/i);
     assert.doesNotMatch(html, /\bwindow\.(alert|confirm|prompt)\s*\(/);
+
+    const roHtml = renderSshDashboardHtml({
+      services: [{ id: 'ssh', label: 'Local SSH', dashboardPath: '/ssh', running: true }],
+      paused: false,
+      settings: { allowAiCommands: false, allowAiFiles: false, readOnly: false, disabledTools: [] },
+      hosts: [],
+      tools: [],
+      telemetry: { totalRequests: 2, sampleCount: 2, p50Ms: 12, p95Ms: 28 },
+      auditEntries: [],
+      dashboardSections: {},
+      sharedSettings: { readOnlyMode: true },
+      globalReadOnly: true,
+      readOnly: true,
+    });
+    assert.match(roHtml, /id="ssh-global-allow-cmd"[^>]*disabled/);
+    assert.match(roHtml, /id="ssh-global-allow-files"[^>]*disabled/);
+    assert.match(roHtml, /class="lock-hint"/);
+    assert.doesNotMatch(roHtml, /Add a host below/);
 
     const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
     assert.ok(scripts.length >= 1, 'must include inline script');

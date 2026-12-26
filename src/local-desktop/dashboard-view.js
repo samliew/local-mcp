@@ -1,6 +1,5 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
-import { ICONS } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -10,6 +9,7 @@ import {
 } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderLogLinesHtml,
   renderLogViewerClientScript,
@@ -17,7 +17,9 @@ import {
   renderReopenSetupButton,
   renderScreenshotGalleryClientScript,
   renderScreenshotGallerySectionHtml,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
@@ -523,6 +525,7 @@ export function renderDesktopDashboardView(state) {
       } Renewed automatically during setup and Remote Agent reinstall.`
     : `Serves the browser viewer over local HTTPS on port <span class="mono">${mcPort}</span>. Accept the one-time browser security warning on your local network, or enable Tailscale HTTPS for a trusted certificate.`;
 
+  const isWin = state.isWindows !== undefined ? Boolean(state.isWindows) : process.platform === 'win32';
   const desktopBlockedReasons = /** @type {Record<string, string>} */ ({});
   if (!state.allowScreenCapture) {
     for (const n of [
@@ -531,6 +534,7 @@ export function renderDesktopDashboardView(state) {
       'screen_ocr',
       'desktop_analyze_screen',
       'desktop_watch_screen',
+      'desktop_run_task',
     ]) {
       desktopBlockedReasons[n] = 'Blocked because Allow Screen Capture is OFF.';
     }
@@ -540,7 +544,9 @@ export function renderDesktopDashboardView(state) {
   }
   if (!state.allowDesktopInput) {
     for (const n of ['desktop_mouse', 'desktop_keyboard', 'desktop_input_batch', 'desktop_run_task']) {
-      desktopBlockedReasons[n] = 'Blocked because Allow Desktop Input is OFF.';
+      desktopBlockedReasons[n] = desktopBlockedReasons[n]
+        ? 'Blocked because Allow Screen Capture and Allow Desktop Input are OFF.'
+        : 'Blocked because Allow Desktop Input is OFF.';
     }
   }
   const remoteBlockedReasons = /** @type {Record<string, string>} */ ({});
@@ -618,30 +624,30 @@ export function renderDesktopDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-info'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'STANDARD'}</div>
-              <div class="meta">Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${escapeHtml(state.inputBackend)})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${escapeHtml(state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct')}` : ''} • Tools: ${availableCount}</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
-${
-  (state.isWindows !== undefined ? state.isWindows : process.platform === 'win32')
-    ? `
-                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
-    : ''
-}
-              </div>
-            </div>
-            <div class="card overview-card ${deskStatusText === 'RUNNING' ? 'status-ok' : deskStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(deskStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${deskEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="desktop" data-enabled="${deskEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${deskEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="desktop" data-mode="quick" data-tooltip="Reload Local Desktop handler without restarting the daemon.">Reload</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="desktop" data-mode="full" data-tooltip="Fully stop and restart the Local Desktop service.">Restart</button>
-                <button type="button" class="btn${deskHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Run diagnostics and auto-repair for Local Desktop and Remote Plugin.">Self-Repair</button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveRo,
+              serviceReadOnly: Boolean(state.readOnly),
+              globalReadOnly: Boolean(state.globalReadOnly),
+              detailText: `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${state.inputBackend})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct'}` : ''} • Tools: ${availableCount}`,
+              toggleTooltip: 'Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input).',
+              extraHtml: isWin
+                ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
+                : '',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'desktop',
+              serviceLabel: 'Local Desktop',
+              statusLabel: deskStatusText,
+              statusClass:
+                deskStatusText === 'RUNNING' ? 'status-ok' : deskStatusText === 'DISABLED' ? '' : 'status-err',
+              running: deskStatusText === 'RUNNING',
+              enabled: deskEnabled,
+              hasIssue: deskHasIssue,
+              repairLabel: 'Self-Repair',
+              reloadTooltip: 'Reload Local Desktop handler without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local Desktop service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Desktop and Remote Plugin.',
+            })}
             <div class="card overview-card">
               <h2>Capture Profile</h2>
               <div class="metric">${state.maxImageWidth}px</div>
@@ -745,10 +751,10 @@ ${
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-hud">
-                    <span class="toggle-title">Live HUD Overlay (Win32)</span>
-                    <span class="switch"><input id="set-desk-hud" type="checkbox" data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="toggle-title">Live HUD Overlay${!isWin ? ' <span class="lock-hint">Windows only</span>' : ''}</span>
+                    <span class="switch"><input id="set-desk-hud" type="checkbox" data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''}${!isWin ? ' disabled title="Windows only: native click-through HUD overlay requires Win32."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Shows a click-through blue border &amp; "PRESS ESC TO STOP" banner during Windows desktop automation.</div>
+                  <div class="field-desc">Shows a click-through blue border &amp; "PRESS ESC TO STOP" banner during desktop automation on Windows (Win32).${!isWin ? ' Not supported on this platform.' : ''}</div>
                 </div>
               </div>
             </div>
@@ -759,7 +765,7 @@ ${
                     <span class="toggle-title">ESC Kill-Switch</span>
                     <span class="switch"><input id="set-desk-esc" type="checkbox" data-autosave-key="escapeKillSwitchEnabled" ${state.escapeKillSwitchEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Halts automation immediately when Escape is pressed.</div>
+                  <div class="field-desc">Halts automation immediately when Escape is pressed (Win32, macOS CGEventSourceKeyState, and Linux X11 XQueryKeymap).</div>
                 </div>
               </div>
             </div>
@@ -814,7 +820,10 @@ ${
             state.disabledTools ?? [],
             effectiveRo,
             Object.keys(desktopBlockedReasons),
-            undefined,
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'write', label: 'Write' },
+            ],
             {
               globalReadOnly: Boolean(state.globalReadOnly),
               blockedReasons: desktopBlockedReasons,
@@ -889,7 +898,14 @@ ${
                   </tr>
                 </thead>
                 <tbody id="mc-shares-tbody">
-                  <tr><td colspan="6" class="muted">${mcRunning ? 'Loading active sessions…' : mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}</td></tr>
+                  ${renderEmptyTableRowHtml(
+                    6,
+                    mcRunning
+                      ? 'Loading active sessions…'
+                      : mcState === 'not_installed'
+                        ? 'Remote Plugin is not installed.'
+                        : 'Remote Plugin is not running.'
+                  )}
                 </tbody>
               </table>
             </div>

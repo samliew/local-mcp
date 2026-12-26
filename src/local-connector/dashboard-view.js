@@ -12,10 +12,14 @@ import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
+  renderFormModalHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
@@ -40,7 +44,10 @@ import { listConnectorPresets } from './presets.js';
 function renderConnectionRowsHtml(connections) {
   const list = Array.isArray(connections) ? connections : [];
   if (list.length === 0) {
-    return `<tr><td colspan="6" class="muted">No connections configured yet. Choose a preset below or add a custom connection.</td></tr>`;
+    return renderEmptyTableRowHtml(
+      6,
+      'No connections configured yet. Click + Add Connection above or pick one from Built-in Presets.'
+    );
   }
   return list
     .map((c) => {
@@ -78,21 +85,23 @@ function renderConnectionRowsHtml(connections) {
       const actionsCount = Array.isArray(c.actions) ? c.actions.length : 0;
 
       return `<tr>
-        <td>
-          <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></div>
-          <div class="field-desc mono">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}</div>
+        <td class="col-name">
+          <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">${escapeHtml(id)}</span></div>
+          <div class="meta mono mono-url">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}</div>
         </td>
         <td class="nowrap muted mono">${escapeHtml(preset)} · ${escapeHtml(kind)}</td>
         <td class="mono">${escapeHtml(authLabel)}</td>
-        <td class="nowrap">
-          ${enabled ? `<span class="muted" data-conn-status="${escapeHtml(id)}">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}">Disabled</span>`}
-          ${readOnly ? '<span class="pill warn">RO</span>' : ''}
-          ${approval && approval !== 'writes' ? `<span class="muted">· ${escapeHtml(approval)}</span>` : ''}
-          ${actionsCount > 0 ? `<span class="muted">· ${actionsCount} act</span>` : ''}
+        <td class="col-badges">
+          <div class="chip-wrap">
+            ${enabled ? `<span class="pill ok" data-conn-status="${escapeHtml(id)}">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}">Disabled</span>`}
+            ${readOnly ? '<span class="pill warn">RO</span>' : ''}
+            ${approval && approval !== 'writes' ? `<span class="pill">${escapeHtml(approval)}</span>` : ''}
+            ${actionsCount > 0 ? `<span class="pill">${actionsCount} act</span>` : ''}
+          </div>
         </td>
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
-          <div class="controls mt-0">
+          <div class="row-actions">
             <button type="button" class="btn btn-icon" data-action="conn-test" data-conn-id="${escapeHtml(id)}" aria-label="Test ${escapeHtml(name)}" data-tooltip="Test connectivity">${ICONS.zap}</button>
             ${
               authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials'
@@ -265,8 +274,6 @@ function renderConnectorWidgetsScript(opts) {
           setVal('conn-oauth-token-auth', defaultAuth.oauth2.tokenAuthMethod || 'client_secret_post');
         }
         updateAuthVisibility();
-        const formEl = document.getElementById('conn-editor-panel');
-        if (formEl && formEl.scrollIntoView) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
         toast('Loaded preset: ' + preset.name);
       }
 
@@ -305,8 +312,6 @@ function renderConnectorWidgetsScript(opts) {
           const conn = (connState.connections || []).find((c) => c.id === id);
           if (conn) {
             populateConnectionForm(conn);
-            const formEl = document.getElementById('conn-editor-panel');
-            if (formEl && formEl.scrollIntoView) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
         },
         resetForm: () => populateConnectionForm(null),
@@ -320,7 +325,10 @@ function renderConnectorWidgetsScript(opts) {
       try {
         const params = new URLSearchParams(window.location.search);
         const editId = params.get('edit');
-        if (editId) window.lmcpConnectorHelpers.populateById(editId);
+        if (editId) {
+          window.lmcpConnectorHelpers.populateById(editId);
+          if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
+        }
         const oauthStatus = params.get('oauth');
         const oauthId = params.get('id') || '';
         if (oauthStatus === 'ok') {
@@ -457,24 +465,25 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-info'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'STANDARD'}</div>
-              <div class="meta">Origin Lock: ON • Self-Port &amp; IMDS Guard: ON • Tools: ${availableCount}</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
-              </div>
-            </div>
-            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(svcStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="connector" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="connector" data-mode="quick" data-tooltip="Reload Local Connector settings and connections.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="connector" data-mode="full" data-tooltip="Fully stop and restart the Local Connector service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
-                <button type="button" class="btn${connHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="connector" data-tooltip="Run diagnostics and auto-repair for Local Connector.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveRo,
+              serviceReadOnly,
+              globalReadOnly: Boolean(state.globalReadOnly),
+              detailText: `Origin Lock: ON • Self-Port & IMDS Guard: ON • Tools: ${availableCount}`,
+              toggleTooltip: 'Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'connector',
+              serviceLabel: 'Local Connector',
+              statusLabel: svcStatusText,
+              statusClass: svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err',
+              running: svcStatusText === 'RUNNING',
+              enabled: svcEnabled,
+              hasIssue: connHasIssue,
+              reloadTooltip: 'Reload Local Connector settings and connections.',
+              restartTooltip: 'Fully stop and restart the Local Connector service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Connector.',
+            })}
             <div class="card overview-card">
               <h2>Connections</h2>
               <div class="metric">${enabledCount} / ${connections.length}</div>
@@ -512,14 +521,19 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <script id="connector-page-meta" type="application/json">${pageMetaJson}</script>
+          <div class="controls mb-10">
+            <button type="button" class="btn primary btn-sm" data-action="conn-open-new">+ Add Connection</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="conn-secrets-modal">Update Credentials…</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="conn-actions-modal">Saved Actions…</button>
+          </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Connections">
             <table>
               <thead>
                 <tr>
-                  <th scope="col" class="col-xl">Connection</th>
+                  <th scope="col" class="col-name">Connection</th>
                   <th scope="col" class="nowrap">Preset / Kind</th>
                   <th scope="col" class="col-md">Auth</th>
-                  <th scope="col" class="nowrap">Policy</th>
+                  <th scope="col" class="col-badges">Policy</th>
                   <th scope="col" class="nowrap">Health</th>
                   <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
@@ -530,12 +544,14 @@ export function renderConnectorDashboardView(state) {
             </table>
           </div>
 
-          <div id="conn-editor-panel" class="subpanel">
-            <div class="svc-subpanel-header">
-              <div class="subpanel-title">Add / Edit Connection</div>
-              <div class="controls mt-0">
-                <button type="button" class="btn btn-sm" data-action="conn-form-reset">New</button>
-              </div>
+          ${renderFormModalHtml({
+            id: 'conn-editor-modal',
+            title: 'Add / Edit Connection',
+            subtitle: 'Configure API base URL, authentication, approval policy, and path allowlists.',
+            size: 'lg',
+            bodyHtml: `<div id="conn-editor-panel">
+            <div class="controls mb-8">
+              <button type="button" class="btn btn-sm" data-action="conn-form-reset">Reset Form</button>
             </div>
             <div class="row mt-10">
               <div class="field">
@@ -729,14 +745,17 @@ export function renderConnectorDashboardView(state) {
                 </div>
               </div>
             </div>
+          </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="conn-save">Save Connection</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
+          })}
 
-            <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="conn-save">Save</button>
-            </div>
-          </div>
-
-          <div class="subpanel">
-            <div class="subpanel-title">Credentials &amp; Secrets</div>
+          ${renderFormModalHtml({
+            id: 'conn-secrets-modal',
+            title: 'Credentials & Secrets',
+            subtitle: 'Select a connection ID to set or replace credentials. Stored values are never displayed.',
+            size: 'md',
+            bodyHtml: `<div id="conn-secrets-panel">
             <div id="conn-secret-hint" class="field-desc">Select a connection ID to set or replace credentials. Stored values are never displayed.</div>
             <div class="row mt-10">
               <div class="field">
@@ -762,14 +781,18 @@ export function renderConnectorDashboardView(state) {
                 <input id="conn-secret-password" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
             </div>
-            <div class="controls mt-10">
-              <button type="button" class="btn" data-action="conn-save-secrets">Save</button>
-            </div>
-          </div>
+          </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="conn-save-secrets">Save Credentials</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
+          })}
 
-          <div class="subpanel">
-            <div class="subpanel-title">Saved Actions Editor</div>
-            <div class="field-desc">Define named actions (e.g. <code>list-issues</code> → <code>GET /repos/{owner}/{repo}/issues</code>) so AI agents can call them via <code>connection_action_run</code>.</div>
+          ${renderFormModalHtml({
+            id: 'conn-actions-modal',
+            title: 'Saved Actions Editor',
+            subtitle: 'Define named actions so AI agents can call them via connection_action_run.',
+            size: 'md',
+            bodyHtml: `<div id="conn-actions-panel">
+            <div class="field-desc">Example: <code>list-issues</code> → <code>GET /repos/{owner}/{repo}/issues</code></div>
             <div class="row mt-10">
               <div class="field">
                 <label for="conn-action-conn-id">Connection ID</label>
@@ -804,11 +827,11 @@ export function renderConnectorDashboardView(state) {
                 <input id="conn-action-desc" type="text" data-no-autosave="true" placeholder="Returns open issues for a repository" />
               </div>
             </div>
-            <div class="controls mt-10">
-              <button type="button" class="btn" data-action="conn-action-save">Save</button>
-              <button type="button" class="btn danger" data-action="conn-action-delete">Delete</button>
-            </div>
-          </div>
+          </div>`,
+            footerHtml: `<button type="button" class="btn danger" data-action="conn-action-delete">Delete</button>
+              <button type="button" class="btn primary" data-action="conn-action-save">Save Action</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
+          })}
         </div>
       </details>
     </div>
@@ -820,48 +843,53 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="field-desc">Federate external <code>mcp-stdio</code> or <code>mcp-http</code> MCP servers through Local Connector with policy allow/blocklists, Read-Only Mode, and Approval Queue guardrails.</div>
-          ${
-            federatedServers.length === 0
-              ? '<p class="muted mt-10">No external MCP servers configured. Add a connection with kind <code>mcp-stdio</code> or <code>mcp-http</code> above.</p>'
-              : `<div class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="External MCP Servers">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th scope="col" class="col-md">Server</th>
-                        <th scope="col" class="nowrap">Transport</th>
-                        <th scope="col" class="nowrap">State</th>
-                        <th scope="col" class="nowrap">Tools</th>
-                        <th scope="col" class="nowrap">Projection</th>
-                        <th scope="col" class="text-right nowrap">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${federatedServers
+          <div class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="External MCP Servers">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" class="col-name">Server</th>
+                  <th scope="col" class="nowrap">Transport</th>
+                  <th scope="col" class="nowrap">State</th>
+                  <th scope="col" class="nowrap">Tools</th>
+                  <th scope="col" class="nowrap">Projection</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  federatedServers.length === 0
+                    ? renderEmptyTableRowHtml(
+                        6,
+                        'No external MCP servers configured. Click + Add Connection above and choose mcp-stdio or mcp-http.'
+                      )
+                    : federatedServers
                         .map((srv) => {
                           const sid = String(srv.connectionId || srv.id || '');
                           const st = String(srv.status || srv.state || 'idle');
                           const badge =
                             st === 'connected' ? 'ok' : st === 'connecting' ? 'warn' : st === 'error' ? 'err' : '';
                           return `<tr>
-                            <td>
-                              <div><strong>${escapeHtml(String(srv.name || sid))}</strong></div>
-                              <div class="field-desc mono">${escapeHtml(sid)}${srv.lastError ? ` • ${escapeHtml(String(srv.lastError))}` : ''}</div>
+                            <td class="col-name">
+                              <div><strong>${escapeHtml(String(srv.name || sid))}</strong> <span class="mono muted">${escapeHtml(sid)}</span></div>
+                              ${srv.lastError ? `<div class="meta">${escapeHtml(String(srv.lastError))}</div>` : ''}
                             </td>
                             <td class="nowrap"><span class="pill">${escapeHtml(String(srv.kind || ''))}</span></td>
                             <td class="nowrap"><span class="pill ${badge}">${escapeHtml(st)}</span></td>
-                            <td class="nowrap mono">${Number(srv.toolCount || 0)}</td>
+                            <td class="nowrap mono num">${Number(srv.toolCount || 0)}</td>
                             <td class="nowrap"><span class="pill">${srv.exposeToolsDirectly ? 'Projected' : 'Gateway Only'}</span></td>
                             <td class="text-right nowrap">
-                              <button type="button" class="btn" data-action="conn-mcp-refresh" data-conn-id="${escapeHtml(sid)}">Refresh</button>
-                              <button type="button" class="btn danger" data-action="conn-mcp-disconnect" data-conn-id="${escapeHtml(sid)}">Disconnect</button>
+                              <div class="row-actions">
+                                <button type="button" class="btn btn-sm" data-action="conn-mcp-refresh" data-conn-id="${escapeHtml(sid)}">Refresh</button>
+                                <button type="button" class="btn btn-sm danger" data-action="conn-mcp-disconnect" data-conn-id="${escapeHtml(sid)}">Disconnect</button>
+                              </div>
                             </td>
                           </tr>`;
                         })
-                        .join('\n')}
-                    </tbody>
-                  </table>
-                </div>`
-          }
+                        .join('\n')
+                }
+              </tbody>
+            </table>
+          </div>
         </div>
       </details>
     </div>
@@ -876,9 +904,9 @@ export function renderConnectorDashboardView(state) {
             <table>
               <thead>
                 <tr>
-                  <th scope="col" class="col-md">Preset</th>
+                  <th scope="col" class="col-name">Preset</th>
                   <th scope="col" class="nowrap">Kind</th>
-                  <th scope="col" class="col-sm">Auth</th>
+                  <th scope="col" class="col-badges">Auth</th>
                   <th scope="col" class="col-xl">Base URL / Docs</th>
                   <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
@@ -887,15 +915,14 @@ export function renderConnectorDashboardView(state) {
                 ${presets
                   .map(
                     (p) => `<tr>
-                      <td>
-                        <div><strong>${escapeHtml(p.name)}</strong></div>
-                        <div class="field-desc mono">${escapeHtml(p.id)}</div>
-                      </td>
+                      <td class="col-name nowrap"><strong>${escapeHtml(p.name)}</strong> <span class="muted mono">${escapeHtml(p.id)}</span></td>
                       <td class="nowrap"><span class="pill">${escapeHtml(p.kind)}</span></td>
-                      <td class="nowrap">${(p.authTypes ?? []).length ? (p.authTypes ?? []).map((a) => `<span class="pill">${escapeHtml(a)}</span>`).join(' ') : '<span class="pill">none</span>'}</td>
-                      <td class="mono">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</td>
+                      <td class="col-badges"><div class="chip-wrap">${(p.authTypes ?? []).length ? (p.authTypes ?? []).map((a) => `<span class="pill">${escapeHtml(a)}</span>`).join('') : '<span class="pill">none</span>'}</div></td>
+                      <td class="mono mono-url">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</td>
                       <td class="text-right nowrap">
-                        <button type="button" class="btn btn-sm" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}" data-tooltip="Load ${escapeHtml(p.name)} preset into the connection editor.">Use</button>
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-sm" data-action="conn-use-preset" data-preset-id="${escapeHtml(p.id)}" data-tooltip="Load ${escapeHtml(p.name)} preset into the connection editor.">Use</button>
+                        </div>
                       </td>
                     </tr>`
                   )
@@ -989,22 +1016,22 @@ export function renderConnectorDashboardView(state) {
       'sec-connector-agent',
       'sec-connector-audit',
     ],
-    helperJs: `
-      function blurActiveInSection(sectionId) {
-        if (typeof window.lmcpBlurActiveInSection === 'function') {
-          window.lmcpBlurActiveInSection(sectionId);
-        }
-      }
-    `,
     extraActionsJs: `
+      if (action === 'conn-open-new') {
+        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.resetForm();
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
+        return;
+      }
       if (action === 'conn-use-preset') {
         const pid = btn.getAttribute('data-preset-id') || '';
         if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.applyPreset(pid);
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
         return;
       }
       if (action === 'conn-edit') {
         const cid = btn.getAttribute('data-conn-id') || '';
         if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.populateById(cid);
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
         return;
       }
       if (action === 'conn-form-reset') {
@@ -1084,8 +1111,9 @@ export function renderConnectorDashboardView(state) {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/connector/connections', payload);
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-editor-modal');
           window.showToast('Connection "' + payload.id + '" saved', { type: 'success' });
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1127,8 +1155,9 @@ export function renderConnectorDashboardView(state) {
             const el = document.getElementById(fid);
             if (el && 'value' in el) el.value = '';
           });
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-secrets-modal');
           window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Secret update failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1147,7 +1176,7 @@ export function renderConnectorDashboardView(state) {
           window.showToast('Test failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         }
         return;
@@ -1159,14 +1188,16 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/toggle', { id, enabled });
           btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
-          btn.textContent = enabled ? 'Disable' : 'Enable';
+          btn.setAttribute('data-tooltip', enabled ? 'Disable connection' : 'Enable connection');
+          btn.setAttribute('aria-label', (enabled ? 'Disable ' : 'Enable ') + id);
+          btn.classList.toggle('btn-danger-hover', enabled);
           const statusPill = btn.closest('tr')?.querySelector('[data-conn-status]');
           if (statusPill) {
             statusPill.textContent = enabled ? 'Enabled' : 'Disabled';
             statusPill.classList.toggle('ok', enabled);
           }
           window.showToast('Connection "' + id + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1189,7 +1220,7 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/delete', { id });
           window.showToast('Connection "' + id + '" deleted', { type: 'success' });
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Delete failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1209,7 +1240,7 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/mcp/refresh', { id });
           window.showToast('Refreshed MCP tools for "' + id + '"', { type: 'success' });
-          blurActiveInSection('sec-connector-mcp');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-mcp');
           await refreshView();
         } catch (err) {
           window.showToast('MCP refresh failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1224,7 +1255,7 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/mcp/disconnect', { id });
           window.showToast('Disconnected MCP server "' + id + '"', { type: 'success' });
-          blurActiveInSection('sec-connector-mcp');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-mcp');
           await refreshView();
         } catch (err) {
           window.showToast('MCP disconnect failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1239,7 +1270,7 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/oauth/disconnect', { id });
           window.showToast('OAuth disconnected for "' + id + '"', { type: 'success' });
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Disconnect failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -1285,8 +1316,9 @@ export function renderConnectorDashboardView(state) {
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/connector/actions', body);
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-actions-modal');
           window.showToast('Saved Action "' + actionId + '" ' + (op === 'delete' ? 'deleted' : 'saved'), { type: 'success' });
-          blurActiveInSection('sec-connector-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Saved Action error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });

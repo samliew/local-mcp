@@ -13,12 +13,15 @@ import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
-  renderFormModalHtml,
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
+  renderFormModalHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTelemetrySection,
   renderToolTogglesHtml,
@@ -124,7 +127,10 @@ export function buildDraftMacroFromAuditCalls(calls, opts = {}) {
 function renderAuditMacroRowsHtml(recentToolCalls) {
   const list = Array.isArray(recentToolCalls) ? recentToolCalls : [];
   if (list.length === 0) {
-    return `<tr><td colspan="4" class="muted">No recent successful tool calls recorded yet. Run tools across services, then select 2+ calls here to generate a macro.</td></tr>`;
+    return renderEmptyTableRowHtml(
+      4,
+      'No recent successful tool calls recorded yet. Run tools across services, then select 2+ calls here to generate a macro.'
+    );
   }
   return list
     .map((c, idx) => {
@@ -149,7 +155,10 @@ function renderAuditMacroRowsHtml(recentToolCalls) {
 function renderWorkflowRowsHtml(workflows) {
   const list = Array.isArray(workflows) ? workflows : [];
   if (list.length === 0) {
-    return `<tr><td colspan="6" class="muted">No workflows saved yet. Create a YAML or JSON workflow below.</td></tr>`;
+    return renderEmptyTableRowHtml(
+      6,
+      'No workflows saved yet. Click "+ New / Edit Workflow" to create a YAML or JSON workflow.'
+    );
   }
   return list
     .map((wf) => {
@@ -172,20 +181,22 @@ function renderWorkflowRowsHtml(workflows) {
         : '';
 
       return `<tr>
-        <td>
+        <td class="col-name">
           <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></div>
           ${wf.description ? `<div class="field-desc">${escapeHtml(String(wf.description))}</div>` : ''}
         </td>
         <td class="mono nowrap">${stepCount} step${stepCount === 1 ? '' : 's'}</td>
-        <td class="nowrap">
-          <span class="pill ${writeSteps > 0 ? 'warn' : 'info'}">${writeSteps > 0 ? `${writeSteps} write` : 'Read-Only'}</span>
-          ${exposeAsTool ? `<span class="pill info">macro_${escapeHtml(id)}</span>` : ''}
-          <span class="pill ${wf.allowRemoteMcp ? 'ok' : ''}">${wf.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
+        <td class="col-badges">
+          <div class="chip-wrap">
+            <span class="pill ${writeSteps > 0 ? 'warn' : 'info'}">${writeSteps > 0 ? `${writeSteps} write` : 'Read-Only'}</span>
+            ${exposeAsTool ? `<span class="pill info">macro_${escapeHtml(id)}</span>` : ''}
+            <span class="pill ${wf.allowRemoteMcp ? 'ok' : ''}">${wf.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
+          </div>
         </td>
         <td class="nowrap">${schedPill}${webhookPill}</td>
         <td class="nowrap"><span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span></td>
         <td class="text-right nowrap">
-          <div class="controls mt-0">
+          <div class="row-actions">
             <button type="button" class="btn btn-icon" data-action="wf-dry-run" data-wf-id="${escapeHtml(id)}" aria-label="Dry Run ${escapeHtml(name)}" data-tooltip="Dry Run — preview execution layers and write steps">${ICONS.zap}</button>
             <button type="button" class="btn btn-icon primary" data-action="wf-run" data-wf-id="${escapeHtml(id)}" aria-label="Run ${escapeHtml(name)}" data-tooltip="Run workflow">${ICONS.play}</button>
             <button type="button" class="btn btn-icon" data-action="wf-edit" data-wf-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit workflow">${ICONS.pencil}</button>
@@ -206,7 +217,7 @@ function renderWorkflowRowsHtml(workflows) {
 function renderScheduleRowsHtml(schedules) {
   const list = Array.isArray(schedules) ? schedules : [];
   if (list.length === 0) {
-    return `<tr><td colspan="6" class="muted">No scheduled workflows configured. Add a <code>schedule</code> block to any workflow.</td></tr>`;
+    return renderEmptyTableRowHtml(6, 'No scheduled workflows configured. Add a schedule block to any workflow.');
   }
   return list
     .map((s) => {
@@ -219,12 +230,14 @@ function renderScheduleRowsHtml(schedules) {
         emptyText: '—',
       });
       return `<tr>
-        <td><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></td>
+        <td class="col-name"><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></td>
         <td class="mono nowrap">${escapeHtml(String(s.cron || ''))}</td>
         <td class="mono nowrap">${escapeHtml(String(s.timezone || 'UTC'))}</td>
-        <td class="nowrap">
-          <span class="pill ${active ? 'ok' : ''}">${active ? 'Active' : 'Paused'}</span>
-          ${allowWrite ? '<span class="pill warn">Unattended Write</span>' : '<span class="pill info">Read-Only Guard</span>'}
+        <td class="col-badges">
+          <div class="chip-wrap">
+            <span class="pill ${active ? 'ok' : ''}">${active ? 'Active' : 'Paused'}</span>
+            ${allowWrite ? '<span class="pill warn">Unattended Write</span>' : '<span class="pill info">Read-Only Guard</span>'}
+          </div>
         </td>
         <td class="mono nowrap"${nextRunTs.attrs}>${nextRunTs.text}</td>
         <td class="text-right nowrap">
@@ -244,7 +257,7 @@ function renderRunsRowsHtml(activeRuns, recentRuns) {
   const active = Array.isArray(activeRuns) ? activeRuns : [];
   const recent = Array.isArray(recentRuns) ? recentRuns : [];
   if (active.length === 0 && recent.length === 0) {
-    return `<tr><td colspan="6" class="muted">No workflow runs recorded yet.</td></tr>`;
+    return renderEmptyTableRowHtml(6, 'No workflow runs recorded yet.');
   }
   const activeHtml = active.map((r) => {
     const runId = String(r.runId || '');
@@ -253,8 +266,8 @@ function renderRunsRowsHtml(activeRuns, recentRuns) {
       emptyText: '—',
     });
     return `<tr>
-      <td class="mono">${escapeHtml(runId.slice(0, 8))}</td>
-      <td><strong>${escapeHtml(String(r.workflowName || r.workflowId || ''))}</strong></td>
+      <td class="mono col-id">${escapeHtml(runId.slice(0, 8))}</td>
+      <td class="col-name"><strong>${escapeHtml(String(r.workflowName || r.workflowId || ''))}</strong></td>
       <td><span class="pill info">${escapeHtml(String(r.trigger || 'manual'))}</span></td>
       <td><span class="pill warn">Running</span></td>
       <td class="mono nowrap"${startedTs.attrs}>${startedTs.text}</td>
@@ -271,8 +284,8 @@ function renderRunsRowsHtml(activeRuns, recentRuns) {
       emptyText: '—',
     });
     return `<tr>
-      <td class="mono">${escapeHtml(String(r.runId || '').slice(0, 8))}</td>
-      <td><strong>${escapeHtml(String(r.workflowName || r.workflowId || ''))}</strong></td>
+      <td class="mono col-id">${escapeHtml(String(r.runId || '').slice(0, 8))}</td>
+      <td class="col-name"><strong>${escapeHtml(String(r.workflowName || r.workflowId || ''))}</strong></td>
       <td><span class="pill">${escapeHtml(String(r.trigger || 'manual'))}</span></td>
       <td><span class="pill ${pillClass}">${escapeHtml(status)}</span></td>
       <td class="mono nowrap"${startedTs.attrs}>${startedTs.text}</td>
@@ -354,8 +367,7 @@ export function renderAutomationDashboardView(data) {
         {
           id: 'automation-enable',
           title: '1. Enable Local Automation',
-          descriptionHtml:
-            'Turn on the Local Automation service in Overview below when you are ready to run workflows.',
+          descriptionHtml: 'Turn on the Local Automation service in Overview when you are ready to run workflows.',
           autoDone: svcEnabled,
         },
         {
@@ -382,24 +394,27 @@ export function renderAutomationDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'APPROVAL-GATED'}</div>
-              <div class="meta">Fail-Closed Cron Writes • Tools: ${availableCount} • Static Scope Preflight</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Automation (blocks write steps and unattended cron writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
-              </div>
-            </div>
-            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(svcStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="automation" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="automation" data-mode="quick" data-tooltip="Reload Local Automation workflows and cron schedules.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Quick Restart</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="automation" data-mode="full" data-tooltip="Fully stop and restart the Local Automation service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Full Restart</span></button>
-                <button type="button" class="btn${autoHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="automation" data-tooltip="Run diagnostics and auto-repair for Local Automation.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveReadOnly,
+              serviceReadOnly,
+              globalReadOnly,
+              statusLabel: effectiveReadOnly ? 'READ-ONLY' : 'APPROVAL-GATED',
+              statusClass: effectiveReadOnly ? 'status-warn' : 'status-ok',
+              detailText: `Fail-Closed Cron Writes • Tools: ${availableCount} • Static Scope Preflight`,
+              toggleTooltip:
+                'Toggle Read-Only mode for Local Automation (blocks write steps and unattended cron writes).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'automation',
+              serviceLabel: 'Local Automation',
+              statusLabel: svcStatusText,
+              enabled: svcEnabled,
+              running: svcStatusText === 'RUNNING',
+              hasIssue: autoHasIssue,
+              reloadTooltip: 'Reload Local Automation workflows and cron schedules.',
+              restartTooltip: 'Fully stop and restart the Local Automation service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Automation.',
+            })}
             <div class="card overview-card">
               <h2>Workflows &amp; Schedules</h2>
               <div class="metric">${workflows.length} / ${schedules.filter((s) => s.active).length} active</div>
@@ -435,7 +450,7 @@ export function renderAutomationDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="controls mb-10">
-            <button type="button" class="btn primary sm" data-lmcp-modal-open="wf-editor-modal">+ New / Edit Workflow</button>
+            <button type="button" class="btn primary btn-sm" data-lmcp-modal-open="wf-editor-modal">+ New / Edit Workflow</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="wf-audit-macro-modal">Audit-to-Macro Builder…</button>
           </div>
           <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
@@ -443,9 +458,9 @@ export function renderAutomationDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Workflow</th>
+                  <th scope="col" class="col-name">Workflow</th>
                   <th scope="col">Steps</th>
-                  <th scope="col">Safety / Macro</th>
+                  <th scope="col" class="col-badges">Safety / Macro</th>
                   <th scope="col">Schedule</th>
                   <th scope="col">Status</th>
                   <th scope="col" class="text-right">Actions</th>
@@ -474,38 +489,36 @@ export function renderAutomationDashboardView(data) {
               <label for="wf-editor-source">Workflow Definition</label>
               <textarea id="wf-editor-source" class="mono" rows="14" data-no-autosave="true" data-lmcp-editor="yaml">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
             </div>
-            <div class="controls mt-10">
-              <button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
+            <div id="wf-dag-preview" class="mt-10 hidden" data-idiomorph-ignore="true"></div>
+            <pre id="wf-dag-step-detail" class="snippet mt-8 hidden" data-idiomorph-ignore="true"></pre>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
               <button type="button" class="btn" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
               <button type="button" class="btn" data-action="wf-toggle-dag" id="wf-toggle-dag-btn" data-tooltip="Visualise workflow steps and dependencies as an interactive DAG">Preview DAG</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Close</button>
-            </div>
-            <div id="wf-dag-preview" class="mt-10" style="display:none;" data-idiomorph-ignore="true"></div>`,
+              <button type="button" class="btn" data-lmcp-modal-close>Close</button>`,
           })}
 
-          <dialog id="wf-webhook-secret-dialog" class="lmcp-payload-dialog" data-idiomorph-ignore="true" aria-modal="true" aria-labelledby="wf-webhook-secret-title">
-            <div class="modal-card">
-              <h3 id="wf-webhook-secret-title">Inbound Webhook Signing Secret</h3>
-              <p class="field-desc mt-8">This HMAC-SHA256 secret is shown once and cannot be retrieved later. Store it securely in your webhook sender (e.g. GitHub Actions, n8n, Zapier, or Home Assistant).</p>
-              <div class="field mt-10">
-                <label for="wf-webhook-endpoint-value">Inbound Endpoint Path</label>
-                <div class="controls mt-4">
-                  <input id="wf-webhook-endpoint-value" type="text" readonly class="mono flex-1" />
-                  <button type="button" class="btn" id="wf-webhook-endpoint-copy">Copy Path</button>
-                </div>
-              </div>
-              <div class="field mt-10">
-                <label for="wf-webhook-secret-value">HMAC-SHA256 Secret</label>
-                <div class="controls mt-4">
-                  <input id="wf-webhook-secret-value" type="text" readonly class="mono flex-1" />
-                  <button type="button" class="btn primary" id="wf-webhook-secret-copy">Copy Secret</button>
-                </div>
-              </div>
-              <div class="controls mt-12">
-                <button type="button" class="btn" id="wf-webhook-secret-close">Close</button>
+          ${renderFormModalHtml({
+            id: 'wf-webhook-secret-dialog',
+            title: 'Inbound Webhook Signing Secret',
+            subtitle:
+              'Shown once and cannot be retrieved later. Store it securely in your webhook sender (e.g. GitHub Actions, n8n, Zapier, or Home Assistant).',
+            size: 'md',
+            bodyHtml: `<div class="field">
+              <label for="wf-webhook-endpoint-value">Inbound Endpoint Path</label>
+              <div class="controls mt-4">
+                <input id="wf-webhook-endpoint-value" type="text" readonly class="mono flex-1" data-no-autosave="true" />
+                <button type="button" class="btn" id="wf-webhook-endpoint-copy">Copy Path</button>
               </div>
             </div>
-          </dialog>
+            <div class="field mt-10">
+              <label for="wf-webhook-secret-value">HMAC-SHA256 Secret</label>
+              <div class="controls mt-4">
+                <input id="wf-webhook-secret-value" type="text" readonly class="mono flex-1" data-no-autosave="true" />
+                <button type="button" class="btn primary" id="wf-webhook-secret-copy">Copy Secret</button>
+              </div>
+            </div>`,
+            footerHtml: `<button type="button" class="btn" id="wf-webhook-secret-close" data-lmcp-modal-close>Close</button>`,
+          })}
 
           ${renderFormModalHtml({
             id: 'wf-audit-macro-modal',
@@ -527,11 +540,9 @@ export function renderAutomationDashboardView(data) {
                   ${renderAuditMacroRowsHtml(recentToolCalls)}
                 </tbody>
               </table>
-            </div>
-            <div class="controls mt-12">
-              <button type="button" class="btn primary" data-action="wf-from-audit">Save as Macro</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
             </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="wf-from-audit">Save as Macro</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
         </div>
       </details>
@@ -547,10 +558,10 @@ export function renderAutomationDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Workflow</th>
+                  <th scope="col" class="col-name">Workflow</th>
                   <th scope="col">Cron</th>
                   <th scope="col">Timezone</th>
-                  <th scope="col">State</th>
+                  <th scope="col" class="col-badges">State</th>
                   <th scope="col">Next Run</th>
                   <th scope="col" class="text-right">Actions</th>
                 </tr>
@@ -574,8 +585,8 @@ export function renderAutomationDashboardView(data) {
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Run ID</th>
-                  <th scope="col">Workflow</th>
+                  <th scope="col" class="col-id">Run ID</th>
+                  <th scope="col" class="col-name">Workflow</th>
                   <th scope="col">Trigger</th>
                   <th scope="col">Status</th>
                   <th scope="col">Started</th>
@@ -660,37 +671,88 @@ export function renderAutomationDashboardView(data) {
         const pre = document.getElementById('wf-output-preview');
         if (pre) pre.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
       }
+      function setWorkflowEditorValue(textarea, value) {
+        if (!(textarea instanceof HTMLTextAreaElement)) return;
+        textarea.value = value;
+        if (window.LmcpEditor && typeof window.LmcpEditor.syncFromTextarea === 'function') {
+          window.LmcpEditor.syncFromTextarea(textarea);
+        }
+      }
+      function focusWorkflowEditor(textarea) {
+        const cmContent = textarea && textarea.parentElement ? textarea.parentElement.querySelector('.cm-content') : null;
+        if (cmContent instanceof HTMLElement) {
+          cmContent.focus();
+          return;
+        }
+        if (textarea && typeof textarea.focus === 'function') textarea.focus();
+      }
+      function formatDraftMacroYaml(draftObj) {
+        const lines = [
+          'id: ' + draftObj.id,
+          'name: ' + draftObj.name,
+          'description: ' + JSON.stringify(draftObj.description),
+          'enabled: true',
+          'exposeAsTool: true',
+          'inputs:',
+          '  target:',
+          '    type: string',
+          '    description: Primary input value',
+          '    required: false',
+          '    default: ""',
+          'steps:',
+        ];
+        for (const st of draftObj.steps) {
+          lines.push('  - id: ' + st.id);
+          lines.push('    service: ' + st.service);
+          lines.push('    tool: ' + st.tool);
+          if (st.dependsOn.length > 0) {
+            lines.push('    dependsOn: [' + st.dependsOn.join(', ') + ']');
+          }
+          lines.push('    args: ' + JSON.stringify(st.args));
+        }
+        return lines.join('\\n') + '\\n';
+      }
+      let dagScriptPromise = null;
+      function loadDagBundle() {
+        if (window.LmcpDag) return Promise.resolve(true);
+        if (dagScriptPromise) return dagScriptPromise;
+        dagScriptPromise = new Promise((resolve) => {
+          const sc = document.createElement('script');
+          sc.src = '/assets/dag.bundle.js';
+          sc.async = true;
+          sc.onload = () => resolve(Boolean(window.LmcpDag));
+          sc.onerror = () => {
+            dagScriptPromise = null;
+            resolve(false);
+          };
+          document.head.appendChild(sc);
+        });
+        return dagScriptPromise;
+      }
     `,
     extraActionsJs: `
       if (action === 'wf-toggle-dag') {
           const box = document.getElementById('wf-dag-preview');
+          const detailEl = document.getElementById('wf-dag-step-detail');
           const toggleBtn = document.getElementById('wf-toggle-dag-btn');
           if (!box) return;
-          const isOpen = box.style.display !== 'none';
+          const isOpen = !box.classList.contains('hidden');
           if (isOpen) {
-            box.style.display = 'none';
+            box.classList.add('hidden');
+            if (detailEl) detailEl.classList.add('hidden');
             if (toggleBtn) toggleBtn.textContent = 'Preview DAG';
             return;
           }
-          box.style.display = 'block';
+          box.classList.remove('hidden');
           if (toggleBtn) toggleBtn.textContent = 'Hide DAG';
-          if (!window.LmcpDag) {
-            await new Promise((resolve) => {
-              const sc = document.createElement('script');
-              sc.src = '/assets/dag.bundle.js';
-              sc.async = true;
-              sc.onload = () => resolve(true);
-              sc.onerror = () => resolve(false);
-              document.head.appendChild(sc);
-            });
-          }
+          await loadDagBundle();
           const srcEl = document.getElementById('wf-editor-source');
           const rawSrc = srcEl && 'value' in srcEl ? String(srcEl.value || '') : '';
           let parsedWf = null;
           try {
             parsedWf = JSON.parse(rawSrc);
           } catch {
-            // Lightweight YAML step extractor for previewing steps/dependsOn
+            // Lightweight YAML step extractor for previewing steps/dependsOn/when
             const steps = [];
             let cur = null;
             for (const line of rawSrc.split(/\\r?\\n/)) {
@@ -703,10 +765,8 @@ export function renderAutomationDashboardView(data) {
               if (!cur) continue;
               const toolMatch = /^\\s+tool:\\s*(.+)$/.exec(line);
               if (toolMatch) cur.tool = toolMatch[1].trim().replace(/^['"]|['"]$/g, '');
-              const ifMatch = /^\\s+if:\\s*(.+)$/.exec(line);
-              if (ifMatch) cur.if = ifMatch[1].trim();
-              const feMatch = /^\\s+foreach:\\s*(.+)$/.exec(line);
-              if (feMatch) cur.foreach = feMatch[1].trim();
+              const whenMatch = /^\\s+when:\\s*(.+)$/.exec(line);
+              if (whenMatch) cur.when = whenMatch[1].trim().replace(/^['"]|['"]$/g, '');
               const depInline = /^\\s+dependsOn:\\s*\\[([^\\]]*)\\]/.exec(line);
               if (depInline) {
                 cur.dependsOn = depInline[1].split(',').map((d) => d.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
@@ -718,9 +778,11 @@ export function renderAutomationDashboardView(data) {
           if (window.LmcpDag && typeof window.LmcpDag.renderWorkflowDag === 'function') {
             window.LmcpDag.renderWorkflowDag(box, parsedWf, {}, {
               onSelectStep: (stepId) => {
-                const out = document.getElementById('wf-output-preview');
                 const step = Array.isArray(parsedWf.steps) ? parsedWf.steps.find((s) => s.id === stepId) : null;
-                if (out && step) out.textContent = JSON.stringify(step, null, 2);
+                if (detailEl && step) {
+                  detailEl.textContent = JSON.stringify(step, null, 2);
+                  detailEl.classList.remove('hidden');
+                }
               },
             });
           } else {
@@ -737,7 +799,7 @@ export function renderAutomationDashboardView(data) {
           window.showToast('Enter a YAML or JSON workflow definition first.', { type: 'error' });
           return;
         }
-        if (source.includes('allowUnattendedWrite: true') || source.includes('"allowUnattendedWrite": true')) {
+        if (/["']?allowUnattendedWrite["']?\\s*:\\s*true/i.test(source)) {
           const ok = await window.lmcpConfirm({
             title: 'Enable Unattended Cron Writes',
             message: 'This workflow sets allowUnattendedWrite=true, allowing scheduled runs to execute write steps without an interactive approval prompt.',
@@ -795,38 +857,12 @@ export function renderAutomationDashboardView(data) {
           steps,
         };
         const textarea = document.getElementById('wf-editor-source');
-        if (textarea && 'value' in textarea) {
-          if (fmt === 'json') {
-            textarea.value = JSON.stringify(draftObj, null, 2);
-          } else {
-            const lines = [
-              'id: ' + draftObj.id,
-              'name: ' + draftObj.name,
-              'description: ' + JSON.stringify(draftObj.description),
-              'enabled: true',
-              'exposeAsTool: true',
-              'inputs:',
-              '  target:',
-              '    type: string',
-              '    description: Primary input value',
-              '    required: false',
-              '    default: ""',
-              'steps:',
-            ];
-            for (const st of steps) {
-              lines.push('  - id: ' + st.id);
-              lines.push('    service: ' + st.service);
-              lines.push('    tool: ' + st.tool);
-              if (st.dependsOn.length > 0) {
-                lines.push('    dependsOn: [' + st.dependsOn.join(', ') + ']');
-              }
-              lines.push('    args: ' + JSON.stringify(st.args));
-            }
-            textarea.value = lines.join('\\n') + '\\n';
-          }
-          textarea.focus();
+        if (textarea instanceof HTMLTextAreaElement) {
+          const nextSrc = fmt === 'json' ? JSON.stringify(draftObj, null, 2) : formatDraftMacroYaml(draftObj);
+          setWorkflowEditorValue(textarea, nextSrc);
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('wf-audit-macro-modal');
           if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('wf-editor-modal');
+          focusWorkflowEditor(textarea);
           window.showToast('Draft macro loaded into editor. Review and click Save Workflow.', { type: 'success' });
         }
         return;
@@ -837,12 +873,13 @@ export function renderAutomationDashboardView(data) {
         const wf = (meta.workflows || []).find((w) => w.id === wfId);
         const textarea = document.getElementById('wf-editor-source');
         const formatSel = document.getElementById('wf-editor-format');
-        if (wf && textarea && 'value' in textarea) {
+        if (wf && textarea instanceof HTMLTextAreaElement) {
           const isYaml = Boolean(wf.sourceYaml);
-          textarea.value = wf.sourceYaml || JSON.stringify(wf.definition || wf, null, 2);
+          const nextSrc = wf.sourceYaml || JSON.stringify(wf.definition || wf, null, 2);
+          setWorkflowEditorValue(textarea, nextSrc);
           if (formatSel && 'value' in formatSel) formatSel.value = isYaml ? 'yaml' : 'json';
           if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('wf-editor-modal');
-          textarea.focus();
+          focusWorkflowEditor(textarea);
         }
         return;
       }
@@ -896,18 +933,19 @@ export function renderAutomationDashboardView(data) {
                 obj.webhook || {},
                 { enabled: true }
               );
-              sourceEl.value = JSON.stringify(obj, null, 2);
+              setWorkflowEditorValue(sourceEl, JSON.stringify(obj, null, 2));
               window.showToast('Enabled webhook block in JSON editor.', { type: 'success' });
             } catch {
               window.showToast('Editor JSON is not valid yet; fix JSON syntax first.', { type: 'error' });
             }
           } else {
             if (/^webhook:/m.test(cur)) {
-              sourceEl.value = cur.replace(/(^webhook:[\\s\\S]*?\\n\\s*enabled:\\s*)false/m, '$1true');
+              const nextYaml = cur.replace(/^(webhook:\\r?\\n(?:[ \\t]+.*\\r?\\n)*?[ \\t]+enabled:\\s*)false/m, '$1true');
+              setWorkflowEditorValue(sourceEl, nextYaml);
               window.showToast('Webhook block enabled in YAML editor.', { type: 'success' });
             } else {
               const snippet = '\\nwebhook:\\n  enabled: true\\n  allowUnattendedWrite: false\\n  maxPayloadBytes: 65536\\n  maxSkewSeconds: 300\\n  requireTimestamp: true\\n  notifyOn: failure\\n';
-              sourceEl.value = cur.replace(/\\s*$/, '') + snippet;
+              setWorkflowEditorValue(sourceEl, cur.replace(/\\s*$/, '') + snippet);
               window.showToast('Inserted webhook block in YAML editor.', { type: 'success' });
             }
           }

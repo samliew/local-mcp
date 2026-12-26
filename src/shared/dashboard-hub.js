@@ -9,6 +9,27 @@ const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const MCP_SPEC_URL = 'https://modelcontextprotocol.io';
 
 /**
+ * Shifts HTML heading tags down one level (`h1`->`h2`, ..., `h5`->`h6`) outside `<pre>`/`<code>` blocks
+ * so the Developer Hub page keeps a single top-level `<h1>` (`Developer Hub`).
+ *
+ * @param {string} html
+ * @returns {string}
+ */
+export function downgradeHeadingsHtml(html) {
+  return String(html || '')
+    .split(/(<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>)/gi)
+    .map((part, idx) =>
+      idx % 2 === 1
+        ? part
+        : part.replace(
+            /<(\/?)h([1-5])(\b[^>]*)>/gi,
+            (_, slash, level, attrs) => `<${slash}h${Number(level) + 1}${attrs}>`
+          )
+    )
+    .join('');
+}
+
+/**
  * @typedef {'docs' | 'api' | 'playground' | 'system'} DeveloperHubTab
  */
 
@@ -235,7 +256,7 @@ export function renderDeveloperHubView(state) {
         aria-selected="${activeTab === 'system' ? 'true' : 'false'}"
         aria-controls="hub-panel-system"
         tabindex="${activeTab === 'system' ? '0' : '-1'}"
-      >System <span id="hub-tab-system-dot" class="hub-tab-dot${updateAvailable ? '' : ' hidden'}" aria-label="Update available"></span></button>
+      >System <span id="hub-tab-system-dot" class="hub-tab-dot${updateAvailable ? '' : ' hidden'}" role="img" aria-label="Update available"></span></button>
     </div>
 
     <div
@@ -270,7 +291,7 @@ export function renderDeveloperHubView(state) {
 
         <section class="panel hub-main" aria-label="Documentation">
           <article class="markdown-body">
-            ${state.readme?.html || ''}
+            ${downgradeHeadingsHtml(state.readme?.html || '')}
           </article>
         </section>
       </div>
@@ -374,7 +395,7 @@ export function renderDeveloperHubView(state) {
               type="button"
               id="btn-hub-apply-update"
               class="btn primary${updateAvailable ? '' : ' hidden'}"${canRunMaintenance ? '' : ' disabled data-loopback-locked="true" data-tooltip="Applying updates requires loopback or enabled LAN access."'}
-            >Update Now</button>
+            >Update Now</button>${canRunMaintenance ? '' : `\n            <span id="hub-apply-update-lock-hint" class="lock-hint${updateAvailable ? '' : ' hidden'}" data-tooltip="Applying updates requires loopback or enabled LAN access.">Loopback only</span>`}
           </div>
 
           <div class="hub-update-toggles">
@@ -551,6 +572,8 @@ export function renderDeveloperHubView(state) {
       }
     }
     if (applyBtn) applyBtn.classList.toggle('hidden', !avail);
+    const applyLockHint = document.getElementById('hub-apply-update-lock-hint');
+    if (applyLockHint) applyLockHint.classList.toggle('hidden', !avail);
     if (errBox) {
       if (data.lastError && data.lastError.message) {
         const ver = data.lastError.targetVersion ? ' (v' + data.lastError.targetVersion + ')' : '';

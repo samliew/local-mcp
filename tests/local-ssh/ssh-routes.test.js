@@ -77,6 +77,27 @@ describe('handleSshRoutes (/api/ssh/*)', () => {
     assert.equal(secCase.getSent()?.status, 200);
     assert.equal(secCase.getSent()?.payload?.updated, 'h1');
 
+    /** @type {any} */
+    let receivedOpts = null;
+    const secMergeCase = makeCtx(
+      'POST',
+      '/api/ssh/secrets',
+      { id: 'h1', secrets: { password: 'pw2' }, merge: true, clear: ['passphrase'] },
+      {
+        sshSetSecrets: async (
+          /** @type {string} */ id,
+          /** @type {Record<string, unknown>} */ _secrets,
+          /** @type {any} */ opts
+        ) => {
+          receivedOpts = opts;
+          return { updated: id };
+        },
+      }
+    );
+    assert.equal(await handleSshRoutes(secMergeCase.ctx), true);
+    assert.equal(secMergeCase.getSent()?.status, 200);
+    assert.deepEqual(receivedOpts, { merge: true, clear: ['passphrase'] });
+
     const testOk = makeCtx(
       'POST',
       '/api/ssh/test',

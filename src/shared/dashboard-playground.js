@@ -39,11 +39,11 @@ export function renderPlaygroundParts(tools) {
           <div id="pg-fields"></div>
           <details class="playground-raw-toggle">
             <summary>Raw JSON Arguments</summary>
-            <textarea id="pg-raw-json" rows="5" class="mono" spellcheck="false" data-lmcp-editor="json">{}</textarea>
+            <textarea id="pg-raw-json" rows="5" class="mono" spellcheck="false" aria-label="Raw JSON arguments" data-lmcp-editor="json">{}</textarea>
           </details>
           <div class="row-actions">
             <button type="submit" id="pg-run-btn" class="btn primary" disabled>Execute Tool</button>
-            <span id="pg-status" class="muted"></span>
+            <span id="pg-status" class="muted" aria-live="polite"></span>
           </div>
         </form>
         <div class="playground-result-wrap">
@@ -88,12 +88,14 @@ export function renderPlaygroundParts(tools) {
       listEl.replaceChildren(emptyP);
       return;
     }
-    for (const tool of filtered) {
+    const hasSelectedInFiltered = filtered.some((t) => selected && selected.service === t.service && selected.name === t.name);
+    filtered.forEach((tool, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       const isSelected = Boolean(selected && selected.service === tool.service && selected.name === tool.name);
       btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      btn.tabIndex = isSelected || (!hasSelectedInFiltered && idx === 0) ? 0 : -1;
       btn.className = 'playground-tool-item' + (isSelected ? ' active' : '');
       const nameSpan = document.createElement('span');
       nameSpan.className = 'mono';
@@ -104,8 +106,30 @@ export function renderPlaygroundParts(tools) {
       btn.replaceChildren(nameSpan, svcSpan);
       btn.addEventListener('click', () => selectTool(tool));
       listEl.appendChild(btn);
-    }
+    });
   }
+
+  listEl.addEventListener('keydown', (ev) => {
+    const items = Array.from(listEl.querySelectorAll('[role="option"]'));
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement);
+    let nextIdx = -1;
+    if (ev.key === 'ArrowDown') {
+      nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+    } else if (ev.key === 'ArrowUp') {
+      nextIdx = currentIdx < 0 ? items.length - 1 : (currentIdx - 1 + items.length) % items.length;
+    } else if (ev.key === 'Home') {
+      nextIdx = 0;
+    } else if (ev.key === 'End') {
+      nextIdx = items.length - 1;
+    }
+    if (nextIdx === -1) return;
+    ev.preventDefault();
+    items.forEach((el, i) => {
+      el.tabIndex = i === nextIdx ? 0 : -1;
+    });
+    items[nextIdx].focus();
+  });
 
   function selectTool(tool) {
     selected = tool;
@@ -270,13 +294,15 @@ export function renderPlaygroundParts(tools) {
       resultEl.textContent = JSON.stringify(data, null, 2);
       const blocks = data?.result?.content;
       if (Array.isArray(blocks)) {
+        let imgIdx = 0;
         for (const b of blocks) {
           if (b && b.type === 'image' && b.data) {
             const mime = String(b.mimeType || 'image/png').toLowerCase();
             if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime)) continue;
+            imgIdx += 1;
             const img = document.createElement('img');
             img.src = 'data:' + mime + ';base64,' + b.data;
-            img.alt = 'Tool output image';
+            img.alt = 'Tool output image ' + imgIdx;
             imgPreviewEl.appendChild(img);
             imgPreviewEl.classList.remove('hidden');
           }

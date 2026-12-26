@@ -9,7 +9,7 @@
  * - Double-escaped regexes inside template-literal `<script>` blocks.
  * - Client-hydrated download table & log viewer re-hydrate cleanly on `lmcp:view-refreshed`.
  */
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderIconButton } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -19,12 +19,15 @@ import {
 } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderLogLinesHtml,
   renderLogViewerClientScript,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
@@ -41,6 +44,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 
 /**
  * Formats a byte count into a compact human-readable string (`B`, `KB`, `MB`, `GB`).
+ * Used for SSR only; client rendering reuses `window.lmcpFmtBytes`.
  *
  * @param {number | null | undefined} bytes
  * @returns {string}
@@ -70,7 +74,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
         : mdmState === 'not_installed'
           ? 'Downloader Plugin is not installed.'
           : 'Downloader Plugin is not running.';
-    return `<tr><td colspan="6" class="muted">${emptyMsg}</td></tr>`;
+    return renderEmptyTableRowHtml(6, emptyMsg);
   }
   return list
     .map((d) => {
@@ -101,6 +105,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
       const queue = String(d.queue || 'main');
       const isDownloading = statusLower === 'downloading';
       const isComplete = statusLower === 'complete';
+      const disAttr = effectiveRo ? ' disabled' : '';
 
       return `<tr>
         <td>
@@ -117,11 +122,44 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
         <td class="mono nowrap">${speed > 0 ? `${escapeHtml(formatBytes(speed))}/s` : '—'}</td>
         <td class="mono nowrap">${escapeHtml(cat)} / ${escapeHtml(queue)}</td>
         <td class="text-right nowrap">
-          <div class="controls mt-0">
-            ${isDownloading ? `<button type="button" class="btn" data-action="download-item-action" data-dl-act="pause" data-dl-id="${id}" data-tooltip="Pause this download (allowed even in Read-Only mode).">Pause</button>` : ''}
-            ${!isDownloading && !isComplete ? `<button type="button" class="btn" data-action="download-item-action" data-dl-act="start" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Start or resume this download.">Resume</button>` : ''}
-            <button type="button" class="btn" data-action="download-item-action" data-dl-act="remove" data-dl-id="${id}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove from the download list (keeps file on disk).">Remove</button>
-            <button type="button" class="btn danger" data-action="download-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${effectiveRo ? ' disabled' : ''} data-tooltip="Remove entry AND delete downloaded file from disk.">Delete</button>
+          <div class="row-actions">
+            ${
+              isDownloading
+                ? renderIconButton({
+                    icon: 'pause',
+                    label: 'Pause',
+                    tooltip: 'Pause this download (allowed even in Read-Only mode).',
+                    iconOnly: true,
+                    attrs: `data-action="download-item-action" data-dl-act="pause" data-dl-id="${id}"`,
+                  })
+                : ''
+            }
+            ${
+              !isDownloading && !isComplete
+                ? renderIconButton({
+                    icon: 'play',
+                    label: 'Resume',
+                    tooltip: 'Start or resume this download.',
+                    iconOnly: true,
+                    attrs: `data-action="download-item-action" data-dl-act="start" data-dl-id="${id}"${disAttr}`,
+                  })
+                : ''
+            }
+            ${renderIconButton({
+              icon: 'square',
+              label: 'Remove',
+              tooltip: 'Remove from the download list (keeps file on disk).',
+              iconOnly: true,
+              attrs: `data-action="download-item-action" data-dl-act="remove" data-dl-id="${id}"${disAttr}`,
+            })}
+            ${renderIconButton({
+              icon: 'trash',
+              label: 'Delete',
+              tooltip: 'Remove entry AND delete downloaded file from disk.',
+              className: 'btn-danger-hover',
+              iconOnly: true,
+              attrs: `data-action="download-item-action" data-dl-act="delete" data-dl-id="${id}" data-dl-name="${escapeHtml(name)}"${disAttr}`,
+            })}
           </div>
         </td>
       </tr>`;
@@ -140,13 +178,37 @@ function renderDownloadWidgetsScript(opts) {
     effectiveRo: Boolean(opts.effectiveRo),
     mdmState: String(opts.mdmState || 'not_installed'),
   }).replace(/</g, '\\u003c');
+  const dlIconsJson = JSON.stringify({
+    pause: ICONS.pause,
+    play: ICONS.play,
+    square: ICONS.square,
+    trash: ICONS.trash,
+  }).replace(/</g, '\\u003c');
 
   return `<script>
     (function () {
       let dlMeta = ${metaJson};
+      const DL_ICONS = ${dlIconsJson};
       let hasActiveTransfers = false;
 
       const esc = (v) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(v) : String(v ?? ''));
+
+      function dlIconBtn(iconKey, label, tooltip, extraClass, attrs) {
+        const cls = 'btn btn-icon' + (extraClass ? ' ' + extraClass : '');
+        return (
+          '<button type="button" class="' +
+          cls +
+          '" aria-label="' +
+          esc(label) +
+          '" data-tooltip="' +
+          esc(tooltip || label) +
+          '" ' +
+          attrs +
+          '>' +
+          (DL_ICONS[iconKey] || '') +
+          '</button>'
+        );
+      }
 
       function fmtBytes(bytes) {
         if (typeof window.lmcpFmtBytes === 'function') {
@@ -245,31 +307,44 @@ function renderDownloadWidgetsScript(opts) {
               ' / ' +
               esc(queue) +
               '</td>' +
-              '<td class="text-right nowrap"><div class="controls mt-0">' +
+              '<td class="text-right nowrap"><div class="row-actions">' +
               (isDownloading
-                ? '<button type="button" class="btn" data-action="download-item-action" data-dl-act="pause" data-dl-id="' +
-                  id +
-                  '">Pause</button>'
+                ? dlIconBtn(
+                    'pause',
+                    'Pause',
+                    'Pause this download (allowed even in Read-Only mode).',
+                    '',
+                    'data-action="download-item-action" data-dl-act="pause" data-dl-id="' + id + '"'
+                  )
                 : '') +
               (!isDownloading && !isComplete
-                ? '<button type="button" class="btn" data-action="download-item-action" data-dl-act="start" data-dl-id="' +
-                  id +
-                  '"' +
-                  disAttr +
-                  '>Resume</button>'
+                ? dlIconBtn(
+                    'play',
+                    'Resume',
+                    'Start or resume this download.',
+                    '',
+                    'data-action="download-item-action" data-dl-act="start" data-dl-id="' + id + '"' + disAttr
+                  )
                 : '') +
-              '<button type="button" class="btn" data-action="download-item-action" data-dl-act="remove" data-dl-id="' +
-              id +
-              '"' +
-              disAttr +
-              '>Remove</button>' +
-              '<button type="button" class="btn danger" data-action="download-item-action" data-dl-act="delete" data-dl-id="' +
-              id +
-              '" data-dl-name="' +
-              esc(name) +
-              '"' +
-              disAttr +
-              '>Delete</button>' +
+              dlIconBtn(
+                'square',
+                'Remove',
+                'Remove from the download list (keeps file on disk).',
+                '',
+                'data-action="download-item-action" data-dl-act="remove" data-dl-id="' + id + '"' + disAttr
+              ) +
+              dlIconBtn(
+                'trash',
+                'Delete',
+                'Remove entry AND delete downloaded file from disk.',
+                'btn-danger-hover',
+                'data-action="download-item-action" data-dl-act="delete" data-dl-id="' +
+                  id +
+                  '" data-dl-name="' +
+                  esc(name) +
+                  '"' +
+                  disAttr
+              ) +
               '</div></td>' +
               '</tr>'
             );
@@ -306,6 +381,15 @@ function renderDownloadWidgetsScript(opts) {
       window.__lmcpDownload = {
         loadDownloadStatus,
       };
+
+      const PROTECTIVE_OFF_DANGER = new Set(['set-dl-ssrf', 'set-dl-approval-add']);
+      const OPT_IN_ON_DANGER = new Set([
+        'set-dl-ftp',
+        'set-dl-torrents',
+        'set-dl-media-dl',
+        'set-dl-archive',
+        'set-dl-headers',
+      ]);
 
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
@@ -345,14 +429,28 @@ function renderDownloadWidgetsScript(opts) {
             });
           return;
         }
-        if (el instanceof HTMLInputElement && el.id === 'set-dl-ssrf') {
+        if (el instanceof HTMLInputElement && PROTECTIVE_OFF_DANGER.has(el.id)) {
           const field = el.closest('.toggle-field');
-          const titleEl = field ? field.querySelector('.toggle-title') : null;
-          if (titleEl) {
-            titleEl.textContent = el.checked
-              ? 'Block Internal Network URLs'
-              : 'Block Internal Network URLs (OFF — Risk)';
+          if (field) field.classList.toggle('danger-state', !el.checked);
+          if (el.id === 'set-dl-ssrf') {
+            const titleEl = field ? field.querySelector('.toggle-title') : null;
+            if (titleEl) {
+              titleEl.textContent = el.checked
+                ? 'Block Internal Network URLs'
+                : 'Block Internal Network URLs (OFF — Risk)';
+            }
           }
+          if (el.id === 'set-dl-approval-add') {
+            const titleEl = field ? field.querySelector('.toggle-title') : null;
+            if (titleEl) {
+              titleEl.textContent = el.checked
+                ? 'Require Download Approval'
+                : 'Require Download Approval (OFF — Auto-Add)';
+            }
+          }
+        } else if (el instanceof HTMLInputElement && OPT_IN_ON_DANGER.has(el.id)) {
+          const field = el.closest('.toggle-field');
+          if (field) field.classList.toggle('danger-state', el.checked);
         }
       });
 
@@ -509,24 +607,26 @@ export function renderDownloadDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveRo ? 'status-warn' : 'status-info'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : 'STANDARD'}</div>
-              <div class="meta">Block Internal URLs: ${dlSettings.blockInternalUrls ? 'ON' : 'OFF'} • Torrents: ${dlSettings.allowTorrents ? 'ON' : 'OFF'} • FTP: ${dlSettings.allowFtp ? 'ON' : 'OFF'} • Tools: ${availableCount}</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Download (pause kill switches stay enabled)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
-              </div>
-            </div>
-            <div class="card overview-card ${dlStatusText === 'RUNNING' ? 'status-ok' : dlStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(dlStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${dlEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="download" data-enabled="${dlEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${dlEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="download" data-mode="quick" data-tooltip="Reload Local Download handler without restarting the daemon.">Reload</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="download" data-mode="full" data-tooltip="Fully stop and restart the Local Download service.">Restart</button>
-                <button type="button" class="btn${dlHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" data-tooltip="Run diagnostics and auto-repair for Local Download and Downloader Plugin.">Self-Repair</button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveRo,
+              serviceReadOnly: Boolean(state.readOnly),
+              globalReadOnly: Boolean(state.globalReadOnly),
+              statusLabel: effectiveRo ? 'READ-ONLY' : 'STANDARD',
+              statusClass: effectiveRo ? 'status-warn' : 'status-info',
+              detailText: `Block Internal URLs: ${dlSettings.blockInternalUrls ? 'ON' : 'OFF'} • Torrents: ${dlSettings.allowTorrents ? 'ON' : 'OFF'} • FTP: ${dlSettings.allowFtp ? 'ON' : 'OFF'} • Tools: ${availableCount}`,
+              toggleTooltip: 'Toggle Read-Only mode for Local Download (pause kill switches stay enabled).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'download',
+              serviceLabel: 'Local Download',
+              statusLabel: dlStatusText,
+              enabled: dlEnabled,
+              running: dlStatusText === 'RUNNING',
+              hasIssue: dlHasIssue,
+              reloadTooltip: 'Reload Local Download handler without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local Download service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Download and Downloader Plugin.',
+            })}
             <div class="card overview-card">
               <h2>Downloader Plugin</h2>
               <div class="metric">${escapeHtml(mdmStatusText)}</div>
@@ -634,7 +734,7 @@ export function renderDownloadDashboardView(state) {
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks adding, resuming, deleting, or changing downloads (pause kill switches stay enabled).</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.blockInternalUrls ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-dl-ssrf">
                     <span class="toggle-title">Block Internal Network URLs${dlSettings.blockInternalUrls ? '' : ' (OFF — Risk)'}</span>
                     <span class="switch"><input id="set-dl-ssrf" type="checkbox" data-autosave-key="blockInternalUrls" ${dlSettings.blockInternalUrls ? 'checked' : ''} /><span class="slider"></span></span>
@@ -653,23 +753,23 @@ export function renderDownloadDashboardView(state) {
 
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.allowFtp ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-ftp">
                     <span class="toggle-title">Allow FTP / FTPS</span>
                     <span class="switch"><input id="set-dl-ftp" type="checkbox" data-autosave-key="allowFtp" ${dlSettings.allowFtp ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Allows public <span class="mono">ftp://</span> and <span class="mono">ftps://</span> download links.</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.allowTorrents ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-torrents">
                     <span class="toggle-title">Allow Torrent &amp; Magnet Links</span>
                     <span class="switch"><input id="set-dl-torrents" type="checkbox" data-autosave-key="allowTorrents" ${dlSettings.allowTorrents ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Allows inspecting torrent files and adding <span class="mono">magnet:</span> links (requires approval).</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.requireApprovalForAdd ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-dl-approval-add">
-                    <span class="toggle-title">Require Download Approval</span>
+                    <span class="toggle-title">Require Download Approval${dlSettings.requireApprovalForAdd ? '' : ' (OFF — Auto-Add)'}</span>
                     <span class="switch"><input id="set-dl-approval-add" type="checkbox" data-autosave-key="requireApprovalForAdd" ${dlSettings.requireApprovalForAdd ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Asks for your approval in the dashboard before starting any new download from AI services.</div>
@@ -686,21 +786,21 @@ export function renderDownloadDashboardView(state) {
                   </label>
                   <div class="field-desc">Lets AI services check video and playlist details before downloading.</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.allowMediaDownload ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-media-dl">
                     <span class="toggle-title">Allow Video &amp; Audio Downloads</span>
                     <span class="switch"><input id="set-dl-media-dl" type="checkbox" data-autosave-key="allowMediaDownload" ${dlSettings.allowMediaDownload ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets AI services download video, audio, and subtitles.</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.allowArchiveExtract ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-archive">
                     <span class="toggle-title">Allow Safe Archive Extraction</span>
                     <span class="switch"><input id="set-dl-archive" type="checkbox" data-autosave-key="allowArchiveExtract" ${dlSettings.allowArchiveExtract ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets AI services unpack zip and archive files with safety checks (requires approval).</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${dlSettings.allowCustomHeaders ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-headers">
                     <span class="toggle-title">Allow Custom Request Headers</span>
                     <span class="switch"><input id="set-dl-headers" type="checkbox" data-autosave-key="allowCustomHeaders" ${dlSettings.allowCustomHeaders ? 'checked' : ''} /><span class="slider"></span></span>
@@ -722,7 +822,10 @@ export function renderDownloadDashboardView(state) {
             state.disabledTools ?? [],
             effectiveRo,
             Object.keys(downloadBlockedReasons),
-            undefined,
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'write', label: 'Write' },
+            ],
             {
               globalReadOnly: Boolean(state.globalReadOnly),
               blockedReasons: downloadBlockedReasons,

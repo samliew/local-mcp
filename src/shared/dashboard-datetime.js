@@ -197,7 +197,7 @@ export function getDateTimeClientScript() {
           const isAudit = !el.hasAttribute('data-local-ts') && el.hasAttribute('data-audit-ts');
           const raw = el.getAttribute('data-local-ts') || el.getAttribute('data-audit-ts') || '';
           const mode = el.getAttribute('data-local-ts-mode') || (isAudit ? 'time' : 'datetime');
-          const emptyText = el.getAttribute('data-local-ts-empty') || '';
+          const emptyText = el.hasAttribute('data-local-ts-empty') ? el.getAttribute('data-local-ts-empty') || '' : '—';
           const emptyTitle = el.getAttribute('data-local-ts-empty-title') || '';
           const fmt = window.lmcpFormatLocalDateTime(raw, { mode, emptyText, emptyTitle });
           el.textContent = fmt.text;

@@ -1,14 +1,16 @@
 // @ts-check
-import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   formatPresetCommandLine,
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
   renderPresetEditorClientJs,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
@@ -88,36 +90,48 @@ export function renderTerminalDashboardView(state) {
   const idleMinutes = Math.max(1, Math.round((state.idleTimeoutMs ?? 15 * 60_000) / 60_000));
 
   const presets = Array.isArray(state.presets) ? state.presets : [];
-  const presetsHtml =
-    presets.length === 0
-      ? '<p class="muted">No command presets configured. Add a safe preset below.</p>'
-      : `<div class="table-wrap"><table>
+  const presetsHtml = `<div class="table-wrap"><table>
           <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
-            ${presets
-              .map(
-                (p, idx) => `<tr>
+            ${
+              presets.length === 0
+                ? renderEmptyTableRowHtml(3, 'No command presets configured. Add a safe preset below.')
+                : presets
+                    .map(
+                      (p, idx) => `<tr>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
-                  <td class="text-right nowrap"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button><button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></div></td>
                 </tr>`
-              )
-              .join('\n')}
+                    )
+                    .join('\n')
+            }
           </tbody>
         </table></div>`;
 
-  const sessionsHtml =
-    state.sessions.length === 0
-      ? '<p class="muted">No active terminal sessions.</p>'
-      : `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="nowrap">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Action</th></tr></thead>
-          <tbody>${state.sessions
-            .map(
-              (s) =>
-                `<tr><td class="mono">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
-            )
-            .join('')}</tbody>
+  const sessionsHtml = `<div class="table-wrap"><table>
+          <thead><tr><th scope="col" class="col-id">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Action</th></tr></thead>
+          <tbody>${
+            state.sessions.length === 0
+              ? renderEmptyTableRowHtml(6, 'No active terminal sessions.')
+              : state.sessions
+                  .map(
+                    (s) =>
+                      `<tr><td class="mono col-id">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
+                  )
+                  .join('')
+          }</tbody>
         </table></div>`;
+
+  const isWin = state.isWindows !== undefined ? state.isWindows : process.platform === 'win32';
+  const elevatedDisabledReason = effectiveRo
+    ? 'Blocked while Read-Only Mode is ON.'
+    : state.isSameMachine === false
+      ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
+      : '';
+  const elevatedExtraHtml = isWin
+    ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${elevatedDisabledReason ? ` disabled title="${escapeHtml(elevatedDisabledReason)}"` : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>${elevatedDisabledReason ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevatedDisabledReason)}">${effectiveRo ? 'RO' : 'Loopback only'}</span>` : ''}`
+    : '';
 
   const bodyHtml = `
     ${renderSetupSection({
@@ -168,30 +182,27 @@ export function renderTerminalDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveRo ? 'status-warn' : state.approvalRequired ? 'status-ok' : 'status-info'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'PROTECTED' : 'STANDARD'}</div>
-              <div class="meta">Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${escapeHtml(state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct')}` : ''} • Active Tools: ${availableCount}</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools)."'}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>
-${
-  (state.isWindows !== undefined ? state.isWindows : process.platform === 'win32')
-    ? `
-                <button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
-    : ''
-}
-              </div>
-            </div>
-            <div class="card overview-card ${termStatusText === 'RUNNING' ? 'status-ok' : termStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(termStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${termEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="terminal" data-enabled="${termEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${termEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="terminal" data-mode="quick" data-tooltip="Reload Local Terminal handler without restarting the daemon.">Reload</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="terminal" data-mode="full" data-tooltip="Fully stop and restart the Local Terminal service.">Restart</button>
-                <button type="button" class="btn${termHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="terminal" data-tooltip="Run diagnostics and auto-repair for Local Terminal.">Self-Repair</button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveRo,
+              serviceReadOnly: Boolean(state.readOnly),
+              globalReadOnly: Boolean(state.globalReadOnly),
+              statusLabel: effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'PROTECTED' : 'STANDARD',
+              statusClass: effectiveRo ? 'status-warn' : state.approvalRequired ? 'status-ok' : 'status-info',
+              detailText: `Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct'}` : ''} • Active Tools: ${availableCount}`,
+              toggleTooltip: 'Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools).',
+              extraHtml: elevatedExtraHtml,
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'terminal',
+              serviceLabel: 'Local Terminal',
+              statusLabel: termStatusText,
+              enabled: termEnabled,
+              running: termStatusText === 'RUNNING',
+              hasIssue: termHasIssue,
+              reloadTooltip: 'Reload Local Terminal handler without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local Terminal service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Terminal.',
+            })}
             <div class="card overview-card">
               <h2>Terminal Sessions</h2>
               <div class="metric">${aliveCount} / ${state.maxSessions}</div>
@@ -237,7 +248,7 @@ ${
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
                     <span class="toggle-title">Skip Approval Prompts${state.approvalRequired ? '' : ' (ON — Auto-Run)'}</span>
                     <span class="switch"><input id="set-term-approval" type="checkbox" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
@@ -516,9 +527,16 @@ ${
           if (liveDetails instanceof HTMLDetailsElement && liveDetails.open) safeFit();
         });
       }
+      let inputChain = Promise.resolve();
       term.onData((data) => {
-        if (!activeSid) return;
-        window.lmcpPostJson('/api/terminal/input', { id: activeSid, data }).catch(() => {});
+        const sid = activeSid;
+        if (!sid) return;
+        inputChain = inputChain
+          .then(() => {
+            if (sid !== activeSid) return;
+            return window.lmcpPostJson('/api/terminal/input', { id: sid, data });
+          })
+          .catch(() => {});
       });
       term.onResize((sz) => {
         if (!activeSid) return;
@@ -603,9 +621,12 @@ ${
     }
   });
 
+  let metricsTimer = null;
+
   window.addEventListener('beforeunload', () => {
     if (es) { es.close(); es = null; }
     if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+    if (metricsTimer) { clearInterval(metricsTimer); metricsTimer = null; }
   });
 
   function syncSessionDropdown() {
@@ -650,6 +671,36 @@ ${
     }
   }
 
+  document.addEventListener('click', async (ev) => {
+    const target = ev.target;
+    const btn = target && target.closest ? target.closest('#btn-term-stop-persistent') : null;
+    if (!(btn instanceof HTMLButtonElement)) return;
+    const ok = await window.lmcpConfirm({
+      title: 'Stop All Persistent Shells?',
+      message: 'Terminate all persistent terminal sessions hosted by the detached supervisor?',
+      details: 'Any processes running inside persistent shells will be stopped immediately.',
+      confirmLabel: 'Stop All',
+      danger: true,
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      await window.lmcpPostJson('/api/terminal/persistent/stop-all', {});
+      if (typeof window.showToast === 'function') window.showToast('All persistent shells stopped', { type: 'success' });
+      if (typeof window.lmcpRefreshView === 'function') {
+        await window.lmcpRefreshView();
+      } else {
+        window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+      }
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.addEventListener('change', async (ev) => {
     const el = ev.target;
     if (!(el instanceof HTMLInputElement) || el.id !== 'set-term-approval') return;
@@ -669,6 +720,14 @@ ${
     el.disabled = true;
     try {
       await window.lmcpPostJson('/api/terminal/settings', { approvalRequired: !skipApproval });
+      const field = el.closest('.toggle-field');
+      if (field) {
+        field.classList.toggle('danger-state', skipApproval);
+        const titleEl = field.querySelector('.toggle-title');
+        if (titleEl) {
+          titleEl.textContent = skipApproval ? 'Skip Approval Prompts (ON — Auto-Run)' : 'Skip Approval Prompts';
+        }
+      }
       window.showToast(skipApproval ? 'Terminal approval prompts disabled' : 'Terminal approval prompts enabled');
       window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
     } catch (err) {
@@ -678,16 +737,6 @@ ${
       el.disabled = false;
     }
   });
-
-  window.addEventListener('beforeunload', () => {
-    if (es) {
-      es.close();
-      es = null;
-    }
-  });
-
-
-  let metricsTimer = null;
   function fmtGb(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 GB';
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';

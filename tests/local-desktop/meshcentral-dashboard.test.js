@@ -934,4 +934,52 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('reports desktop_run_task blocked when screen capture is OFF, disables HUD on non-Windows, and keeps ESC cross-platform', () => {
+    const nonWinHtml = renderDesktopDashboardView({
+      services: [],
+      readOnly: false,
+      allowScreenCapture: false,
+      allowDesktopInput: true,
+      allowClipboardWrite: true,
+      maxImageWidth: 1280,
+      imageQuality: 80,
+      isWindows: false,
+      registeredTools: [
+        { name: 'screen_capture', category: 'read' },
+        { name: 'desktop_run_task', category: 'write' },
+      ],
+    });
+    assert.match(nonWinHtml, /Windows only/);
+    assert.match(nonWinHtml, /id="set-desk-hud"[^>]*disabled/);
+    assert.doesNotMatch(nonWinHtml, /id="set-desk-esc"[^>]*disabled/);
+    assert.match(nonWinHtml, /CGEventSourceKeyState/);
+    assert.match(nonWinHtml, /XQueryKeymap/);
+    assert.match(
+      nonWinHtml,
+      /Blocked because Allow Screen Capture is OFF\.">[\s\S]*?data-tool="desktop_run_task"[^>]*disabled/
+    );
+    assert.match(nonWinHtml, />Read \(\d+\)<\/span>/);
+    assert.match(nonWinHtml, />Write \(\d+\)<\/span>/);
+
+    const bothOffHtml = renderDesktopDashboardView({
+      services: [],
+      readOnly: false,
+      allowScreenCapture: false,
+      allowDesktopInput: false,
+      allowClipboardWrite: true,
+      maxImageWidth: 1280,
+      imageQuality: 80,
+      isWindows: true,
+      registeredTools: [
+        { name: 'screen_capture', category: 'read' },
+        { name: 'desktop_run_task', category: 'write' },
+      ],
+    });
+    assert.doesNotMatch(bothOffHtml, /id="set-desk-hud"[^>]*disabled/);
+    assert.match(
+      bothOffHtml,
+      /Blocked because Allow Screen Capture and Allow Desktop Input are OFF\.">[\s\S]*?data-tool="desktop_run_task"[^>]*disabled/
+    );
+  });
 });

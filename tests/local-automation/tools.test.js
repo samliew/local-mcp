@@ -137,4 +137,38 @@ describe('Local Automation tools and dynamic macro projection', () => {
     assert.equal(/** @type {any} */ (res.structuredContent).status, 'succeeded');
     assert.deepEqual(/** @type {any} */ (res.structuredContent).inputs, { query: 'hello' });
   });
+
+  it('renders /automation dashboard with CM sync, scoped webhook regex, modal DAG details, and mobile table classes', async () => {
+    const { renderAutomationDashboardView } = await import('../../src/local-automation/dashboard-view.js');
+    const html = renderAutomationDashboardView({
+      settings: {},
+      status: { state: 'running' },
+      services: [{ id: 'automation', name: 'Local Automation', enabled: true, state: 'running' }],
+      workflows: [],
+      schedules: [],
+      activeRuns: [],
+      recentRuns: [],
+    });
+    assert.match(html, /class="btn primary btn-sm"[^>]*wf-editor-modal/);
+    assert.match(html, /class="col-name"/);
+    assert.match(html, /class="col-badges"/);
+    assert.match(html, /id="wf-dag-step-detail"/);
+    assert.match(html, /id="wf-webhook-secret-dialog" class="lmcp-form-dialog/);
+    assert.doesNotMatch(html, /class="modal-card"/);
+    assert.doesNotMatch(html, /style="display:none;"/);
+    assert.match(html, /window\.LmcpEditor\.syncFromTextarea/);
+    assert.match(html, /class="lmcp-form-dialog-footer"/);
+    assert.doesNotMatch(html, /workflow below/);
+
+    // Verify emitted webhook regex only flips enabled inside webhook:, never sibling schedule:
+    const webhookSample =
+      'schedule:\n  enabled: false\n  cron: "0 * * * *"\nwebhook:\n  notifyOn: failure\n  enabled: false\n';
+    const webhookRe = /^(webhook:\r?\n(?:[ \t]+.*\r?\n)*?[ \t]+enabled:\s*)false/m;
+    assert.equal(
+      webhookSample.replace(webhookRe, '$1true'),
+      'schedule:\n  enabled: false\n  cron: "0 * * * *"\nwebhook:\n  notifyOn: failure\n  enabled: true\n'
+    );
+    const siblingOnly = 'webhook:\n  enabled: true\nschedule:\n  enabled: false\n';
+    assert.equal(siblingOnly.replace(webhookRe, '$1true'), siblingOnly);
+  });
 });

@@ -1,4 +1,6 @@
 // @ts-check
+import { highlightRangesHtml } from './fuzzy-search.js';
+
 /**
  * Shared Dashboard Command Palette (`Ctrl+K` / `Cmd+K`).
  *
@@ -72,7 +74,7 @@ export function scoreCommandMatch(query, item) {
  * @returns {string}
  */
 export function renderCommandPaletteTriggerHtml() {
-  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-small cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" aria-label="Search and Actions" title="Open Command Palette (Ctrl+K / Cmd+K)">
+  return `<button type="button" id="lmcp-cmd-trigger" class="btn btn-sm cmd-trigger-btn" aria-haspopup="dialog" aria-controls="lmcp-cmd-palette" aria-label="Search and Actions" title="Open Command Palette (Ctrl+K / Cmd+K)">
           <svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
           <span class="btn-label-hide-sm">Search / Actions</span>
           <kbd class="cmd-kbd btn-label-hide-sm">Ctrl+K</kbd>
@@ -95,12 +97,12 @@ export function renderCommandPaletteHtml() {
         autocomplete="off"
         spellcheck="false"
         role="combobox"
-        aria-expanded="true"
+        aria-expanded="false"
         aria-autocomplete="list"
         aria-controls="lmcp-cmd-list"
         aria-label="Filter commands"
       />
-      <button type="button" id="lmcp-cmd-close" class="btn btn-small" aria-label="Close command palette">Esc</button>
+      <button type="button" id="lmcp-cmd-close" class="btn btn-sm" aria-label="Close command palette">Esc</button>
     </div>
     <div id="lmcp-cmd-list" class="cmd-palette-list" role="listbox" aria-label="Available commands"></div>
     <div class="cmd-palette-footer">
@@ -432,25 +434,15 @@ export function getCommandPaletteClientScript() {
         return items;
       }
 
+      const highlightRangesHtml = ${highlightRangesHtml.toString()};
+
+      function escCmdHtml(s) {
+        if (typeof window.escapeHtml === 'function') return window.escapeHtml(s);
+        return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      }
+
       function renderHighlightedLabel(parent, text, ranges) {
-        if (!Array.isArray(ranges) || ranges.length < 2) {
-          parent.textContent = text;
-          return;
-        }
-        let cursor = 0;
-        for (let i = 0; i + 1 < ranges.length; i += 2) {
-          const start = Math.max(cursor, Math.min(text.length, ranges[i]));
-          const end = Math.max(start, Math.min(text.length, ranges[i + 1]));
-          if (start > cursor) parent.appendChild(document.createTextNode(text.slice(cursor, start)));
-          if (end > start) {
-            const mark = document.createElement('mark');
-            mark.className = 'fuzzy-hl';
-            mark.textContent = text.slice(start, end);
-            parent.appendChild(mark);
-          }
-          cursor = end;
-        }
-        if (cursor < text.length) parent.appendChild(document.createTextNode(text.slice(cursor)));
+        parent.innerHTML = highlightRangesHtml(text, ranges, escCmdHtml);
       }
 
       function renderList() {
@@ -554,6 +546,7 @@ export function getCommandPaletteClientScript() {
         renderList();
         if (typeof dlg.showModal === 'function') dlg.showModal();
         else dlg.setAttribute('open', '');
+        input.setAttribute('aria-expanded', 'true');
         input.focus();
       }
 
@@ -561,6 +554,7 @@ export function getCommandPaletteClientScript() {
         if (!dlg.open) return;
         if (typeof dlg.close === 'function') dlg.close();
         else dlg.removeAttribute('open');
+        input.setAttribute('aria-expanded', 'false');
         if (prevFocus && document.contains(prevFocus)) {
           prevFocus.focus();
         } else if (triggerBtn) {

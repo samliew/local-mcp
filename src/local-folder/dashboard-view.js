@@ -1,15 +1,17 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
-import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   formatPresetCommandLine,
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
   renderPresetEditorClientJs,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
@@ -166,96 +168,106 @@ export function renderFolderDashboardView(state) {
     ? escapeHtml(topTools.map((t) => t.tool).join(', '))
     : '<span class="meta">No tool calls yet</span>';
 
-  const mountsHtml =
-    state.mounts.length === 0
-      ? '<p class="muted">No folders mounted yet. Click <strong>Pick Folder…</strong> or enter a path below.</p>'
-      : `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="col-md">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="nowrap">Remote AI</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
+  const mountsHtml = `<div class="table-wrap"><table>
+          <thead><tr><th scope="col" class="col-name">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="nowrap">Remote AI</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
-            ${state.mounts
-              .map(
-                (m) => `<tr>
-                  <td class="mono">${escapeHtml(m.name)}</td>
-                  <td class="mono">${escapeHtml(m.rootPath)}</td>
-                  <td>${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
-                  <td>
-                    <button type="button" class="btn" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp === false ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
+            ${
+              state.mounts.length === 0
+                ? renderEmptyTableRowHtml(
+                    5,
+                    'No folders mounted yet. Click Browse… or enter a path below to mount a folder.'
+                  )
+                : state.mounts
+                    .map(
+                      (m) => `<tr>
+                  <td class="mono col-name">${escapeHtml(m.name)}</td>
+                  <td class="mono mono-path">${escapeHtml(m.rootPath)}</td>
+                  <td class="nowrap">${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
+                  <td class="nowrap">
+                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp === false ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
                       ${m.allowRemoteMcp === false ? '<span class="pill warn">Local-only</span>' : '<span class="pill ok">Allowed</span>'}
                     </button>
                   </td>
-                  <td class="text-right"><button type="button" class="btn danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></td>
+                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></div></td>
                 </tr>`
-              )
-              .join('\n')}
+                    )
+                    .join('\n')
+            }
           </tbody>
         </table></div>`;
 
-  const presetsHtml =
-    state.presets.length === 0
-      ? '<p class="muted">No command presets configured. Add a safe preset or click <strong>Suggest from Mount</strong>.</p>'
-      : `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="col-md">CWD</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
+  const presetsHtml = `<div class="table-wrap"><table>
+          <thead><tr><th scope="col" class="col-name">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="col-md">CWD</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
-            ${state.presets
-              .map(
-                (p, idx) => `<tr>
-                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
+            ${
+              state.presets.length === 0
+                ? renderEmptyTableRowHtml(
+                    4,
+                    'No command presets configured. Add a safe preset or click Suggest to detect scripts.'
+                  )
+                : state.presets
+                    .map(
+                      (p, idx) => `<tr>
+                  <td class="mono col-name"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
                   <td class="mono">${escapeHtml(p.mount ?? '(any mount)')}</td>
-                  <td class="text-right nowrap"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button> <button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></td>
+                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button><button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></div></td>
                 </tr>`
-              )
-              .join('\n')}
+                    )
+                    .join('\n')
+            }
           </tbody>
         </table></div>`;
 
-  const jobsHtml =
-    jobs.length === 0
-      ? '<p class="muted">No active or recent background jobs.</p>'
-      : `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="col-md">Job ID</th><th scope="col" class="col-lg">Command</th><th scope="col" class="nowrap">Status</th><th scope="col" class="nowrap">Actions</th></tr></thead>
+  const jobsHtml = `<div class="table-wrap"><table>
+          <thead><tr><th scope="col" class="col-id">Job ID</th><th scope="col" class="col-lg">Command</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
-            ${jobs
-              .map(
-                (j) => `<tr>
-                  <td class="mono">${escapeHtml(j.id)}</td>
+            ${
+              jobs.length === 0
+                ? renderEmptyTableRowHtml(4, 'No active or recent background jobs.')
+                : jobs
+                    .map(
+                      (j) => `<tr>
+                  <td class="mono col-id">${escapeHtml(j.id)}</td>
                   <td class="mono">${escapeHtml(j.command)}</td>
-                  <td><span class="pill ${j.status === 'running' ? 'info' : 'ok'}">${escapeHtml(j.status)}</span></td>
-                  <td>${
+                  <td class="nowrap"><span class="pill ${j.status === 'running' ? 'info' : 'ok'}">${escapeHtml(j.status)}</span></td>
+                  <td class="text-right nowrap"><div class="row-actions">${
                     j.status === 'running'
-                      ? `<button type="button" class="btn danger" data-action="stop-job" data-job-id="${escapeHtml(j.id)}">Stop</button>`
+                      ? `<button type="button" class="btn btn-sm danger" data-action="stop-job" data-job-id="${escapeHtml(j.id)}">Stop</button>`
                       : '<span class="muted">—</span>'
-                  }</td>
+                  }</div></td>
                 </tr>`
-              )
-              .join('\n')}
+                    )
+                    .join('\n')
+            }
           </tbody>
         </table></div>`;
 
-  const snapshotsHtml =
-    state.snapshots.length === 0
-      ? '<p class="muted">No file edits recorded yet.</p>'
-      : `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="nowrap">Time</th><th scope="col" class="col-md">Tool</th><th scope="col" class="col-lg">File</th><th scope="col" class="nowrap">Actions</th></tr></thead>
+  const snapshotsHtml = `<div class="table-wrap"><table>
+          <thead><tr><th scope="col" class="nowrap">Time</th><th scope="col" class="col-md">Tool</th><th scope="col" class="col-lg">File</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
-            ${state.snapshots
-              .map((s) => {
-                const snapTs = renderLocalTimestampAttrs(s.timestamp, { mode: 'datetime', emptyText: '—' });
-                return `<tr>
+            ${
+              state.snapshots.length === 0
+                ? renderEmptyTableRowHtml(4, 'No file edits recorded yet.')
+                : state.snapshots
+                    .map((s) => {
+                      const snapTs = renderLocalTimestampAttrs(s.timestamp, { mode: 'datetime', emptyText: '—' });
+                      return `<tr>
                   <td class="muted nowrap"${snapTs.attrs ? ` ${snapTs.attrs}` : ''}>${escapeHtml(snapTs.text)}</td>
                   <td class="mono">${escapeHtml(s.tool)}</td>
-                  <td class="mono">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
-                  <td class="nowrap">
+                  <td class="mono mono-path">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
+                  <td class="text-right nowrap"><div class="row-actions">
                     <button type="button" class="btn btn-sm" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">Diff</button>
                     ${
                       s.reverted
                         ? '<span class="pill">Reverted</span>'
                         : `<button type="button" class="btn btn-sm" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
                     }
-                  </td>
+                  </div></td>
                 </tr>`;
-              })
-              .join('\n')}
+                    })
+                    .join('\n')
+            }
           </tbody>
         </table></div>`;
 
@@ -325,24 +337,33 @@ export function renderFolderDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${state.readOnly || state.globalReadOnly ? 'status-warn' : secretGuardEnabled ? 'status-ok' : 'status-info'}">
-              <h2>Security Posture</h2>
-              <div class="metric" id="folder-sec-posture">${state.readOnly || state.globalReadOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'STANDARD'}</div>
-              <div class="meta">Secret Guard: ${secretGuardEnabled ? 'ON' : 'OFF'} • Shell: ${state.shellEnabled ? 'ON' : 'OFF'} • Tools: ${availableToolNames.length}</div>
-              <div class="controls">
-                <button type="button" id="btn-folder-overview-readonly" class="btn${state.readOnly || state.globalReadOnly ? ' warn' : ''}" data-action="toggle-security" data-key="readOnly" data-value="${state.readOnly ? 'false' : 'true'}"${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ' data-tooltip="Toggle Read-Only mode for Local Folder (blocks file writes, presets, and shell tools)."'}>Read-Only: ${state.readOnly || state.globalReadOnly ? 'ON' : 'OFF'}</button>
-              </div>
-            </div>
-            <div class="card overview-card ${folderStatusText === 'RUNNING' ? 'status-ok' : folderStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric" id="folder-svc-status">${escapeHtml(folderStatusText)}</div>
-              <div class="controls">
-                <button type="button" id="btn-folder-toggle" class="btn${folderEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="folder" data-enabled="${folderEnabled ? 'false' : 'true'}" data-tooltip="Enable or disable the Local Folder MCP service.">${ICONS.power}<span class="btn-label-hide-sm">${folderEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="folder" data-mode="quick" data-tooltip="Reload Local Folder handler without restarting the daemon.">Reload</button>
-                <button type="button" class="btn danger" data-action="restart-service" data-service="folder" data-mode="full" data-tooltip="Fully stop and restart the Local Folder service.">Restart</button>
-                <button type="button" class="btn${folderHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="folder" data-tooltip="Run diagnostics and auto-repair for Local Folder mounts and watchers.">Self-Repair</button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveReadOnly,
+              serviceReadOnly: Boolean(state.readOnly),
+              globalReadOnly: Boolean(state.globalReadOnly),
+              statusLabel: effectiveReadOnly ? 'READ-ONLY' : secretGuardEnabled ? 'PROTECTED' : 'STANDARD',
+              statusClass: effectiveReadOnly ? 'status-warn' : secretGuardEnabled ? 'status-ok' : 'status-info',
+              detailText: `Secret Guard: ${secretGuardEnabled ? 'ON' : 'OFF'} • Shell: ${state.shellEnabled ? 'ON' : 'OFF'} • Tools: ${availableToolNames.length}`,
+              metricId: 'folder-sec-posture',
+              toggleBtnId: 'btn-folder-overview-readonly',
+              toggleTooltip: 'Toggle Read-Only mode for Local Folder (blocks file writes, presets, and shell tools).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'folder',
+              serviceLabel: 'Local Folder',
+              statusLabel: folderStatusText,
+              statusClass:
+                folderStatusText === 'RUNNING' ? 'status-ok' : folderStatusText === 'DISABLED' ? '' : 'status-err',
+              running: folderStatusText === 'RUNNING',
+              enabled: folderEnabled,
+              hasIssue: folderHasIssue,
+              metricId: 'folder-svc-status',
+              toggleBtnId: 'btn-folder-toggle',
+              repairLabel: 'Self-Repair',
+              reloadTooltip: 'Reload Local Folder handler without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local Folder service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Folder mounts and watchers.',
+            })}
             <div class="card overview-card">
               <h2>Mounted Folders</h2>
               <div class="metric" id="folder-mounts-count">${state.mounts.length}</div>
@@ -473,14 +494,14 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${secretGuardEnabled ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-folder-secret-guard">
                     <span class="toggle-title">Secret Guard${secretGuardEnabled ? '' : ' (OFF — Risk)'}</span>
                     <span class="switch"><input id="set-folder-secret-guard" type="checkbox" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks reading .env files, private keys, and other sensitive files.</div>
                 </div>
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${state.requireWriteApproval ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-folder-write-approval">
                     <span class="toggle-title">Require Approval for File Writes</span>
                     <span class="switch"><input id="set-folder-write-approval" type="checkbox" data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''} /><span class="slider"></span></span>
@@ -491,7 +512,7 @@ export function renderFolderDashboardView(state) {
             </div>
             <div class="field">
               <div class="toggle-list">
-                <div class="toggle-field danger-state">
+                <div class="toggle-field${state.shellEnabled ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-folder-shell">
                     <span class="toggle-title">Shell Execution${state.shellEnabled ? ' (ON — High Risk)' : ''}</span>
                     <span class="switch"><input id="set-folder-shell" type="checkbox" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
@@ -633,17 +654,29 @@ export function renderFolderDashboardView(state) {
       if (action === 'toggle-security-switch' && target instanceof HTMLInputElement) {
         const key = target.getAttribute('data-key') || '';
         const value = target.checked;
+        const fieldEl = target.closest('.toggle-field');
+        const syncDanger = (checked) => {
+          if (!fieldEl) return;
+          if (key === 'secretGuardEnabled' || key === 'requireWriteApproval') {
+            fieldEl.classList.toggle('danger-state', !checked);
+          } else if (key === 'shellEnabled') {
+            fieldEl.classList.toggle('danger-state', checked);
+          }
+        };
         void (async () => {
           if (!(await confirmFolderSecurityChange(key, value))) {
             target.checked = !value;
+            syncDanger(!value);
             return;
           }
+          syncDanger(value);
           try {
             await window.lmcpPostJson('/api/folder/security', { [key]: value });
             window.showToast('Security settings updated');
             await refreshView();
           } catch (err) {
             target.checked = !value;
+            syncDanger(!value);
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
         })();
@@ -784,6 +817,8 @@ export function renderFolderDashboardView(state) {
                 title: 'Snapshot Diff — ' + (data.label || id),
                 filePath: data.label || id,
                 unifiedDiff: data.diff || '',
+                html: data.html || '',
+                mode: data.mode || 'split',
               },
             });
           }

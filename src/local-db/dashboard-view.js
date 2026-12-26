@@ -12,12 +12,15 @@
 import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
-  renderFormModalHtml,
   renderAuditSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
+  renderFormModalHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTelemetrySection,
   renderToolTogglesHtml,
@@ -35,7 +38,10 @@ import { DEFAULT_DB_SETTINGS, mergeDbSettings, resolvePageSetupDismissed } from 
 function renderDbConnectionRowsHtml(connections) {
   const list = Array.isArray(connections) ? connections : [];
   if (list.length === 0) {
-    return `<tr><td colspan="6" class="muted">No database connections configured yet. Add a SQLite, DuckDB, PostgreSQL, MySQL, or Redis connection below.</td></tr>`;
+    return renderEmptyTableRowHtml(
+      6,
+      'No database connections configured yet. Click + Add Connection above to register a SQLite, DuckDB, PostgreSQL, MySQL, or Redis connection.'
+    );
   }
   return list
     .map((c) => {
@@ -60,24 +66,28 @@ function renderDbConnectionRowsHtml(connections) {
       const hasSecret = Boolean(secretsCfg.password || secretsCfg.connectionString);
 
       return `<tr>
-        <td>
-          <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">(${escapeHtml(id)})</span></div>
-          <div class="field-desc mono">${escapeHtml(target || '(connectionString secret)')}</div>
+        <td class="col-name">
+          <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">${escapeHtml(id)}</span></div>
+          <div class="meta mono mono-path">${escapeHtml(target || '(connectionString secret)')}</div>
         </td>
         <td class="nowrap">
-          <span class="pill">${escapeHtml(driver)}</span>
-          ${c.ssl ? '<span class="pill info">TLS</span>' : ''}
+          <div class="chip-wrap">
+            <span class="pill">${escapeHtml(driver)}</span>
+            ${c.ssl ? '<span class="pill info">TLS</span>' : ''}
+          </div>
         </td>
-        <td class="nowrap">
-          <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
-          <span class="pill ${allowWrites ? 'warn' : 'info'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
-          <span class="pill ${c.allowRemoteMcp ? 'ok' : ''}">${c.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
-          ${!isFileDriver ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
+        <td class="col-badges">
+          <div class="chip-wrap">
+            <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
+            <span class="pill ${allowWrites ? 'warn' : 'info'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
+            <span class="pill ${c.allowRemoteMcp ? 'ok' : ''}">${c.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
+            ${!isFileDriver ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
+          </div>
         </td>
         <td class="mono nowrap">max ${Number(c.maxRows || 200)} rows / ${Math.round(Number(c.timeoutMs || 10000) / 1000)}s</td>
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
-          <div class="controls mt-0">
+          <div class="row-actions">
             <button type="button" class="btn btn-icon" data-action="db-test" data-conn-id="${escapeHtml(id)}" aria-label="Test ${escapeHtml(name)}" data-tooltip="Run a read-only connectivity check.">${ICONS.zap}</button>
             <button type="button" class="btn btn-icon" data-action="db-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Load this connection into the editor.">${ICONS.pencil}</button>
             <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
@@ -346,24 +356,25 @@ export function renderDbDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-info'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'STANDARD'}</div>
-              <div class="meta">Approval-Gated Writes • Tools: ${availableCount} • Defaults: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local DB (blocks SQL writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
-              </div>
-            </div>
-            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(svcStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="db" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="db" data-mode="quick" data-tooltip="Reload Local DB service without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="db" data-mode="full" data-tooltip="Fully stop and restart the Local DB service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
-                <button type="button" class="btn${dbHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="db" data-tooltip="Run diagnostics and auto-repair for Local DB connections and service.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveReadOnly,
+              serviceReadOnly,
+              globalReadOnly,
+              detailText: `Approval-Gated Writes • Tools: ${availableCount} • Defaults: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s`,
+              toggleTooltip: 'Toggle Read-Only mode for Local DB (blocks SQL writes).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'db',
+              serviceLabel: 'Local DB',
+              statusLabel: svcStatusText,
+              statusClass: svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err',
+              running: svcStatusText === 'RUNNING',
+              enabled: svcEnabled,
+              hasIssue: dbHasIssue,
+              reloadTooltip: 'Reload Local DB service without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local DB service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local DB connections and service.',
+            })}
             <div class="card overview-card">
               <h2>Connections</h2>
               <div class="metric">${enabledCount} / ${connections.length}</div>
@@ -403,16 +414,16 @@ export function renderDbDashboardView(data) {
         <div class="sec-body">
           <script id="db-page-meta" type="application/json">${pageMetaJson}</script>
           <div class="controls mb-10">
-            <button type="button" class="btn primary sm" data-action="db-open-new">+ Add Connection</button>
+            <button type="button" class="btn primary btn-sm" data-action="db-open-new">+ Add Connection</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="db-secrets-modal">Update Credentials…</button>
           </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Database Connections">
             <table>
               <thead>
                 <tr>
-                  <th scope="col" class="col-xl">Connection</th>
+                  <th scope="col" class="col-name">Connection</th>
                   <th scope="col" class="nowrap">Driver</th>
-                  <th scope="col" class="nowrap">Policy</th>
+                  <th scope="col" class="col-badges">Policy</th>
                   <th scope="col" class="col-md">Limits</th>
                   <th scope="col" class="nowrap">Health</th>
                   <th scope="col" class="text-right nowrap">Actions</th>
@@ -558,12 +569,9 @@ export function renderDbDashboardView(data) {
                 </div>
               </div>
             </div>
-
-            <div class="controls mt-12">
-              <button type="button" class="btn primary" data-action="db-save">Save Connection</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
-            </div>
           </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="db-save">Save Connection</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
@@ -587,11 +595,9 @@ export function renderDbDashboardView(data) {
                 <input id="db-secret-dsn" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
             </div>
-            <div class="controls mt-12">
-              <button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
-            </div>
           </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
         </div>
       </details>
@@ -662,13 +668,6 @@ export function renderDbDashboardView(data) {
       'sec-db-security',
       'sec-db-audit',
     ],
-    helperJs: `
-      function blurActiveInSection(sectionId) {
-        if (typeof window.lmcpBlurActiveInSection === 'function') {
-          window.lmcpBlurActiveInSection(sectionId);
-        }
-      }
-    `,
     extraActionsJs: `
       if (action === 'db-open-new') {
         if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
@@ -737,7 +736,7 @@ export function renderDbDashboardView(data) {
           if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('db-editor-modal');
           window.showToast('Saved database connection "' + payload.id + '"', { type: 'success' });
-          blurActiveInSection('sec-db-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -775,7 +774,7 @@ export function renderDbDashboardView(data) {
           });
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('db-secrets-modal');
           window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
-          blurActiveInSection('sec-db-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Secret update failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -795,7 +794,7 @@ export function renderDbDashboardView(data) {
           window.showToast('Test failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
-          blurActiveInSection('sec-db-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         }
         return;
@@ -808,7 +807,7 @@ export function renderDbDashboardView(data) {
         try {
           await window.lmcpPostJson('/api/db/toggle', { id, enabled: nextEnabled });
           window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + id, { type: 'success' });
-          blurActiveInSection('sec-db-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
@@ -832,7 +831,7 @@ export function renderDbDashboardView(data) {
         try {
           await window.lmcpPostJson('/api/db/delete', { id });
           window.showToast('Deleted ' + id, { type: 'success' });
-          blurActiveInSection('sec-db-connections');
+          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Delete failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });

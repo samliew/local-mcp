@@ -1,14 +1,17 @@
 // @ts-check
-import { ICONS } from './dashboard-icons.js';
+import { escapeHtml } from './audit-formatter.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import {
   renderAuditSection,
   renderReopenSetupButton,
   renderScreenshotGalleryClientScript,
   renderScreenshotGallerySectionHtml,
+  renderSecurityPostureCardHtml,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTaskAgentSectionHtml,
   renderToolTogglesHtml,
+  sectionOpenAttr,
   TASK_AGENT_FALLBACK_CLIENT_JS,
 } from './service-dashboard-helpers.js';
 import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
@@ -17,7 +20,27 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
  * Renders the self-contained loopback-only operator dashboard HTML (zero build step).
  *
  * @param {import('./dashboard-shell.js').DashboardNavItem[]} [navItems]
- * @param {{ paused?: boolean, hasIssue?: boolean }} [opts]
+ * @param {{
+ *   paused?: boolean,
+ *   hasIssue?: boolean,
+ *   setupDismissed?: boolean,
+ *   collapsedSections?: Record<string, boolean>,
+ *   readOnly?: boolean,
+ *   globalReadOnly?: boolean,
+ *   approvalEnabled?: boolean,
+ *   blockInternalUrls?: boolean,
+ *   serviceStatus?: string,
+ *   serviceEnabled?: boolean,
+ *   settings?: {
+ *     readOnlyMode?: boolean,
+ *     approvalEnabled?: boolean,
+ *     blockInternalUrls?: boolean,
+ *     dashboardSetupDismissed?: boolean,
+ *     dashboardSetupDismissedPages?: Record<string, boolean>,
+ *     dashboardCollapsedSections?: Record<string, boolean>,
+ *     services?: { browser?: { readOnly?: boolean } },
+ *   },
+ * }} [opts]
  * @returns {string}
  */
 export function renderDashboardHtml(navItems, opts = {}) {
@@ -34,44 +57,112 @@ export function renderDashboardHtml(navItems, opts = {}) {
     Object.entries(TOOL_LAYMAN_DESCRIPTIONS).filter(([name]) => name.startsWith('browser_'))
   );
 
-  const topbarActionsHtml = renderReopenSetupButton(false, 'browser');
+  const s = opts.settings || {};
+  const dismissedPages = s.dashboardSetupDismissedPages;
+  const setupDismissed =
+    opts.setupDismissed !== undefined
+      ? Boolean(opts.setupDismissed)
+      : dismissedPages &&
+          typeof dismissedPages === 'object' &&
+          Object.prototype.hasOwnProperty.call(dismissedPages, 'browser')
+        ? Boolean(dismissedPages.browser)
+        : Boolean(s.dashboardSetupDismissed);
+  const collapsedSections = opts.collapsedSections ?? s.dashboardCollapsedSections;
+  const globalReadOnly = opts.globalReadOnly !== undefined ? Boolean(opts.globalReadOnly) : Boolean(s.readOnlyMode);
+  const serviceReadOnly = opts.readOnly !== undefined ? Boolean(opts.readOnly) : Boolean(s.services?.browser?.readOnly);
+  const effectiveReadOnly = serviceReadOnly || globalReadOnly;
+  const approvalEnabled =
+    opts.approvalEnabled !== undefined ? Boolean(opts.approvalEnabled) : Boolean(s.approvalEnabled);
+  const blockInternalUrls =
+    opts.blockInternalUrls !== undefined ? Boolean(opts.blockInternalUrls) : s.blockInternalUrls !== false;
+  const hasSsrPosture =
+    opts.readOnly !== undefined ||
+    opts.globalReadOnly !== undefined ||
+    opts.approvalEnabled !== undefined ||
+    opts.settings !== undefined;
+  const postureLabel = !hasSsrPosture
+    ? '—'
+    : effectiveReadOnly
+      ? 'READ-ONLY'
+      : approvalEnabled
+        ? 'PROTECTED'
+        : 'STANDARD';
+  const postureClass = !hasSsrPosture
+    ? ''
+    : effectiveReadOnly
+      ? 'status-warn'
+      : approvalEnabled
+        ? 'status-ok'
+        : 'status-info';
+  const serviceEnabled = opts.serviceEnabled !== undefined ? Boolean(opts.serviceEnabled) : true;
+  const serviceStatus = opts.paused
+    ? 'STOPPED'
+    : !serviceEnabled
+      ? 'DISABLED'
+      : opts.serviceStatus
+        ? String(opts.serviceStatus).toUpperCase()
+        : '—';
+  const serviceStatusClass =
+    serviceStatus === 'STOPPED' || serviceStatus === 'ERROR'
+      ? 'status-err'
+      : serviceStatus === 'DISABLED'
+        ? ''
+        : serviceStatus === 'RUNNING'
+          ? 'status-ok'
+          : serviceStatus === '—'
+            ? ''
+            : 'status-warn';
+
+  const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'browser');
 
   const bodyHtml = `
     ${renderSetupSection({
       pageId: 'browser',
       subtitle:
         'Connect your browser, review security settings, and link your AI services via <span class="mono">/mcp</span>.',
-      setupDismissed: false,
+      setupDismissed,
       steps: [],
       stepsListId: 'setup-steps-list',
       progressTotal: 3,
     })}
 
     <div id="sec-overview" class="card section">
-      <details class="sec-details" data-section-id="sec-overview" open>
+      <details class="sec-details" data-section-id="sec-overview"${sectionOpenAttr(collapsedSections, 'sec-overview')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Overview</span>
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card">
-              <h2>Security Posture</h2>
-              <div class="metric" id="browser-sec-posture">—</div>
-              <div class="meta" id="browser-sec-meta">Block Internal URLs: ON • Approvals: OFF</div>
-              <div class="controls">
-                <button type="button" id="btn-readonly" class="btn" data-tooltip="Toggle Read-Only mode for Local Browser (blocks clicks, typing, uploads, and page scripts).">Read-Only: OFF</button>
-              </div>
-            </div>
-            <div class="card overview-card">
-              <h2>Service Status</h2>
-              <div class="metric" id="browser-svc-status">—</div>
-              <div class="controls">
-                <button type="button" id="btn-browser-toggle" class="btn btn-danger-hover" data-enabled="false" aria-label="Disable Local Browser" data-tooltip="Disable Local Browser">${ICONS.power}<span class="btn-label-hide-sm">Disable</span></button>
-                <button type="button" id="btn-browser-quick-restart" class="btn" data-tooltip="Reload Local Browser handler without restarting the daemon.">Quick Restart</button>
-                <button type="button" id="btn-browser-full-restart" class="btn danger" data-tooltip="Fully stop and restart the Local Browser process.">Full Restart</button>
-                <button type="button" id="btn-browser-self-repair" class="btn${opts.hasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="browser" data-tooltip="Run diagnostics and auto-repair for Local Browser and Playwright.">Self-Repair</button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveReadOnly,
+              serviceReadOnly,
+              globalReadOnly,
+              statusLabel: postureLabel,
+              statusClass: postureClass,
+              detailText: `Block Internal URLs: ${blockInternalUrls ? 'ON' : 'OFF'} • Approvals: ${approvalEnabled ? 'ON' : 'OFF'}`,
+              metricId: 'browser-sec-posture',
+              detailId: 'browser-sec-meta',
+              toggleBtnId: 'btn-readonly',
+              toggleTooltip:
+                'Toggle Read-Only mode for Local Browser (blocks clicks, typing, uploads, and page scripts).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'browser',
+              serviceLabel: 'Local Browser',
+              statusLabel: serviceStatus,
+              statusClass: serviceStatusClass,
+              running: serviceStatus === 'RUNNING',
+              enabled: serviceEnabled,
+              hasIssue: Boolean(opts.hasIssue),
+              metricId: 'browser-svc-status',
+              toggleBtnId: 'btn-browser-toggle',
+              reloadBtnId: 'btn-browser-quick-restart',
+              restartBtnId: 'btn-browser-full-restart',
+              repairBtnId: 'btn-browser-self-repair',
+              reloadTooltip: 'Reload Local Browser handler without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local Browser process.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local Browser and Playwright.',
+            })}
             <div class="card overview-card">
               <h2>Browser Engine</h2>
               <div class="metric" id="pw-status">—</div>
@@ -93,7 +184,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
     </div>
 
     <div id="sec-telemetry" class="card section">
-      <details class="sec-details" data-section-id="sec-telemetry" open>
+      <details class="sec-details" data-section-id="sec-telemetry"${sectionOpenAttr(collapsedSections, 'sec-telemetry')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
         </summary>
@@ -140,10 +231,11 @@ export function renderDashboardHtml(navItems, opts = {}) {
         'No screenshots captured yet. When an AI calls browser_take_screenshot, optimized previews appear here.',
       prefixIds: false,
       includeDataScript: false,
+      collapsedMap: collapsedSections,
     })}
 
     <div id="sec-security" class="card section">
-      <details class="sec-details" data-section-id="sec-security" open>
+      <details class="sec-details" data-section-id="sec-security"${sectionOpenAttr(collapsedSections, 'sec-security')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
@@ -504,7 +596,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
         const setupCard = $('sec-setup');
         setupCard.classList.toggle('hidden', dismissed);
         const reopenBtn = $('btn-reopen-setup');
-        if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+        if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
         const stepStates = s.dashboardSetupSteps || {};
         const steps = getSetupSteps();
         const resolved = steps.map((st) => {
@@ -582,14 +674,10 @@ export function renderDashboardHtml(navItems, opts = {}) {
         }
       }
 
+      const _escapeHtmlFallback = ${escapeHtml.toString()};
       function escapeHtml(str) {
         if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
-        return String(str ?? '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#39;');
+        return _escapeHtmlFallback(str);
       }
 
       const browserToolDescriptions = ${JSON.stringify(browserToolDescriptions).replace(/</g, '\\u003c')};
@@ -1450,9 +1538,14 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('pw-mode-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
+        const prev = (state && state.settings && state.settings.browserMode) || (state && state.playwright && state.playwright.browserMode) || 'extension';
         const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
+        if (!ok) {
+          sel.value = prev;
+          return;
+        }
         const cdpRow = $('pw-cdp-row');
-        if (cdpRow && ok) cdpRow.hidden = sel.value !== 'cdp';
+        if (cdpRow) cdpRow.hidden = sel.value !== 'cdp';
       });
       $('btn-pw-cdp-save')?.addEventListener('click', async () => {
         const input = $('pw-cdp-endpoint');
@@ -1478,7 +1571,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('pw-stealth-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
-        await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
+        const prev = (state && state.settings && state.settings.stealthPreset) || 'standard';
+        const ok = await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
+        if (!ok) sel.value = prev;
       });
       $('pw-profile-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;

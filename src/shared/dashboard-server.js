@@ -258,7 +258,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSshSettings]
  * @property {(host: Record<string, unknown>) => Promise<Record<string, unknown>>} [sshUpsertHost]
  * @property {(id: string) => Promise<Record<string, unknown>>} [sshDeleteHost]
- * @property {(id: string, secrets: Record<string, unknown>) => Promise<Record<string, unknown>>} [sshSetSecrets]
+ * @property {(id: string, secrets: Record<string, unknown>, opts?: { merge?: boolean, clear?: string[] }) => Promise<Record<string, unknown>>} [sshSetSecrets]
  * @property {(id: string, opts?: { pinHostKey?: boolean }) => Promise<Record<string, unknown>>} [sshTestHost]
  * @property {(opts: { format: 'ssh-config' | 'ansible', content?: string }) => Promise<Record<string, unknown>>} [sshImportConfig]
  * @property {(hosts: string[], command: string) => Promise<Record<string, unknown>>} [sshExecBatch]
@@ -1399,7 +1399,34 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/browser') {
         const snap = await this._controller.getStatusSnapshot();
         const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
-        const html = renderDashboardHtml(this._buildNavItems(), { paused: Boolean(proxyInfo?.paused) });
+        const snapSettings = /** @type {Record<string, unknown> | undefined} */ (snap?.settings);
+        const services = Array.isArray(snap?.services)
+          ? /** @type {Array<{ id?: string, state?: string, enabled?: boolean, lastError?: unknown }>} */ (
+              snap.services
+            )
+          : [];
+        const browserSvc = services.find((svc) => svc?.id === 'browser');
+        const serviceEnabled = browserSvc ? browserSvc.enabled !== false : true;
+        const serviceStatus =
+          typeof browserSvc?.state === 'string' && browserSvc.state
+            ? browserSvc.state.toUpperCase()
+            : serviceEnabled
+              ? 'RUNNING'
+              : 'DISABLED';
+        const hasIssue = Boolean(
+          serviceEnabled && (Boolean(browserSvc?.lastError) || (browserSvc && browserSvc.state !== 'running'))
+        );
+        const html = renderDashboardHtml(this._buildNavItems(), {
+          paused: Boolean(proxyInfo?.paused),
+          settings:
+            /** @type {Parameters<typeof renderDashboardHtml>[1] extends { settings?: infer S } ? S : never} */ (
+              snapSettings
+            ),
+          serviceStatus,
+          serviceEnabled,
+          hasIssue,
+          globalReadOnly: Boolean(snapSettings?.readOnlyMode),
+        });
         await sendDashboardHtml(req, res, 200, html);
         return;
       }

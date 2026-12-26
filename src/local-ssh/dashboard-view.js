@@ -5,11 +5,14 @@
 import { ICONS } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
-  renderFormModalHtml,
   renderAuditSection,
+  renderEmptyTableRowHtml,
+  renderFormModalHtml,
   renderOpenApiToggleHtml,
   renderReopenSetupButton,
+  renderSecurityPostureCardHtml,
   renderServiceClientScript,
+  renderServiceStatusCardHtml,
   renderSetupSection,
   renderTelemetrySection,
   renderToolTogglesHtml,
@@ -28,7 +31,10 @@ import { DEFAULT_SSH_SETTINGS } from './host-store.js';
 function renderSshHostRowsHtml(hosts) {
   const list = Array.isArray(hosts) ? hosts : [];
   if (list.length === 0) {
-    return `<tr><td colspan="5" class="muted">No SSH hosts configured yet. Add a host below or import from <code>~/.ssh/config</code> / Ansible.</td></tr>`;
+    return renderEmptyTableRowHtml(
+      5,
+      'No SSH hosts configured yet. Add a host with "+ Add SSH Host" or import from ~/.ssh/config / Ansible.'
+    );
   }
   return list
     .map((h) => {
@@ -42,22 +48,24 @@ function renderSshHostRowsHtml(hosts) {
       const allowRemote = Boolean(h.allowRemoteMcp);
 
       return `<tr>
-        <td>
+        <td class="col-host">
           <div><strong>${escapeHtml(name)}</strong>${h.group ? ` <span class="pill">${escapeHtml(String(h.group))}</span>` : ''}</div>
           <div class="field-desc mono">${escapeHtml(target)}${h.proxyJump ? ` via ${escapeHtml(String(h.proxyJump))}` : ''}</div>
         </td>
         <td class="nowrap">
           <span class="pill ${pinned ? 'ok' : 'warn'}" title="${escapeHtml(String(h.knownHostFingerprint || 'Unpinned'))}">${pinned ? 'Key Pinned' : 'Unpinned'}</span>
         </td>
-        <td class="nowrap">
-          <span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span>
-          <span class="pill ${allowCmd ? 'warn' : ''}">${allowCmd ? 'AI Exec' : 'No Exec'}</span>
-          <span class="pill ${allowFiles ? 'warn' : ''}">${allowFiles ? 'AI SFTP' : 'No SFTP'}</span>
-          <span class="pill ${allowRemote ? 'ok' : ''}">${allowRemote ? 'Remote AI' : 'Local-only'}</span>
+        <td class="col-badges">
+          <div class="chip-wrap">
+            <span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span>
+            <span class="pill ${allowCmd ? 'warn' : ''}">${allowCmd ? 'AI Exec' : 'No Exec'}</span>
+            <span class="pill ${allowFiles ? 'warn' : ''}">${allowFiles ? 'AI SFTP' : 'No SFTP'}</span>
+            <span class="pill ${allowRemote ? 'ok' : ''}">${allowRemote ? 'Remote AI' : 'Local-only'}</span>
+          </div>
         </td>
         <td class="mono nowrap">${escapeHtml(String(h.source || 'manual'))}</td>
         <td class="text-right nowrap">
-          <div class="controls mt-0">
+          <div class="row-actions">
             <button type="button" class="btn btn-icon" data-action="ssh-test" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Test &amp; Pin ${escapeHtml(name)}" data-tooltip="Test connection &amp; pin SSH host key (TOFU).">${ICONS.zap}</button>
             <button type="button" class="btn btn-icon" data-action="ssh-secret" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Set Secret for ${escapeHtml(name)}" data-tooltip="Set write-only password, private key, or passphrase.">${ICONS.key}</button>
             <button type="button" class="btn btn-icon btn-danger-hover" data-action="ssh-delete" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete SSH host">${ICONS.trash}</button>
@@ -101,6 +109,10 @@ export function renderSshDashboardHtml(state) {
   const aiExecHostCount = hosts.filter((h) => h.allowAiCommands).length;
   const aiSftpHostCount = hosts.filter((h) => h.allowAiFiles).length;
   const availableToolCount = tools.filter((t) => !disabledTools.includes(t.name)).length;
+  const openApiUrl = state.urls?.openApiUrl ?? state.openApiUrl ?? null;
+  const roLockTitle = globalReadOnly
+    ? 'Locked by Global Read-Only on the Shared Dashboard.'
+    : 'Locked while Read-Only Mode is ON.';
 
   const bodyHtml = `
     ${renderSetupSection({
@@ -112,7 +124,7 @@ export function renderSshDashboardHtml(state) {
         {
           id: 'ssh-hosts',
           title: 'Add or import SSH hosts',
-          descriptionHtml: 'Use the Import wizard or Add Host form below.',
+          descriptionHtml: 'Use the Import Hosts or + Add SSH Host buttons in Host Library.',
           autoDone: hosts.length > 0,
           links: [{ href: '#sec-ssh-hosts', label: 'Host Library' }],
         },
@@ -140,24 +152,26 @@ export function renderSshDashboardHtml(state) {
         </summary>
         <div class="sec-body">
           <div class="grid mb-0">
-            <div class="card overview-card ${effectiveReadOnly ? 'status-warn' : 'status-ok'}">
-              <h2>Security Posture</h2>
-              <div class="metric">${effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED'}</div>
-              <div class="meta">TOFU Key Pinning • Tools: ${availableToolCount} • AI Exec: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}</div>
-              <div class="controls">
-                <button type="button" class="btn${effectiveReadOnly ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceReadOnly ? 'false' : 'true'}"${globalReadOnly ? ' disabled title="Global Read-Only is ON on the Shared Dashboard."' : ' data-tooltip="Toggle Read-Only mode for Local SSH (blocks remote commands and SFTP writes)."'}>Read-Only: ${effectiveReadOnly ? 'ON' : 'OFF'}</button>
-              </div>
-            </div>
-            <div class="card overview-card ${svcStatusText === 'RUNNING' ? 'status-ok' : svcStatusText === 'DISABLED' ? '' : 'status-err'}">
-              <h2>Service Status</h2>
-              <div class="metric">${escapeHtml(svcStatusText)}</div>
-              <div class="controls">
-                <button type="button" class="btn${svcEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="ssh" data-enabled="${svcEnabled ? 'false' : 'true'}">${ICONS.power}<span class="btn-label-hide-sm">${svcEnabled ? 'Disable' : 'Enable'}</span></button>
-                <button type="button" class="btn" data-action="restart-service" data-service="ssh" data-mode="quick" data-tooltip="Reload Local SSH service without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-service" data-service="ssh" data-mode="full" data-tooltip="Fully stop and restart the Local SSH service.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
-                <button type="button" class="btn${sshHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="ssh" data-tooltip="Run diagnostics and auto-repair for Local SSH.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
-              </div>
-            </div>
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveReadOnly,
+              serviceReadOnly,
+              globalReadOnly,
+              statusLabel: effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED',
+              statusClass: effectiveReadOnly ? 'status-warn' : 'status-ok',
+              detailText: `TOFU Key Pinning • Tools: ${availableToolCount} • AI Exec: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}`,
+              toggleTooltip: 'Toggle Read-Only mode for Local SSH (blocks remote commands and SFTP writes).',
+            })}
+            ${renderServiceStatusCardHtml({
+              serviceId: 'ssh',
+              serviceLabel: 'Local SSH',
+              statusLabel: svcStatusText,
+              enabled: svcEnabled,
+              running: svcStatusText === 'RUNNING',
+              hasIssue: sshHasIssue,
+              reloadTooltip: 'Reload Local SSH service without restarting the daemon.',
+              restartTooltip: 'Fully stop and restart the Local SSH service.',
+              repairTooltip: 'Run diagnostics and auto-repair for Local SSH.',
+            })}
             <div class="card overview-card">
               <h2>SSH Hosts</h2>
               <div class="metric">${enabledHostCount} / ${hosts.length}</div>
@@ -175,9 +189,9 @@ export function renderSshDashboardHtml(state) {
       sectionId: 'sec-ssh-telemetry',
       collapsedMap: collapsed,
       totalRequests: Number(telemetry.totalRequests ?? 0),
-      sampleCount: 0,
-      p50Ms: 0,
-      p95Ms: 0,
+      sampleCount: Number(telemetry.sampleCount ?? 0),
+      p50Ms: Number(telemetry.p50Ms ?? 0),
+      p95Ms: Number(telemetry.p95Ms ?? 0),
       metrics: [
         { label: 'Hosts', value: hosts.length, id: 'ssh-kpi-hosts' },
         { label: 'Pinned Keys', value: pinnedCount, id: 'ssh-kpi-pinned' },
@@ -188,6 +202,7 @@ export function renderSshDashboardHtml(state) {
           id: 'ssh-kpi-sftp',
         },
       ],
+      topTools: Array.isArray(telemetry.topTools) ? telemetry.topTools : [],
     })}
 
     <div id="sec-ssh-hosts" class="card section">
@@ -195,16 +210,16 @@ export function renderSshDashboardHtml(state) {
         <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>SSH Host Library (${hosts.length})</span></summary>
         <div class="sec-body">
           <div class="controls mb-10">
-            <button type="button" class="btn primary sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
+            <button type="button" class="btn primary btn-sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Host</th>
+                  <th scope="col" class="col-host">Host</th>
                   <th scope="col">Host Key</th>
-                  <th scope="col">Permissions</th>
+                  <th scope="col" class="col-badges">Permissions</th>
                   <th scope="col">Source</th>
                   <th scope="col" class="text-right">Actions</th>
                 </tr>
@@ -247,11 +262,9 @@ export function renderSshDashboardHtml(state) {
                   <span class="switch"><input type="checkbox" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
-            </div>
-            <div class="controls mt-12">
-              <button type="button" class="btn primary" data-action="ssh-add-host">Save Host</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
             </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="ssh-add-host">Save Host</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
@@ -259,14 +272,66 @@ export function renderSshDashboardHtml(state) {
             title: 'Import Hosts',
             subtitle: 'Import from OpenSSH Config (~/.ssh/config) or Ansible INI Inventory.',
             size: 'md',
-            bodyHtml: `<div class="controls">
+            bodyHtml: `<div class="field">
+              <label for="ssh-import-format">Import Format</label>
               <select id="ssh-import-format" aria-label="Import format">
                 <option value="ssh-config">OpenSSH Config (~/.ssh/config)</option>
                 <option value="ansible">Ansible INI Inventory</option>
               </select>
-              <button type="button" class="btn primary" data-action="ssh-import-run">Import</button>
             </div>
-            <textarea id="ssh-import-content" class="mt-8" rows="6" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>`,
+            <div class="field mt-8">
+              <label for="ssh-import-content">Config / Inventory Content</label>
+              <textarea id="ssh-import-content" rows="6" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>
+            </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="ssh-import-run">Import</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
+          })}
+
+          ${renderFormModalHtml({
+            id: 'ssh-secret-modal',
+            title: 'SSH Credentials',
+            subtitle: 'Write-only secrets. Leave any field blank to keep its existing stored value.',
+            size: 'md',
+            bodyHtml: `<input type="hidden" id="ssh-secret-host-id" value="" />
+            <div class="field-desc mb-8">Host: <strong id="ssh-secret-host-name"></strong></div>
+            <div class="field">
+              <label for="ssh-secret-password">Password</label>
+              <input type="password" id="ssh-secret-password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+            </div>
+            <div class="toggle-list mt-4">
+              <div class="toggle-field">
+                <label class="toggle-row" for="ssh-secret-clear-password">
+                  <span class="toggle-title">Clear stored password</span>
+                  <span class="switch switch-sm"><input type="checkbox" id="ssh-secret-clear-password" data-no-autosave="true" /><span class="slider"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="field mt-10">
+              <label for="ssh-secret-privatekey">Private Key (PEM / OpenSSH)</label>
+              <textarea id="ssh-secret-privatekey" class="mono" rows="4" data-no-autosave="true" placeholder="Leave blank to keep existing"></textarea>
+            </div>
+            <div class="toggle-list mt-4">
+              <div class="toggle-field">
+                <label class="toggle-row" for="ssh-secret-clear-privatekey">
+                  <span class="toggle-title">Clear stored private key</span>
+                  <span class="switch switch-sm"><input type="checkbox" id="ssh-secret-clear-privatekey" data-no-autosave="true" /><span class="slider"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="field mt-10">
+              <label for="ssh-secret-passphrase">Key Passphrase</label>
+              <input type="password" id="ssh-secret-passphrase" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+            </div>
+            <div class="toggle-list mt-4">
+              <div class="toggle-field">
+                <label class="toggle-row" for="ssh-secret-clear-passphrase">
+                  <span class="toggle-title">Clear stored passphrase</span>
+                  <span class="switch switch-sm"><input type="checkbox" id="ssh-secret-clear-passphrase" data-no-autosave="true" /><span class="slider"></span></span>
+                </label>
+              </div>
+            </div>`,
+            footerHtml: `<button type="button" class="btn primary" data-action="ssh-secret-save">Save Credentials</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
         </div>
       </details>
@@ -294,27 +359,27 @@ export function renderSshDashboardHtml(state) {
           <div class="toggle-list">
             <div class="toggle-field">
               <label class="toggle-row" for="set-ssh-readonly">
-                <span class="toggle-title">Read-Only Mode</span>
+                <span class="toggle-title">Read-Only Mode${globalReadOnly ? ' <span class="lock-hint" data-tooltip="Locked ON by Global Read-Only on the Shared Dashboard.">RO</span>' : ''}</span>
                 <span class="switch"><input id="set-ssh-readonly" type="checkbox" data-autosave-key="readOnly"${effectiveReadOnly ? ' checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
               </label>
               <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks remote SSH command execution and SFTP uploads while keeping host listing and read-only inspection available.</div>
             </div>
-            <div class="toggle-field">
+            <div class="toggle-field${sshCfg.allowAiCommands ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-cmd">
-                <span class="toggle-title">Global Allow AI Commands</span>
-                <span class="switch"><input type="checkbox" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
+                <span class="toggle-title">Global Allow AI Commands${effectiveReadOnly ? ` <span class="lock-hint" data-tooltip="${escapeHtml(roLockTitle)}">RO</span>` : ''}</span>
+                <span class="switch"><input type="checkbox" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
               </label>
               <div class="field-desc">Allows AI clients to run SSH commands on hosts that also have per-host AI Commands enabled.</div>
             </div>
-            <div class="toggle-field">
+            <div class="toggle-field${sshCfg.allowAiFiles ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-files">
-                <span class="toggle-title">Global Allow AI SFTP File Transfers</span>
-                <span class="switch"><input type="checkbox" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
+                <span class="toggle-title">Global Allow AI SFTP File Transfers${effectiveReadOnly ? ` <span class="lock-hint" data-tooltip="${escapeHtml(roLockTitle)}">RO</span>` : ''}</span>
+                <span class="switch"><input type="checkbox" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
               </label>
               <div class="field-desc">Allows AI clients to read, download, or upload files over SFTP on hosts that also have per-host AI SFTP enabled.</div>
             </div>
           </div>
-          ${renderOpenApiToggleHtml({ serviceId: 'ssh', enableOpenApi: Boolean(state.openApiEnabled) })}
+          ${renderOpenApiToggleHtml({ serviceId: 'ssh', enableOpenApi: Boolean(state.openApiEnabled), openApiUrl })}
           ${renderToolTogglesHtml(
             tools,
             disabledTools,
@@ -364,17 +429,58 @@ export function renderSshDashboardHtml(state) {
     (function () {
       let lastFailedHosts = [];
       let lastBatchCmd = '';
+      async function refreshSshView() {
+        if (typeof window.lmcpRefreshView === 'function') {
+          await window.lmcpRefreshView();
+        }
+      }
+      function resetSecretModalFields() {
+        const pw = document.getElementById('ssh-secret-password');
+        const pk = document.getElementById('ssh-secret-privatekey');
+        const pp = document.getElementById('ssh-secret-passphrase');
+        const cpw = document.getElementById('ssh-secret-clear-password');
+        const cpk = document.getElementById('ssh-secret-clear-privatekey');
+        const cpp = document.getElementById('ssh-secret-clear-passphrase');
+        if (pw instanceof HTMLInputElement) pw.value = '';
+        if (pk instanceof HTMLTextAreaElement) pk.value = '';
+        if (pp instanceof HTMLInputElement) pp.value = '';
+        if (cpw instanceof HTMLInputElement) cpw.checked = false;
+        if (cpk instanceof HTMLInputElement) cpk.checked = false;
+        if (cpp instanceof HTMLInputElement) cpp.checked = false;
+      }
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
         if (!(el instanceof HTMLInputElement)) return;
         const key = el.getAttribute('data-ssh-setting');
         if (!key) return;
+        const nextVal = el.checked;
+        if (nextVal) {
+          const isCmd = key === 'allowAiCommands';
+          const ok = await window.lmcpConfirm({
+            title: isCmd ? 'Enable Global AI Commands?' : 'Enable Global AI SFTP Transfers?',
+            message: isCmd
+              ? 'AI clients will be allowed to run remote SSH commands on any host with per-host AI Commands enabled.'
+              : 'AI clients will be allowed to read, download, or upload files over SFTP on any host with per-host AI SFTP enabled.',
+            confirmLabel: 'Enable',
+            danger: true,
+          });
+          if (!ok) {
+            el.checked = false;
+            return;
+          }
+        }
+        el.disabled = true;
         try {
-          await window.lmcpPostJson('/api/ssh/settings', { [key]: el.checked });
+          await window.lmcpPostJson('/api/ssh/settings', { [key]: nextVal });
+          const field = el.closest('.toggle-field');
+          if (field) field.classList.toggle('danger-state', nextVal);
           window.showToast('Updated SSH setting', { type: 'success' });
+          await refreshSshView();
         } catch (err) {
-          el.checked = !el.checked;
+          el.checked = !nextVal;
           window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          el.disabled = false;
         }
       });
       document.addEventListener('click', async (ev) => {
@@ -399,7 +505,7 @@ export function renderSshDashboardHtml(state) {
             await window.lmcpPostJson('/api/ssh/hosts', payload);
             if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-add-host-modal');
             window.showToast('SSH host saved', { type: 'success' });
-            if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
+            await refreshSshView();
           } else if (action === 'ssh-delete') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
@@ -407,14 +513,57 @@ export function renderSshDashboardHtml(state) {
             if (!ok) return;
             await window.lmcpPostJson('/api/ssh/hosts/delete', { id });
             window.showToast('Deleted ' + name, { type: 'success' });
-            if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
+            await refreshSshView();
           } else if (action === 'ssh-secret') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
-            const password = await window.lmcpPrompt({ title: 'SSH Password — ' + name, message: 'Enter SSH password (leave blank to keep/skip):', placeholder: 'Password', inputType: 'password' });
-            if (password === null) return;
-            await window.lmcpPostJson('/api/ssh/secrets', { id, secrets: { password } });
-            window.showToast('Updated SSH secret for ' + name, { type: 'success' });
+            const idEl = document.getElementById('ssh-secret-host-id');
+            const nameEl = document.getElementById('ssh-secret-host-name');
+            if (idEl instanceof HTMLInputElement) idEl.value = id;
+            if (nameEl) nameEl.textContent = name;
+            resetSecretModalFields();
+            if (typeof window.lmcpOpenDialog === 'function') {
+              window.lmcpOpenDialog('ssh-secret-modal');
+            } else {
+              const dlg = document.getElementById('ssh-secret-modal');
+              if (dlg instanceof HTMLDialogElement) dlg.showModal();
+            }
+          } else if (action === 'ssh-secret-save') {
+            const idEl = document.getElementById('ssh-secret-host-id');
+            const nameEl = document.getElementById('ssh-secret-host-name');
+            const id = idEl instanceof HTMLInputElement ? idEl.value : '';
+            const name = (nameEl && nameEl.textContent) || id;
+            if (!id) return;
+            const pw = document.getElementById('ssh-secret-password')?.value || '';
+            const pk = document.getElementById('ssh-secret-privatekey')?.value || '';
+            const pp = document.getElementById('ssh-secret-passphrase')?.value || '';
+            const clear = [];
+            const secrets = {};
+            if (document.getElementById('ssh-secret-clear-password')?.checked) {
+              clear.push('password');
+            } else if (pw) {
+              secrets.password = pw;
+            }
+            if (document.getElementById('ssh-secret-clear-privatekey')?.checked) {
+              clear.push('privateKey');
+            } else if (pk) {
+              secrets.privateKey = pk;
+            }
+            if (document.getElementById('ssh-secret-clear-passphrase')?.checked) {
+              clear.push('passphrase');
+            } else if (pp) {
+              secrets.passphrase = pp;
+            }
+            if (Object.keys(secrets).length === 0 && clear.length === 0) {
+              if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-secret-modal');
+              window.showToast('No credential changes to save');
+              return;
+            }
+            await window.lmcpPostJson('/api/ssh/secrets', { id, secrets, merge: true, clear });
+            resetSecretModalFields();
+            if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-secret-modal');
+            window.showToast('Updated SSH credentials for ' + name, { type: 'success' });
+            await refreshSshView();
           } else if (action === 'ssh-test') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
@@ -436,7 +585,7 @@ export function renderSshDashboardHtml(state) {
               if (pin) {
                 await window.lmcpPostJson('/api/ssh/test', { id, pinHostKey: true });
                 window.showToast('Host key pinned for ' + name, { type: 'success' });
-                if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
+                await refreshSshView();
               }
             } else {
               window.showToast('Test failed: ' + (data.error || 'Unknown error'), { type: 'error' });
@@ -447,7 +596,7 @@ export function renderSshDashboardHtml(state) {
             const data = await window.lmcpPostJson('/api/ssh/import', { format, content: content.trim() ? content : undefined });
             if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-import-hosts-modal');
             window.showToast('Imported ' + (data.added || 0) + ' new, ' + (data.updated || 0) + ' updated', { type: 'success' });
-            if (typeof window.lmcpRefreshView === 'function') { await window.lmcpRefreshView(); } else { window.location.reload(); }
+            await refreshSshView();
           } else if (action === 'ssh-batch-run' || action === 'ssh-batch-retry') {
             const hosts = action === 'ssh-batch-retry'
               ? lastFailedHosts
@@ -478,7 +627,7 @@ export function renderSshDashboardHtml(state) {
     title: 'Local SSH',
     activeId: 'ssh',
     navItems,
-    topbarActionsHtml: renderReopenSetupButton(setupDismissed),
+    topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'ssh'),
     bodyHtml,
     scriptHtml,
     paused: Boolean(state.paused),

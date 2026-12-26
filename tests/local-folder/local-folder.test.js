@@ -364,6 +364,10 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /id="folder-mounts-count">1</);
   assert.match(html, /id="folder-sec-posture">PROTECTED</);
   assert.match(html, /id="btn-folder-overview-readonly"/);
+  assert.match(html, /id="btn-folder-overview-readonly"[^>]*data-action="toggle-readonly-btn"/);
+  assert.doesNotMatch(html, /toggle-field danger-state">\s*<label class="toggle-row" for="set-folder-secret-guard"/);
+  assert.match(html, /html:\s*data\.html\s*\|\|\s*''/);
+  assert.match(html, /mode:\s*data\.mode\s*\|\|\s*'split'/);
   assert.match(html, /id="sec-telemetry"/);
   assert.match(html, /id="tel-total-requests">10</);
   assert.match(html, /id="tel-folder-latency">12ms \/ 34ms</);

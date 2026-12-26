@@ -84,7 +84,12 @@ export async function handleSshRoutes(ctx) {
         body.secrets && typeof body.secrets === 'object' && !Array.isArray(body.secrets)
           ? /** @type {Record<string, unknown>} */ (body.secrets)
           : {};
-      const result = await controller.sshSetSecrets(id, secrets);
+      const merge = body.merge === true;
+      const clear = Array.isArray(body.clear) ? body.clear.filter((f) => typeof f === 'string') : [];
+      const opts = merge || clear.length > 0 ? { merge, clear } : undefined;
+      const result = opts
+        ? await /** @type {any} */ (controller.sshSetSecrets)(id, secrets, opts)
+        : await controller.sshSetSecrets(id, secrets);
       broadcastState(await controller.getStatusSnapshot());
       sendJson(res, 200, { ok: true, ...result });
     } catch (err) {

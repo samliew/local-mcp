@@ -521,5 +521,12 @@ describe('LocalConnector dashboard-view branch coverage', () => {
     assert.ok(html.includes('Connect'));
     assert.ok(html.includes('2 act'));
     assert.ok(html.includes('Disabled'));
+    assert.ok(html.includes('id="conn-editor-modal"'));
+    assert.ok(html.includes('id="conn-secrets-modal"'));
+    assert.ok(html.includes('id="conn-actions-modal"'));
+    assert.ok(html.includes('class="lmcp-form-dialog-footer"'));
+    assert.ok(!html.includes('function blurActiveInSection'));
+    assert.ok(html.includes('class="col-badges"'));
+    assert.ok(html.includes('class="row-actions"'));
   });
 });

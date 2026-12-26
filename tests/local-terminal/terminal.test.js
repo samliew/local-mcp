@@ -458,6 +458,13 @@ test('renderTerminalDashboardView covers paused, disabled, read-only, approval-o
   assert.match(htmlDisabled, /DISABLED/);
   assert.match(htmlDisabled, /STANDARD/);
   assert.match(htmlDisabled, /No active terminal sessions/);
+  assert.match(htmlDisabled, /class="col-id"/);
+  assert.match(htmlDisabled, /class="toggle-field danger-state"/);
+  assert.match(htmlDisabled, /btn-term-stop-persistent/);
+  assert.match(htmlDisabled, /\/api\/terminal\/persistent\/stop-all/);
+  assert.match(htmlDisabled, /let inputChain = Promise\.resolve\(\)/);
+  assert.equal((htmlDisabled.match(/addEventListener\('beforeunload'/g) || []).length, 1);
+  assert.match(htmlDisabled, /clearInterval\(metricsTimer\)/);
 
   const htmlDefault = renderTerminalDashboardView({
     services: [],
@@ -468,6 +475,7 @@ test('renderTerminalDashboardView covers paused, disabled, read-only, approval-o
   });
   assert.match(htmlDefault, /RUNNING/);
   assert.match(htmlDefault, /PROTECTED/);
+  assert.doesNotMatch(htmlDefault, /toggle-field danger-state[\s\S]{0,120}id="set-term-approval"/);
 });
 
 test('createTerminalTaskAgentTools covers error, read-only, disabled, watch timeout/match, and diagnose branches', async () => {

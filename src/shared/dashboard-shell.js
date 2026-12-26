@@ -226,14 +226,14 @@ export function renderDashboardShell(options) {
     <footer class="dashboard-footer">
       <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
         <span>Local MCP v${escapeHtml(options.version || cachedShellPackageVersion)}</span>
-        <span id="shell-update-dot" class="footer-update-dot hidden" aria-label="Update available"></span>
+        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
       </a>
     </footer>
   </div>
   <dialog id="lmcp-mobile-nav-dialog" class="lmcp-section-drawer" aria-modal="true" aria-labelledby="lmcp-mobile-nav-title">
     <div class="lmcp-section-drawer-header">
       <h2 id="lmcp-mobile-nav-title" class="lmcp-section-drawer-title">On this page</h2>
-      <button type="button" id="lmcp-mobile-nav-close" class="btn btn-small" aria-label="Close section menu">Close</button>
+      <button type="button" id="lmcp-mobile-nav-close" class="btn btn-sm" aria-label="Close section menu">Close</button>
     </div>
     <nav class="lmcp-section-drawer-list" id="lmcp-mobile-nav-list" aria-label="Page sections"></nav>
   </dialog>
@@ -244,16 +244,16 @@ export function renderDashboardShell(options) {
         <div id="lmcp-diff-meta" class="muted mono"></div>
       </div>
       <div class="row">
-        <div id="lmcp-diff-mode-toggle" class="row" style="display:none;">
-          <button type="button" class="btn btn-small primary" data-diff-mode="split">Side-by-Side</button>
-          <button type="button" class="btn btn-small" data-diff-mode="unified">Unified</button>
+        <div id="lmcp-diff-mode-toggle" class="row hidden">
+          <button type="button" class="btn btn-sm primary" data-diff-mode="split">Side-by-Side</button>
+          <button type="button" class="btn btn-sm" data-diff-mode="unified">Unified</button>
         </div>
-        <button type="button" class="btn btn-small" id="lmcp-diff-close-btn">Close</button>
+        <button type="button" class="btn btn-sm" id="lmcp-diff-close-btn">Close</button>
       </div>
     </div>
     <div id="lmcp-diff-body" class="lmcp-diff-body" tabindex="0"></div>
     <div class="lmcp-diff-footer">
-      <div id="lmcp-diff-truncated-note" class="muted" style="display:none;">Preview truncated to 64 KB for safety.</div>
+      <div id="lmcp-diff-truncated-note" class="muted hidden">Preview truncated to 64 KB for safety.</div>
       <div class="row" id="lmcp-diff-actions"></div>
     </div>
   </dialog>
@@ -621,7 +621,10 @@ ${getDateTimeClientScript()}
             dlg.setAttribute('open', '');
           }
         }
-        const firstFocus = dlg.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([data-lmcp-modal-close]):not([disabled])');
+        const firstFocus =
+          dlg.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])') ||
+          dlg.querySelector('[data-lmcp-modal-close]:not([disabled])') ||
+          dlg.querySelector('button:not([disabled])');
         if (firstFocus instanceof HTMLElement) {
           requestAnimationFrame(() => firstFocus.focus());
         }
@@ -2234,18 +2237,20 @@ ${getAuditClientScript()}
         const toggleEl = document.getElementById('lmcp-diff-mode-toggle');
         if (!bodyEl || !item || !item.preview) return;
         const p = item.preview;
-        if (p.kind === 'diff' && p.unifiedDiff) {
-          if (toggleEl) toggleEl.style.display = 'flex';
-          bodyEl.innerHTML = renderDiffTableHtml(p.unifiedDiff, activeDiffMode);
+        if (p.kind === 'diff' && (p.html || p.unifiedDiff)) {
+          const canSwitchMode = Boolean(p.unifiedDiff);
+          if (toggleEl) toggleEl.classList.toggle('hidden', !canSwitchMode);
+          const useServerHtml = Boolean(p.html) && (!canSwitchMode || activeDiffMode === (p.mode || 'split'));
+          bodyEl.innerHTML = useServerHtml ? p.html : renderDiffTableHtml(p.unifiedDiff, activeDiffMode);
         } else if (p.kind === 'sql' && p.sql) {
-          if (toggleEl) toggleEl.style.display = 'none';
+          if (toggleEl) toggleEl.classList.add('hidden');
           const lines = String(p.sql).replace(/\\r\\n/g, '\\n').split('\\n');
           bodyEl.innerHTML =
             '<pre class="lmcp-sql-preview mono">' +
             lines.map((ln) => highlightCodeLine(ln)).join('\\n') +
             '</pre>';
         } else {
-          if (toggleEl) toggleEl.style.display = 'none';
+          if (toggleEl) toggleEl.classList.add('hidden');
           const entries = p.fields ? Object.entries(p.fields) : [];
           bodyEl.innerHTML =
             entries.length > 0
@@ -2302,7 +2307,7 @@ ${getAuditClientScript()}
           if (item.scopeKey) parts.push(item.scopeKey);
           metaEl.textContent = parts.filter(Boolean).join(' • ');
         }
-        if (truncEl) truncEl.style.display = item.preview.truncated ? 'block' : 'none';
+        if (truncEl) truncEl.classList.toggle('hidden', !item.preview.truncated);
         if (actionsEl) {
           if (item.readOnly) {
             actionsEl.replaceChildren();
@@ -2493,6 +2498,7 @@ ${getAuditClientScript()}
             btn.type = 'button';
             btn.className = 'section-rail-item';
             btn.setAttribute('data-target-id', sec.id);
+            btn.setAttribute('aria-label', sec.label);
             btn.setAttribute('data-tooltip', sec.label);
             const dot = document.createElement('span');
             dot.className = 'section-rail-dot';

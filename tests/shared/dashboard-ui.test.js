@@ -244,7 +244,7 @@ describe('Dashboard UI markup and inline script contract', () => {
      * @property {MockElement[]} children
      * @property {Array<{ files?: Array<{ name: string, size: number, text: () => Promise<string> }> }>} _lastFiles
      * @property {Array<{ name: string, size: number, text: () => Promise<string> }>} [files]
-     * @property {{ add: (cls: string) => void, remove: (cls: string) => void, toggle: (cls: string, force?: boolean) => void }} classList
+     * @property {{ add: (cls: string) => void, remove: (cls: string) => void, toggle: (cls: string, force?: boolean) => void, contains: (cls: string) => boolean }} classList
      * @property {(attr: string) => string | null} getAttribute
      * @property {(attr: string, val: string) => void} setAttribute
      * @property {(attr: string) => void} removeAttribute
@@ -330,6 +330,9 @@ describe('Dashboard UI markup and inline script contract', () => {
               } else {
                 classes.delete(cls);
               }
+            },
+            contains(cls) {
+              return classes.has(cls);
             },
           },
           getAttribute(attr) {
@@ -666,13 +669,13 @@ describe('Dashboard UI markup and inline script contract', () => {
     otherPageStatus.playwright.browserMode = 'extension';
     otherPageStatus.agent.available = true;
     vmRun.emitWindow('lmcp:state', otherPageStatus);
-    assert.equal(vmRun.getEl('btn-reopen-setup').style.display, 'none');
+    assert.equal(vmRun.getEl('btn-reopen-setup').classList.contains('hidden'), true);
     assert.equal(vmRun.getEl('setup-progress').textContent, '2 / 3');
 
     const browserDismissedStatus = structuredClone(otherPageStatus);
     browserDismissedStatus.settings.dashboardSetupDismissedPages = { browser: true };
     vmRun.emitWindow('lmcp:state', browserDismissedStatus);
-    assert.equal(vmRun.getEl('btn-reopen-setup').style.display, '');
+    assert.equal(vmRun.getEl('btn-reopen-setup').classList.contains('hidden'), false);
 
     postedPatches.length = 0;
     await vmRun.getEl('btn-dismiss-setup').dispatch('click');
@@ -1652,5 +1655,155 @@ describe('Per-Tool Access group toggles (Phase 3)', () => {
     assert.match(html, /data-action="toggle-tool-group" data-group="write" data-indeterminate="true"\s+\/>/);
     // Combo: all blocked -> disabled
     assert.match(html, /data-action="toggle-tool-group" data-group="combo" data-indeterminate="false"\s+disabled/);
+  });
+});
+
+describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
+  it('renders standardized Service Status card, Security Posture card, empty table row, and modal footer', async () => {
+    const {
+      renderEmptyTableRowHtml,
+      renderFormModalHtml,
+      renderScreenshotGallerySectionHtml,
+      renderSecurityPostureCardHtml,
+      renderServiceClientScript,
+      renderServiceStatusCardHtml,
+    } = await import('../../src/shared/service-dashboard-helpers.js');
+
+    const svcCard = renderServiceStatusCardHtml({
+      serviceId: 'ssh',
+      statusLabel: 'RUNNING',
+      statusClass: 'status-ok',
+      running: true,
+      detailText: '2 active hosts',
+    });
+    assert.match(svcCard, /class="card overview-card status-ok"/);
+    assert.match(svcCard, /data-action="restart-service" data-service="ssh" data-mode="quick"/);
+    assert.match(
+      svcCard,
+      /class="btn btn-danger-hover" data-action="restart-service" data-service="ssh" data-mode="full"/
+    );
+    assert.match(svcCard, /data-action="self-repair-service" data-service="ssh"/);
+    assert.match(svcCard, /btn-label-hide-sm">Repair</);
+    assert.match(svcCard, /2 active hosts/);
+
+    const roCard = renderSecurityPostureCardHtml({
+      readOnly: true,
+      globalReadOnly: true,
+      detailText: 'Origin Lock: ON',
+    });
+    assert.match(roCard, /class="card overview-card status-warn"/);
+    assert.match(roCard, /data-action="toggle-readonly-btn" data-value="false" disabled/);
+    assert.match(roCard, /class="lock-hint"/);
+
+    assert.equal(
+      renderEmptyTableRowHtml(5, 'No <items>'),
+      '<tr><td colspan="5" class="muted">No &lt;items&gt;</td></tr>'
+    );
+
+    const modalHtml = renderFormModalHtml({
+      id: 'demo-modal',
+      title: 'Demo',
+      bodyHtml: '<input type="text" />',
+      footerHtml: '<button type="submit" class="btn primary">Save</button>',
+    });
+    assert.match(modalHtml, /class="btn btn-sm lmcp-form-dialog-close"/);
+    assert.match(modalHtml, /<div class="lmcp-form-dialog-footer">[\s\S]*Save[\s\S]*<\/div>/);
+
+    const galleryHtml = renderScreenshotGallerySectionHtml({
+      serviceId: 'browser',
+      sectionId: 'sec-shots',
+      emptyText: 'None',
+      screenshots: [{ id: 's1', toolName: 'shot' }],
+    });
+    assert.match(galleryHtml, /<dialog id="browser-lightbox" class="lightbox"/);
+    assert.match(galleryHtml, /id="browser-shots-empty" class="meta hidden"/);
+
+    const svcScript = renderServiceClientScript({
+      serviceId: 'ssh',
+      serviceLabel: 'Local SSH',
+      snippetServerName: 'local-ssh',
+      settingsEndpoint: '/api/ssh/settings',
+      localUrl: 'http://127.0.0.1:8932/ssh/mcp',
+      disabledTools: [],
+      auditEntries: [],
+      refreshSectionIds: ['sec-overview'],
+    });
+    assert.match(svcScript, /window\.lmcpRefreshView = refreshView;/);
+    assert.match(svcScript, /hasAttribute\('data-idiomorph-ignore'\)/);
+  });
+
+  it('hydrates SSR state on /browser and uses .btn-sm / aria attributes across shared Hub, API Docs, Playground, and Palette', async () => {
+    const { renderApiDocsParts } = await import('../../src/shared/dashboard-api-docs.js');
+    const { renderCommandPaletteHtml, renderCommandPaletteTriggerHtml, getCommandPaletteClientScript } =
+      await import('../../src/shared/dashboard-command-palette.js');
+    const { getDateTimeClientScript } = await import('../../src/shared/dashboard-datetime.js');
+    const { downgradeHeadingsHtml } = await import('../../src/shared/dashboard-hub.js');
+    const { renderPlaygroundParts } = await import('../../src/shared/dashboard-playground.js');
+    const { renderDashboardShell } = await import('../../src/shared/dashboard-shell.js');
+    const { renderSharedDashboardView } = await import('../../src/shared/shared-dashboard-view.js');
+
+    const browserSsr = renderDashboardHtml([], {
+      setupDismissed: true,
+      collapsedSections: { 'sec-telemetry': true },
+      serviceStatus: 'RUNNING',
+      serviceEnabled: true,
+      readOnly: false,
+      globalReadOnly: false,
+      approvalEnabled: true,
+    });
+    assert.match(browserSsr, /id="btn-reopen-setup"[^>]*>/);
+    assert.doesNotMatch(browserSsr, /id="btn-reopen-setup"[^>]*\bhidden\b/);
+    assert.match(browserSsr, /data-section-id="sec-telemetry">/);
+    assert.match(browserSsr, /class="card overview-card status-ok"/);
+    assert.match(browserSsr, /id="browser-sec-posture">PROTECTED</);
+
+    assert.equal(
+      downgradeHeadingsHtml('<h1 id="top">Title</h1><h2>Sub</h2><pre><code><h1>Keep</h1></code></pre>'),
+      '<h2 id="top">Title</h2><h3>Sub</h3><pre><code><h1>Keep</h1></code></pre>'
+    );
+
+    const api = renderApiDocsParts();
+    assert.match(api.bodyHtml, /data-method="DELETE"/);
+    assert.match(api.bodyHtml, /id="apidocs-count"[^>]*aria-live="polite"/);
+    assert.match(api.scriptHtml, /const subHeadingTag = activeCategory === 'all' \? 'h4' : 'h3';/);
+
+    const pg = renderPlaygroundParts([]);
+    assert.match(pg.bodyHtml, /id="pg-raw-json"[^>]*aria-label="Raw JSON arguments"/);
+    assert.match(pg.bodyHtml, /id="pg-status"[^>]*aria-live="polite"/);
+    assert.match(pg.scriptHtml, /ArrowDown/);
+    assert.match(pg.scriptHtml, /Tool output image /);
+
+    assert.match(renderCommandPaletteTriggerHtml(), /class="btn btn-sm cmd-trigger-btn"/);
+    assert.match(renderCommandPaletteHtml(), /aria-expanded="false"/);
+    assert.match(renderCommandPaletteHtml(), /id="lmcp-cmd-close" class="btn btn-sm"/);
+    assert.match(getCommandPaletteClientScript(), /aria-expanded', 'true'/);
+    assert.match(getCommandPaletteClientScript(), /aria-expanded', 'false'/);
+    assert.match(getCommandPaletteClientScript(), /highlightRangesHtml/);
+
+    assert.match(getDateTimeClientScript(), /hasAttribute\('data-local-ts-empty'\).*?'—'/);
+
+    const shellHtml = renderDashboardShell({
+      title: 'Test',
+      activeId: 'shared',
+      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+      bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
+    });
+    assert.match(shellHtml, /id="shell-update-dot"[^>]*role="img"/);
+    assert.match(shellHtml, /btn\.setAttribute\('aria-label', sec\.label\);/);
+    assert.match(shellHtml, /id="lmcp-diff-mode-toggle" class="row hidden"/);
+    assert.match(shellHtml, /useServerHtml \? p\.html/);
+    assert.doesNotMatch(shellHtml, /btn-small/);
+
+    const sharedHtml = renderSharedDashboardView({
+      services: [],
+      tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
+      linkMode: 'token',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+      settings: {},
+    });
+    assert.match(sharedHtml, /hasAttribute\('data-idiomorph-ignore'\)/);
+    assert.match(sharedHtml, /id="shared-audit-unread" class="pill hidden"/);
   });
 });

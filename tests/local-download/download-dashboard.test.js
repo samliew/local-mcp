@@ -710,6 +710,27 @@ describe('LocalDownload dashboard-view branch coverage', () => {
     assert.ok(html.includes('pill warn'));
     assert.ok(html.includes('Pause'));
     assert.ok(html.includes('Resume'));
+    assert.ok(html.includes('class="row-actions"'));
+    assert.ok(html.includes('class="btn btn-icon'));
+    const safeHtml = renderDownloadDashboardView({
+      services: [makeSvc()],
+      readOnly: false,
+      downloadSettings: { ...DEFAULT_DOWNLOAD_SETTINGS, blockInternalUrls: true, requireApprovalForAdd: true },
+      downloads: [],
+      mdm: makeMdm({ installed: true, state: 'running' }),
+    });
+    assert.doesNotMatch(safeHtml, /toggle-field danger-state[\s\S]{0,260}id="set-dl-ssrf"/);
+    assert.doesNotMatch(safeHtml, /toggle-field danger-state[\s\S]{0,260}id="set-dl-approval-add"/);
+
+    const riskyHtml = renderDownloadDashboardView({
+      services: [makeSvc()],
+      readOnly: false,
+      downloadSettings: { ...DEFAULT_DOWNLOAD_SETTINGS, blockInternalUrls: false, requireApprovalForAdd: false },
+      downloads: [],
+      mdm: makeMdm({ installed: true, state: 'running' }),
+    });
+    assert.match(riskyHtml, /toggle-field danger-state[\s\S]{0,260}id="set-dl-ssrf"/);
+    assert.match(riskyHtml, /toggle-field danger-state[\s\S]{0,260}id="set-dl-approval-add"/);
 
     const roHtml = renderDownloadDashboardView({
       services: [makeSvc()],

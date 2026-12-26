@@ -1908,6 +1908,8 @@ export class LocalBrowserMcpOrchestrator {
         getSshDashboardState: async () => {
           const s = this.settingsStore.get();
           const sshCfg = this.sshService.hostStore.getSettings();
+          const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
+          const allUrls = this._buildServiceUrls(activeSecret);
           return {
             services: this.registry.list().map((svc) => svc.getStatus()),
             enabled: this.sshService.enabled,
@@ -1915,6 +1917,7 @@ export class LocalBrowserMcpOrchestrator {
             readOnly: this.sshService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             openApiEnabled: Boolean(/** @type {any} */ (sshCfg).enableOpenApi),
+            openApiUrl: allUrls.sshOpenApiUrl,
             settings: sshCfg,
             sharedSettings: this.settingsStore.getPublic(),
             hosts: this.sshService.hostStore.listHosts({ forAi: false }),
@@ -1939,8 +1942,8 @@ export class LocalBrowserMcpOrchestrator {
           this.authCooldown.clearTarget('ssh', id);
           return this.sshService.hostStore.deleteHost(id);
         },
-        sshSetSecrets: async (id, secrets) => {
-          await this.sshService.hostStore.setHostSecrets(id, /** @type {any} */ (secrets));
+        sshSetSecrets: async (id, secrets, opts) => {
+          await this.sshService.hostStore.setHostSecrets(id, /** @type {any} */ (secrets), /** @type {any} */ (opts));
           this.authCooldown.clearTarget('ssh', id);
           return { ok: true };
         },
@@ -4154,6 +4157,7 @@ export class LocalBrowserMcpOrchestrator {
       connectorOpenApiUrl: `${openApiOrigin}/connector/openapi.json${tokenSuffix}`,
       dbOpenApiUrl: `${openApiOrigin}/db/openapi.json${tokenSuffix}`,
       automationOpenApiUrl: `${openApiOrigin}/automation/openapi.json${tokenSuffix}`,
+      sshOpenApiUrl: `${openApiOrigin}/ssh/openapi.json${tokenSuffix}`,
     };
   }
 

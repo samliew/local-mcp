@@ -11,6 +11,24 @@ import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashbo
 export function renderApiDocsParts() {
   const categoriesJson = JSON.stringify(API_DOC_CATEGORIES).replace(/</g, '\\u003c');
   const endpointsJson = JSON.stringify(API_ENDPOINTS).replace(/</g, '\\u003c');
+  const methodOrder = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+  const presentMethods = Array.from(new Set(API_ENDPOINTS.map((ep) => String(ep.method || 'GET').toUpperCase()))).sort(
+    (a, b) => {
+      const ia = methodOrder.indexOf(a);
+      const ib = methodOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    }
+  );
+  const methodFilterButtonsHtml = [
+    '<button type="button" class="btn apidocs-method-filter active" data-method="ALL" aria-pressed="true">All</button>',
+    ...presentMethods.map(
+      (m) =>
+        `<button type="button" class="btn apidocs-method-filter" data-method="${escapeHtml(m)}" aria-pressed="false">${escapeHtml(m)}</button>`
+    ),
+  ].join('\n            ');
 
   const bodyHtml = `
     <div class="apidocs-layout">
@@ -30,9 +48,7 @@ export function renderApiDocsParts() {
             aria-label="Search API endpoints"
           />
           <div class="apidocs-method-group" role="group" aria-label="Filter by HTTP method">
-            <button type="button" class="btn apidocs-method-filter active" data-method="ALL" aria-pressed="true">All</button>
-            <button type="button" class="btn apidocs-method-filter" data-method="GET" aria-pressed="false">GET</button>
-            <button type="button" class="btn apidocs-method-filter" data-method="POST" aria-pressed="false">POST</button>
+            ${methodFilterButtonsHtml}
           </div>
         </div>
         <nav id="apidocs-categories" class="apidocs-cat-list" aria-label="Endpoint categories"></nav>
@@ -42,7 +58,7 @@ export function renderApiDocsParts() {
         <div class="apidocs-toolbar">
           <div class="apidocs-toolbar-left">
             <h2 id="apidocs-heading">All Endpoints</h2>
-            <span id="apidocs-count" class="pill mono">${API_ENDPOINTS.length} endpoints</span>
+            <span id="apidocs-count" class="pill mono" aria-live="polite">${API_ENDPOINTS.length} endpoints</span>
           </div>
           <div class="apidocs-toolbar-actions">
             <button type="button" id="apidocs-expand-all" class="btn">Expand All</button>
@@ -181,7 +197,7 @@ export function renderApiDocsParts() {
     return 'err';
   }
 
-  function renderEndpointRow(ep) {
+  function renderEndpointRow(ep, subHeadingTag) {
     const details = document.createElement('details');
     details.className = 'apidocs-item';
     details.dataset.endpointId = ep.id;
@@ -237,7 +253,7 @@ export function renderApiDocsParts() {
       const paramsSection = document.createElement('div');
       paramsSection.className = 'apidocs-params';
       paramsSection.innerHTML =
-        '<h4>Parameters</h4>' +
+        '<' + subHeadingTag + '>Parameters</' + subHeadingTag + '>' +
         '<div class="table-wrap"><table class="apidocs-param-table">' +
         '<thead><tr><th scope="col">Name</th><th scope="col">In</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>' +
         '<tbody>' +
@@ -266,7 +282,7 @@ export function renderApiDocsParts() {
       const reqText = formatPayload(ep.requestExample);
       const reqHead = document.createElement('div');
       reqHead.className = 'apidocs-payload-head';
-      const reqTitle = document.createElement('h4');
+      const reqTitle = document.createElement(subHeadingTag);
       reqTitle.textContent = 'Request Payload';
       const reqCopy = document.createElement('button');
       reqCopy.type = 'button';
@@ -288,7 +304,7 @@ export function renderApiDocsParts() {
     const resText = formatPayload(ep.responseExample);
     const resHead = document.createElement('div');
     resHead.className = 'apidocs-payload-head';
-    const resTitle = document.createElement('h4');
+    const resTitle = document.createElement(subHeadingTag);
     resTitle.textContent = 'Response Example';
     const resCopy = document.createElement('button');
     resCopy.type = 'button';
@@ -333,6 +349,7 @@ export function renderApiDocsParts() {
       byCat.get(ep.category).push(ep);
     }
 
+    const subHeadingTag = activeCategory === 'all' ? 'h4' : 'h3';
     for (const cat of categories) {
       const group = byCat.get(cat.id);
       if (!group || group.length === 0) continue;
@@ -352,7 +369,7 @@ export function renderApiDocsParts() {
         section.appendChild(desc);
       }
       for (const ep of group) {
-        section.appendChild(renderEndpointRow(ep));
+        section.appendChild(renderEndpointRow(ep, subHeadingTag));
       }
       listEl.appendChild(section);
     }

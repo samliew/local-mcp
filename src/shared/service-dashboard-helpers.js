@@ -1,6 +1,7 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { formatIsoFallback, renderLocalTimestampAttrs } from './dashboard-datetime.js';
+import { ICONS } from './dashboard-icons.js';
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
 
 /**
@@ -281,15 +282,15 @@ export function renderScreenshotGallerySectionHtml(opts) {
           <div class="controls mt-0 mb-10">
             <button type="button" id="${idPrefix}btn-clear-shots" class="btn btn-sm" data-tooltip="Clear all captured screenshots from this live gallery.">Clear</button>
           </div>
-          <div id="${idPrefix}shots-empty" class="meta"${shots.length > 0 ? ' style="display:none"' : ''}>${escapeHtml(opts.emptyText)}</div>
+          <div id="${idPrefix}shots-empty" class="meta${shots.length > 0 ? ' hidden' : ''}">${escapeHtml(opts.emptyText)}</div>
           <div id="${idPrefix}shots-strip" class="shots-strip"></div>${dataScriptHtml}
         </div>
       </details>
     </div>
-    <div id="${idPrefix}lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <dialog id="${idPrefix}lightbox" class="lightbox" aria-label="Screenshot preview">
       <button type="button" id="${idPrefix}lightbox-close" class="lightbox-close" aria-label="Close screenshot preview">×</button>
       <img id="${idPrefix}lightbox-img" alt="Zoomed screenshot" />
-    </div>`;
+    </dialog>`;
 }
 
 /**
@@ -331,10 +332,17 @@ export function renderScreenshotGalleryClientScript(opts) {
         lastLightboxTrigger = triggerEl || document.activeElement;
         img.src = '/api/screenshots/' + encodeURIComponent(shotId);
         lb.classList.add('show');
+        if (lb.tagName === 'DIALOG' && !lb.open) {
+          if (typeof lb.showModal === 'function') {
+            try { lb.showModal(); } catch { lb.setAttribute('open', ''); }
+          } else {
+            lb.setAttribute('open', '');
+          }
+        }
         if (closeBtn) closeBtn.focus();
       }
 
-      function closeLightbox() {
+      function cleanupLightbox() {
         const lb = document.getElementById(ID_PREFIX + 'lightbox');
         const img = document.getElementById(ID_PREFIX + 'lightbox-img');
         if (lb) lb.classList.remove('show');
@@ -345,17 +353,34 @@ export function renderScreenshotGalleryClientScript(opts) {
         lastLightboxTrigger = null;
       }
 
+      function closeLightbox() {
+        const lb = document.getElementById(ID_PREFIX + 'lightbox');
+        if (lb && lb.tagName === 'DIALOG' && lb.open) {
+          if (typeof lb.close === 'function') {
+            try { lb.close(); return; } catch { lb.removeAttribute('open'); }
+          } else {
+            lb.removeAttribute('open');
+          }
+        }
+        cleanupLightbox();
+      }
+
+      const lbElInit = document.getElementById(ID_PREFIX + 'lightbox');
+      if (lbElInit) {
+        lbElInit.addEventListener('close', cleanupLightbox);
+      }
+
       function renderScreenshots() {
         const strip = document.getElementById(ID_PREFIX + 'shots-strip');
         const empty = document.getElementById(ID_PREFIX + 'shots-empty');
         if (!strip || !empty) return;
         if (!screenshots.length) {
-          empty.style.display = 'block';
+          empty.classList.remove('hidden');
           strip.innerHTML = '';
           lastShotsKey = '';
           return;
         }
-        empty.style.display = 'none';
+        empty.classList.add('hidden');
         const nextKey = screenshots.map((s) => s.id).join(',');
         if (nextKey === lastShotsKey && strip.children.length > 0) return;
         lastShotsKey = nextKey;
@@ -410,7 +435,7 @@ export function renderScreenshotGalleryClientScript(opts) {
 
       document.addEventListener('keydown', (ev) => {
         const lb = document.getElementById(ID_PREFIX + 'lightbox');
-        if (!lb || !lb.classList.contains('show')) return;
+        if (!lb || (!lb.classList.contains('show') && !lb.open)) return;
         if (ev.key === 'Escape') {
           closeLightbox();
           return;
@@ -541,7 +566,7 @@ export function renderExtraToolsCardHtml(extraTools) {
  */
 export function renderReopenSetupButton(setupDismissed, pageId = '') {
   const pageAttr = pageId ? ` data-setup-page="${escapeHtml(pageId)}"` : '';
-  return `<button type="button" class="btn btn-sm" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} aria-label="Show Setup Guide" data-tooltip="Show the Setup Guide." style="${setupDismissed ? '' : 'display:none;'}"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span class="btn-label-hide-sm">Setup Guide</span></button>`;
+  return `<button type="button" class="btn btn-sm${setupDismissed ? '' : ' hidden'}" id="btn-reopen-setup" data-action="reopen-setup"${pageAttr} aria-label="Show Setup Guide" data-tooltip="Show the Setup Guide."><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg><span class="btn-label-hide-sm">Setup Guide</span></button>`;
 }
 
 /**
@@ -954,6 +979,149 @@ export function renderAuditSection(opts) {
 }
 
 /**
+ * Renders the standardized `.overview-card` Service Status card used across service dashboard views.
+ *
+ * Keeps existing `toggle-service` / `restart-service` / `self-repair-service` action contracts
+ * so `renderServiceClientScript()` and `window.lmcpRunSelfRepair()` work out of the box.
+ *
+ * @param {{
+ *   serviceId: string,
+ *   serviceLabel?: string,
+ *   statusLabel: string,
+ *   statusClass?: string,
+ *   running?: boolean,
+ *   enabled?: boolean,
+ *   hasIssue?: boolean,
+ *   canRestart?: boolean,
+ *   detailText?: string,
+ *   extraButtonsHtml?: string,
+ *   repairLabel?: string,
+ *   reloadTooltip?: string,
+ *   restartTooltip?: string,
+ *   repairTooltip?: string,
+ *   metricId?: string,
+ *   toggleBtnId?: string,
+ *   reloadBtnId?: string,
+ *   restartBtnId?: string,
+ *   repairBtnId?: string,
+ *   showToggle?: boolean,
+ * }} opts
+ * @returns {string}
+ */
+export function renderServiceStatusCardHtml(opts) {
+  const sid = escapeHtml(opts.serviceId);
+  const label = opts.serviceLabel || `Local ${opts.serviceId.charAt(0).toUpperCase()}${opts.serviceId.slice(1)}`;
+  const statusUpper = String(opts.statusLabel || '').toUpperCase();
+  const isEnabled = opts.enabled !== undefined ? Boolean(opts.enabled) : statusUpper !== 'DISABLED';
+  const running = opts.running !== undefined ? Boolean(opts.running) : statusUpper === 'RUNNING';
+  const canRestart = opts.canRestart !== false;
+  const repairLabel = opts.repairLabel || 'Repair';
+  const statusClass =
+    opts.statusClass !== undefined
+      ? opts.statusClass
+      : running
+        ? 'status-ok'
+        : !isEnabled
+          ? ''
+          : statusUpper === 'STOPPED' || statusUpper === 'ERROR'
+            ? 'status-err'
+            : 'status-warn';
+  const cardCls = ['card', 'overview-card', statusClass].filter(Boolean).join(' ');
+  const metricIdAttr = opts.metricId ? ` id="${escapeHtml(opts.metricId)}"` : '';
+  const toggleIdAttr = opts.toggleBtnId ? ` id="${escapeHtml(opts.toggleBtnId)}"` : '';
+  const reloadIdAttr = opts.reloadBtnId ? ` id="${escapeHtml(opts.reloadBtnId)}"` : '';
+  const restartIdAttr = opts.restartBtnId ? ` id="${escapeHtml(opts.restartBtnId)}"` : '';
+  const repairIdAttr = opts.repairBtnId ? ` id="${escapeHtml(opts.repairBtnId)}"` : '';
+  const detailHtml = opts.detailText ? `\n              <div class="meta">${escapeHtml(opts.detailText)}</div>` : '';
+  const toggleLabel = isEnabled ? 'Disable' : 'Enable';
+  const toggleHtml =
+    opts.showToggle === false
+      ? ''
+      : `\n                <button type="button"${toggleIdAttr} class="btn${isEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${sid}" data-enabled="${isEnabled ? 'false' : 'true'}" aria-label="${escapeHtml(`${toggleLabel} ${label}`)}" data-tooltip="${escapeHtml(`${toggleLabel} ${label}`)}">${ICONS.power}<span class="btn-label-hide-sm">${toggleLabel}</span></button>`;
+  const disabledRestartAttr = canRestart ? '' : ' disabled';
+  const reloadTip = opts.reloadTooltip || `Reload ${label} settings without restarting the daemon.`;
+  const restartTip = opts.restartTooltip || `Fully stop and restart the ${label} service.`;
+  const repairTip = opts.repairTooltip || `Run diagnostics and auto-repair for ${label}.`;
+  return `<div class="${cardCls}">
+              <h2>Service Status</h2>
+              <div class="metric"${metricIdAttr}>${escapeHtml(opts.statusLabel)}</div>${detailHtml}
+              <div class="controls">${toggleHtml}
+                <button type="button"${reloadIdAttr} class="btn" data-action="restart-service" data-service="${sid}" data-mode="quick" data-tooltip="${escapeHtml(reloadTip)}"${disabledRestartAttr}>${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+                <button type="button"${restartIdAttr} class="btn btn-danger-hover" data-action="restart-service" data-service="${sid}" data-mode="full" data-tooltip="${escapeHtml(restartTip)}"${disabledRestartAttr}>${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+                <button type="button"${repairIdAttr} class="btn${opts.hasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${sid}" data-tooltip="${escapeHtml(repairTip)}">${ICONS.wrench}<span class="btn-label-hide-sm">${escapeHtml(repairLabel)}</span></button>${opts.extraButtonsHtml ? `\n                ${opts.extraButtonsHtml}` : ''}
+              </div>
+            </div>`;
+}
+
+/**
+ * Renders the standardized `.overview-card` Security Posture card used across service dashboard views.
+ *
+ * @param {{
+ *   readOnly: boolean,
+ *   serviceReadOnly?: boolean,
+ *   globalReadOnly?: boolean,
+ *   canMutate?: boolean,
+ *   statusLabel?: string,
+ *   detailText?: string,
+ *   detailId?: string,
+ *   metricId?: string,
+ *   toggleBtnId?: string,
+ *   toggleTooltip?: string,
+ *   extraHtml?: string,
+ *   statusClass?: string,
+ *   showToggle?: boolean,
+ * }} opts
+ * @returns {string}
+ */
+export function renderSecurityPostureCardHtml(opts) {
+  const globalRo = Boolean(opts.globalReadOnly);
+  const serviceRo = opts.serviceReadOnly !== undefined ? Boolean(opts.serviceReadOnly) : Boolean(opts.readOnly);
+  const effectiveRo = Boolean(opts.readOnly || globalRo);
+  const canMutate = opts.canMutate !== false;
+  const statusClass = opts.statusClass !== undefined ? opts.statusClass : effectiveRo ? 'status-warn' : 'status-info';
+  const cardCls = ['card', 'overview-card', statusClass].filter(Boolean).join(' ');
+  const label = opts.statusLabel ?? (effectiveRo ? 'READ-ONLY' : 'STANDARD');
+  const metricIdAttr = opts.metricId ? ` id="${escapeHtml(opts.metricId)}"` : '';
+  const detailIdAttr = opts.detailId ? ` id="${escapeHtml(opts.detailId)}"` : '';
+  const toggleIdAttr = opts.toggleBtnId ? ` id="${escapeHtml(opts.toggleBtnId)}"` : '';
+  const detailHtml = opts.detailText
+    ? `\n              <div class="meta"${detailIdAttr}>${escapeHtml(opts.detailText)}</div>`
+    : '';
+  const toggleDisabled = globalRo || !canMutate;
+  const lockTitle = globalRo
+    ? 'Global Read-Only is ON on the Shared Dashboard.'
+    : 'Read-Only mode cannot be modified in this session.';
+  const toggleTip = opts.toggleTooltip || 'Toggle Read-Only mode for this service.';
+  const lockHintHtml = toggleDisabled
+    ? `\n                <span class="lock-hint" data-tooltip="${escapeHtml(lockTitle)}">RO</span>`
+    : '';
+  const controlsInner =
+    opts.showToggle === false
+      ? ''
+      : `<button type="button"${toggleIdAttr} class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceRo ? 'false' : 'true'}"${toggleDisabled ? ` disabled title="${escapeHtml(lockTitle)}"` : ` data-tooltip="${escapeHtml(toggleTip)}"`}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>${lockHintHtml}`;
+  const hasControls = Boolean(controlsInner || opts.extraHtml);
+  const controlsHtml = hasControls
+    ? `\n              <div class="controls">${controlsInner ? `\n                ${controlsInner}` : ''}${opts.extraHtml ? `\n                ${opts.extraHtml}` : ''}\n              </div>`
+    : '';
+  return `<div class="${cardCls}">
+              <h2>Security Posture</h2>
+              <div class="metric"${metricIdAttr}>${escapeHtml(label)}</div>${detailHtml}${controlsHtml}
+            </div>`;
+}
+
+/**
+ * Renders an escaped empty-state table row spanning `colspan` columns.
+ *
+ * @param {number} colspan
+ * @param {string} message
+ * @returns {string}
+ */
+export function renderEmptyTableRowHtml(colspan, message) {
+  const span = Math.max(1, Math.floor(Number(colspan) || 1));
+  return `<tr><td colspan="${span}" class="muted">${escapeHtml(message)}</td></tr>`;
+}
+
+/**
  * Renders a reusable native `<dialog>` form/configuration modal shell.
  * Opened via `[data-lmcp-modal-open="<id>"]` or `window.lmcpOpenDialog(id)`
  * and closed via `[data-lmcp-modal-close]`, backdrop click, Escape, or `window.lmcpCloseDialog(id)`.
@@ -963,6 +1131,7 @@ export function renderAuditSection(opts) {
  *   title: string,
  *   subtitle?: string,
  *   bodyHtml: string,
+ *   footerHtml?: string,
  *   size?: 'sm' | 'md' | 'lg' | 'xl',
  *   extraClass?: string,
  * }} opts
@@ -974,17 +1143,20 @@ export function renderFormModalHtml(opts) {
   const subtitleHtml = opts.subtitle ? `<p class="lmcp-form-dialog-subtitle">${escapeHtml(opts.subtitle)}</p>` : '';
   const sizeClass = opts.size ? ` lmcp-form-dialog-${escapeHtml(opts.size)}` : '';
   const extraClass = opts.extraClass ? ` ${escapeHtml(opts.extraClass)}` : '';
+  const footerHtml = opts.footerHtml
+    ? `\n      <div class="lmcp-form-dialog-footer">\n        ${opts.footerHtml}\n      </div>`
+    : '';
   return `<dialog id="${id}" class="lmcp-form-dialog${sizeClass}${extraClass}" aria-labelledby="${id}-title">
       <div class="lmcp-form-dialog-header">
         <div>
           <h3 id="${id}-title" class="lmcp-form-dialog-title">${title}</h3>
           ${subtitleHtml}
         </div>
-        <button type="button" class="btn sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">✕</button>
+        <button type="button" class="btn btn-sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">✕</button>
       </div>
       <div class="lmcp-form-dialog-body">
         ${opts.bodyHtml}
-      </div>
+      </div>${footerHtml}
     </dialog>`;
 }
 
@@ -1179,7 +1351,7 @@ export function renderTaskAgentSectionHtml(opts) {
                 <span id="${escapeHtml(cloudListId)}-summary" class="ta-priority-value">${escapeHtml(summarizeFallbackOrder(probe?.cloudProviders, ta.cloudFallbackOrder))}</span>
               </div>
             </div>
-            <button type="button" class="btn sm" data-lmcp-modal-open="${sid}-priority-modal">Configure Priority</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="${sid}-priority-modal">Configure Priority</button>
           </div>
           ${renderFormModalHtml({
             id: `${opts.serviceId}-priority-modal`,
@@ -1740,6 +1912,9 @@ export function renderServiceClientScript(opts) {
                     restoreFocus: true,
                     callbacks: {
                       beforeNodeMorphed(oldNode, newNode) {
+                        if (oldNode && typeof oldNode.hasAttribute === 'function' && oldNode.hasAttribute('data-idiomorph-ignore')) {
+                          return false;
+                        }
                         if (oldNode && oldNode.tagName === 'DIALOG' && oldNode.open) {
                           return false;
                         }
@@ -2125,7 +2300,7 @@ export function renderServiceClientScript(opts) {
           const reopenBtn = document.getElementById('btn-reopen-setup');
           const pageId = (secSetup && secSetup.getAttribute('data-setup-page')) || SERVICE_ID;
           if (secSetup) secSetup.classList.toggle('hidden', dismissed);
-          if (reopenBtn) reopenBtn.style.display = dismissed ? '' : 'none';
+          if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
           try {
             await window.lmcpPostJson('/api/settings', { dashboardSetupDismissedPages: { [pageId]: dismissed } });
             if (typeof window.showToast === 'function') {
@@ -2155,6 +2330,7 @@ export function renderServiceClientScript(opts) {
         ${opts.extraActionsJs ?? ''}
       });
 
+      window.lmcpRefreshView = refreshView;
       window.addEventListener('lmcp:state', () => {
         void refreshView();
       });
