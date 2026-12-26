@@ -1583,4 +1583,20 @@ describe('Dashboard UI markup and inline script contract', () => {
       await server.stop();
     }
   });
+
+  it('renders adaptive left section-nav rail, dot-rail toggle, and mobile section drawer outside <main>', () => {
+    const html = renderDashboardHtml();
+    assert.match(html, /id="lmcp-page-layout"/);
+    assert.match(html, /id="lmcp-section-rail"/);
+    assert.match(html, /id="lmcp-rail-toggle"/);
+    assert.match(html, /id="lmcp-mobile-nav-btn"/);
+    assert.match(html, /id="lmcp-mobile-nav-dialog"/);
+    assert.match(html, /window\.lmcpSyncSectionNav = syncSectionNav/);
+    const railIdx = html.indexOf('id="lmcp-section-rail"');
+    const mainIdx = html.indexOf('<main id="main-content"');
+    const drawerIdx = html.indexOf('id="lmcp-mobile-nav-dialog"');
+    const mainCloseIdx = html.indexOf('</main>');
+    assert.ok(railIdx > 0 && railIdx < mainIdx, 'section rail must sit outside <main>');
+    assert.ok(drawerIdx > mainCloseIdx, 'mobile section drawer dialog must sit outside <main>');
+  });
 });

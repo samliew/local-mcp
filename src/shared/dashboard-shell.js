@@ -194,9 +194,24 @@ export function renderDashboardShell(options) {
       <div class="topbar-actions">
         ${renderCommandPaletteTriggerHtml()}
         <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>${topbarActions}
+        <button type="button" id="lmcp-mobile-nav-btn" class="btn btn-icon mobile-nav-trigger hidden" aria-label="On this page" aria-haspopup="dialog" aria-controls="lmcp-mobile-nav-dialog" data-tooltip="Page sections">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="12" x2="13.5" y2="12"/></svg>
+        </button>
       </div>
     </header>
-    <main id="main-content" tabindex="-1">
+    <div class="page-layout" id="lmcp-page-layout">
+      <aside id="lmcp-section-rail" class="section-rail hidden" aria-label="On this page">
+        <div class="section-rail-inner">
+          <div class="section-rail-header">
+            <span class="section-rail-title">On this page</span>
+            <button type="button" id="lmcp-rail-toggle" class="section-rail-toggle" aria-label="Collapse section rail" aria-expanded="true" data-tooltip="Toggle compact dot rail">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3L5 8l5 5"/></svg>
+            </button>
+          </div>
+          <nav class="section-rail-nav" id="lmcp-section-rail-list" aria-label="Page sections"></nav>
+        </div>
+      </aside>
+      <main id="main-content" tabindex="-1">
       <div id="global-paused-banner" role="alert" class="banner${options.paused ? ' show' : ''}">
         <span>Local MCP is paused — incoming requests from AI services are blocked while background services stay running.</span>
         <button type="button" id="btn-global-resume" class="btn success" data-tooltip="Resume accepting requests from AI services.">Resume</button>
@@ -206,7 +221,8 @@ export function renderDashboardShell(options) {
       <div id="global-diagnostics-banner" role="status" aria-live="polite" class="card banner-card banner-diagnostics"></div>
       <div id="global-update-banner" role="status" aria-live="polite" class="card banner-card banner-update"></div>
       ${options.bodyHtml}
-    </main>
+      </main>
+    </div>
     <footer class="dashboard-footer">
       <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
         <span>Local MCP v${escapeHtml(options.version || cachedShellPackageVersion)}</span>
@@ -214,6 +230,13 @@ export function renderDashboardShell(options) {
       </a>
     </footer>
   </div>
+  <dialog id="lmcp-mobile-nav-dialog" class="lmcp-section-drawer" aria-modal="true" aria-labelledby="lmcp-mobile-nav-title">
+    <div class="lmcp-section-drawer-header">
+      <h2 id="lmcp-mobile-nav-title" class="lmcp-section-drawer-title">On this page</h2>
+      <button type="button" id="lmcp-mobile-nav-close" class="btn btn-small" aria-label="Close section menu">Close</button>
+    </div>
+    <nav class="lmcp-section-drawer-list" id="lmcp-mobile-nav-list" aria-label="Page sections"></nav>
+  </dialog>
   <dialog id="lmcp-approval-preview-dialog" class="lmcp-payload-dialog lmcp-diff-dialog" aria-modal="true" aria-labelledby="lmcp-diff-dialog-title">
     <div class="lmcp-diff-header">
       <div class="lmcp-diff-title-wrap">
@@ -2263,6 +2286,257 @@ ${getAuditClientScript()}
         });
         if (activePreviewItem) renderApprovalPreviewBody(activePreviewItem);
       });
+
+      // Adaptive Left Section-Nav Rail (expanded -> dot rail -> mobile drawer)
+      (function initSectionNav() {
+        const container = document.querySelector('.container');
+        const layout = document.getElementById('lmcp-page-layout');
+        const rail = document.getElementById('lmcp-section-rail');
+        const railList = document.getElementById('lmcp-section-rail-list');
+        const railToggle = document.getElementById('lmcp-rail-toggle');
+        const mobileBtn = document.getElementById('lmcp-mobile-nav-btn');
+        const mobileDlg = document.getElementById('lmcp-mobile-nav-dialog');
+        const mobileList = document.getElementById('lmcp-mobile-nav-list');
+        const mobileClose = document.getElementById('lmcp-mobile-nav-close');
+        const main = document.getElementById('main-content');
+        if (!layout || !rail || !railList || !main) return;
+
+        const STORAGE_KEY = 'lmcp:nav-rail-collapsed';
+        let lastSig = '';
+        let activeId = '';
+        let observer = null;
+        let currentSections = [];
+
+        function extractSectionLabel(el) {
+          const summaryLeft =
+            el.querySelector(':scope > details.sec-details > summary .summary-left') ||
+            el.querySelector(':scope > details > summary .summary-left') ||
+            el.querySelector(':scope > details > summary') ||
+            el.querySelector(':scope > h2, :scope > .card-header h2, :scope > .row h2');
+          let raw = '';
+          if (summaryLeft) {
+            const clone = summaryLeft.cloneNode(true);
+            if (clone instanceof Element) {
+              clone.querySelectorAll('.chevron, .pill, .badge, button, svg, .setup-progress-pill').forEach((n) => n.remove());
+              raw = (clone.textContent || '').trim();
+            }
+          }
+          if (!raw) raw = (el.getAttribute('aria-label') || el.id || '').replace(/^sec-/, '').replace(/-/g, ' ');
+          raw = raw
+            .replace(/^[▾▸▼▶•\\s]+/, '')
+            .replace(/\\s*(?:\\([^)]*\\)|\\d+\\s*\\/\\s*\\d+)\\s*$/, '')
+            .replace(/\\s*—\\s*Setup Guide$/i, '')
+            .replace(/\\s+/g, ' ')
+            .trim();
+          return raw || el.id;
+        }
+
+        function discoverSections() {
+          const out = [];
+          for (const child of Array.from(main.children)) {
+            if (!(child instanceof HTMLElement)) continue;
+            if (!child.id) continue;
+            if (child.classList.contains('hidden') || child.style.display === 'none') continue;
+            if (child.classList.contains('banner') || child.classList.contains('banner-card')) continue;
+            const isSection =
+              child.classList.contains('section') ||
+              Boolean(child.querySelector(':scope > details.sec-details')) ||
+              child.id.startsWith('sec-');
+            if (!isSection) continue;
+            out.push({ id: child.id, el: child, label: extractSectionLabel(child) });
+          }
+          return out;
+        }
+
+        function setActiveSection(id) {
+          if (!id || id === activeId) return;
+          activeId = id;
+          railList.querySelectorAll('.section-rail-item').forEach((btn) => {
+            const match = btn.getAttribute('data-target-id') === id;
+            btn.classList.toggle('active', match);
+            if (match) btn.setAttribute('aria-current', 'location');
+            else btn.removeAttribute('aria-current');
+          });
+          if (mobileList) {
+            mobileList.querySelectorAll('.lmcp-section-drawer-item').forEach((btn) => {
+              const match = btn.getAttribute('data-target-id') === id;
+              btn.classList.toggle('active', match);
+              if (match) btn.setAttribute('aria-current', 'location');
+              else btn.removeAttribute('aria-current');
+            });
+          }
+        }
+
+        function jumpToSection(id) {
+          if (!id) return;
+          if (mobileDlg && mobileDlg instanceof HTMLDialogElement && mobileDlg.open) {
+            mobileDlg.close();
+          }
+          setActiveSection(id);
+          if (typeof window.__lmcpExpandHashTarget === 'function') {
+            window.__lmcpExpandHashTarget(id, true);
+          } else {
+            const el = document.getElementById(id);
+            if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          try {
+            if (window.history && typeof window.history.replaceState === 'function') {
+              window.history.replaceState(null, '', '#' + encodeURIComponent(id));
+            }
+          } catch {}
+        }
+
+        function applyRailMode() {
+          let storedCompact = false;
+          try {
+            storedCompact = localStorage.getItem(STORAGE_KEY) === '1';
+          } catch {}
+          layout.classList.toggle('is-rail-compact', storedCompact);
+          rail.classList.toggle('is-compact', storedCompact);
+          if (railToggle) {
+            railToggle.setAttribute('aria-expanded', storedCompact ? 'false' : 'true');
+            railToggle.setAttribute('aria-label', storedCompact ? 'Expand section rail' : 'Collapse section rail');
+            railToggle.setAttribute('data-tooltip', storedCompact ? 'Expand section labels' : 'Collapse to dot rail');
+          }
+        }
+
+        function bindObserver(sections) {
+          if (observer) {
+            observer.disconnect();
+            observer = null;
+          }
+          if (typeof IntersectionObserver !== 'function' || sections.length === 0) return;
+          const visibleMap = new Map();
+          observer = new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                const id = entry.target.id;
+                if (entry.isIntersecting) visibleMap.set(id, entry.boundingClientRect.top);
+                else visibleMap.delete(id);
+              }
+              if (visibleMap.size > 0) {
+                let bestId = '';
+                let bestTop = Infinity;
+                for (const [id, top] of visibleMap.entries()) {
+                  if (top < bestTop) {
+                    bestTop = top;
+                    bestId = id;
+                  }
+                }
+                if (bestId) setActiveSection(bestId);
+              }
+            },
+            { rootMargin: '-12% 0px -70% 0px', threshold: [0, 0.1] }
+          );
+          for (const sec of sections) observer.observe(sec.el);
+        }
+
+        function renderNavLists(sections) {
+          const frag = document.createDocumentFragment();
+          for (const sec of sections) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'section-rail-item';
+            btn.setAttribute('data-target-id', sec.id);
+            btn.setAttribute('data-tooltip', sec.label);
+            const dot = document.createElement('span');
+            dot.className = 'section-rail-dot';
+            dot.setAttribute('aria-hidden', 'true');
+            const lbl = document.createElement('span');
+            lbl.className = 'section-rail-label';
+            lbl.textContent = sec.label;
+            btn.appendChild(dot);
+            btn.appendChild(lbl);
+            btn.addEventListener('click', () => jumpToSection(sec.id));
+            frag.appendChild(btn);
+          }
+          railList.replaceChildren(frag);
+
+          if (mobileList) {
+            const mFrag = document.createDocumentFragment();
+            for (const sec of sections) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'lmcp-section-drawer-item';
+              btn.setAttribute('data-target-id', sec.id);
+              const dot = document.createElement('span');
+              dot.className = 'section-rail-dot';
+              dot.setAttribute('aria-hidden', 'true');
+              const lbl = document.createElement('span');
+              lbl.textContent = sec.label;
+              btn.appendChild(dot);
+              btn.appendChild(lbl);
+              btn.addEventListener('click', () => jumpToSection(sec.id));
+              mFrag.appendChild(btn);
+            }
+            mobileList.replaceChildren(mFrag);
+          }
+        }
+
+        function syncSectionNav() {
+          const sections = discoverSections();
+          const sig = sections.map((s) => s.id + ':' + s.label).join('|');
+          if (sections.length < 3) {
+            rail.classList.add('hidden');
+            if (mobileBtn) mobileBtn.classList.add('hidden');
+            if (container) container.classList.remove('has-section-rail');
+            if (observer) {
+              observer.disconnect();
+              observer = null;
+            }
+            lastSig = sig;
+            currentSections = [];
+            return;
+          }
+          rail.classList.remove('hidden');
+          if (mobileBtn) mobileBtn.classList.remove('hidden');
+          if (container) container.classList.add('has-section-rail');
+          if (sig === lastSig) return;
+          lastSig = sig;
+          currentSections = sections;
+          renderNavLists(sections);
+          bindObserver(sections);
+          const hashId = String(window.location.hash || '').replace(/^#/, '');
+          const initial = sections.find((s) => s.id === hashId)?.id || activeId || sections[0].id;
+          activeId = '';
+          setActiveSection(initial);
+        }
+
+        railToggle?.addEventListener('click', () => {
+          const nextCompact = !rail.classList.contains('is-compact');
+          try {
+            localStorage.setItem(STORAGE_KEY, nextCompact ? '1' : '0');
+          } catch {}
+          applyRailMode();
+        });
+
+        mobileBtn?.addEventListener('click', () => {
+          if (mobileDlg && mobileDlg instanceof HTMLDialogElement && !mobileDlg.open) {
+            mobileDlg.showModal();
+          }
+        });
+
+        mobileClose?.addEventListener('click', () => {
+          if (mobileDlg && mobileDlg instanceof HTMLDialogElement && mobileDlg.open) {
+            mobileDlg.close();
+          }
+        });
+
+        mobileDlg?.addEventListener('click', (ev) => {
+          if (ev.target === mobileDlg && mobileDlg instanceof HTMLDialogElement) {
+            mobileDlg.close();
+          }
+        });
+
+        applyRailMode();
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', syncSectionNav);
+        } else {
+          syncSectionNav();
+        }
+        window.addEventListener('lmcp:view-refreshed', syncSectionNav);
+        window.lmcpSyncSectionNav = syncSectionNav;
+      })();
     })();
   </script>
   <script src="/assets/idiomorph.bundle.js"></script>
