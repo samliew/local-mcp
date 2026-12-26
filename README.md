@@ -322,7 +322,7 @@ Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.
 
 > Treat the Connector URL and tokens like passwords. Prefer read-only mode and approvals when exposing to cloud clients.
 
-> **v3.0.0 pre-release note**: New `local-folder` mounts now default `allowRemoteMcp` to `false` (fail-closed opt-in for remote/tunneled AI clients, matching other services). Maintainers cutting `v3.0.0` must first provision an offline Ed25519 signing keypair via `node scripts/generate-release-key.mjs <path>`, store it in the `RELEASE_SIGNING_KEY_PEM` GitHub secret, and update `PINNED_RELEASE_PUBLIC_KEY_PEM` in `src/shared/update-manager.js`.
+> **v3.0.0 breaking default**: New `local-folder` mounts default `allowRemoteMcp` to `false` (fail-closed opt-in for remote/tunneled AI clients, matching other services). Official release tarballs are signed with Ed25519 and verified against the pinned public key in `src/shared/update-manager.js`.
 
 ## Troubleshooting
 

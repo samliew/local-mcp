@@ -352,8 +352,8 @@ export const API_ENDPOINTS = [
       'Returns the current version, latest release metadata, install method, auto-update settings, last error, and sanitised HTML release notes.',
     requestExample: null,
     responseExample: {
-      currentVersion: '2.1.0',
-      latestVersion: '2.2.0',
+      currentVersion: '3.0.0',
+      latestVersion: '3.1.0',
       updateAvailable: true,
       installMethod: 'git',
       updateCheckEnabled: true,
@@ -386,7 +386,7 @@ export const API_ENDPOINTS = [
     summary: 'Force an immediate release check (bypasses 1-hour cache)',
     description: 'Queries GitHub Releases (with npm registry fallback) and returns the refreshed update status.',
     requestExample: {},
-    responseExample: { currentVersion: '2.1.0', latestVersion: '2.1.0', updateAvailable: false, fromCache: false },
+    responseExample: { currentVersion: '3.0.0', latestVersion: '3.0.0', updateAvailable: false, fromCache: false },
     statusCodes: [
       { code: 200, description: 'Fresh update check completed.' },
       { code: 501, description: 'Update check is not supported in this mode.' },

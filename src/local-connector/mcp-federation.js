@@ -788,7 +788,7 @@ export class McpFederationManager {
       stderr: 'pipe',
     });
 
-    const client = new Client({ name: 'local-mcp-federation', version: '2.1.0' }, { capabilities: {} });
+    const client = new Client({ name: 'local-mcp-federation', version: '3.0.0' }, { capabilities: {} });
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       onToolsListChanged();
     });
@@ -893,7 +893,7 @@ export class McpFederationManager {
       requestInit: { headers },
       fetch: guardedFetch,
     });
-    const client = new Client({ name: 'local-mcp-federation', version: '2.1.0' }, { capabilities: {} });
+    const client = new Client({ name: 'local-mcp-federation', version: '3.0.0' }, { capabilities: {} });
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       onToolsListChanged();
     });
