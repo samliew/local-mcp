@@ -103,6 +103,13 @@ a {
   border-bottom: 1px solid var(--border);
 }
 
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .brand-switcher {
   position: relative;
   display: inline-block;
@@ -1590,6 +1597,12 @@ pre.snippet {
 .lmcp-modal-backdrop {
   position: fixed;
   inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
   background: rgba(2, 6, 23, 0.78);
   backdrop-filter: blur(4px);
   display: none;
@@ -1599,7 +1612,12 @@ pre.snippet {
   overflow-y: auto;
   z-index: 200;
 
-  &.show {
+  &::backdrop {
+    background: transparent;
+  }
+
+  &.show,
+  &[open] {
     display: flex;
   }
 }
@@ -2956,16 +2974,26 @@ dialog.lmcp-diff-dialog {
 
 .lmcp-diff-header {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.lmcp-diff-title-row {
+  display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .lmcp-diff-title-wrap {
   min-width: 0;
-  flex: 1 1 220px;
+  flex: 1 1 auto;
+}
+
+.lmcp-diff-close-btn {
+  flex-shrink: 0;
 }
 
 .lmcp-diff-title {
@@ -3406,15 +3434,11 @@ dialog.lmcp-diff-dialog {
 }
 
 .overview-card.status-info {
-  border-left: 3px solid var(--svc-accent, var(--accent));
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--svc-accent, var(--accent)) 8%, transparent),
-    var(--surface) 60%
-  );
+  border-left: 3px solid var(--accent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 8%, transparent), var(--surface) 60%);
 
   .metric {
-    color: color-mix(in srgb, var(--svc-accent, var(--accent)) 75%, #fff);
+    color: var(--text);
   }
 }
 
@@ -4267,11 +4291,11 @@ dialog.lmcp-section-drawer {
 
   &.active {
     font-weight: 500;
-    background: color-mix(in srgb, var(--svc-accent, var(--accent)) 14%, transparent);
-    border-color: color-mix(in srgb, var(--svc-accent, var(--accent)) 35%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 
     .section-rail-dot {
-      background: var(--svc-accent, var(--accent));
+      background: var(--accent);
     }
   }
 }
@@ -4416,9 +4440,15 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
     flex-shrink: 0;
   }
 
-  .brand-switcher {
+  .topbar-brand {
+    gap: 6px;
     min-width: 0;
     flex: 1 1 auto;
+  }
+
+  .brand-switcher {
+    min-width: 0;
+    flex: 0 1 auto;
   }
 
   .brand-h1 {
@@ -4664,6 +4694,22 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   .lmcp-modal {
     width: calc(100vw - 16px);
     max-width: calc(100vw - 16px);
+  }
+
+  .cmd-palette {
+    margin: 12px auto auto;
+    max-height: calc(100dvh - 24px);
+  }
+
+  .cmd-palette[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cmd-palette-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 45dvh;
   }
 
   dialog.lmcp-payload-dialog,

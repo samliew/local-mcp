@@ -257,12 +257,8 @@ export function renderFolderDashboardView(state) {
                   <td class="mono">${escapeHtml(s.tool)}</td>
                   <td class="mono mono-path">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
                   <td class="text-right nowrap"><div class="row-actions">
-                    <button type="button" class="btn btn-sm" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">Diff</button>
-                    ${
-                      s.reverted
-                        ? '<span class="pill">Reverted</span>'
-                        : `<button type="button" class="btn btn-sm" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
-                    }
+                    ${s.reverted ? '<span class="pill">Reverted</span>' : ''}
+                    <a href="#" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">View diff</a>
                   </div></td>
                 </tr>`;
                     })
@@ -703,7 +699,7 @@ export function renderFolderDashboardView(state) {
     `,
     extraActionsJs: `
       if (await handlePresetAction(action, btn)) return;
-      const disableDuring = btn instanceof HTMLButtonElement && ['pick-folder', 'add-mount', 'remove-mount', 'toggle-security', 'suggest-presets', 'stop-job', 'undo-snapshot'].includes(action || '');
+      const disableDuring = btn instanceof HTMLButtonElement && ['pick-folder', 'add-mount', 'remove-mount', 'toggle-security', 'suggest-presets', 'stop-job'].includes(action || '');
       if (disableDuring) btn.disabled = true;
       try {
         if (action === 'copy-text') {
@@ -803,6 +799,7 @@ export function renderFolderDashboardView(state) {
           window.showToast('Stopped job ' + jobId);
           await refreshView();
         } else if (action === 'view-snapshot-diff') {
+          ev.preventDefault();
           const id = btn.getAttribute('data-snapshot-id') || '';
           const res = await fetch('/api/folder/snapshots/diff?id=' + encodeURIComponent(id), { credentials: 'same-origin' });
           const data = await res.json();
@@ -822,28 +819,6 @@ export function renderFolderDashboardView(state) {
               },
             });
           }
-        } else if (action === 'undo-snapshot') {
-          const id = btn.getAttribute('data-snapshot-id') || '';
-          try {
-            await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', {});
-          } catch (err) {
-            if (String(err && err.message ? err.message : err).toLowerCase().includes('modified')) {
-              const confirmed = await window.lmcpConfirm({
-                title: 'Force Revert Snapshot',
-                message: String(err.message),
-                details: 'Forcing this revert will overwrite any local edits made to the file since the snapshot was taken.',
-                confirmLabel: 'Force Revert',
-                cancelLabel: 'Cancel',
-                danger: true,
-              });
-              if (!confirmed) return;
-              await window.lmcpPostJson('/api/folder/snapshots/' + encodeURIComponent(id) + '/revert', { force: true });
-            } else {
-              throw err;
-            }
-          }
-          window.showToast('Reverted file edit');
-          await refreshView();
         }
       } catch (err) {
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });

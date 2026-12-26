@@ -124,13 +124,13 @@ export function renderTerminalDashboardView(state) {
         </table></div>`;
 
   const isWin = state.isWindows !== undefined ? state.isWindows : process.platform === 'win32';
-  const elevatedDisabledReason = effectiveRo
+  const elevatedTitle = effectiveRo
     ? 'Blocked while Read-Only Mode is ON.'
     : state.isSameMachine === false
       ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
       : '';
   const elevatedExtraHtml = isWin
-    ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${elevatedDisabledReason ? ` disabled title="${escapeHtml(elevatedDisabledReason)}"` : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>${elevatedDisabledReason ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevatedDisabledReason)}">${effectiveRo ? 'RO' : 'Loopback only'}</span>` : ''}`
+    ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="terminal" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ` disabled title="${escapeHtml(elevatedTitle)}"` : elevatedTitle ? ` title="${escapeHtml(elevatedTitle)}"` : ' data-tooltip="Toggle Elevated (Administrator) Access for elevated terminal sessions and commands."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>${effectiveRo ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevatedTitle)}">RO</span>` : ''}`
     : '';
 
   const bodyHtml = `
@@ -559,6 +559,23 @@ export function renderTerminalDashboardView(state) {
       if (statusEl) statusEl.textContent = 'Disconnected';
     };
   }
+
+  window.addEventListener('pagehide', () => {
+    if (es) {
+      try {
+        es.close();
+      } catch {}
+      es = null;
+    }
+  });
+  window.addEventListener('beforeunload', () => {
+    if (es) {
+      try {
+        es.close();
+      } catch {}
+      es = null;
+    }
+  });
 
   function bindSearchControls() {
     const input = document.getElementById('xterm-search-input');

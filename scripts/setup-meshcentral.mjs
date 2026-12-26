@@ -33,6 +33,7 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @property {string} filesDir
  * @property {string} backupsDir
  * @property {string} installersDir
+ * @property {string} [viewsDir]
  * @property {string} configFile
  * @property {string} loginKeyFile
  * @property {string} dbFile
@@ -114,12 +115,14 @@ export function resolveMeshCentralPaths(baseDir) {
   const filesDir = path.join(resolved, 'meshcentral-files');
   const backupsDir = path.join(resolved, 'meshcentral-backups');
   const installersDir = path.join(resolved, 'installers');
+  const viewsDir = path.join(resolved, 'meshcentral-web', 'views');
   return {
     baseDir: resolved,
     dataDir,
     filesDir,
     backupsDir,
     installersDir,
+    viewsDir,
     configFile: path.join(dataDir, 'config.json'),
     loginKeyFile: path.join(dataDir, 'mcp-loginkey.txt'),
     dbFile: path.join(dataDir, 'meshcentral.db'),
@@ -262,7 +265,7 @@ export function resolveMeshCtrlEntry(projectRoot = PROJECT_ROOT) {
  * preserving an existing `SessionKey` and all unmanaged keys.
  *
  * @param {Partial<import('../src/shared/settings-store.js').MeshCentralSettings> | undefined} rawSettings
- * @param {{ filesDir: string, backupsDir?: string, keepCerts?: boolean, existingConfig?: Record<string, unknown> | null }} options
+ * @param {{ filesDir: string, backupsDir?: string, viewsDir?: string, keepCerts?: boolean, existingConfig?: Record<string, unknown> | null }} options
  * @returns {Record<string, unknown>}
  */
 export function buildMeshCentralConfig(rawSettings, options) {
@@ -309,6 +312,8 @@ export function buildMeshCentralConfig(rawSettings, options) {
     AllowLoginToken: true,
     LanOnly: settings.lanOnly,
     SelfUpdate: false,
+    compression: true,
+    webrtc: true,
     SessionKey: sessionKey,
     filespath: options.filesDir,
     autoBackup: autoBackupDisabled ? false : mergedAutoBackup,
@@ -339,6 +344,9 @@ export function buildMeshCentralConfig(rawSettings, options) {
           typeof existingDefaultDomain.title === 'string' ? existingDefaultDomain.title : 'Local MCP Remote Desktop',
         newAccounts: false,
         allowFraming: false,
+        sitestyle: 3,
+        nightmode: 1,
+        ...(options.viewsDir ? { webviewspath: options.viewsDir } : {}),
       },
     },
   };
@@ -398,6 +406,118 @@ async function defaultExecFile(file, args, options) {
 }
 
 /**
+ * Patches MeshCentral's `sharing-mobile.handlebars` template to:
+ * 1. Remove the blue `#masthead` ("Local MCP Remote") header and reclaim its 50px height.
+ * 2. Check `features2 & 1` instead of `features & 512` in the Quality dropdown so values above 50% are selectable.
+ * 3. Use flex-contained responsive sizing on `#DeskParent` / `#Desk` so the remote desktop canvas is never clipped on mobile.
+ *
+ * @param {string} source
+ * @returns {string}
+ */
+export function patchSharingMobileTemplate(source) {
+  let out = String(source ?? '');
+
+  // 1. Hide masthead header and move page_content to top: 0
+  out = out.replace(
+    '<div id=masthead style="background:url(logo.png) 0px 0px;background-size:341px 50px;background-color:#036;background-repeat:no-repeat;height:50px;width:100%;overflow:hidden">',
+    '<div id=masthead style="display:none;height:0;overflow:hidden">'
+  );
+  out = out.replace(
+    '<div id=page_content style="position:absolute;bottom:32px;top:50px;width:100%">',
+    '<div id=page_content style="position:absolute;bottom:32px;top:0px;width:100%">'
+  );
+  out = out.replace("QV('mastheadx', !fullscreen);", "QV('mastheadx', false);");
+  out = out.replace("QV('masthead', !fullscreen);", "QV('masthead', false);");
+  out = out.replace("QS('page_content').top = '50px';", "QS('page_content').top = '0px';");
+
+  // 2. Fix quality selector bitmask check (matches desktop sharing.handlebars) and default to 80%
+  out = out.replace(
+    "var r = '', ops = (features & 512) ? [100, 90, 70, 50, 40, 30, 20, 10, 5, 1] : [50, 40, 30, 20, 10, 5, 1];",
+    "var r = '', ops = (features2 & 1) ? [100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 5, 1] : [60, 50, 40, 30, 20, 10, 5, 1];"
+  );
+  out = out.replace(
+    'var desktopsettings = { encoding: 2, showfocus: false, showmouse: true, showcad: true, quality: 40, scaling: 1024, framerate: 50, autolock: false };',
+    'var desktopsettings = { encoding: 2, showfocus: false, showmouse: true, showcad: true, quality: 80, scaling: 1024, framerate: 20, autolock: false };'
+  );
+  // Hide the redundant mobile device-name header bar to reclaim ~55px vertically
+  out = out.replace(
+    '<table id=p10deskTopTable cellspacing=0 style="margin:0;padding:0;border-spacing:0;border:0;position:absolute;top:0">',
+    '<table id=p10deskTopTable cellspacing=0 style="display:none;margin:0;padding:0;border-spacing:0;border:0;position:absolute;top:0">'
+  );
+  out = out.replaceAll("QV('p10deskTopTable', !fullscreen);", "QV('p10deskTopTable', false);");
+  out = out.replace(
+    '<div id=p10desktop style="overflow:hidden;position:absolute;top:55px;bottom:0px;width:100%;display:none">',
+    '<div id=p10desktop style="overflow:hidden;position:absolute;top:0px;bottom:0px;width:100%;display:none">'
+  );
+  out = out.replace(
+    '<div id=p10terminal style="overflow:hidden;position:absolute;top:55px;bottom:0px;width:100%;display:none;background-color:#333">',
+    '<div id=p10terminal style="overflow:hidden;position:absolute;top:0px;bottom:0px;width:100%;display:none;background-color:#333">'
+  );
+  out = out.replace(
+    '<div id=p10files style="position:absolute;top:55px;bottom:0px;width:100%;display:none">',
+    '<div id=p10files style="position:absolute;top:0px;bottom:0px;width:100%;display:none">'
+  );
+  out = out.replaceAll("QS('p10desktop').top = '55px';", "QS('p10desktop').top = '0px';");
+  out = out.replaceAll("QS('p10terminal').top = '55px';", "QS('p10terminal').top = '0px';");
+  out = out.replace(
+    'd7bitmapquality.value = 40; // Default value',
+    'd7bitmapquality.value = (ops.indexOf(80) >= 0) ? 80 : 60; // Default value'
+  );
+
+  // 3. Flex-center and contain canvas so mobile desktop render is never cut off
+  out = out.replace(
+    '<div id=DeskParent style="height:100%">',
+    '<div id=DeskParent style="height:100%;width:100%;display:flex;align-items:center;justify-content:center;overflow:hidden">'
+  );
+  out = out.replace(
+    '                                <canvas id=Desk width=640 height=200 style="width:100%;-ms-touch-action:none;margin-left:0px"',
+    '                                <canvas id=Desk width=640 height=200 style="max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;display:block;-ms-touch-action:none;margin:0"'
+  );
+  out = out.replace(
+    /var parentH = Q\('DeskParent'\)\.clientHeight,[\s\S]*?QS\('Desk'\)\['margin-bottom'\] = x \+ 'px';/,
+    [
+      "QS('Desk').width = 'auto';",
+      "QS('Desk').height = 'auto';",
+      "QS('Desk').maxWidth = '100%';",
+      "QS('Desk').maxHeight = '100%';",
+      "QS('Desk')['margin-top'] = '0px';",
+      "QS('Desk')['margin-bottom'] = '0px';",
+      "QS('DeskParent').overflow = 'hidden';",
+    ].join('\n                ')
+  );
+
+  return out;
+}
+
+/**
+ * Materialises patched `sharing-mobile.handlebars` and `sharing-mobile-min.handlebars`
+ * overrides under `paths.viewsDir` from the installed MeshCentral package.
+ *
+ * @param {MeshCentralPaths} paths
+ * @param {{ projectRoot?: string }} [options]
+ * @returns {Promise<boolean>}
+ */
+export async function syncMeshCentralSharingMobileView(paths, options = {}) {
+  const viewsDir = paths.viewsDir || path.join(paths.baseDir, 'meshcentral-web', 'views');
+  const projectRoot = options.projectRoot ? path.resolve(options.projectRoot) : PROJECT_ROOT;
+  const sourcePath = path.join(projectRoot, 'node_modules', 'meshcentral', 'views', 'sharing-mobile.handlebars');
+  if (!existsSync(sourcePath)) {
+    return false;
+  }
+  const source = await readFile(sourcePath, 'utf8');
+  const patched = patchSharingMobileTemplate(source);
+  await mkdir(viewsDir, { recursive: true, mode: 0o700 });
+  for (const filename of ['sharing-mobile.handlebars', 'sharing-mobile-min.handlebars']) {
+    const dest = path.join(viewsDir, filename);
+    const current = existsSync(dest) ? await readFile(dest, 'utf8').catch(() => '') : '';
+    if (current !== patched) {
+      await writeFile(dest, patched, { encoding: 'utf8', mode: 0o644 });
+    }
+  }
+  return true;
+}
+
+/**
  * Creates or merges `meshcentral-data/config.json` from Local MCP settings while preserving
  * `SessionKey` and all unmanaged fields.
  *
@@ -428,9 +548,12 @@ export async function syncMeshCentralConfigFile(paths, rawSettings, options = {}
     }
   }
 
+  const hasPatchedViews = await syncMeshCentralSharingMobileView(paths).catch(() => false);
+  const viewsDir = hasPatchedViews ? paths.viewsDir || path.join(paths.baseDir, 'meshcentral-web', 'views') : undefined;
   const nextConfig = buildMeshCentralConfig(rawSettings, {
     filesDir: paths.filesDir,
     backupsDir: paths.backupsDir,
+    ...(viewsDir ? { viewsDir } : {}),
     ...(options.keepCerts !== undefined ? { keepCerts: options.keepCerts } : {}),
     existingConfig,
   });

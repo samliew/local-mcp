@@ -457,6 +457,34 @@ function isLoopbackIp(ip) {
 }
 
 /**
+ * Parses a comma/whitespace-separated LAN IP/CIDR allowlist string.
+ *
+ * @param {string} [allowlist]
+ * @returns {string[]}
+ */
+export function parseLanAllowlistEntries(allowlist = '') {
+  return String(allowlist || '')
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const slash = s.indexOf('/');
+      if (slash === -1) return normalizeIp(s);
+      return `${normalizeIp(s.slice(0, slash))}/${s.slice(slash + 1)}`;
+    });
+}
+
+/**
+ * Returns true when an explicit LAN IP/CIDR whitelist is configured.
+ *
+ * @param {string} [allowlist]
+ * @returns {boolean}
+ */
+export function hasExplicitLanAllowlist(allowlist = '') {
+  return parseLanAllowlistEntries(allowlist).length > 0;
+}
+
+/**
  * Returns true if the normalized IP is a private/intranet/Tailscale address.
  *
  * @param {string} ip
@@ -496,15 +524,7 @@ export function isAllowedDashboardClientIp(remoteAddress, lanEnabled = false, al
   if (isLoopbackIp(ip)) return true;
   if (!lanEnabled) return false;
 
-  const entries = allowlist
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => {
-      const slash = s.indexOf('/');
-      if (slash === -1) return normalizeIp(s);
-      return `${normalizeIp(s.slice(0, slash))}/${s.slice(slash + 1)}`;
-    });
+  const entries = parseLanAllowlistEntries(allowlist);
   if (entries.length === 0) {
     return isPrivateLanIp(ip);
   }
@@ -857,6 +877,32 @@ function hasProxyForwardingHeaders(req) {
  * dependency installs, and Local MCP app updates) that are permitted from allowlisted LAN
  * clients when `dashboardLanEnabled` is ON.
  *
+ */
+const UI_ONLY_SETTING_KEYS = new Set([
+  'dashboardCollapsedSections',
+  'dashboardSetupDismissed',
+  'dashboardSetupDismissedPages',
+  'dashboardSetupSteps',
+  'dismissedUpdateVersion',
+]);
+
+/**
+ * Returns true when a `POST /api/settings` body only touches non-destructive UI preference keys
+ * (collapsed sections, setup guide dismissal/progress, update banner dismissal).
+ *
+ * @param {unknown} body
+ * @returns {boolean}
+ */
+function isUiOnlySettingsPatch(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body);
+  return keys.length > 0 && keys.every((k) => UI_ONLY_SETTING_KEYS.has(k));
+}
+
+/**
+ * Returns true for POST `/api/*` maintenance and non-destructive UI routes
+ * permitted for direct LAN clients when `dashboardLanEnabled` is ON.
+ *
  * @param {string} pathname
  * @returns {boolean}
  */
@@ -864,6 +910,12 @@ function isLanMaintenancePostPath(pathname) {
   return (
     pathname === '/api/self-repair' ||
     /^\/api\/services\/[a-z0-9-]+\/self-repair$/.test(pathname) ||
+    pathname === '/api/diagnostics/dismiss' ||
+    pathname === '/api/update/dismiss' ||
+    pathname === '/api/update/check' ||
+    pathname === '/api/update/apply' ||
+    pathname === '/api/agent/probe' ||
+    pathname === '/api/agent/test' ||
     pathname === '/api/download/install' ||
     pathname === '/api/download/update-helpers' ||
     pathname === '/api/download/self-check' ||
@@ -871,8 +923,6 @@ function isLanMaintenancePostPath(pathname) {
     pathname === '/api/desktop/remote/launch' ||
     pathname === '/api/desktop/remote/install-agent' ||
     pathname === '/api/desktop/remote/uninstall-agent' ||
-    pathname === '/api/update/check' ||
-    pathname === '/api/update/apply' ||
     pathname === '/api/maintenance/install'
   );
 }
@@ -1178,11 +1228,34 @@ export class DashboardServer {
    * allowlisted LAN clients whenever `this.lanEnabled` is true (never via
    * reverse-proxy/tunnel forwarding headers).
    *
+   */
+  /**
+   * Returns true when `req` originates directly from same-machine loopback OR
+   * directly from an IP matching an explicitly configured LAN IP/CIDR whitelist
+   * (with `this.lanEnabled` ON and no reverse-proxy/tunnel forwarding headers).
+   * Explicitly allowlisted LAN clients are treated as trusted loopback for
+   * execute, modify, and settings-save operations.
+   *
+   * @param {http.IncomingMessage} req
+   * @returns {boolean}
+   */
+  _isTrustedLocalRequest(req) {
+    if (isSameMachineRequest(req)) return true;
+    if (!this.lanEnabled) return false;
+    if (hasProxyForwardingHeaders(req)) return false;
+    if (!hasExplicitLanAllowlist(this.lanAllowlist)) return false;
+    return isAllowedDashboardClientIp(req.socket?.remoteAddress || '', true, this.lanAllowlist);
+  }
+
+  /**
+   * Returns true when `req` is authorised to execute maintenance or non-destructive
+   * LAN UI actions.
+   *
    * @param {http.IncomingMessage} req
    * @returns {boolean}
    */
   _isMaintenanceAuthorized(req) {
-    if (isSameMachineRequest(req)) return true;
+    if (this._isTrustedLocalRequest(req)) return true;
     if (!this.lanEnabled) return false;
     if (hasProxyForwardingHeaders(req)) return false;
     return isAllowedDashboardClientIp(req.socket?.remoteAddress || '', true, this.lanAllowlist);
@@ -1237,22 +1310,25 @@ export class DashboardServer {
           sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
           return;
         }
-        if (!isSameMachineRequest(req)) {
-          // Maintenance POST routes (self-repair, sidecars, dependencies, app updates) and remote launch
-          // are permitted for direct allowlisted LAN clients when LAN access is enabled.
+        if (!this._isTrustedLocalRequest(req)) {
+          // Non-whitelisted direct LAN clients (blank allowlist, private subnet) may still call
+          // maintenance routes, non-destructive UI actions (dismiss banners, probe/test), and
+          // UI-only `/api/settings` patches (checked against UI_ONLY_SETTING_KEYS in handler).
           const isLanAllowedPost =
-            method === 'POST' && isLanMaintenancePostPath(pathname) && this._isMaintenanceAuthorized(req);
+            method === 'POST' &&
+            (isLanMaintenancePostPath(pathname) || pathname === '/api/settings') &&
+            this._isMaintenanceAuthorized(req);
           if (isMutation && !isLanAllowedPost) {
             sendJson(res, 403, {
               ok: false,
-              error: 'Forbidden: dashboard mutations are restricted to same-machine loopback access.',
+              error: 'Forbidden: dashboard mutations require loopback or an allowlisted LAN IP.',
             });
             return;
           }
           if (isLoopbackOnlyGetApiPath(pathname)) {
             sendJson(res, 403, {
               ok: false,
-              error: 'Forbidden: this endpoint is restricted to same-machine loopback access.',
+              error: 'Forbidden: this endpoint requires loopback or an allowlisted LAN IP.',
             });
             return;
           }
@@ -1358,7 +1434,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/metrics') {
-        if (!isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Prometheus /metrics endpoint is restricted to loopback requests only.' });
           return;
         }
@@ -1377,7 +1453,7 @@ export class DashboardServer {
         return;
       }
 
-      const sameMachine = isSameMachineRequest(req);
+      const sameMachine = this._isTrustedLocalRequest(req);
       /** @param {Record<string, unknown>} payload */
       const maybeRedactSsrState = (payload) =>
         sameMachine ? payload : /** @type {Record<string, unknown>} */ (redactLanStatusPayload(payload));
@@ -1550,7 +1626,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/connector/oauth/start') {
-        if (!isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'OAuth sign-in is only allowed from this computer (loopback).' });
           return;
         }
@@ -1578,7 +1654,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/connector/oauth/callback') {
-        if (!isLoopbackIp(normalizeIp(req.socket?.remoteAddress || ''))) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'OAuth callback is only allowed from this computer (loopback).' });
           return;
         }
@@ -1659,7 +1735,7 @@ export class DashboardServer {
           releaseNotesHtml,
           updateLog,
           maintenance: maintenanceStatus,
-          isSameMachine: isSameMachineRequest(req),
+          isSameMachine: this._isTrustedLocalRequest(req),
           canRunMaintenance: this._isMaintenanceAuthorized(req),
         });
         await sendDashboardHtml(req, res, 200, html, { csp: HUB_HTML_CSP });
@@ -1823,7 +1899,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/terminal/input') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Forbidden: terminal input is restricted to same-machine loopback access.' });
           return;
         }
@@ -1879,7 +1955,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/status') {
         const rawStatus = await this._controller.getStatusSnapshot();
-        const status = isSameMachineRequest(req) ? rawStatus : redactLanStatusPayload(rawStatus);
+        const status = this._isTrustedLocalRequest(req) ? rawStatus : redactLanStatusPayload(rawStatus);
         await sendCompressedJson(req, res, 200, status, { etag: true });
         return;
       }
@@ -1942,7 +2018,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/qr') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: QR code generation for connector URLs is restricted to same-machine loopback access.',
           });
@@ -1975,7 +2051,7 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/settings/export') {
         const includeSecrets = parsedUrl.searchParams.get('includeSecrets') === '1';
-        if (includeSecrets && !isSameMachineRequest(req)) {
+        if (includeSecrets && !this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: exporting settings with secrets is restricted to same-machine loopback access.',
           });
@@ -2012,7 +2088,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/backup/export') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: encrypted backup export is restricted to same-machine loopback access.',
           });
@@ -2052,7 +2128,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/backup/inspect') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: encrypted backup inspection is restricted to same-machine loopback access.',
           });
@@ -2067,7 +2143,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/backup/restore') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: encrypted backup restore is restricted to same-machine loopback access.',
           });
@@ -2145,7 +2221,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/clients/connect') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'One-click client config patching is restricted to loopback requests only.' });
           return;
         }
@@ -2284,7 +2360,7 @@ export class DashboardServer {
         res.flushHeaders();
         res.write(': connected\n\n');
         if (!req.destroyed && !res.writableEnded && !res.destroyed) {
-          if (!isSameMachineRequest(req)) {
+          if (!this._isTrustedLocalRequest(req)) {
             this._lanSseClients.add(res);
           }
           this._sseClients.add(res);
@@ -2335,6 +2411,13 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
+        if (!this._isTrustedLocalRequest(req) && !isUiOnlySettingsPatch(body)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: non-UI settings changes require loopback or an allowlisted LAN IP.',
+          });
+          return;
+        }
         const status = await this._controller.updateSettings(body);
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
@@ -2344,7 +2427,7 @@ export class DashboardServer {
       if (method === 'GET' && pathname === '/api/approvals') {
         const status = await this._controller.getStatusSnapshot();
         const pending = Array.isArray(status.approvals) ? status.approvals : [];
-        const grants = !isSameMachineRequest(req)
+        const grants = !this._isTrustedLocalRequest(req)
           ? []
           : Array.isArray(status.approvalGrants)
             ? status.approvalGrants
@@ -2356,7 +2439,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/approvals/grants') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Forbidden: approval grants are restricted to same-machine loopback access.' });
           return;
         }
@@ -2366,7 +2449,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/approvals/grants/revoke-all') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
           });
@@ -2387,7 +2470,7 @@ export class DashboardServer {
       const revokeGrantMatch =
         method === 'POST' ? /^\/api\/approvals\/grants\/([A-Za-z0-9_-]+)\/revoke$/.exec(pathname) : null;
       if (revokeGrantMatch) {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
           });
@@ -2458,7 +2541,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/token/rotate') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Forbidden: token rotation is restricted to same-machine loopback access.' });
           return;
         }
@@ -2537,7 +2620,7 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
           return;
         }
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isTrustedLocalRequest(req);
         if (!isLoopback) {
           sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
           return;
@@ -2573,7 +2656,7 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
           return;
         }
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isTrustedLocalRequest(req);
         if (!isLoopback) {
           sendJson(res, 403, { error: 'Exporting browser storage state is restricted to loopback requests.' });
           return;
@@ -2594,7 +2677,7 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
           return;
         }
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isTrustedLocalRequest(req);
         if (!isLoopback) {
           sendJson(res, 403, { error: 'Importing browser storage state is restricted to loopback requests.' });
           return;
@@ -2653,7 +2736,7 @@ export class DashboardServer {
           return;
         }
         const sharedState = await this._controller.getSharedDashboardState();
-        sendJson(res, 200, isSameMachineRequest(req) ? sharedState : redactLanStatusPayload(sharedState));
+        sendJson(res, 200, this._isTrustedLocalRequest(req) ? sharedState : redactLanStatusPayload(sharedState));
         return;
       }
 
@@ -2670,7 +2753,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/webhooks/test') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Forbidden: webhook testing is restricted to same-machine loopback access.' });
           return;
         }
@@ -2789,7 +2872,7 @@ export class DashboardServer {
 
       const svcElevatedMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/elevated$/.exec(pathname) : null;
       if (svcElevatedMatch) {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: toggling Elevated Access is restricted to same-machine loopback access.',
           });
@@ -2814,7 +2897,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/elevated-worker/task') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error:
               'Forbidden: managing the Elevated Worker Scheduled Task is restricted to same-machine loopback access.',
@@ -3249,7 +3332,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/terminal/host-metrics') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: host metrics are restricted to same-machine loopback access.',
           });
@@ -3266,7 +3349,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/terminal/persistent/stop-all') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Forbidden: stopping persistent shells requires loopback access.' });
           return;
         }
@@ -3527,7 +3610,7 @@ export class DashboardServer {
         sendJson,
         sendCompressedJson,
         formatSafeErrorMessage,
-        isSameMachineRequest,
+        isSameMachineRequest: (r) => this._isTrustedLocalRequest(r),
         isMaintenanceAuthorized: (r) => this._isMaintenanceAuthorized(r),
         normalizeIp,
       };
@@ -3729,7 +3812,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/shutdown') {
-        if (!isSameMachineRequest(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, { error: 'Forbidden: shutdown is restricted to same-machine loopback access.' });
           return;
         }

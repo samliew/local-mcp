@@ -395,7 +395,7 @@ export function renderDeveloperHubView(state) {
             <button
               type="button"
               id="btn-hub-apply-update"
-              class="btn primary${updateAvailable ? '' : ' hidden'}"${canRunMaintenance ? '' : ' disabled data-loopback-locked="true" data-tooltip="Applying updates requires loopback or enabled LAN access."'}
+              class="btn primary${updateAvailable ? '' : ' hidden'}"${canRunMaintenance ? '' : ' data-loopback-locked="true" data-tooltip="Applying updates requires loopback or enabled LAN access."'}
             >Update Now</button>${canRunMaintenance ? '' : `\n            <span id="hub-apply-update-lock-hint" class="lock-hint${updateAvailable ? '' : ' hidden'}" data-tooltip="Applying updates requires loopback or enabled LAN access.">Loopback only</span>`}
           </div>
 

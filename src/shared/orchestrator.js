@@ -2773,6 +2773,7 @@ export class LocalBrowserMcpOrchestrator {
             this.connectorService.notifyToolsListChanged();
             this.dbService.notifyToolsListChanged();
             this.automationService.notifyToolsListChanged();
+            this.sshService.notifyToolsListChanged();
             this.gateway.getUnifiedMcp().notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
@@ -3893,6 +3894,7 @@ export class LocalBrowserMcpOrchestrator {
       this.connectorService.notifyToolsListChanged();
       this.dbService.notifyToolsListChanged();
       this.automationService.notifyToolsListChanged();
+      this.sshService.notifyToolsListChanged();
     }
     if ('dashboardLanEnabled' in patchObj || 'dashboardLanAllowlist' in patchObj) {
       this._syncDashboardLan(updated);
@@ -4044,6 +4046,7 @@ export class LocalBrowserMcpOrchestrator {
           this.connectorService.notifyToolsListChanged();
           this.dbService.notifyToolsListChanged();
           this.automationService.notifyToolsListChanged();
+          this.sshService.notifyToolsListChanged();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           this._syncTray();
           this._scheduleStateBroadcast();
@@ -4185,7 +4188,9 @@ export class LocalBrowserMcpOrchestrator {
                     ? this.dbService.readOnly
                     : svcId === 'automation'
                       ? this.automationService.readOnly
-                      : Boolean(s.services?.browser?.readOnly),
+                      : svcId === 'ssh'
+                        ? this.sshService.readOnly
+                        : Boolean(s.services?.browser?.readOnly),
       serviceState: this.registry.get(svcId)?.getStatus().state,
       funnelActive: tunnelActive,
     }));
@@ -5180,6 +5185,24 @@ export class LocalBrowserMcpOrchestrator {
         if (autoRes.diagnostic) this._startupDiagnostics.push(autoRes.diagnostic);
         if (!autoRes.ok) {
           this._log(`[startup] Local Automation degraded: ${autoRes.error?.message ?? 'unknown error'}`);
+        }
+      }
+      assertNotStopping();
+
+      if (loadedSettings.services.ssh?.enabled) {
+        const sshRes = await runBoundedStep({
+          component: 'service:ssh',
+          startFn: () => this.sshService.start(),
+          repairFn: async () => {
+            await this.sshService.stop().catch(() => {});
+            return 'Stopped Local SSH service and retried startup.';
+          },
+          maxRetries: 1,
+          log: this._log,
+        });
+        if (sshRes.diagnostic) this._startupDiagnostics.push(sshRes.diagnostic);
+        if (!sshRes.ok) {
+          this._log(`[startup] Local SSH degraded: ${sshRes.error?.message ?? 'unknown error'}`);
         }
       }
       assertNotStopping();

@@ -173,27 +173,29 @@ export function renderDashboardShell(options) {
   <div class="container">
     <a href="#main-content" class="skip-link">Skip to main content</a>
     <header class="topbar">
-      <nav class="brand-switcher" aria-label="Services">
-        <h1 class="brand-h1">
-          <button
-            type="button"
-            id="brand-switcher-btn"
-            class="brand-h1-btn"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            aria-controls="brand-switcher-menu"
-          >
-            <span>${escapeHtml(activeItem?.label ?? 'Local MCP')}</span>
-            <span class="chevron" aria-hidden="true">▼</span>
-          </button>
-        </h1>
-        <div id="brand-switcher-menu" class="brand-menu" role="menu" aria-labelledby="brand-switcher-btn">
-          ${menuItemsHtml}
-        </div>
-      </nav>
+      <div class="topbar-brand">
+        <nav class="brand-switcher" aria-label="Services">
+          <h1 class="brand-h1">
+            <button
+              type="button"
+              id="brand-switcher-btn"
+              class="brand-h1-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="brand-switcher-menu"
+            >
+              <span>${escapeHtml(activeItem?.label ?? 'Local MCP')}</span>
+              <span class="chevron" aria-hidden="true">▼</span>
+            </button>
+          </h1>
+          <div id="brand-switcher-menu" class="brand-menu" role="menu" aria-labelledby="brand-switcher-btn">
+            ${menuItemsHtml}
+          </div>
+        </nav>
+        <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>
+      </div>
       <div class="topbar-actions">
-        ${renderCommandPaletteTriggerHtml()}
-        <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>${topbarActions}
+        ${renderCommandPaletteTriggerHtml()}${topbarActions}
         <button type="button" id="lmcp-mobile-nav-btn" class="btn btn-icon mobile-nav-trigger hidden" aria-label="On this page" aria-haspopup="dialog" aria-controls="lmcp-mobile-nav-dialog" data-tooltip="Page sections">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="12" x2="13.5" y2="12"/></svg>
         </button>
@@ -239,16 +241,16 @@ export function renderDashboardShell(options) {
   </dialog>
   <dialog id="lmcp-approval-preview-dialog" class="lmcp-payload-dialog lmcp-diff-dialog" aria-modal="true" aria-labelledby="lmcp-diff-dialog-title">
     <div class="lmcp-diff-header">
-      <div class="lmcp-diff-title-wrap">
-        <h2 id="lmcp-diff-dialog-title" class="lmcp-diff-title">Approval Preview</h2>
-        <div id="lmcp-diff-meta" class="muted mono"></div>
-      </div>
-      <div class="row">
-        <div id="lmcp-diff-mode-toggle" class="row hidden">
-          <button type="button" class="btn btn-sm primary" data-diff-mode="split">Side-by-Side</button>
-          <button type="button" class="btn btn-sm" data-diff-mode="unified">Unified</button>
+      <div class="lmcp-diff-title-row">
+        <div class="lmcp-diff-title-wrap">
+          <h2 id="lmcp-diff-dialog-title" class="lmcp-diff-title">Approval Preview</h2>
+          <div id="lmcp-diff-meta" class="muted mono"></div>
         </div>
-        <button type="button" class="btn btn-sm" id="lmcp-diff-close-btn">Close</button>
+        <button type="button" class="btn btn-sm lmcp-diff-close-btn" id="lmcp-diff-close-btn">Close</button>
+      </div>
+      <div id="lmcp-diff-mode-toggle" class="row hidden">
+        <button type="button" class="btn btn-sm primary" data-diff-mode="split">Side-by-Side</button>
+        <button type="button" class="btn btn-sm" data-diff-mode="unified">Unified</button>
       </div>
     </div>
     <div id="lmcp-diff-body" class="lmcp-diff-body" tabindex="0"></div>
@@ -442,11 +444,9 @@ ${getDateTimeClientScript()}
           const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           let backdrop = document.getElementById('lmcp-modal-backdrop');
           if (!backdrop) {
-            backdrop = document.createElement('div');
+            backdrop = document.createElement('dialog');
             backdrop.id = 'lmcp-modal-backdrop';
             backdrop.className = 'lmcp-modal-backdrop';
-            backdrop.setAttribute('role', 'dialog');
-            backdrop.setAttribute('aria-modal', 'true');
             backdrop.setAttribute('aria-labelledby', 'lmcp-modal-title');
             backdrop.setAttribute('aria-describedby', 'lmcp-modal-body');
             document.body.appendChild(backdrop);
@@ -524,6 +524,9 @@ ${getDateTimeClientScript()}
           dialog.appendChild(actionsEl);
           backdrop.appendChild(dialog);
           backdrop.classList.add('show');
+          if (typeof backdrop.showModal === 'function' && !backdrop.open) {
+            try { backdrop.showModal(); } catch {}
+          }
 
           let settled = false;
           const cleanup = (result) => {
@@ -532,6 +535,10 @@ ${getDateTimeClientScript()}
             activeModalClose = null;
             document.removeEventListener('keydown', onKeyDown, true);
             backdrop.removeEventListener('click', onBackdropClick);
+            backdrop.removeEventListener('cancel', onNativeCancel);
+            if (typeof backdrop.close === 'function' && backdrop.open) {
+              try { backdrop.close(); } catch {}
+            }
             backdrop.classList.remove('show');
             backdrop.replaceChildren();
             if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
@@ -578,11 +585,16 @@ ${getDateTimeClientScript()}
           const onBackdropClick = (ev) => {
             if (ev.target === backdrop) cancel();
           };
+          const onNativeCancel = (ev) => {
+            ev.preventDefault();
+            cancel();
+          };
 
           cancelBtn.addEventListener('click', cancel);
           confirmBtn.addEventListener('click', submit);
           document.addEventListener('keydown', onKeyDown, true);
           backdrop.addEventListener('click', onBackdropClick);
+          backdrop.addEventListener('cancel', onNativeCancel);
 
           if (inputEl) {
             inputEl.focus();
@@ -1937,23 +1949,45 @@ ${getAuditClientScript()}
       }
 
       if (typeof EventSource !== 'undefined') {
-        const es = new EventSource('/api/events');
         const pill = document.getElementById('shell-sse-pill');
         const label = document.getElementById('shell-sse-label');
-        let hasOpenedOnce = false;
-        es.onopen = () => {
-          if (pill) pill.className = 'pill sse-pill ok';
-          if (label) label.textContent = 'Live';
-          if (hasOpenedOnce) {
-            refreshGlobalBanners();
-            window.dispatchEvent(new CustomEvent('lmcp:reconnected'));
+        /** @type {EventSource | null} */
+        let activeEs = null;
+        let pageUnloading = false;
+        const closeEventSource = () => {
+          pageUnloading = true;
+          if (activeEs) {
+            try {
+              activeEs.close();
+            } catch {}
+            activeEs = null;
           }
-          hasOpenedOnce = true;
         };
-        es.onerror = () => {
-          if (pill) pill.className = 'pill sse-pill warn';
-          if (label) label.textContent = 'Reconnecting';
-        };
+        const connectEventSource = () => {
+          if (activeEs) {
+            try {
+              activeEs.close();
+            } catch {}
+            activeEs = null;
+          }
+          pageUnloading = false;
+          const es = new EventSource('/api/events');
+          activeEs = es;
+          let hasOpenedOnce = false;
+          es.onopen = () => {
+            if (pill) pill.className = 'pill sse-pill ok';
+            if (label) label.textContent = 'Live';
+            if (hasOpenedOnce) {
+              refreshGlobalBanners();
+              window.dispatchEvent(new CustomEvent('lmcp:reconnected'));
+            }
+            hasOpenedOnce = true;
+          };
+          es.onerror = () => {
+            if (pageUnloading) return;
+            if (pill) pill.className = 'pill sse-pill warn';
+            if (label) label.textContent = 'Reconnecting';
+          };
         es.addEventListener('state', (ev) => {
           const detail = safeParse(ev.data);
           if (!detail) return;
@@ -2082,6 +2116,24 @@ ${getAuditClientScript()}
           const detail = safeParse(ev.data) || {};
           window.dispatchEvent(new CustomEvent('lmcp:remote-devices-changed', { detail }));
         });
+        };
+        connectEventSource();
+        window.addEventListener('pagehide', closeEventSource);
+        window.addEventListener('beforeunload', closeEventSource);
+        window.addEventListener('pageshow', (ev) => {
+          if (ev.persisted && !activeEs) {
+            connectEventSource();
+          }
+        });
+        document.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('a[href]') : null;
+          if (!target) return;
+          if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+          if (target.getAttribute('target') === '_blank' || target.hasAttribute('download')) return;
+          const href = target.getAttribute('href') || '';
+          if (!href.startsWith('/') || href.startsWith('//') || href.startsWith('/#')) return;
+          closeEventSource();
+        }, true);
       }
 
       let activePreviewApprovalId = null;
@@ -2337,6 +2389,17 @@ ${getAuditClientScript()}
       };
 
       document.getElementById('lmcp-diff-close-btn')?.addEventListener('click', closeApprovalPreview);
+      document.getElementById('lmcp-approval-preview-dialog')?.addEventListener('click', (ev) => {
+        const dlg = ev.currentTarget;
+        if (!(dlg instanceof HTMLDialogElement) || ev.target !== dlg) return;
+        const rect = dlg.getBoundingClientRect();
+        const inside =
+          ev.clientX >= rect.left &&
+          ev.clientX <= rect.right &&
+          ev.clientY >= rect.top &&
+          ev.clientY <= rect.bottom;
+        if (!inside) closeApprovalPreview();
+      });
       document.getElementById('lmcp-diff-mode-toggle')?.addEventListener('click', (ev) => {
         const btn = ev.target instanceof Element ? ev.target.closest('[data-diff-mode]') : null;
         if (!btn) return;
@@ -2427,11 +2490,14 @@ ${getAuditClientScript()}
           }
         }
 
+        let scrollLockUntil = 0;
+
         function jumpToSection(id) {
           if (!id) return;
           if (mobileDlg && mobileDlg instanceof HTMLDialogElement && mobileDlg.open) {
             mobileDlg.close();
           }
+          scrollLockUntil = Date.now() + 750;
           setActiveSection(id);
           if (typeof window.__lmcpExpandHashTarget === 'function') {
             window.__lmcpExpandHashTarget(id, true);
@@ -2466,6 +2532,8 @@ ${getAuditClientScript()}
             observer = null;
           }
           if (typeof IntersectionObserver !== 'function' || sections.length === 0) return;
+          const topbar = document.querySelector('.topbar');
+          const topOffset = topbar instanceof HTMLElement ? Math.ceil(topbar.getBoundingClientRect().height + 24) : 96;
           const visibleMap = new Map();
           observer = new IntersectionObserver(
             (entries) => {
@@ -2474,7 +2542,7 @@ ${getAuditClientScript()}
                 if (entry.isIntersecting) visibleMap.set(id, entry.boundingClientRect.top);
                 else visibleMap.delete(id);
               }
-              if (visibleMap.size > 0) {
+              if (visibleMap.size > 0 && Date.now() >= scrollLockUntil) {
                 let bestId = '';
                 let bestTop = Infinity;
                 for (const [id, top] of visibleMap.entries()) {
@@ -2486,7 +2554,7 @@ ${getAuditClientScript()}
                 if (bestId) setActiveSection(bestId);
               }
             },
-            { rootMargin: '-12% 0px -70% 0px', threshold: [0, 0.1] }
+            { rootMargin: '-' + topOffset + 'px 0px -65% 0px', threshold: [0, 0.1] }
           );
           for (const sec of sections) observer.observe(sec.el);
         }

@@ -91,6 +91,18 @@ function createTestServer(opts) {
       requestShutdown: async () => {
         calls.push({ op: 'shutdown' });
       },
+      updateSettings: async (/** @type {Record<string, unknown>} */ patch) => {
+        calls.push({ op: 'updateSettings', arg: patch });
+        return { ok: true, settings: patch };
+      },
+      dismissDiagnostics: async () => {
+        calls.push({ op: 'dismissDiagnostics' });
+        return { ok: true, dismissed: true };
+      },
+      dismissUpdate: async (/** @type {string | null} */ ver) => {
+        calls.push({ op: 'dismissUpdate', arg: ver });
+        return { ok: true, dismissedUpdateVersion: ver };
+      },
       runSelfRepair: async (/** @type {Record<string, unknown>} */ repairOpts) => {
         calls.push({ op: 'selfRepair', arg: repairOpts });
         return { ok: true, statusCode: 200, summary: 'All healthy', checks: [] };
@@ -226,7 +238,7 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
     assert.ok(calls.length >= postEndpoints.length);
   });
 
-  it('keeps non-maintenance mutations, proxied requests, non-allowlisted IPs, and disabled LAN blocked with 403', async () => {
+  it('treats explicit LAN allowlist as loopback while keeping blank-allowlist, proxied, non-allowlisted, and disabled LAN properly gated', async () => {
     const { server, calls } = createTestServer({
       lanEnabled: true,
       lanAllowlist: '192.168.1.0/24',
@@ -237,19 +249,25 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       'content-type': 'application/json',
     };
 
-    // 1. Non-maintenance sensitive mutations remain blocked on LAN
-    for (const url of ['/api/shutdown', '/api/token/rotate', '/api/download/pick-folder']) {
+    // 1. Explicitly allowlisted LAN IP is treated as loopback (execute, modify, save settings)
+    for (const [url, body] of [
+      ['/api/shutdown', '{}'],
+      ['/api/token/rotate', '{}'],
+      ['/api/download/pick-folder', '{}'],
+      ['/api/settings', JSON.stringify({ readOnlyMode: false })],
+    ]) {
       const res = await invokeDashboard(server, {
         remoteAddress: '192.168.1.77',
         method: 'POST',
         url,
         headers: lanHeaders,
-        body: '{}',
+        body,
       });
-      assert.equal(res.statusCode, 403, `${url} must remain loopback-only on LAN`);
+      assert.equal(res.statusCode, 200, `${url} should succeed for explicitly allowlisted LAN IP`);
     }
 
-    // 2. Proxied requests (X-Forwarded-For / CF-Connecting-IP) are rejected even when lanEnabled is true
+    // 2. Proxied requests (X-Forwarded-For / CF-Connecting-IP) are rejected even when allowlisted
+    const beforeProxyCount = calls.length;
     /** @type {Record<string, string>[]} */
     const proxyHeaders = [{ 'x-forwarded-for': '203.0.113.10' }, { 'cf-connecting-ip': '198.51.100.5' }];
     for (const proxyHeader of proxyHeaders) {
@@ -283,7 +301,40 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       body: '{}',
     });
     assert.equal(disabledRes.statusCode, 403);
-    assert.equal(calls.length, 0);
+    assert.equal(calls.length, beforeProxyCount);
+
+    // 5. Blank allowlist (open private subnet) allows non-destructive UI/dismiss actions, blocks sensitive mutations
+    const { server: openLanServer } = createTestServer({ lanEnabled: true, lanAllowlist: '' });
+    for (const [url, body] of [
+      ['/api/diagnostics/dismiss', '{}'],
+      ['/api/update/dismiss', JSON.stringify({ version: '2.1.0' })],
+      ['/api/settings', JSON.stringify({ dashboardSetupDismissedPages: { ssh: true } })],
+      ['/api/settings', JSON.stringify({ dashboardCollapsedSections: { 'sec-logs': true } })],
+    ]) {
+      const res = await invokeDashboard(openLanServer, {
+        remoteAddress: '192.168.1.88',
+        method: 'POST',
+        url,
+        headers: lanHeaders,
+        body,
+      });
+      assert.equal(res.statusCode, 200, `${url} should be allowed for non-destructive UI actions on LAN`);
+    }
+    for (const [url, body] of [
+      ['/api/shutdown', '{}'],
+      ['/api/token/rotate', '{}'],
+      ['/api/download/pick-folder', '{}'],
+      ['/api/settings', JSON.stringify({ readOnlyMode: false })],
+    ]) {
+      const res = await invokeDashboard(openLanServer, {
+        remoteAddress: '192.168.1.88',
+        method: 'POST',
+        url,
+        headers: lanHeaders,
+        body,
+      });
+      assert.equal(res.statusCode, 403, `${url} must remain restricted on blank-allowlist LAN`);
+    }
   });
 
   it('MaintenanceManager validates targets, enforces authorization & mutex, scrubs env, and redacts output', async () => {

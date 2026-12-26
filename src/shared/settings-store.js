@@ -963,6 +963,7 @@ export const VALID_SETUP_PAGE_IDS = [
   'connector',
   'db',
   'automation',
+  'ssh',
 ];
 const VALID_SETUP_PAGE_SET = new Set(VALID_SETUP_PAGE_IDS);
 

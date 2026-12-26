@@ -631,7 +631,7 @@ export function renderDesktopDashboardView(state) {
               detailText: `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${state.inputBackend})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct'}` : ''} • Tools: ${availableCount}`,
               toggleTooltip: 'Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input).',
               extraHtml: isWin
-                ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' disabled title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
+                ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
                 : '',
             })}
             ${renderServiceStatusCardHtml({
@@ -648,11 +648,6 @@ export function renderDesktopDashboardView(state) {
               restartTooltip: 'Fully stop and restart the Local Desktop service.',
               repairTooltip: 'Run diagnostics and auto-repair for Local Desktop and Remote Plugin.',
             })}
-            <div class="card overview-card">
-              <h2>Capture Profile</h2>
-              <div class="metric">${state.maxImageWidth}px</div>
-              <div class="meta">JPEG Quality: ${state.imageQuality}% • Image optimization ON</div>
-            </div>
             <div class="card overview-card">
               <h2>Remote Plugin</h2>
               <div class="metric">${escapeHtml(mcStatusText)}</div>

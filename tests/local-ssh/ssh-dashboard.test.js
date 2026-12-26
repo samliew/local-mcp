@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import vm from 'node:vm';
 import { renderSshDashboardHtml } from '../../src/local-ssh/dashboard-view.js';
+import { VALID_SETUP_PAGE_IDS } from '../../src/shared/settings-store.js';
 import { SshHostStore } from '../../src/local-ssh/host-store.js';
 import { LocalSshService } from '../../src/local-ssh/service.js';
 import { SettingsStore } from '../../src/shared/settings-store.js';
@@ -109,5 +110,11 @@ describe('Local SSH Dashboard & Service', () => {
     assert.equal(status.id, 'ssh');
     assert.equal(status.state, 'running');
     await service.stop();
+  });
+});
+
+describe('Local SSH setup page registration', () => {
+  it('includes ssh in VALID_SETUP_PAGE_IDS so /ssh setup guide can be dismissed', () => {
+    assert.ok(VALID_SETUP_PAGE_IDS.includes('ssh'));
   });
 });
