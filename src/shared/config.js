@@ -12,6 +12,21 @@ import {
   VALID_VERTEX_LOCATION_RE,
 } from './settings-store.js';
 
+const PACKAGE_JSON_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
+
+/** @type {string} */
+export const PACKAGE_VERSION = (() => {
+  try {
+    const raw = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf8'));
+    if (raw && typeof raw.version === 'string' && raw.version.trim()) {
+      return raw.version.trim();
+    }
+  } catch {
+    // Fallback if package.json cannot be read
+  }
+  return '0.0.0';
+})();
+
 /**
  * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'backup' | 'help'} CliCommand
  */
@@ -1071,7 +1086,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
  */
 export function formatHelpText() {
   return [
-    'local-mcp — Multi-Service Local MCP Gateway (v0.10.0)',
+    `local-mcp — Multi-Service Local MCP Gateway (v${PACKAGE_VERSION})`,
     '',
     'Usage:',
     '  local-mcp [command] [options] [-- <extra @playwright/mcp args>]',

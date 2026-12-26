@@ -1,6 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { formatAuditArgs, redactInlineCredentials } from './audit-log.js';
+import { PACKAGE_VERSION } from './config.js';
 import {
   DEFAULT_SECURITY_HEADERS,
   PayloadTooLargeError,
@@ -153,7 +154,7 @@ export class McpServiceBase {
     this.routePrefix = options.routePrefix;
     this.dashboardPath = options.dashboardPath ?? options.routePrefix;
     this.scopes = [...options.scopes];
-    this.serverVersion = options.version ?? '0.10.0';
+    this.serverVersion = options.version ?? PACKAGE_VERSION;
 
     this.enabled = options.enabled ?? true;
     this.trayEnabled = options.trayEnabled ?? true;
