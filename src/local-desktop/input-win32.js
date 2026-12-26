@@ -156,13 +156,33 @@ export function buildWin32TypeEvents(text) {
  * @property {() => boolean} [isEscapeKeyDown]
  */
 
+/** @type {Promise<Win32NativeBindings> | null} */
+let cachedWin32BindingsPromise = null;
+
 /**
- * Loads live `user32.dll` bindings via `koffi`.
+ * Loads live `user32.dll` bindings via `koffi` (memoised for default calls).
  *
  * @param {() => Promise<any>} [loadKoffiFn]
  * @returns {Promise<Win32NativeBindings>}
  */
 async function loadWin32Bindings(loadKoffiFn) {
+  if (!loadKoffiFn) {
+    if (!cachedWin32BindingsPromise) {
+      cachedWin32BindingsPromise = loadWin32BindingsUncached().catch((err) => {
+        cachedWin32BindingsPromise = null;
+        throw err;
+      });
+    }
+    return cachedWin32BindingsPromise;
+  }
+  return loadWin32BindingsUncached(loadKoffiFn);
+}
+
+/**
+ * @param {() => Promise<any>} [loadKoffiFn]
+ * @returns {Promise<Win32NativeBindings>}
+ */
+async function loadWin32BindingsUncached(loadKoffiFn) {
   const mod = loadKoffiFn ? await loadKoffiFn() : await import('koffi');
   const koffi = mod?.default ?? mod;
   if (!koffi || typeof koffi.load !== 'function') {

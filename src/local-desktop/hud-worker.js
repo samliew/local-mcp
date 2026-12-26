@@ -315,6 +315,11 @@ async function runWin32HudWorker() {
 
     try {
       let lastDraw = 0;
+      let lastCursorX = Number.NaN;
+      let lastCursorY = Number.NaN;
+      let lastPulse = false;
+      let drawnOnce = false;
+      const pt = { x: 0, y: 0 };
       while (running) {
         if ((Number(GetAsyncKeyState(0x1b)) & 0x8000) !== 0) {
           parentPort.postMessage({ type: 'escaped' });
@@ -327,15 +332,23 @@ async function runWin32HudWorker() {
         const now = Date.now();
         if (now - lastDraw >= 66 && bitsPtrOut[0]) {
           lastDraw = now;
-          const pt = { x: 0, y: 0 };
           GetCursorPos(pt);
-          renderHudFrameBgra(frameBuf, width, height, {
-            cursorX: Number(pt.x) - left,
-            cursorY: Number(pt.y) - top,
-            pulseActive: now < pulseUntil,
-          });
-          koffi.encode(bitsPtrOut[0], 'uint8', frameBuf, frameBuf.length);
-          UpdateLayeredWindow(hwnd, screenDc, dstPt, dstSize, memDc, srcPt, 0, blend, 2);
+          const cursorX = Number(pt.x) - left;
+          const cursorY = Number(pt.y) - top;
+          const pulseActive = now < pulseUntil;
+          if (!drawnOnce || cursorX !== lastCursorX || cursorY !== lastCursorY || pulseActive !== lastPulse) {
+            drawnOnce = true;
+            lastCursorX = cursorX;
+            lastCursorY = cursorY;
+            lastPulse = pulseActive;
+            renderHudFrameBgra(frameBuf, width, height, {
+              cursorX,
+              cursorY,
+              pulseActive,
+            });
+            koffi.encode(bitsPtrOut[0], 'uint8', frameBuf, frameBuf.length);
+            UpdateLayeredWindow(hwnd, screenDc, dstPt, dstSize, memDc, srcPt, 0, blend, 2);
+          }
         }
         await new Promise((r) => setTimeout(r, 16));
       }

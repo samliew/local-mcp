@@ -152,7 +152,15 @@ export class CronScheduler {
           if (Number.isFinite(lastRunMs)) {
             const nextAfterLast = job.nextRun(new Date(lastRunMs));
             if (nextAfterLast && nextAfterLast.getTime() <= Date.now()) {
-              void this.executeScheduledWorkflow(wf.id, nextAfterLast).catch(() => {});
+              void this.executeScheduledWorkflow(wf.id, nextAfterLast).catch((err) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                this._state[wf.id] = {
+                  ...(this._state[wf.id] ?? {}),
+                  lastStatus: 'failed',
+                  lastError: msg,
+                };
+                this._saveState();
+              });
             }
           }
         }

@@ -965,6 +965,7 @@ export class DashboardServer {
     for (const client of this._sseClients) {
       if (client.writableEnded || client.destroyed || client.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
         this._sseClients.delete(client);
+        this._lanSseClients.delete(client);
         if (!client.writableEnded && !client.destroyed) {
           try {
             client.end();
@@ -986,6 +987,7 @@ export class DashboardServer {
         }
       } catch {
         this._sseClients.delete(client);
+        this._lanSseClients.delete(client);
       }
     }
   }
@@ -1048,6 +1050,7 @@ export class DashboardServer {
       for (const client of this._sseClients) {
         if (client.writableEnded || client.destroyed || client.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
           this._sseClients.delete(client);
+          this._lanSseClients.delete(client);
           if (!client.writableEnded && !client.destroyed) {
             try {
               client.end();
@@ -1061,6 +1064,7 @@ export class DashboardServer {
           client.write(': keepalive\n\n');
         } catch {
           this._sseClients.delete(client);
+          this._lanSseClients.delete(client);
         }
       }
     }, 20_000);

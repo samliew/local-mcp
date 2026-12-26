@@ -301,15 +301,21 @@ export class ManagedSshClient {
             else resolve({ exitCode, stdout, stderr, truncated, durationMs: Date.now() - started });
           };
 
-          const onAbort = () => finish(new Error('SSH command aborted by caller.'));
+          /** @type {any} */
+          let activeStream = null;
+          const onAbort = () => {
+            try {
+              activeStream?.destroy?.();
+            } catch {
+              // ignore
+            }
+            finish(new Error('SSH command aborted by caller.'));
+          };
           if (opts.signal?.aborted) {
             finish(new Error('SSH command aborted by caller.'));
             return;
           }
           opts.signal?.addEventListener('abort', onAbort, { once: true });
-
-          /** @type {any} */
-          let activeStream = null;
           const timer = setTimeout(() => {
             try {
               activeStream?.destroy?.();
@@ -336,6 +342,12 @@ export class ManagedSshClient {
                 else stderr += slice;
                 totalBytes = maxBytes;
                 truncated = true;
+                try {
+                  stream.close?.();
+                  stream.destroy?.();
+                } catch {
+                  // ignore
+                }
                 return;
               }
               totalBytes += bytes;

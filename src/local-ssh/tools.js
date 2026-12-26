@@ -196,15 +196,16 @@ export function createSshTools(options) {
       zodSchema: sshExecSchema,
       inputSchema: zodToToolInputSchema(sshExecSchema),
       handler: async (args, ctx) => {
-        const { host, cfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'commands');
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'commands');
         await ctx.requireApproval('ssh_exec', { host: host.name, command: args.command });
-        const result = await options.getClient().execCommand(host, String(args.command || ''), {
-          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
-          maxBytes: cfg.maxOutputBytes,
+        const { host: freshHost, cfg: freshCfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'commands');
+        const result = await options.getClient().execCommand(freshHost, String(args.command || ''), {
+          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : freshCfg.defaultTimeoutMs,
+          maxBytes: freshCfg.maxOutputBytes,
           signal: ctx.signal,
         });
         onMetric('exec');
-        return { hostId: host.id, host: host.name, ...result };
+        return { hostId: freshHost.id, host: freshHost.name, ...result };
       },
     },
     {
@@ -224,16 +225,17 @@ export function createSshTools(options) {
           hosts: resolved.map((r) => r.host.name),
           command,
         });
+        const freshResolved = hostRefs.map((ref) => resolveAuthorisedHost(ref, ctx, 'commands'));
 
         /** @type {Array<Record<string, unknown>>} */
-        const results = new Array(resolved.length);
+        const results = new Array(freshResolved.length);
         let nextIdx = 0;
-        const workers = Math.min(concurrency, resolved.length);
+        const workers = Math.min(concurrency, freshResolved.length);
         await Promise.all(
           Array.from({ length: workers }, async () => {
-            while (nextIdx < resolved.length) {
+            while (nextIdx < freshResolved.length) {
               const i = nextIdx++;
-              const { host, cfg } = resolved[i];
+              const { host, cfg } = freshResolved[i];
               try {
                 const r = await options.getClient().execCommand(host, command, {
                   timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
@@ -328,20 +330,30 @@ export function createSshTools(options) {
           localPath: args.localPath,
           remotePath: args.remotePath,
         });
-        const fileStat = await stat(absPath);
+        const { host: freshHost } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
+        const freshMounts = options.getFolderMounts?.();
+        if (!freshMounts) {
+          throw new Error('Local Folder mounts are required for ssh_upload_file.');
+        }
+        const { absPath: freshAbsPath } = await freshMounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.localPath || ''),
+        });
+        await assertNotInsideLocalMcpDataDir(freshAbsPath);
+        const fileStat = await stat(freshAbsPath);
         if (!fileStat.isFile()) {
           throw new Error('ssh_upload_file target must be a regular file.');
         }
         if (fileStat.size > MAX_TRANSFER_BYTES) {
           throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
         }
-        const data = await readFile(absPath);
+        const data = await readFile(freshAbsPath);
         if (data.length > MAX_TRANSFER_BYTES) {
           throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
         }
-        const res = await options.getClient().sftpWriteFile(host, String(args.remotePath || ''), data);
+        const res = await options.getClient().sftpWriteFile(freshHost, String(args.remotePath || ''), data);
         onMetric('sftpWrite');
-        return { ok: true, hostId: host.id, host: host.name, ...res };
+        return { ok: true, hostId: freshHost.id, host: freshHost.name, ...res };
       },
     },
     {
@@ -375,11 +387,27 @@ export function createSshTools(options) {
           mount: mount.name,
           localPath: args.localPath,
         });
+        const { host: freshHost } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
+        if (options.getFolderReadOnly?.()) {
+          throw new Error('Local Folder is in Read-Only mode; cannot write downloaded file.');
+        }
+        const freshMounts = options.getFolderMounts?.();
+        if (!freshMounts) {
+          throw new Error('Local Folder mounts are required for ssh_download_file.');
+        }
+        const { absPath: freshAbsPath, mount: freshMount } = await freshMounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.localPath || ''),
+        });
+        if (freshMount.readOnly) {
+          throw new Error(`Mount "${freshMount.name}" is read-only.`);
+        }
+        await assertNotInsideLocalMcpDataDir(freshAbsPath);
         const client = options.getClient();
         const fetched =
           typeof client.sftpReadBytes === 'function'
-            ? await client.sftpReadBytes(host, String(args.remotePath || ''), { maxBytes: MAX_TRANSFER_BYTES })
-            : await client.sftpReadFile(host, String(args.remotePath || ''), { maxBytes: 262_144 }).then((r) => ({
+            ? await client.sftpReadBytes(freshHost, String(args.remotePath || ''), { maxBytes: MAX_TRANSFER_BYTES })
+            : await client.sftpReadFile(freshHost, String(args.remotePath || ''), { maxBytes: 262_144 }).then((r) => ({
                 path: r.path,
                 data: Buffer.from(r.content, 'utf8'),
                 bytesRead: r.bytesRead,
@@ -388,14 +416,14 @@ export function createSshTools(options) {
         if (fetched.truncated) {
           throw new Error(`Remote file exceeds maximum SFTP download size (${MAX_TRANSFER_BYTES} bytes).`);
         }
-        await writeFile(absPath, fetched.data);
+        await writeFile(freshAbsPath, fetched.data);
         onMetric('sftpWrite');
         return {
           ok: true,
-          hostId: host.id,
-          host: host.name,
+          hostId: freshHost.id,
+          host: freshHost.name,
           remotePath: fetched.path,
-          mount: mount.name,
+          mount: freshMount.name,
           localPath: args.localPath,
           bytesWritten: fetched.bytesRead,
           truncated: false,

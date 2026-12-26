@@ -58,7 +58,20 @@ export async function parseSshConfig(content, opts = {}) {
 
   const lines = String(content || '').split(/\r?\n/);
   for (const rawLine of lines) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    let quote = '';
+    let cutAt = rawLine.length;
+    for (let i = 0; i < rawLine.length; i++) {
+      const ch = rawLine[i];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '#') {
+        cutAt = i;
+        break;
+      }
+    }
+    const line = rawLine.slice(0, cutAt).trim();
     if (!line) continue;
     const m = /^([A-Za-z][A-Za-z0-9_-]*)(?:\s*=\s*|\s+)(.+)$/.exec(line);
     if (!m) continue;

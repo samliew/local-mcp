@@ -558,9 +558,9 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
     const location = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
     if (status >= 300 && status < 400 && location) {
       try {
-        await res.body.dump();
+        await res.body?.dump?.({ limit: 16_384 });
       } catch {
-        // Ignore drain errors on redirects.
+        // Ignore bounded drain errors on redirects.
       }
       const nextUrl = new URL(location, targetUrl);
       return { redirect: nextUrl.toString(), status, crossOrigin: nextUrl.origin !== targetUrl.origin };
@@ -623,10 +623,11 @@ async function pinnedHttpGet(targetUrl, pinned, headers, timeoutMs, maxBytes, si
  * @returns {Promise<{ finalUrl: string, status: number, contentType: string, headers?: Record<string, string>, etag?: string, body: Buffer }>}
  */
 export async function pinnedFetch(rawUrl, options = {}) {
-  const rawMethod = typeof options.method === 'string' ? options.method.trim().toUpperCase() : 'GET';
-  const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
-    VALID_PINNED_METHODS.has(rawMethod) ? rawMethod : 'GET'
-  );
+  const rawMethod = options.method === undefined ? 'GET' : String(options.method).trim().toUpperCase();
+  if (!VALID_PINNED_METHODS.has(rawMethod)) {
+    throw new Error(`Unsupported HTTP method: ${rawMethod}`);
+  }
+  const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (rawMethod);
   let currentMethod = method;
   let currentBody = options.body;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;

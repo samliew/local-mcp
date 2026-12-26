@@ -1109,7 +1109,7 @@ export class OAuthServer {
         const now = Date.now();
         const inFlight = this._inFlightRefreshRotations.get(refreshToken);
         if (inFlight) {
-          if (params.client_id && params.client_id !== inFlight.clientId) {
+          if (!params.client_id || params.client_id !== inFlight.clientId) {
             this.rateLimiter?.recordFailure(clientIp);
             recordTokenFailure(400, 'OAuth refresh_token failed: client_id mismatch');
             this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });
@@ -1130,7 +1130,7 @@ export class OAuthServer {
           if (rec) this.refreshTokens.delete(refreshToken);
           const recent = this._recentRefreshRotations.get(refreshToken);
           if (recent && recent.expiresAt > now) {
-            if (params.client_id && params.client_id !== recent.clientId) {
+            if (!params.client_id || params.client_id !== recent.clientId) {
               this.rateLimiter?.recordFailure(clientIp);
               recordTokenFailure(400, 'OAuth refresh_token failed: client_id mismatch');
               this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });
@@ -1146,7 +1146,7 @@ export class OAuthServer {
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired refresh_token' });
           return true;
         }
-        if (params.client_id && params.client_id !== rec.clientId) {
+        if (!params.client_id || params.client_id !== rec.clientId) {
           this.rateLimiter?.recordFailure(clientIp);
           recordTokenFailure(400, 'OAuth refresh_token failed: client_id mismatch');
           this._sendJson(res, 400, { error: 'invalid_grant', error_description: 'client_id mismatch' });

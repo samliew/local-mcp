@@ -247,7 +247,7 @@ export class ApprovalQueue extends EventEmitter {
     super();
     this._now = now;
     /** @type {Map<string, InternalApprovalItem>} */
-    /** @type {AsyncLocalStorage<{ runId: string, stepId: string }>} */
+    /** @type {AsyncLocalStorage<{ runId: string, stepId: string, toolName?: string }>} */
     this._workflowGrantAls = new AsyncLocalStorage();
     this._pending = new Map();
     /** @type {Map<string, InternalApprovalGrant>} */
@@ -259,7 +259,7 @@ export class ApprovalQueue extends EventEmitter {
    * already-approved workflow write steps do not trigger duplicate per-step prompts.
    *
    * @template T
-   * @param {{ runId: string, stepId: string }} grant
+   * @param {{ runId: string, stepId: string, toolName?: string }} grant
    * @param {() => Promise<T>} fn
    * @returns {Promise<T>}
    */
@@ -292,7 +292,7 @@ export class ApprovalQueue extends EventEmitter {
     }
 
     const wfGrant = this._workflowGrantAls.getStore();
-    if (wfGrant && !request.elevated) {
+    if (wfGrant && !request.elevated && (!wfGrant.toolName || wfGrant.toolName === request.toolName)) {
       return Promise.resolve({
         approved: true,
         reason: `Pre-approved by workflow run ${wfGrant.runId} (step ${wfGrant.stepId}).`,

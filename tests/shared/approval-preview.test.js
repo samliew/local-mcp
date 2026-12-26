@@ -115,4 +115,27 @@ describe('Approval preview sanitisation & queue integration', () => {
     const decision = await pendingPromise;
     assert.equal(decision.approved, true);
   });
+
+  it('binds workflow approval grants to the expected toolName (CODE-10)', async () => {
+    const queue = new ApprovalQueue();
+    const resMatch = await queue.runWithWorkflowGrant({ runId: 'r1', stepId: 's1', toolName: 'write_file' }, () =>
+      queue.requestApproval({ toolName: 'write_file', argsSummary: null, clientIp: '127.0.0.1', timeoutMs: 500 })
+    );
+    assert.equal(resMatch.approved, true);
+
+    const ac = new AbortController();
+    const pendingPromise = queue.runWithWorkflowGrant({ runId: 'r1', stepId: 's1', toolName: 'write_file' }, () =>
+      queue.requestApproval({
+        toolName: 'delete_file',
+        argsSummary: null,
+        clientIp: '127.0.0.1',
+        timeoutMs: 500,
+        signal: ac.signal,
+      })
+    );
+    assert.equal(queue.getPending().length, 1);
+    ac.abort();
+    const resMismatch = await pendingPromise;
+    assert.equal(resMismatch.approved, false);
+  });
 });

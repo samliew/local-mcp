@@ -357,3 +357,12 @@ describe('ssrf-guard branch coverage', () => {
     }
   });
 });
+
+describe('pinnedFetch method validation (CODE-14)', () => {
+  it('rejects unknown HTTP methods instead of downgrading to GET', async () => {
+    await assert.rejects(
+      () => pinnedFetch('https://example.com/', { method: /** @type {any} */ ('CONNECT') }),
+      /Unsupported HTTP method/i
+    );
+  });
+});

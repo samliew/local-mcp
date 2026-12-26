@@ -302,7 +302,9 @@ export class ConnectorHttpClient {
           allowPrivate: true,
           blockedLocalPorts: this._getBlockedLocalPorts,
           blockMetadataIps: true,
-          ...(injectedAuthHeaders.length > 0 ? { stripAuthHeaders: injectedAuthHeaders } : {}),
+          stripAuthHeaders: Array.from(
+            new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
+          ),
         });
 
         if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < MAX_RETRIES) {

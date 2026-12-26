@@ -217,11 +217,13 @@ export async function decryptBackupBundle(rawBundle, passphrase) {
     keyLen: kdf.keyLen,
   });
 
+  /** @type {Buffer | null} */
+  let decrypted = null;
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAAD(BACKUP_AAD);
     decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const parsed = JSON.parse(decrypted.toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || !parsed.settings || typeof parsed.settings !== 'object') {
       throw new Error('Decrypted backup payload is missing settings.');
@@ -233,6 +235,7 @@ export async function decryptBackupBundle(rawBundle, passphrase) {
     }
     throw new Error('Failed to decrypt backup: wrong passphrase or tampered archive.');
   } finally {
+    decrypted?.fill(0);
     key.fill(0);
   }
 }

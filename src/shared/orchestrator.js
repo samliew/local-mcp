@@ -851,7 +851,10 @@ export class LocalBrowserMcpOrchestrator {
         };
         const rpcRes =
           ctx.grantToken && verifyWorkflowApprovalGrant(ctx.grantToken, ctx.workflowRunId, ctx.stepId)
-            ? await this.approvalQueue.runWithWorkflowGrant({ runId: ctx.workflowRunId, stepId: ctx.stepId }, invoke)
+            ? await this.approvalQueue.runWithWorkflowGrant(
+                { runId: ctx.workflowRunId, stepId: ctx.stepId, toolName: tool },
+                invoke
+              )
             : await invoke();
         if (rpcRes && typeof rpcRes === 'object' && 'error' in rpcRes && rpcRes.error) {
           const msg = /** @type {any} */ (rpcRes.error).message || JSON.stringify(rpcRes.error);

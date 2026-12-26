@@ -296,6 +296,46 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
     }
   });
 
+  it('re-checks host authorisation after approval on ssh_exec (CODE-07)', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-toctou-'));
+    try {
+      const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+      await store.update({ services: /** @type {any} */ ({ ssh: { allowAiCommands: true } }) });
+      /** @type {LocalSshService | null} */
+      let svcRef = null;
+      let hostId = '';
+      const svc = new LocalSshService({
+        enabled: true,
+        settingsStore: store,
+        approvalQueue: /** @type {any} */ ({
+          requestApproval: async () => {
+            await svcRef?.hostStore.upsertHost({
+              id: hostId,
+              name: 'box-toctou',
+              hostname: '10.0.0.9',
+              username: 'u',
+              allowAiCommands: false,
+            });
+            return { approved: true };
+          },
+        }),
+      });
+      svcRef = svc;
+      const host = await svc.hostStore.upsertHost({
+        name: 'box-toctou',
+        hostname: '10.0.0.9',
+        username: 'u',
+        allowAiCommands: true,
+      });
+      hostId = host.id;
+      const execTool = /** @type {any} */ (svc)._tools.get('ssh_exec');
+      const ctx = svc._buildToolContext({});
+      await assert.rejects(() => execTool.handler({ host: 'box-toctou', command: 'id' }, ctx), /allowAiCommands/i);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects oversized ssh_upload_file before reading file contents (CODE-03)', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-size-'));
     try {

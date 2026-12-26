@@ -256,7 +256,14 @@ function evalClause(clause, context) {
     }
   }
   if (trimmed.startsWith('!')) {
-    return !evalClause(trimmed.slice(1), context);
+    let rest = trimmed;
+    let invert = false;
+    while (rest.startsWith('!')) {
+      invert = !invert;
+      rest = rest.slice(1).trim();
+    }
+    const base = evalClause(rest, context);
+    return invert ? !base : base;
   }
   return Boolean(evalAtom(trimmed, context));
 }

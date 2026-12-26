@@ -1438,7 +1438,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/list') {
       try {
-        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${Array.isArray(authContext.allowedServices) ? authContext.allowedServices.join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? authContext.allowedTools.join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${[...(authContext.scopes ?? [])].sort().join(',')}:${Array.isArray(authContext.allowedServices) ? [...authContext.allowedServices].sort().join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? [...authContext.allowedTools].sort().join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
         const cached = this._toolsCache.get(cacheKey);
         let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
         if (!collected) {
@@ -1583,7 +1583,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
           },
         };
       }
-      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${(authContext.scopes ?? []).join(',')}:${Array.isArray(authContext.allowedServices) ? authContext.allowedServices.join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? authContext.allowedTools.join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${[...(authContext.scopes ?? [])].sort().join(',')}:${Array.isArray(authContext.allowedServices) ? [...authContext.allowedServices].sort().join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? [...authContext.allowedTools].sort().join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
       const cached = this._toolsCache.get(cacheKey);
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {

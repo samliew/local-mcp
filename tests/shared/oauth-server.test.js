@@ -145,13 +145,25 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     const listedAfterUse = oauth.listClients().find((c) => c.clientId === reg.client_id);
     assert.ok(listedAfterUse?.lastUsedAt && !Number.isNaN(Date.parse(listedAfterUse.lastUsedAt)));
 
-    // 6. Refresh token flow
+    // 6a. Refresh token without client_id must be rejected (CODE-09)
+    const missingClientRef = await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: tok.refresh_token,
+      }),
+    });
+    assert.equal(missingClientRef.status, 400);
+
+    // 6b. Refresh token flow with matching client_id
     const refRes = await fetch(`${base}/oauth/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: tok.refresh_token,
+        client_id: reg.client_id,
       }),
     });
     assert.equal(refRes.status, 200);
