@@ -614,7 +614,7 @@ export function renderDownloadDashboardView(state) {
               statusLabel: effectiveRo ? 'READ-ONLY' : 'STANDARD',
               statusClass: effectiveRo ? 'status-warn' : 'status-info',
               detailText: `Block Internal URLs: ${dlSettings.blockInternalUrls ? 'ON' : 'OFF'} • Torrents: ${dlSettings.allowTorrents ? 'ON' : 'OFF'} • FTP: ${dlSettings.allowFtp ? 'ON' : 'OFF'} • Tools: ${availableCount}`,
-              toggleTooltip: 'Toggle Read-Only mode for Local Download (pause kill switches stay enabled).',
+              toggleTooltip: 'Toggle Read-Only mode for Local Download (you can still pause downloads).',
             })}
             ${renderServiceStatusCardHtml({
               serviceId: 'download',
@@ -640,11 +640,11 @@ export function renderDownloadDashboardView(state) {
               <div class="controls">
                 ${
                   !mdmInstalled
-                    ? `<button type="button" class="btn" data-action="install-mdm" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">Install Plugin</button>`
-                    : `<button type="button" class="btn danger" data-action="pause-all-downloads"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the active download queue immediately (allowed even in Read-Only mode).">Pause All</button>
-                       <button type="button" class="btn" data-action="restart-mdm" data-tooltip="Restart the Downloader Plugin background process.">Restart</button>`
+                    ? `<button type="button" class="btn" data-action="install-mdm" aria-label="Install Plugin" data-tooltip="Download, verify, and install the Downloader Plugin (this computer only).">${ICONS.download}<span class="btn-label-hide-sm">Install Plugin</span></button>`
+                    : `<button type="button" class="btn danger" data-action="pause-all-downloads" aria-label="Pause All"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the active download queue immediately (allowed even in Read-Only mode).">${ICONS.pause}<span class="btn-label-hide-sm">Pause All</span></button>
+                       <button type="button" class="btn" data-action="restart-mdm" aria-label="Restart Downloader Plugin" data-tooltip="Restart the Downloader Plugin background process.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>`
                 }
-                <button type="button" class="btn${mdmHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" data-tooltip="Diagnose and repair Downloader Plugin and download directory.">Self-Repair</button>
+                <button type="button" class="btn${mdmHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" aria-label="Self-Repair Downloader Plugin" data-tooltip="Diagnose and repair Downloader Plugin and download directory.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
               </div>
             </div>
             ${renderExtraToolsCardHtml(state.extraTools)}

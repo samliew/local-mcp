@@ -668,6 +668,10 @@ export function renderFolderDashboardView(state) {
             return;
           }
           syncDanger(value);
+          const rollbackRo =
+            key === 'readOnly' && typeof window.lmcpSyncReadOnlyCard === 'function'
+              ? window.lmcpSyncReadOnlyCard(value)
+              : null;
           try {
             await window.lmcpPostJson('/api/folder/security', { [key]: value });
             window.showToast('Security settings updated');
@@ -675,6 +679,7 @@ export function renderFolderDashboardView(state) {
           } catch (err) {
             target.checked = !value;
             syncDanger(!value);
+            if (rollbackRo) rollbackRo();
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
         })();

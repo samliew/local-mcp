@@ -260,7 +260,7 @@ export function renderDashboardShell(options) {
     </div>
   </dialog>
   ${renderCommandPaletteHtml()}
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"></div>
   <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" popover="hint" role="tooltip"></div>
   <script>
     (function () {
@@ -352,17 +352,37 @@ export function renderDashboardShell(options) {
         closeBtn.className = 'toast-close';
         closeBtn.setAttribute('aria-label', 'Dismiss notification');
         closeBtn.textContent = '×';
-        closeBtn.addEventListener('click', () => {
+        const hideToast = () => {
           clearTimeout(window.__toastTimer);
           el.classList.remove('show');
-        });
+          if (typeof el.hidePopover === 'function') {
+            try {
+              el.hidePopover();
+            } catch {
+              // Ignore if not currently in the top layer
+            }
+          }
+        };
+        closeBtn.addEventListener('click', hideToast);
         wrap.appendChild(span);
         wrap.appendChild(closeBtn);
         el.appendChild(wrap);
         el.className = 'toast show' + (type === 'error' ? ' error' : type === 'success' ? ' success' : type === 'warn' ? ' warn' : '');
+        if (typeof el.showPopover === 'function') {
+          try {
+            if (el.matches(':popover-open')) el.hidePopover();
+          } catch {
+            // Ignore
+          }
+          try {
+            el.showPopover();
+          } catch {
+            // Fallback to CSS fixed positioning if Popover API rejects
+          }
+        }
         clearTimeout(window.__toastTimer);
         if (durationMs > 0) {
-          window.__toastTimer = setTimeout(() => el.classList.remove('show'), durationMs);
+          window.__toastTimer = setTimeout(hideToast, durationMs);
         }
       };
 

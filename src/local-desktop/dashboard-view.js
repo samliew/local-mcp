@@ -1,5 +1,6 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
+import { ICONS } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -345,8 +346,47 @@ function renderDesktopWidgetsScript(opts) {
         }
       });
 
-      window.addEventListener('lmcp:meshcentral-status', () => {
+      function applyMcStatusPills(snap) {
+        if (!snap || typeof snap !== 'object') return;
+        const statusPill = document.getElementById('mc-status-pill');
+        if (statusPill) {
+          const st = snap.installed === false ? 'not_installed' : String(snap.state || 'stopped');
+          const cls =
+            st === 'running'
+              ? 'ok'
+              : st === 'crashed'
+                ? 'err'
+                : st === 'starting' || st === 'restarting' || st === 'not_installed'
+                  ? 'warn'
+                  : '';
+          statusPill.className = 'pill' + (cls ? ' ' + cls : '');
+          statusPill.textContent = 'Remote Plugin: ' + st.toUpperCase().replace(/_/g, ' ');
+        }
+        const agentPill = document.getElementById('mc-agent-pill');
+        if (agentPill && ('agentOnline' in snap || 'agentEnrolled' in snap)) {
+          const enrolled = snap.installed !== false && Boolean(snap.agentEnrolled);
+          const online = snap.installed !== false && Boolean(snap.agentOnline);
+          const aCls = online ? 'ok' : enrolled ? 'warn' : '';
+          agentPill.className = 'pill' + (aCls ? ' ' + aCls : '');
+          agentPill.textContent = online
+            ? 'Remote Agent: Online'
+            : enrolled
+              ? 'Remote Agent: Offline'
+              : 'Remote Agent: Not Installed';
+        }
+      }
+
+      function refreshRemoteStatusSections() {
+        if (typeof window.lmcpRefreshSections === 'function') {
+          void window.lmcpRefreshSections(['sec-overview', 'sec-desktop-meshcentral']);
+        }
+      }
+
+      window.addEventListener('lmcp:meshcentral-status', (ev) => {
+        const detail = ev instanceof CustomEvent ? ev.detail : null;
+        applyMcStatusPills(detail);
         lastDevicesSig = '';
+        refreshRemoteStatusSections();
         void loadRemoteDevices();
         void loadRemoteShares();
       });
@@ -355,6 +395,7 @@ function renderDesktopWidgetsScript(opts) {
         const detail = ev instanceof CustomEvent ? ev.detail : null;
         if (detail && detail.serviceId !== 'desktop') return;
         lastDevicesSig = '';
+        refreshRemoteStatusSections();
         void loadRemoteDevices();
         void loadRemoteShares();
         void window.lmcpLogViewers?.mc?.load?.();
@@ -366,6 +407,7 @@ function renderDesktopWidgetsScript(opts) {
 
       window.addEventListener('lmcp:remote-devices-changed', () => {
         lastDevicesSig = '';
+        refreshRemoteStatusSections();
         void loadRemoteDevices();
       });
 
@@ -633,7 +675,7 @@ export function renderDesktopDashboardView(state) {
               readOnly: effectiveRo,
               serviceReadOnly: Boolean(state.readOnly),
               globalReadOnly: Boolean(state.globalReadOnly),
-              detailText: `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${state.inputBackend})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct'}` : ''} • Tools: ${availableCount}`,
+              detailText: `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${state.inputBackend})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Tools: ${availableCount}`,
               toggleTooltip: 'Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input).',
               extraHtml: isWin
                 ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
@@ -658,8 +700,8 @@ export function renderDesktopDashboardView(state) {
               <div class="metric">${escapeHtml(mcStatusText)}</div>
               <div class="meta">${mcState === 'not_installed' ? 'Remote Plugin not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Desktop</button>
-                <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">Self-Repair</button>
+                <button type="button" class="btn" data-action="launch-remote-desktop" aria-label="Open Desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">${ICONS.externalLink}<span class="btn-label-hide-sm">Open Desktop</span></button>
+                <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Self-Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
               </div>
             </div>
             ${renderExtraToolsCardHtml(state.extraTools)}

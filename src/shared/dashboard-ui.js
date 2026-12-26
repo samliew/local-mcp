@@ -1,5 +1,6 @@
 // @ts-check
 import { escapeHtml } from './audit-formatter.js';
+import { ICONS } from './dashboard-icons.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import {
   renderAuditSection,
@@ -169,9 +170,9 @@ export function renderDashboardHtml(navItems, opts = {}) {
               <div class="meta" id="pw-meta">127.0.0.1:—</div>
               <div class="field-desc mt-6" id="pw-mode-note">Uses the Bridge extension when installed, or opens a managed browser window otherwise.</div>
               <div class="controls">
-                <a class="btn" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">Install Bridge Extension ↗</a>
-                <button type="button" id="btn-restart-pw" class="btn" data-tooltip="Restart the browser engine.">Restart Browser</button>
-                <button type="button" id="btn-pw-launch-cdp" class="btn" data-tooltip="Launch local Chrome/Edge detached with --remote-debugging-port=9222 and a dedicated Chrome 136+ profile.">Launch Chrome (CDP)</button>
+                <a class="btn" id="btn-install-bridge" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer" aria-label="Install Bridge Extension" data-tooltip="Install the Chrome/Edge Bridge extension to reuse your existing browser logins.">${ICONS.externalLink}<span class="btn-label-hide-sm">Install Bridge Extension</span></a>
+                <button type="button" id="btn-restart-pw" class="btn" aria-label="Restart Browser" data-tooltip="Restart the browser engine.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart Browser</span></button>
+                <button type="button" id="btn-pw-launch-cdp" class="btn" aria-label="Launch Chrome (CDP)" data-tooltip="Launch local Chrome/Edge detached with --remote-debugging-port=9222 and a dedicated Chrome 136+ profile.">${ICONS.play}<span class="btn-label-hide-sm">Launch Chrome (CDP)</span></button>
               </div>
             </div>
             <div class="card overview-card">
@@ -1326,8 +1327,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         window.addEventListener('lmcp:cleared', () => { auditEntries = []; renderAudit(); });
       }
 
-      $('btn-readonly').addEventListener('click', async () => {
-        if (state?.settings?.readOnlyMode) return;
+      function applyBrowserReadOnlyCard(next) {
         const roBtn = $('btn-readonly');
         const postureEl = $('browser-sec-posture');
         const postureCard = postureEl ? postureEl.closest('.overview-card') : null;
@@ -1335,23 +1335,40 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const prevBtnClass = roBtn ? roBtn.className : null;
         const prevMetricText = postureEl ? postureEl.textContent : null;
         const prevCardClass = postureCard ? postureCard.className : null;
-        const next = !Boolean(state?.settings?.services?.browser?.readOnly);
+        const approvalOn = Boolean(state?.settings?.approvalEnabled);
         if (roBtn) {
           roBtn.textContent = next ? 'Read-Only: ON' : 'Read-Only: OFF';
           roBtn.className = next ? 'btn warn' : 'btn';
         }
-        if (postureEl) postureEl.textContent = next ? 'READ-ONLY' : 'STANDARD';
+        if (postureEl) postureEl.textContent = next ? 'READ-ONLY' : (approvalOn ? 'PROTECTED' : 'STANDARD');
         if (postureCard) {
           postureCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
-          postureCard.classList.add(next ? 'status-warn' : 'status-info');
+          postureCard.classList.add(next ? 'status-warn' : (approvalOn ? 'status-ok' : 'status-info'));
         }
-        try {
-          await saveSettingPatch({ services: { browser: { readOnly: next } } }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
-        } catch (err) {
+        return () => {
           if (roBtn && prevBtnText !== null) roBtn.textContent = prevBtnText;
           if (roBtn && prevBtnClass !== null) roBtn.className = prevBtnClass;
           if (postureEl && prevMetricText !== null) postureEl.textContent = prevMetricText;
           if (postureCard && prevCardClass !== null) postureCard.className = prevCardClass;
+        };
+      }
+
+      const roCheckbox = $('set-readonly');
+      if (roCheckbox) {
+        roCheckbox.addEventListener('change', () => {
+          if (state?.settings?.readOnlyMode) return;
+          applyBrowserReadOnlyCard(Boolean(roCheckbox.checked));
+        });
+      }
+
+      $('btn-readonly').addEventListener('click', async () => {
+        if (state?.settings?.readOnlyMode) return;
+        const next = !Boolean(state?.settings?.services?.browser?.readOnly);
+        const rollback = applyBrowserReadOnlyCard(next);
+        try {
+          await saveSettingPatch({ services: { browser: { readOnly: next } } }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
+        } catch (err) {
+          rollback();
           showToast('Error: ' + err.message, { type: 'error' });
         }
       });

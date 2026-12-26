@@ -469,7 +469,7 @@ export function renderConnectorDashboardView(state) {
               readOnly: effectiveRo,
               serviceReadOnly,
               globalReadOnly: Boolean(state.globalReadOnly),
-              detailText: `Origin Lock: ON • Self-Port & IMDS Guard: ON • Tools: ${availableCount}`,
+              detailText: `Locked to API host • Blocks local & metadata URLs • Tools: ${availableCount}`,
               toggleTooltip: 'Toggle Read-Only mode for Local Connector (GET & GraphQL queries still work).',
             })}
             ${renderServiceStatusCardHtml({

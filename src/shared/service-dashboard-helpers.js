@@ -130,7 +130,6 @@ export function renderLogViewerClientScript(opts) {
         const filtered = getFilteredLogs();
         if (countEl) countEl.textContent = String(filtered.length);
         if (!box) return;
-        const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
         if (filtered.length === 0) {
           box.innerHTML =
             '<div class="svc-log-empty">' +
@@ -155,7 +154,7 @@ export function renderLogViewerClientScript(opts) {
             );
           })
           .join('');
-        if (wasAtBottom) box.scrollTop = box.scrollHeight;
+        box.scrollTop = box.scrollHeight;
       }
 
       async function load(quiet = false) {
@@ -207,6 +206,23 @@ export function renderLogViewerClientScript(opts) {
           render();
         }
       });
+
+      function scrollToBottom() {
+        const box = document.getElementById(BOX_ID);
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+
+      document.addEventListener(
+        'toggle',
+        (ev) => {
+          const det = ev.target;
+          if (det instanceof HTMLDetailsElement && det.open) {
+            const box = document.getElementById(BOX_ID);
+            if (box && det.contains(box)) scrollToBottom();
+          }
+        },
+        true
+      );
 
       window.addEventListener('lmcp:view-refreshed', () => {
         render();
@@ -1787,6 +1803,37 @@ export function renderServiceClientScript(opts) {
         window.lmcpRegisterAuditEntries(document.getElementById(SERVICE_ID + '-audit-tbody'), auditEntries);
       }
 
+      function applyReadOnlyOverviewState(val) {
+        const btn = document.querySelector('[data-action="toggle-readonly-btn"]');
+        const card = btn ? btn.closest('.overview-card') : null;
+        const metricEl = card ? card.querySelector('.metric') : null;
+        const prevDataValue = btn ? btn.getAttribute('data-value') || '' : null;
+        const prevBtnText = btn ? btn.textContent : null;
+        const prevBtnWarn = btn ? btn.classList.contains('warn') : false;
+        const prevCardClass = card ? card.className : null;
+        const prevMetricText = metricEl ? metricEl.textContent : null;
+        if (btn) {
+          btn.setAttribute('data-value', val ? 'false' : 'true');
+          btn.textContent = 'Read-Only: ' + (val ? 'ON' : 'OFF');
+          btn.classList.toggle('warn', val);
+        }
+        if (card) {
+          card.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+          card.classList.add(val ? 'status-warn' : 'status-info');
+        }
+        if (metricEl) metricEl.textContent = val ? 'READ-ONLY' : 'STANDARD';
+        return () => {
+          if (btn) {
+            if (prevDataValue !== null) btn.setAttribute('data-value', prevDataValue);
+            if (prevBtnText !== null) btn.textContent = prevBtnText;
+            btn.classList.toggle('warn', prevBtnWarn);
+          }
+          if (card && prevCardClass !== null) card.className = prevCardClass;
+          if (metricEl && prevMetricText !== null) metricEl.textContent = prevMetricText;
+        };
+      }
+      window.lmcpSyncReadOnlyCard = applyReadOnlyOverviewState;
+
       async function saveSettings(patch) {
         try {
           await window.lmcpPostJson(SETTINGS_ENDPOINT, patch);
@@ -2062,7 +2109,14 @@ export function renderServiceClientScript(opts) {
         }
         if (target.hasAttribute('data-autosave-key')) {
           clearTimeout(saveTimer);
-          void saveSettings(collectAutoSavePatch());
+          const isRoToggle =
+            target instanceof HTMLInputElement &&
+            target.type === 'checkbox' &&
+            target.getAttribute('data-autosave-key') === 'readOnly';
+          const rollbackRo = isRoToggle ? applyReadOnlyOverviewState(target.checked) : null;
+          void saveSettings(collectAutoSavePatch()).then((ok) => {
+            if (!ok && rollbackRo) rollbackRo();
+          });
           return;
         }
         ${opts.extraChangeJs ?? ''}
@@ -2163,29 +2217,9 @@ export function renderServiceClientScript(opts) {
         }
         if (action === 'toggle-readonly-btn') {
           const val = btn.getAttribute('data-value') === 'true';
-          const card = btn.closest('.overview-card');
-          const metricEl = card ? card.querySelector('.metric') : null;
-          const prevDataValue = btn.getAttribute('data-value') || '';
-          const prevBtnText = btn.textContent;
-          const prevBtnWarn = btn.classList.contains('warn');
-          const prevCardClass = card ? card.className : null;
-          const prevMetricText = metricEl ? metricEl.textContent : null;
-          btn.setAttribute('data-value', val ? 'false' : 'true');
-          btn.textContent = 'Read-Only: ' + (val ? 'ON' : 'OFF');
-          btn.classList.toggle('warn', val);
-          if (card) {
-            card.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
-            card.classList.add(val ? 'status-warn' : 'status-info');
-          }
-          if (metricEl) metricEl.textContent = val ? 'READ-ONLY' : 'STANDARD';
+          const rollback = applyReadOnlyOverviewState(val);
           const ok = await saveSettings({ readOnly: val });
-          if (!ok) {
-            btn.setAttribute('data-value', prevDataValue);
-            btn.textContent = prevBtnText;
-            btn.classList.toggle('warn', prevBtnWarn);
-            if (card && prevCardClass !== null) card.className = prevCardClass;
-            if (metricEl && prevMetricText !== null) metricEl.textContent = prevMetricText;
-          }
+          if (!ok) rollback();
           return;
         }
         if (action === 'toggle-elevated') {

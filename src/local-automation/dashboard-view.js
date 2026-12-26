@@ -398,11 +398,11 @@ export function renderAutomationDashboardView(data) {
               readOnly: effectiveReadOnly,
               serviceReadOnly,
               globalReadOnly,
-              statusLabel: effectiveReadOnly ? 'READ-ONLY' : 'APPROVAL-GATED',
+              statusLabel: effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED',
               statusClass: effectiveReadOnly ? 'status-warn' : 'status-ok',
-              detailText: `Fail-Closed Cron Writes • Tools: ${availableCount} • Static Scope Preflight`,
+              detailText: `Changes require approval • Checks permissions first • Tools: ${availableCount}`,
               toggleTooltip:
-                'Toggle Read-Only mode for Local Automation (blocks write steps and unattended cron writes).',
+                'Toggle Read-Only mode for Local Automation (blocks all changes, including scheduled workflows).',
             })}
             ${renderServiceStatusCardHtml({
               serviceId: 'automation',
@@ -489,12 +489,13 @@ export function renderAutomationDashboardView(data) {
               <label for="wf-editor-source">Workflow Definition</label>
               <textarea id="wf-editor-source" class="mono" rows="14" data-no-autosave="true" data-lmcp-editor="yaml">${escapeHtml(SAMPLE_WORKFLOW_YAML)}</textarea>
             </div>
+            <div class="controls mt-8">
+              <button type="button" class="btn btn-sm" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
+            </div>
             <div id="wf-dag-preview" class="mt-10 hidden" data-idiomorph-ignore="true"></div>
             <pre id="wf-dag-step-detail" class="snippet mt-8 hidden" data-idiomorph-ignore="true"></pre>`,
             footerHtml: `<button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
-              <button type="button" class="btn" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
-              <button type="button" class="btn" data-action="wf-toggle-dag" id="wf-toggle-dag-btn" data-tooltip="Visualise workflow steps and dependencies as an interactive DAG">Preview DAG</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Close</button>`,
+              <button type="button" class="btn" data-action="wf-toggle-dag" id="wf-toggle-dag-btn" data-tooltip="Visualise workflow steps and dependencies as an interactive DAG">Preview DAG</button>`,
           })}
 
           ${renderFormModalHtml({

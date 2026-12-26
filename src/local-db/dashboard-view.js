@@ -360,7 +360,7 @@ export function renderDbDashboardView(data) {
               readOnly: effectiveReadOnly,
               serviceReadOnly,
               globalReadOnly,
-              detailText: `Approval-Gated Writes • Tools: ${availableCount} • Defaults: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s`,
+              detailText: `Changes require approval • Tools: ${availableCount} • Limit: ${dbCfg.defaultMaxRows} rows / ${Math.round(dbCfg.defaultTimeoutMs / 1000)}s`,
               toggleTooltip: 'Toggle Read-Only mode for Local DB (blocks SQL writes).',
             })}
             ${renderServiceStatusCardHtml({

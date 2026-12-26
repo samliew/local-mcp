@@ -188,8 +188,9 @@ export function renderTerminalDashboardView(state) {
               globalReadOnly: Boolean(state.globalReadOnly),
               statusLabel: effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'PROTECTED' : 'STANDARD',
               statusClass: effectiveRo ? 'status-warn' : state.approvalRequired ? 'status-ok' : 'status-info',
-              detailText: `Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • Worker: ${state.elevatedHelper.method === 'scheduled-task' ? 'Scheduled Task' : state.elevatedHelper.method === 'runas' ? 'UAC' : 'Direct'}` : ''} • Active Tools: ${availableCount}`,
-              toggleTooltip: 'Toggle Read-Only mode for Local Terminal (blocks create, write, and exec tools).',
+              detailText: `Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Active Tools: ${availableCount}`,
+              toggleTooltip:
+                'Toggle Read-Only mode for Local Terminal (blocks creating, editing, and running commands).',
               extraHtml: elevatedExtraHtml,
             })}
             ${renderServiceStatusCardHtml({

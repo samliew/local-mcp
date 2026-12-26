@@ -369,8 +369,8 @@ export function renderSharedDashboardView(state) {
                 ${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
               </div>
               <div class="controls">
-                <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
-                  ${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}
+                <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" aria-label="${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
+                  ${ICONS.shield}<span>${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}</span>
                 </button>
                 <button type="button" class="btn" id="btn-regenerate-tunnel" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
                   ${ICONS.refresh}<span class="btn-label-hide-sm">Regenerate</span>
@@ -402,8 +402,8 @@ export function renderSharedDashboardView(state) {
               <div class="metric" id="agent-status">—</div>
               <div class="meta" id="agent-meta">Scanning local &amp; cloud AI providers...</div>
               <div class="controls">
-                <button type="button" id="btn-agent-probe" class="btn" data-action="probe-agent" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">Scan AI</button>
-                <button type="button" id="btn-agent-test" class="btn" data-action="test-agent" data-tooltip="Send a quick test prompt to check the active AI provider.">Test AI</button>
+                <button type="button" id="btn-agent-probe" class="btn" data-action="probe-agent" aria-label="Scan AI" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">${ICONS.search}<span class="btn-label-hide-sm">Scan AI</span></button>
+                <button type="button" id="btn-agent-test" class="btn" data-action="test-agent" aria-label="Test AI" data-tooltip="Send a quick test prompt to check the active AI provider.">${ICONS.zap}<span class="btn-label-hide-sm">Test AI</span></button>
               </div>
               <div id="agent-test-result" class="inline-test-result" role="status">
                 <span id="agent-test-result-text"></span>
@@ -1127,7 +1127,11 @@ export function renderSharedDashboardView(state) {
           if (tUrl) tUrl.textContent = st.tunnel.publicBaseUrl || 'Local-only';
           const funnelBtn = document.getElementById('btn-funnel');
           if (funnelBtn) {
-            funnelBtn.textContent = tOnline ? 'Disable Public Access' : 'Enable Public Access';
+            const funnelLabel = tOnline ? 'Disable Public Access' : 'Enable Public Access';
+            const funnelSpan = funnelBtn.querySelector('span');
+            if (funnelSpan) funnelSpan.textContent = funnelLabel;
+            else funnelBtn.textContent = funnelLabel;
+            funnelBtn.setAttribute('aria-label', funnelLabel);
             funnelBtn.setAttribute('data-enabled', tOnline ? 'false' : 'true');
             funnelBtn.className = 'btn ' + (tOnline ? 'danger' : 'primary');
           }

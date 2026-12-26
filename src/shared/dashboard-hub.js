@@ -482,10 +482,18 @@ export function renderDeveloperHubView(state) {
       const panel = panels[key];
       if (panel) panel.classList.toggle('hidden', key !== next);
     }
+    if (next === 'system') {
+      const pre = document.getElementById('hub-update-log-pre');
+      if (pre) pre.scrollTop = pre.scrollHeight;
+    }
     if (updateHistory && window.history && typeof window.history.replaceState === 'function') {
       const hash = next === 'docs' && window.location.hash ? window.location.hash : '';
       window.history.replaceState(null, '', '/hub?tab=' + encodeURIComponent(next) + hash);
     }
+  }
+  if (panels.system && !panels.system.classList.contains('hidden')) {
+    const pre = document.getElementById('hub-update-log-pre');
+    if (pre) pre.scrollTop = pre.scrollHeight;
   }
 
   for (const btn of tabs) {
@@ -678,6 +686,7 @@ export function renderDeveloperHubView(state) {
         const pre = document.getElementById('hub-update-log-pre');
         if (pre) {
           pre.textContent = data && data.exists && data.text ? data.text : 'No update log entries yet (~/.local-mcp/logs/update.log).';
+          pre.scrollTop = pre.scrollHeight;
         }
       } catch (err) {
         window.showToast('Failed to refresh update log', { type: 'error' });
@@ -798,6 +807,7 @@ export function renderDeveloperHubView(state) {
             'Completed successfully.';
           maintOutput.textContent = text;
           maintOutput.classList.remove('hidden');
+          maintOutput.scrollTop = maintOutput.scrollHeight;
         }
         window.showToast((res && res.message) || 'Maintenance completed for ' + target);
         await refreshMaintenanceStatus().catch(() => {});

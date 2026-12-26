@@ -158,7 +158,7 @@ export function renderSshDashboardHtml(state) {
               globalReadOnly,
               statusLabel: effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED',
               statusClass: effectiveReadOnly ? 'status-warn' : 'status-ok',
-              detailText: `TOFU Key Pinning • Tools: ${availableToolCount} • AI Exec: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}`,
+              detailText: `Host keys pinned • Tools: ${availableToolCount} • AI Commands: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}`,
               toggleTooltip: 'Toggle Read-Only mode for Local SSH (blocks remote commands and SFTP writes).',
             })}
             ${renderServiceStatusCardHtml({
@@ -235,7 +235,7 @@ export function renderSshDashboardHtml(state) {
             size: 'lg',
             bodyHtml: `<div class="grid-2">
               <label>Name <input type="text" id="ssh-host-name" placeholder="pq-vps" /></label>
-              <label>Hostname / IP <input type="text" id="ssh-host-hostname" placeholder="203.0.113.10" /></label>
+              <label>Hostname / IP * <input type="text" id="ssh-host-hostname" required placeholder="203.0.113.10" /></label>
               <label>Port <input type="number" id="ssh-host-port" value="22" min="1" max="65535" /></label>
               <label>Username <input type="text" id="ssh-host-username" placeholder="sam" /></label>
               <label>Group (optional) <input type="text" id="ssh-host-group" placeholder="prod" /></label>
@@ -262,7 +262,8 @@ export function renderSshDashboardHtml(state) {
                   <span class="switch"><input type="checkbox" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
-            </div>`,
+            </div>
+            <div id="ssh-add-host-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="ssh-add-host">Save Host</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
@@ -341,13 +342,36 @@ export function renderSshDashboardHtml(state) {
       <details class="sec-details" data-section-id="sec-ssh-batch"${sectionOpenAttr(collapsed, 'sec-ssh-batch')}>
         <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>Multi-Host Command Runner</span></summary>
         <div class="sec-body">
-          <div class="controls">
-            <input type="text" id="ssh-batch-hosts" class="search-input" aria-label="Target SSH hosts" placeholder="Comma-separated host names/IDs (e.g. web01, web02)" />
-            <input type="text" id="ssh-batch-cmd" class="search-input" aria-label="Batch SSH command" placeholder="Command (e.g. uptime)" />
-            <button type="button" class="btn primary" data-action="ssh-batch-run">Run Batch</button>
-            <button type="button" class="btn hidden" id="btn-ssh-retry-failed" data-action="ssh-batch-retry">Retry Failed</button>
+          <div class="subpanel-title subpanel-title-toggle">
+            <span>Target Hosts</span>
+            ${
+              hosts.some((h) => h && h.enabled !== false)
+                ? `<label class="tool-group-toggle field-desc" for="ssh-batch-toggle-all"><span>Select All</span><span class="switch switch-sm"><input id="ssh-batch-toggle-all" type="checkbox" aria-label="Toggle all SSH hosts" /><span class="slider"></span></span></label>`
+                : ''
+            }
           </div>
-          <pre id="ssh-batch-output" class="mono mt-8 hidden"></pre>
+          <div class="tool-toggle-grid mb-10" id="ssh-batch-hosts-list">
+            ${
+              hosts.length === 0
+                ? '<div class="field-desc">No SSH hosts configured yet. Add or import hosts above.</div>'
+                : hosts
+                    .map((h) => {
+                      const id = String(h.id || h.name || '');
+                      const name = String(h.name || id);
+                      const enabled = h.enabled !== false;
+                      return `<label class="chip-check${enabled ? '' : ' muted'}"><input type="checkbox" class="row-select-check" data-ssh-batch-host value="${escapeHtml(id)}"${enabled ? '' : ' disabled'} /><span class="mono">${escapeHtml(name)}</span></label>`;
+                    })
+                    .join('\n                  ')
+            }
+          </div>
+          <div class="field">
+            <input type="text" id="ssh-batch-cmd" aria-label="Batch SSH command" placeholder="Command (e.g. uptime)" />
+          </div>
+          <div class="controls mt-8">
+            <button type="button" class="btn primary" data-action="ssh-batch-run">Run Batch</button>
+            <button type="button" class="btn hidden" id="btn-ssh-retry-failed" data-action="ssh-batch-retry" data-idiomorph-ignore>Retry Failed</button>
+          </div>
+          <pre id="ssh-batch-output" class="mono mt-8 hidden" data-idiomorph-ignore></pre>
         </div>
       </details>
     </div>
@@ -421,6 +445,7 @@ export function renderSshDashboardHtml(state) {
       'sec-overview',
       'sec-ssh-telemetry',
       'sec-ssh-hosts',
+      'sec-ssh-batch',
       'sec-ssh-settings',
       'sec-ssh-audit',
     ],
@@ -429,6 +454,41 @@ export function renderSshDashboardHtml(state) {
     (function () {
       let lastFailedHosts = [];
       let lastBatchCmd = '';
+      function syncSshBatchToggleAll() {
+        const master = document.getElementById('ssh-batch-toggle-all');
+        if (!(master instanceof HTMLInputElement)) return;
+        const boxes = Array.from(document.querySelectorAll('input[data-ssh-batch-host]')).filter(
+          (el) => el instanceof HTMLInputElement && !el.disabled
+        );
+        if (boxes.length === 0) {
+          master.checked = false;
+          master.indeterminate = false;
+          return;
+        }
+        const checkedCount = boxes.filter((el) => el.checked).length;
+        master.checked = checkedCount === boxes.length;
+        master.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+      }
+
+      document.addEventListener('change', (ev) => {
+        const el = ev.target;
+        if (!(el instanceof HTMLInputElement)) return;
+        if (el.id === 'ssh-batch-toggle-all') {
+          const next = el.checked;
+          el.indeterminate = false;
+          document.querySelectorAll('input[data-ssh-batch-host]').forEach((cb) => {
+            if (cb instanceof HTMLInputElement && !cb.disabled) cb.checked = next;
+          });
+          return;
+        }
+        if (el.hasAttribute('data-ssh-batch-host')) {
+          syncSshBatchToggleAll();
+        }
+      });
+
+      window.addEventListener('lmcp:view-refreshed', syncSshBatchToggleAll);
+      syncSshBatchToggleAll();
+
       async function refreshSshView() {
         if (typeof window.lmcpRefreshView === 'function') {
           await window.lmcpRefreshView();
@@ -483,16 +543,61 @@ export function renderSshDashboardHtml(state) {
           el.disabled = false;
         }
       });
+      document.addEventListener('input', (ev) => {
+        const target = ev.target;
+        if (target && target.closest && target.closest('#ssh-add-host-modal')) {
+          const errEl = document.getElementById('ssh-add-host-error');
+          if (errEl && !errEl.classList.contains('hidden')) {
+            errEl.textContent = '';
+            errEl.classList.add('hidden');
+          }
+        }
+      });
       document.addEventListener('click', async (ev) => {
         const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
         if (!btn) return;
         const action = btn.getAttribute('data-action');
         try {
           if (action === 'ssh-add-host') {
+            const errEl = document.getElementById('ssh-add-host-error');
+            const setAddHostError = (msg) => {
+              if (!errEl) return;
+              if (msg) {
+                errEl.textContent = msg;
+                errEl.classList.remove('hidden');
+              } else {
+                errEl.textContent = '';
+                errEl.classList.add('hidden');
+              }
+            };
+            setAddHostError('');
+            const hostnameEl = document.getElementById('ssh-host-hostname');
+            const portEl = document.getElementById('ssh-host-port');
+            const rawHostname = (hostnameEl?.value || '').trim();
+            const rawPort = portEl?.value === '' ? '22' : String(portEl?.value ?? '22').trim();
+            const portNum = Number(rawPort);
+            if (!rawHostname) {
+              setAddHostError('Hostname / IP is required.');
+              if (hostnameEl instanceof HTMLElement) hostnameEl.focus();
+              window.showToast('Hostname / IP is required.', { type: 'error' });
+              return;
+            }
+            if (/[\\0\\r\\n\\s]/.test(rawHostname)) {
+              setAddHostError('Hostname / IP cannot contain spaces or control characters.');
+              if (hostnameEl instanceof HTMLElement) hostnameEl.focus();
+              window.showToast('Hostname / IP cannot contain spaces or control characters.', { type: 'error' });
+              return;
+            }
+            if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+              setAddHostError('Port must be a whole number between 1 and 65535.');
+              if (portEl instanceof HTMLElement) portEl.focus();
+              window.showToast('Port must be a whole number between 1 and 65535.', { type: 'error' });
+              return;
+            }
             const payload = {
               name: (document.getElementById('ssh-host-name')?.value || '').trim(),
-              hostname: (document.getElementById('ssh-host-hostname')?.value || '').trim(),
-              port: Number(document.getElementById('ssh-host-port')?.value || 22),
+              hostname: rawHostname,
+              port: portNum,
               username: (document.getElementById('ssh-host-username')?.value || '').trim(),
               group: (document.getElementById('ssh-host-group')?.value || '').trim(),
               identityFile: (document.getElementById('ssh-host-identity')?.value || '').trim(),
@@ -502,7 +607,15 @@ export function renderSshDashboardHtml(state) {
               allowAiFiles: Boolean(document.getElementById('ssh-host-allow-files')?.checked),
               allowRemoteMcp: Boolean(document.getElementById('ssh-host-allow-remote')?.checked),
             };
-            await window.lmcpPostJson('/api/ssh/hosts', payload);
+            try {
+              await window.lmcpPostJson('/api/ssh/hosts', payload);
+            } catch (err) {
+              const msg = err && err.message ? err.message : String(err);
+              setAddHostError(msg);
+              window.showToast('Error: ' + msg, { type: 'error' });
+              return;
+            }
+            setAddHostError('');
             if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-add-host-modal');
             window.showToast('SSH host saved', { type: 'success' });
             await refreshSshView();
@@ -600,11 +713,16 @@ export function renderSshDashboardHtml(state) {
           } else if (action === 'ssh-batch-run' || action === 'ssh-batch-retry') {
             const hosts = action === 'ssh-batch-retry'
               ? lastFailedHosts
-              : (document.getElementById('ssh-batch-hosts')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
+              : Array.from(document.querySelectorAll('input[data-ssh-batch-host]:checked'))
+                  .filter((el) => el instanceof HTMLInputElement && !el.disabled && el.value)
+                  .map((el) => el.value);
             const command = action === 'ssh-batch-retry'
               ? lastBatchCmd
               : (document.getElementById('ssh-batch-cmd')?.value || '').trim();
-            if (!hosts.length || !command) return;
+            if (!hosts.length || !command) {
+              window.showToast('Select at least one host and enter a command.', { type: 'warn' });
+              return;
+            }
             lastBatchCmd = command;
             const data = await window.lmcpPostJson('/api/ssh/exec-batch', { hosts, command });
             lastFailedHosts = Array.isArray(data.failedHostIds) ? data.failedHostIds : [];
