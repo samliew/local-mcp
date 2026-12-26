@@ -91,7 +91,7 @@ describe('PostgreSQL driver (mocked pg module)', () => {
     );
   });
 
-  it('exercises pool caching, invalidation, read-only queries, describe, explain, and writes', async () => {
+  it('exercises PostgreSQL pool caching, invalidation, read-only queries, describe, explain, and writes', async () => {
     /** @type {any[]} */
     const createdConfigs = [];
     let endedCount = 0;
@@ -283,7 +283,7 @@ describe('MySQL driver (mocked mysql2/promise module)', () => {
     );
   });
 
-  it('exercises pool caching, invalidation, read-only queries, describe, explain, and writes', async () => {
+  it('exercises MySQL pool caching, invalidation, read-only queries, describe, explain, and writes', async () => {
     /** @type {any[]} */
     const createdConfigs = [];
     let endedCount = 0;
