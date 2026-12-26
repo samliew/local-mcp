@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { getFreePort } from '../helpers/test-utils.js';
+import { getDistinctFreePorts } from '../helpers/test-utils.js';
 import { parseConfig } from '../../src/shared/config.js';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { LocalBrowserMcpOrchestrator, buildRestartDaemonArgs } from '../../src/shared/orchestrator.js';
@@ -15,7 +15,7 @@ import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 describe('LocalBrowserMcpOrchestrator end-to-end', () => {
   it('orchestrates child MCP process, auth proxy, dashboard, state.json, and idle Funnel auto-off', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-'));
-    const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
+    const [playwrightPort, proxyPort, dashboardPort] = await getDistinctFreePorts(3);
     const mockServerScript = path.join(tmpDir, 'mock-playwright-mcp.mjs');
 
     // Minimal loopback mock MCP HTTP server accepting --port <n> --host 127.0.0.1
@@ -558,9 +558,7 @@ server.listen(port, '127.0.0.1', () => {
 
   it('starts and stops cleanly with dynamic ephemeral ports and --no-funnel', async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-life-'));
-    const pwPort = await getFreePort();
-    const proxyPort = await getFreePort();
-    const dashPort = await getFreePort();
+    const [pwPort, proxyPort, dashPort] = await getDistinctFreePorts(3);
     try {
       const config = parseConfig(
         [
@@ -614,9 +612,7 @@ server.listen(port, '127.0.0.1', () => {
 
   it('persists webhooks via /api/shared/settings across restarts and revokes grants on Global Read-Only or service disable', async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-wh-grants-'));
-    const pwPort = await getFreePort();
-    const proxyPort = await getFreePort();
-    const dashPort = await getFreePort();
+    const [pwPort, proxyPort, dashPort] = await getDistinctFreePorts(3);
     const hookUrl = ['https:', '//', 'ntfy.example.test/orch-alerts'].join('');
     try {
       const makeOrch = () => {
@@ -745,7 +741,7 @@ server.listen(port, '127.0.0.1', () => {
 
   it('reports stopped gateway as failed, preserves other diagnostics on single-service runSelfRepair, enforces download mutex (409), and rolls back failed MeshCentral port switch', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-sr-'));
-    const [pwPort, proxyPort, dashPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
+    const [pwPort, proxyPort, dashPort] = await getDistinctFreePorts(3);
     const makeConfig = () =>
       parseConfig(
         [
@@ -885,7 +881,7 @@ server.listen(port, '127.0.0.1', () => {
     const rawTmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-cb-'));
     const tmpDir = await realpath(rawTmpDir);
     await mkdir(path.join(tmpDir, 'workspace'), { recursive: true });
-    const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
+    const [playwrightPort, proxyPort, dashboardPort] = await getDistinctFreePorts(3);
 
     const config = parseConfig(
       [
@@ -1196,7 +1192,7 @@ server.listen(port, '127.0.0.1', () => {
     const tmpDir = await realpath(rawTmpDir);
     const mountDir = path.join(tmpDir, 'workspace');
     await mkdir(mountDir, { recursive: true });
-    const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
+    const [playwrightPort, proxyPort, dashboardPort] = await getDistinctFreePorts(3);
 
     const config = parseConfig(
       [

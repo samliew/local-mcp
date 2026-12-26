@@ -24,6 +24,35 @@ export function getFreePort() {
 }
 
 /**
+ * Allocates `count` distinct ephemeral loopback TCP ports simultaneously on `127.0.0.1`
+ * (holding all sockets open until all ports are assigned so the OS cannot hand back duplicates).
+ *
+ * @param {number} count
+ * @returns {Promise<number[]>}
+ */
+export async function getDistinctFreePorts(count) {
+  /** @type {net.Server[]} */
+  const servers = [];
+  /** @type {number[]} */
+  const ports = [];
+  try {
+    for (let i = 0; i < count; i += 1) {
+      const srv = net.createServer();
+      await new Promise((resolve, reject) => {
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => resolve(undefined));
+      });
+      servers.push(srv);
+      const addr = srv.address();
+      ports.push(typeof addr === 'object' && addr ? addr.port : 0);
+    }
+    return ports;
+  } finally {
+    await Promise.all(servers.map((srv) => new Promise((resolve) => srv.close(() => resolve(undefined)))));
+  }
+}
+
+/**
  * Creates a canonicalized temporary directory (`realpath(mkdtemp(...))`) so Windows
  * 8.3 short paths (`RUNNER~1`) match `realpathSync()` checks, and optionally registers
  * cleanup on the `node:test` TestContext.
