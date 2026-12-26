@@ -6,34 +6,18 @@
  * plus lazy-loaded PostgreSQL (`pg`) and MySQL (`mysql2`), with encrypted credential
  * isolation, `sql-guard`, `blockedTables`, `redactedColumns`, and bounded `local-folder` exports.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { redactInlineCredentials } from '../shared/audit-log.js';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { scrubSecretsDeep } from '../shared/audit-log.js';
+import { createTtlCache } from '../shared/cache.js';
+import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
 import { DEFAULT_DB_SETTINGS } from '../shared/settings-store.js';
 import { DbConnectionStore } from './connection-store.js';
 import { closeAllDbPools, resetDbPool, testDbConnection, withDbAuthCooldown } from './drivers/driver-manager.js';
 import { createDbTools } from './tools.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DB_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_DB_PANEL_URI = 'ui://local-db/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedDbPanelHtml;
-function loadDbPanelHtml() {
-  if (cachedDbPanelHtml !== undefined) return cachedDbPanelHtml;
-  try {
-    cachedDbPanelHtml = fs.readFileSync(DB_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedDbPanelHtml = null;
-  }
-  return cachedDbPanelHtml;
-}
+const loadDbPanelHtml = createPanelHtmlLoader(import.meta.url, 'mcp-app/panel.html');
 
 /**
  * `Local DB` MCP service (`id: 'db'`, `routePrefix: '/db'`).
@@ -90,6 +74,8 @@ export class LocalDbService extends McpServiceBase {
     this.disabledTools = new Set(options.disabledTools ?? []);
     /** @type {'running' | 'stopped' | 'starting' | 'error' | 'paused'} */
     this.state = this.enabled ? 'running' : 'stopped';
+    /** @type {ReturnType<typeof createTtlCache<string, any>>} */
+    this._schemaCache = createTtlCache({ max: 64, ttlMs: 15_000 });
 
     this._telemetry = {
       totalRequests: 0,
@@ -100,7 +86,8 @@ export class LocalDbService extends McpServiceBase {
       exportsRun: 0,
     };
 
-    const notifyChange = () => {
+    const notifyChange = (/** @type {string | undefined} */ connId) => {
+      this.invalidateSchemaCache(connId);
       this.notifyToolsListChanged();
       this._onStatusChanged();
     };
@@ -127,6 +114,7 @@ export class LocalDbService extends McpServiceBase {
       getAuthCooldown: () => this._authCooldown,
       getFolderMounts: this._getFolderMounts,
       getFolderReadOnly: this._getFolderReadOnly,
+      schemaCache: this._schemaCache,
       onMetric: (kind) => {
         if (kind === 'query') this._telemetry.queriesRun += 1;
         else if (kind === 'write') this._telemetry.writesExecuted += 1;
@@ -240,6 +228,22 @@ export class LocalDbService extends McpServiceBase {
   }
 
   /**
+   * Invalidates cached schema/table metadata for a connection (or all connections when omitted).
+   *
+   * @param {string} [connId]
+   */
+  invalidateSchemaCache(connId) {
+    if (connId) {
+      const normalized = String(connId).trim().toLowerCase();
+      if (normalized) {
+        this._schemaCache.deleteByPrefix(`${normalized}:`);
+        return;
+      }
+    }
+    this._schemaCache.clear();
+  }
+
+  /**
    * Tests a named connection and updates in-memory health.
    *
    * @param {string} id
@@ -253,10 +257,12 @@ export class LocalDbService extends McpServiceBase {
       this._onStatusChanged();
       return { connectionId: conn.id, driver: conn.driver, ...res };
     } catch (err) {
-      let msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
-      for (const sec of this.getRedactSecrets()) {
-        if (sec && msg.includes(sec)) msg = msg.split(sec).join('[REDACTED]');
-      }
+      const msg = String(
+        scrubSecretsDeep(err instanceof Error ? err.message : String(err), this.getRedactSecrets(), {
+          minLen: 4,
+          redactInline: true,
+        })
+      );
       this._connectionStore.recordTestResult(conn.id, false, msg);
       this._onStatusChanged();
       throw new Error(msg);
@@ -265,11 +271,12 @@ export class LocalDbService extends McpServiceBase {
 
   /**
    * Resets the cached connection pool for a single connection without dropping other pools.
-   * No-op for SQLite (no persistent pool).
+   * Also invalidates the connection's cached schema metadata. No-op pool close for SQLite.
    *
    * @param {string} id
    */
   async resetPool(id) {
+    this.invalidateSchemaCache(id);
     const conn = this._connectionStore.getFull(id);
     if (conn && conn.driver === 'sqlite') return;
     await resetDbPool(id);
@@ -299,33 +306,9 @@ export class LocalDbService extends McpServiceBase {
    * @returns {Record<string, unknown>}
    */
   _sanitizeAuditArgs(_toolName, args) {
-    const secrets = this.getRedactSecrets();
-    /**
-     * @param {unknown} val
-     * @param {number} [depth]
-     * @returns {unknown}
-     */
-    const scrub = (val, depth = 0) => {
-      if (depth > 8) return '[TRUNCATED]';
-      if (typeof val === 'string') {
-        let s = redactInlineCredentials(val);
-        for (const sec of secrets) {
-          if (sec && s.includes(sec)) s = s.split(sec).join('[REDACTED]');
-        }
-        return s;
-      }
-      if (Array.isArray(val)) return val.map((item) => scrub(item, depth + 1));
-      if (val && typeof val === 'object') {
-        /** @type {Record<string, unknown>} */
-        const nested = {};
-        for (const [nk, nv] of Object.entries(val)) {
-          nested[nk] = scrub(nv, depth + 1);
-        }
-        return nested;
-      }
-      return val;
-    };
-    return /** @type {Record<string, unknown>} */ (scrub(args ?? {}, 0));
+    return /** @type {Record<string, unknown>} */ (
+      scrubSecretsDeep(args ?? {}, this.getRedactSecrets(), { minLen: 4, maxDepth: 8, redactInline: true })
+    );
   }
 
   async stop() {
@@ -344,36 +327,16 @@ export class LocalDbService extends McpServiceBase {
   }
 
   /**
-   * Wires `ApprovalQueue` with SQL preview support for `db_execute`.
+   * Wires `ApprovalQueue` with SQL preview support for `db_execute` and propagates real `runtime.clientIp`.
    *
    * @override
    * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string, clientIp?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
-    const base = super._buildToolContext(runtime);
-    const approvalQueue = this._approvalQueue;
     return {
-      ...base,
-      requestApproval: (
-        /** @type {string} */ tName,
-        /** @type {string | null} */ argsSummary,
-        /** @type {{ scopeKey?: string, grantable?: boolean, preview?: import('../shared/approval-queue.js').ApprovalPreview | null }} */ opts = {}
-      ) => {
-        if (!approvalQueue) {
-          return Promise.resolve({ approved: false, reason: 'Approval queue unavailable' });
-        }
-        return approvalQueue.requestApproval({
-          toolName: tName,
-          argsSummary,
-          clientIp: runtime.clientIp ?? '127.0.0.1',
-          timeoutMs: this.approvalTimeoutMs,
-          signal: runtime.signal,
-          scopeKey: opts.scopeKey,
-          grantable: opts.grantable,
-          preview: opts.preview ?? null,
-        });
-      },
+      ...super._buildToolContext(runtime),
+      requestApproval: this._createApprovalRequester(runtime),
     };
   }
 

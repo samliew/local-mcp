@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import YAML from 'yaml';
+import { WORKFLOW_TARGET_SERVICE_IDS } from '../shared/service-catalog.js';
 
 export const WORKFLOW_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const STEP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -16,15 +17,7 @@ export const MAX_PARALLEL_BRANCHES = 3;
 export const MAX_WORKFLOW_TIMEOUT_MS = 300_000; // 5 minutes
 export const MAX_INTERMEDIATE_PAYLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB
 
-export const ALLOWED_TARGET_SERVICES = Object.freeze([
-  'browser',
-  'folder',
-  'terminal',
-  'desktop',
-  'download',
-  'connector',
-  'db',
-]);
+export const ALLOWED_TARGET_SERVICES = WORKFLOW_TARGET_SERVICE_IDS;
 
 export const WorkflowInputSchema = z.object({
   type: z.enum(['string', 'number', 'boolean', 'object', 'array']).default('string'),
@@ -35,7 +28,11 @@ export const WorkflowInputSchema = z.object({
 
 export const WorkflowStepSchema = z.object({
   id: z.string().regex(STEP_ID_RE, 'Step id must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/'),
-  service: z.enum(['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db']),
+  service: z.enum(
+    /** @type {[import('../shared/service-catalog.js').ServiceId, ...import('../shared/service-catalog.js').ServiceId[]]} */ (
+      ALLOWED_TARGET_SERVICES
+    )
+  ),
   tool: z
     .string()
     .min(1)

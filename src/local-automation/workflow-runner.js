@@ -8,6 +8,7 @@
  * @property {object | null} [grantToken]
  * @property {string} [trigger]
  * @property {boolean} [isRemoteClient]
+ * @property {string} [clientIp]
  */
 
 /** @typedef {(service: string, tool: string, args: Record<string, unknown>, ctx: DispatchToolContext) => Promise<unknown>} DispatchToolFn */
@@ -371,11 +372,13 @@ export class WorkflowRunner {
    *   onProgress?: (info: { progress: number, total: number, message: string }) => void,
    *   skipApproval?: boolean,
    *   isRemoteClient?: boolean,
+   *   clientIp?: string,
    * }} [opts]
    * @returns {Promise<import('./schema.js').WorkflowRunRecord>}
    */
   async run(workflow, opts = {}) {
     const trigger = opts.trigger ?? 'manual';
+    const clientIp = typeof opts.clientIp === 'string' && opts.clientIp.trim() ? opts.clientIp.trim() : '127.0.0.1';
     const runId = `wfr_${crypto.randomBytes(8).toString('hex')}`;
     const startedMs = Date.now();
     const startedAt = new Date(startedMs).toISOString();
@@ -421,7 +424,7 @@ export class WorkflowRunner {
       const decision = await this._approvalQueue.requestApproval({
         toolName: `automation_workflow_run:${workflow.id}`,
         argsSummary: summary.slice(0, 200),
-        clientIp: '127.0.0.1',
+        clientIp,
         timeoutMs: 60_000,
         grantable: false,
         preview: {
@@ -629,7 +632,7 @@ export class WorkflowRunner {
 
               if (this._auditLog) {
                 this._auditLog.record({
-                  clientIp: '127.0.0.1',
+                  clientIp,
                   httpMethod: 'POST',
                   transport: 'automation',
                   path: '/automation',

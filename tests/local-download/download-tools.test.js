@@ -264,10 +264,29 @@ describe('Local Download Phase 3: policy.js guardrails', () => {
       const signed = ['https://cdn.downloads.test/archive.zip', 'X-Amz-Signature=secret123&token=abc'].join('?');
       assert.equal(sanitizeUrlForAudit(signed), 'https://cdn.downloads.test/archive.zip?[REDACTED_QUERY]');
       const sanitizedArgs = /** @type {Record<string, unknown>} */ (
-        sanitizeDownloadArgsForAudit({ url: signed, urls: [signed], dir: dlDir }, settings)
+        sanitizeDownloadArgsForAudit(
+          {
+            url: signed,
+            urls: [signed],
+            target: signed,
+            uri: signed,
+            link: signed,
+            dir: dlDir,
+            nested: { a: { b: { c: { d: { e: { secret: signed } } } } } },
+          },
+          settings
+        )
       );
       assert.equal(sanitizedArgs.url, 'https://cdn.downloads.test/archive.zip?[REDACTED_QUERY]');
+      assert.equal(sanitizedArgs.target, 'https://cdn.downloads.test/archive.zip?[REDACTED_QUERY]');
+      assert.equal(sanitizedArgs.uri, 'https://cdn.downloads.test/archive.zip?[REDACTED_QUERY]');
+      assert.equal(sanitizedArgs.link, 'https://cdn.downloads.test/archive.zip?[REDACTED_QUERY]');
       assert.deepEqual(sanitizedArgs.urls, ['https://cdn.downloads.test/archive.zip?[REDACTED_QUERY]']);
+      assert.equal(
+        /** @type {any} */ (sanitizedArgs).nested.a.b.c.d.e,
+        '[TRUNCATED]',
+        'values beyond depth 5 must return [TRUNCATED]'
+      );
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }

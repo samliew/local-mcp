@@ -6,11 +6,8 @@
  * with 19 v1 MCP tools, SSRF/redirect/folder/disk guardrails, `ApprovalQueue` gating,
  * kill-switch concurrency isolation, and pre-signed URL audit redaction.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
+import { createPanelHtmlLoader, McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { Semaphore } from '../shared/perf.js';
 import { validateWithZod } from '../shared/schemas.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
@@ -19,23 +16,9 @@ import { sanitizeDownloadArgsForAudit, sanitizeUrlForAudit } from './policy.js';
 import { createDownloadTaskAgentTools } from './task-agent.js';
 import { createDownloadTools } from './tools.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DOWNLOAD_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_DOWNLOAD_PANEL_URI = 'ui://local-download/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedDownloadPanelHtml;
-function loadDownloadPanelHtml() {
-  if (cachedDownloadPanelHtml !== undefined) return cachedDownloadPanelHtml;
-  try {
-    cachedDownloadPanelHtml = fs.readFileSync(DOWNLOAD_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedDownloadPanelHtml = null;
-  }
-  return cachedDownloadPanelHtml;
-}
+const loadDownloadPanelHtml = createPanelHtmlLoader(import.meta.url, 'mcp-app/panel.html');
 
 const BLOCKING_TOOL_NAMES = new Set(['download_wait_for', 'download_and_wait', 'download_video', 'download_run_task']);
 const FAST_BYPASS_TOOL_NAMES = new Set(['download_pause', 'download_status', 'download_list']);

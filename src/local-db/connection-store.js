@@ -1,4 +1,5 @@
 // @ts-check
+import fs from 'node:fs';
 import path from 'node:path';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { DEFAULT_DB_SETTINGS, mergeDbSecrets, toPublicDbConnection } from '../shared/settings-store.js';
@@ -44,7 +45,9 @@ export function normalizeIdentifierList(raw) {
 }
 
 /**
- * Validates a SQLite file path for safe local access.
+ * Validates a SQLite/DuckDB file path for safe local access.
+ * Resolves existing symlinks via `realpathSync.native` (or the nearest existing parent
+ * directory if the file does not exist yet) before checking `SecretGuard`.
  *
  * @param {string} rawPath
  * @returns {string}
@@ -61,10 +64,30 @@ export function validateSqliteFilePath(rawPath) {
     throw new Error('In-memory ":memory:" SQLite paths are not allowed as persistent connections.');
   }
   const resolved = path.resolve(trimmed);
-  if (checkSecretGuard(resolved).blocked) {
-    throw new Error(`Refusing to register sensitive file path "${path.basename(resolved)}" as a database.`);
+  let canonical = resolved;
+  try {
+    canonical = fs.realpathSync.native(resolved);
+  } catch {
+    // File may not exist yet — resolve the nearest existing parent directory (catches symlinked parents)
+    let cur = path.dirname(resolved);
+    const tail = [path.basename(resolved)];
+    while (true) {
+      try {
+        const realCur = fs.realpathSync.native(cur);
+        canonical = path.join(realCur, ...tail.reverse());
+        break;
+      } catch {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.push(path.basename(cur));
+        cur = parent;
+      }
+    }
   }
-  return resolved;
+  if (checkSecretGuard(resolved).blocked || checkSecretGuard(canonical).blocked) {
+    throw new Error(`Refusing to register sensitive file path "${path.basename(canonical)}" as a database.`);
+  }
+  return canonical;
 }
 
 /**
@@ -191,7 +214,7 @@ export class DbConnectionStore {
   /**
    * @param {{
    *   settingsStore: import('../shared/settings-store.js').SettingsStore,
-   *   onChanged?: () => void,
+   *   onChanged?: (id?: string) => void,
    * }} options
    */
   constructor(options) {
@@ -331,7 +354,7 @@ export class DbConnectionStore {
     await this._settingsStore.update({
       services: { db: { connections: nextConns } },
     });
-    this._onChanged();
+    this._onChanged(validated.id);
     return toPublicDbConnection(validated);
   }
 
@@ -344,7 +367,7 @@ export class DbConnectionStore {
    */
   async setSecrets(id, secrets) {
     const updated = await this._settingsStore.setDbSecrets(id, secrets);
-    this._onChanged();
+    this._onChanged(updated.id);
     return toPublicDbConnection(updated);
   }
 
@@ -382,7 +405,7 @@ export class DbConnectionStore {
     await this._settingsStore.update({
       services: { db: { connections: nextConns } },
     });
-    this._onChanged();
+    this._onChanged(id);
     return { deleted: true, id };
   }
 }

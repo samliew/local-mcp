@@ -29,9 +29,9 @@ export function renderWorkflowDag(containerEl, workflow, runState = {}, options 
   let scale = 1;
   containerEl.innerHTML =
     `<div class="lmcp-dag-toolbar">` +
-    `<button type="button" class="btn sm" data-dag-zoom="out" aria-label="Zoom out">−</button>` +
-    `<button type="button" class="btn sm" data-dag-zoom="fit" aria-label="Fit graph">Fit</button>` +
-    `<button type="button" class="btn sm" data-dag-zoom="in" aria-label="Zoom in">+</button>` +
+    `<button type="button" class="btn btn-sm" data-dag-zoom="out" aria-label="Zoom out">−</button>` +
+    `<button type="button" class="btn btn-sm" data-dag-zoom="fit" aria-label="Fit graph">Fit</button>` +
+    `<button type="button" class="btn btn-sm" data-dag-zoom="in" aria-label="Zoom in">+</button>` +
     `</div>` +
     `<div class="lmcp-dag-viewport">${svgHtml}</div>`;
 
@@ -85,7 +85,7 @@ export function renderWorkflowDag(containerEl, workflow, runState = {}, options 
 }
 
 /**
- * Updates live step status classes on an already-rendered DAG without rebuilding layout.
+ * Updates live step status classes, pill text, and `aria-label` on an already-rendered DAG without rebuilding layout.
  *
  * @param {HTMLElement} containerEl
  * @param {Record<string, { status?: string }>} runState
@@ -99,6 +99,28 @@ export function updateRunStatuses(containerEl, runState = {}) {
     const status = VALID_STATUSES.includes(raw) ? raw : 'idle';
     for (const s of VALID_STATUSES) {
       node.classList.toggle(`lmcp-dag-status-${s}`, s === status);
+    }
+
+    const pillEl = node.querySelector('.lmcp-dag-pill');
+    const hasWhenAttr = node.getAttribute('data-has-when');
+    const hasWhen =
+      hasWhenAttr === '1' ||
+      hasWhenAttr === 'true' ||
+      (hasWhenAttr === null && Boolean(pillEl?.textContent?.trim().startsWith('when')));
+    if (pillEl) {
+      pillEl.textContent = hasWhen ? (status === 'idle' ? 'when' : `when · ${status}`) : status;
+    }
+
+    const tool = node.getAttribute('data-tool');
+    if (tool !== null) {
+      node.setAttribute('aria-label', `${stepId} (${tool}) — ${status}`);
+    } else {
+      const prevLabel = node.getAttribute('aria-label') || '';
+      if (/ — [^—]+$/.test(prevLabel)) {
+        node.setAttribute('aria-label', prevLabel.replace(/ — [^—]+$/, ` — ${status}`));
+      } else {
+        node.setAttribute('aria-label', `${stepId} — ${status}`);
+      }
     }
   }
 }

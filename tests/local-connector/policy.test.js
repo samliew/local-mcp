@@ -77,6 +77,58 @@ describe('Local Connector policy engine', () => {
     assert.equal(matchAllowlist(patterns, 'DELETE', '/repos/local-mcp/issues'), false);
     assert.equal(matchAllowlist(patterns, 'DELETE', '/public/a/b/c'), true);
     assert.equal(matchAllowlist([], 'GET', '/anything'), false);
+
+    // Query-bearing patterns stay active in decide() while decision.normalizedPath stays query-free
+    const qConn = /** @type {any} */ ({
+      id: 'qapi',
+      name: 'Query API',
+      kind: 'rest',
+      baseUrl: 'https://api.example.com',
+      enabled: true,
+      readOnly: false,
+      requireApproval: 'always',
+      pathAllowlist: ['GET /v1/items?type=read', 'GET /v1/search?q=*'],
+    });
+    const matchedQuery = decide({
+      conn: qConn,
+      method: 'GET',
+      path: '/v1/items?type=read#frag',
+      globalReadOnly: false,
+      serviceReadOnly: false,
+    });
+    assert.equal(matchedQuery.allowlisted, true);
+    assert.equal(matchedQuery.needsApproval, false);
+    assert.equal(matchedQuery.normalizedPath, '/v1/items');
+
+    const unmatchedQuery = decide({
+      conn: qConn,
+      method: 'GET',
+      path: '/v1/items?type=delete',
+      globalReadOnly: false,
+      serviceReadOnly: false,
+    });
+    assert.equal(unmatchedQuery.allowlisted, false);
+    assert.equal(unmatchedQuery.needsApproval, true);
+    assert.equal(
+      decide({
+        conn: qConn,
+        method: 'GET',
+        path: '/v1/other/../items?type=read',
+        globalReadOnly: false,
+        serviceReadOnly: false,
+      }).allowlisted,
+      true
+    );
+    assert.equal(
+      decide({
+        conn: qConn,
+        method: 'GET',
+        path: '/v1/items/../secret?type=read',
+        globalReadOnly: false,
+        serviceReadOnly: false,
+      }).allowlisted,
+      false
+    );
   });
 
   it('enforces decide() precedence: disabled > allowlist > Read-Only > approval', () => {

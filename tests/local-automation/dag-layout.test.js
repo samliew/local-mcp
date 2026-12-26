@@ -32,8 +32,8 @@ test('computeWorkflowDagLayout handles diamond fan-out/fan-in and disconnected r
     name: 'Diamond Flow',
     steps: [
       { id: 'start', tool: 'init', dependsOn: [] },
-      { id: 'branch_a', tool: 'fetch_a', dependsOn: ['start'], if: '{{ inputs.a }}' },
-      { id: 'branch_b', tool: 'fetch_b', dependsOn: ['start'], foreach: '{{ inputs.items }}' },
+      { id: 'branch_a', tool: 'fetch_a', dependsOn: ['start'], when: 'inputs.a == true' },
+      { id: 'branch_b', tool: 'fetch_b', dependsOn: ['start'], when: '   ' },
       { id: 'join', tool: 'merge', dependsOn: ['branch_a', 'branch_b'] },
       { id: 'audit', tool: 'log', dependsOn: [] },
     ],
@@ -45,29 +45,44 @@ test('computeWorkflowDagLayout handles diamond fan-out/fan-in and disconnected r
 
   const branchA = layout.nodes.find((n) => n.id === 'branch_a');
   const branchB = layout.nodes.find((n) => n.id === 'branch_b');
-  assert.equal(branchA?.hasIf, true);
-  assert.equal(branchB?.hasForeach, true);
+  assert.equal(branchA?.hasWhen, true);
+  assert.equal(branchB?.hasWhen, false);
 });
 
-test('renderWorkflowDagSvg renders accessible SVG with status classes and escapes XSS payloads', () => {
+test('renderWorkflowDagSvg renders accessible SVG with status classes, scoped marker IDs, and escapes XSS payloads', () => {
   const layout = computeWorkflowDagLayout({
     name: '<script>alert(1)</script>',
     steps: [
-      { id: 'step_<1>', tool: 'run_"cmd"', if: 'true' },
+      { id: 'step_<1>', tool: 'run_"cmd"', when: 'true' },
       { id: 'step_2', tool: 'notify', dependsOn: ['step_<1>'] },
     ],
   });
-  const svg = renderWorkflowDagSvg(layout, {
+  const svg1 = renderWorkflowDagSvg(layout, {
     'step_<1>': { status: 'succeeded' },
     step_2: { status: 'failed' },
   });
+  const svg2 = renderWorkflowDagSvg(layout, {
+    'step_<1>': { status: 'idle' },
+  });
 
-  assert.match(svg, /role="img"/);
-  assert.match(svg, /tabindex="0" role="button"/);
-  assert.match(svg, /lmcp-dag-status-succeeded/);
-  assert.match(svg, /lmcp-dag-status-failed/);
-  assert.equal(svg.includes('<script>'), false);
-  assert.match(svg, /&lt;script&gt;/);
+  assert.match(svg1, /role="img"/);
+  assert.match(svg1, /tabindex="0" role="button"/);
+  assert.match(svg1, /lmcp-dag-status-succeeded/);
+  assert.match(svg1, /lmcp-dag-status-failed/);
+  assert.match(svg1, /data-has-when="1"/);
+  assert.match(svg1, /data-tool="run_&quot;cmd&quot;"/);
+  assert.match(svg1, />when · succeeded</);
+  assert.match(svg2, />when</);
+  assert.equal(svg1.includes('<script>'), false);
+  assert.match(svg1, /&lt;script&gt;/);
+
+  const id1 = /<marker id="(lmcp-dag-arrow-\d+)"/.exec(svg1)?.[1];
+  const id2 = /<marker id="(lmcp-dag-arrow-\d+)"/.exec(svg2)?.[1];
+  assert.ok(id1, 'expected scoped marker id in first SVG');
+  assert.ok(id2, 'expected scoped marker id in second SVG');
+  assert.notEqual(id1, id2, 'expected unique marker IDs across SVG instances');
+  assert.match(svg1, new RegExp(`marker-end="url\\(#${id1}\\)"`));
+  assert.match(svg2, new RegExp(`marker-end="url\\(#${id2}\\)"`));
 });
 
 test('renderWorkflowDagSvg handles empty workflows gracefully', () => {

@@ -7,7 +7,8 @@ import { PayloadTooLargeError, readBoundedRawBody, sendJson } from '../shared/ht
 import { extractClientIp } from '../shared/rate-limiter.js';
 
 const DEFAULT_SECRETS_PATH = path.join(os.homedir(), '.local-mcp', 'automation', 'webhook-secrets.json');
-const REPLAY_CACHE_TTL_MS = 5 * 60_000;
+const DEFAULT_REPLAY_CACHE_TTL_MS = 5 * 60_000;
+const MAX_REPLAY_CACHE_TTL_MS = 3_600_000;
 const REPLAY_CACHE_MAX_ENTRIES = 1024;
 const SYNC_WEBHOOK_TIMEOUT_MS = 30_000;
 const HARD_MAX_PAYLOAD_BYTES = 262_144;
@@ -22,14 +23,31 @@ const defaultInFlightCounter = { count: 0 };
 export class WebhookSecretStore {
   /**
    * @param {string} [filePath]
+   * @param {{
+   *   auditStore?: import('../shared/audit-store.js').AuditStore | null,
+   *   getAuditStore?: () => import('../shared/audit-store.js').AuditStore | null,
+   * }} [opts]
    */
-  constructor(filePath = DEFAULT_SECRETS_PATH) {
+  constructor(filePath = DEFAULT_SECRETS_PATH, opts = {}) {
     this.filePath = filePath;
+    /** @type {() => import('../shared/audit-store.js').AuditStore | null} */
+    this._getAuditStore = opts.getAuditStore ?? (() => opts.auditStore ?? null);
     /** @type {Map<string, string>} */
     this._secrets = new Map();
     /** @type {Map<string, number>} */
     this._seenDeliveries = new Map();
     this._load();
+  }
+
+  /**
+   * @returns {import('../shared/audit-store.js').AuditStore | null}
+   */
+  _resolveAuditStore() {
+    const store = this._getAuditStore?.() ?? null;
+    if (store && typeof store.recordWebhookReplay === 'function' && typeof store.pruneWebhookReplays === 'function') {
+      return store;
+    }
+    return null;
   }
 
   _load() {
@@ -118,21 +136,36 @@ export class WebhookSecretStore {
   }
 
   /**
-   * Checks and records a delivery/replay key in the bounded 5-minute TTL deduplication cache.
+   * Checks and records a delivery/replay key using persistent `AuditStore` storage when available,
+   * falling back to the bounded in-memory TTL deduplication cache.
    * Returns `true` when the key has already been seen (replay detected).
    *
    * @param {string} key
    * @param {number} [now]
+   * @param {number} [ttlMs]
    * @returns {boolean}
    */
-  _isReplay(key, now = Date.now()) {
+  _isReplay(key, now = Date.now(), ttlMs = DEFAULT_REPLAY_CACHE_TTL_MS) {
+    const safeTtlMs = Math.max(
+      1000,
+      Math.min(MAX_REPLAY_CACHE_TTL_MS, Math.floor(Number.isFinite(ttlMs) ? ttlMs : DEFAULT_REPLAY_CACHE_TTL_MS))
+    );
+    const expiresAtMs = now + safeTtlMs;
+
+    const auditStore = this._resolveAuditStore();
+    if (auditStore) {
+      auditStore.pruneWebhookReplays(now);
+      const recorded = auditStore.recordWebhookReplay(key, expiresAtMs, now);
+      return !recorded;
+    }
+
     for (const [k, exp] of this._seenDeliveries.entries()) {
       if (exp <= now) this._seenDeliveries.delete(k);
     }
     if (this._seenDeliveries.has(key)) {
       return true;
     }
-    this._seenDeliveries.set(key, now + REPLAY_CACHE_TTL_MS);
+    this._seenDeliveries.set(key, expiresAtMs);
     while (this._seenDeliveries.size > REPLAY_CACHE_MAX_ENTRIES) {
       const oldest = this._seenDeliveries.keys().next().value;
       if (oldest === undefined) break;
@@ -164,7 +197,11 @@ export class WebhookSecretStore {
     }
     const providedHex = match[1].toLowerCase();
     const nowMs = opts.nowMs ?? Date.now();
-    const maxSkewSeconds = opts.maxSkewSeconds ?? 300;
+    const maxSkewSeconds = Math.max(
+      0,
+      Number.isFinite(opts.maxSkewSeconds) ? /** @type {number} */ (opts.maxSkewSeconds) : 300
+    );
+    const replayTtlMs = Math.min(MAX_REPLAY_CACHE_TTL_MS, Math.max(1000, Math.floor(maxSkewSeconds * 1000)));
     const tsRaw = typeof timestampHeader === 'string' ? timestampHeader.trim() : '';
 
     if (opts.requireTimestamp && !tsRaw) {
@@ -192,11 +229,11 @@ export class WebhookSecretStore {
     }
 
     const signedReplayKey = tsRaw ? `${workflowId}:ts:${tsRaw}:${providedHex}` : `${workflowId}:sig:${providedHex}`;
-    if (this._isReplay(signedReplayKey, nowMs)) {
+    if (this._isReplay(signedReplayKey, nowMs, replayTtlMs)) {
       return { ok: false, reason: 'replay_detected' };
     }
     const deliveryId = typeof opts.deliveryId === 'string' ? opts.deliveryId.trim() : '';
-    if (deliveryId && this._isReplay(`${workflowId}:delivery:${deliveryId}`, nowMs)) {
+    if (deliveryId && this._isReplay(`${workflowId}:delivery:${deliveryId}`, nowMs, replayTtlMs)) {
       return { ok: false, reason: 'replay_detected' };
     }
 

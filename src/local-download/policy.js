@@ -12,6 +12,7 @@ import path from 'node:path';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { validateMountPathSafety } from '../shared/path-safety.js';
 import { isPrivateIp, pinnedProbe, validateOutboundUrl } from '../shared/ssrf-guard.js';
+import { hasControlChars } from '../shared/subprocess-runner.js';
 
 const DNS_LOOKUP_TIMEOUT_MS = 3_000;
 const MAX_MAGNET_LENGTH = 8_192;
@@ -56,20 +57,6 @@ async function lookupFtpHost(hostname, lookupFn = lookup) {
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-/**
- * Returns `true` if `str` contains any ASCII control character (`0x00–0x1F` or `0x7F`).
- *
- * @param {string} str
- * @returns {boolean}
- */
-function hasControlChars(str) {
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
 }
 
 /**
@@ -585,11 +572,8 @@ export function validateDownloadFilename(rawName) {
     return { ok: true, name: undefined };
   }
   const name = String(rawName);
-  for (let i = 0; i < name.length; i += 1) {
-    const code = name.charCodeAt(i);
-    if (code < 32 || code === 127) {
-      return { ok: false, reason: 'Filename must not contain control characters.' };
-    }
+  if (hasControlChars(name)) {
+    return { ok: false, reason: 'Filename must not contain control characters.' };
   }
   if (name.includes('/') || name.includes('\\')) {
     return { ok: false, reason: 'Filename must not contain path separators (/ or \\).' };
@@ -675,9 +659,12 @@ export function sanitizeUrlForAudit(rawUrl) {
   }
 }
 
+const AUDIT_URL_KEYS = new Set(['url', 'referer', 'source', 'target', 'uri', 'link']);
+const UNSAFE_AUDIT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Recursively strips query strings and embedded URL credentials across `url`, `urls`,
- * `referer`, and `source` fields when `settings.redactUrlsInAudit` is enabled.
+ * `referer`, `source`, `target`, `uri`, and `link` fields when `settings.redactUrlsInAudit` is enabled.
  *
  * @param {unknown} value
  * @param {Partial<DownloadServiceSettings>} [settings]
@@ -688,8 +675,11 @@ export function sanitizeDownloadArgsForAudit(value, settings = {}, depth = 0) {
   if (settings.redactUrlsInAudit === false) {
     return value;
   }
-  if (depth > 5 || value === null || value === undefined) {
+  if (value === null || value === undefined) {
     return value;
+  }
+  if (depth > 5) {
+    return '[TRUNCATED]';
   }
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeDownloadArgsForAudit(item, settings, depth + 1));
@@ -701,7 +691,8 @@ export function sanitizeDownloadArgsForAudit(value, settings = {}, depth = 0) {
   /** @type {Record<string, unknown>} */
   const out = {};
   for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (value))) {
-    if ((k === 'url' || k === 'referer' || k === 'source') && typeof v === 'string') {
+    if (UNSAFE_AUDIT_KEYS.has(k)) continue;
+    if (AUDIT_URL_KEYS.has(k) && typeof v === 'string') {
       out[k] = sanitizeUrlForAudit(v);
     } else if (k === 'task' && typeof v === 'string') {
       out[k] = v.replace(/(?:https?|ftps?):\/\/\S+|magnet:\?\S+/gi, (match) => sanitizeUrlForAudit(match));

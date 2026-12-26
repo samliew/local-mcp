@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { handleInboundWebhook, WebhookSecretStore } from '../../src/local-automation/webhook-trigger.js';
 import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
+import { AuditStore } from '../../src/shared/audit-store.js';
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-webhook-test-'));
@@ -363,5 +364,85 @@ describe('local-automation inbound HMAC-SHA256 webhooks', () => {
     );
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(notifications.length, 2);
+  });
+
+  it('derives replay TTL from maxSkewSeconds (capped at 3600s) and persists replays via AuditStore across restarts', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wh-sqlite-'));
+    const storePath = path.join(dir, 'webhook-secrets.json');
+    const auditStore = new AuditStore(':memory:');
+    try {
+      const store1 = new WebhookSecretStore(storePath, { auditStore });
+      const secret = store1.generateSecret('wf-skew');
+      const body = Buffer.from('{"ok":true}', 'utf8');
+      const baseMs = 1_750_000_000_000;
+      const tsSec = String(Math.floor(baseMs / 1000));
+      const sig = sign(secret, body, tsSec);
+
+      // maxSkewSeconds = 1800 -> replay cache TTL must be 1800s (not hardcoded 300s)
+      assert.equal(
+        store1.verifySignature('wf-skew', body, sig, tsSec, {
+          maxSkewSeconds: 1800,
+          requireTimestamp: true,
+          deliveryId: 'd-1800',
+          nowMs: baseMs,
+        }).ok,
+        true
+      );
+
+      // Simulate daemon restart with a new WebhookSecretStore sharing the same AuditStore
+      const store2 = new WebhookSecretStore(storePath, { auditStore });
+      const replayAfter6m = store2.verifySignature('wf-skew', body, sig, tsSec, {
+        maxSkewSeconds: 1800,
+        requireTimestamp: true,
+        deliveryId: 'd-1800',
+        nowMs: baseMs + 6 * 60_000,
+      });
+      assert.equal(replayAfter6m.ok, false);
+      assert.equal(replayAfter6m.reason, 'replay_detected');
+
+      // Different timestamp+sig still verifies as replay on deliveryId after 6m
+      const tsSec2 = String(Math.floor((baseMs + 6 * 60_000) / 1000));
+      const sig2 = sign(secret, body, tsSec2);
+      const deliveryReplay = store2.verifySignature('wf-skew', body, sig2, tsSec2, {
+        maxSkewSeconds: 1800,
+        requireTimestamp: true,
+        deliveryId: 'd-1800',
+        nowMs: baseMs + 6 * 60_000,
+      });
+      assert.equal(deliveryReplay.ok, false);
+      assert.equal(deliveryReplay.reason, 'replay_detected');
+
+      // After 31m (> 1800s), replay entry expires and is pruned; deliveryId may be reused
+      const tsSec3 = String(Math.floor((baseMs + 31 * 60_000) / 1000));
+      const sig3 = sign(secret, body, tsSec3);
+      assert.equal(
+        store2.verifySignature('wf-skew', body, sig3, tsSec3, {
+          maxSkewSeconds: 1800,
+          requireTimestamp: true,
+          deliveryId: 'd-1800',
+          nowMs: baseMs + 31 * 60_000,
+        }).ok,
+        true
+      );
+
+      // Cap replay TTL at 3600s even if caller passes larger maxSkewSeconds
+      const capMs = baseMs + 100 * 60_000;
+      const capSec = String(Math.floor(capMs / 1000));
+      const capSig = sign(secret, body, capSec);
+      assert.equal(
+        store2.verifySignature('wf-skew', body, capSig, capSec, {
+          maxSkewSeconds: 7200,
+          requireTimestamp: true,
+          deliveryId: 'd-cap',
+          nowMs: capMs,
+        }).ok,
+        true
+      );
+      assert.equal(auditStore.hasWebhookReplay('wf-skew:delivery:d-cap', capMs + 3_599_000), true);
+      assert.equal(auditStore.hasWebhookReplay('wf-skew:delivery:d-cap', capMs + 3_601_000), false);
+    } finally {
+      auditStore.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

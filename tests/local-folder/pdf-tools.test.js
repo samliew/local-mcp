@@ -185,6 +185,36 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
     assert.equal(captured.length, 1);
     assert.equal(captured[0].preview?.kind, 'structured');
     assert.equal(captured[0].preview?.fields?.Text, 'DRAFT');
+
+    // Approved write with real MountManager exercises verifyWithinMount(absPath, mountName)
+    const approveQueue = new ApprovalQueue();
+    approveQueue.on('requested', (item) => {
+      approveQueue.decide(item.id, true, 'Approved in test');
+    });
+    const ctxApproved = {
+      ...makeCtx({ requireWriteApproval: true }),
+      requestApproval: (
+        /** @type {string} */ toolName,
+        /** @type {string | null} */ argsSummary,
+        /** @type {{ scopeKey?: string, grantable?: boolean, preview?: import('../../src/shared/approval-queue.js').ApprovalPreview | null }} */ opts = {}
+      ) =>
+        approveQueue.requestApproval({
+          toolName,
+          argsSummary,
+          clientIp: '127.0.0.1',
+          timeoutMs: 5_000,
+          scopeKey: opts.scopeKey,
+          grantable: opts.grantable,
+          preview: opts.preview ?? null,
+        }),
+    };
+    const approvedStamp = /** @type {any} */ (
+      await stamp.handler(
+        { mount: 'work', path: 'form.pdf', outputPath: 'approved-stamped.pdf', text: 'APPROVED' },
+        ctxApproved
+      )
+    );
+    assert.equal(approvedStamp.ok, true);
   });
 });
 

@@ -204,10 +204,13 @@ export function createConnectorTools(deps) {
           `Approval denied for ${toolName} on "${conn.id}"${approval?.reason ? `: ${approval.reason}` : '.'}`
         );
       }
-      // Re-fetch live connection and re-check policy after approval wait.
+      // Re-fetch live connection and re-check policy & remote exposure after approval wait.
       const liveConn = deps.getStore().get(conn.id);
       if (!liveConn || !liveConn.enabled) {
         throw new Error(`Connection "${conn.id}" was disabled or removed while awaiting approval.`);
+      }
+      if (!isRemoteAllowed(liveConn, ctx)) {
+        throw new Error(`Connection "${conn.id}" is no longer available to remote clients.`);
       }
       activeConn = liveConn;
       const liveAction = action ? ((liveConn.actions ?? []).find((a) => a.id === action.id) ?? action) : undefined;
@@ -375,6 +378,11 @@ export function createConnectorTools(deps) {
           presetId: args.presetId ?? 'custom',
           baseUrl: args.baseUrl ?? '',
         });
+        if (store.get(String(args.id))) {
+          throw new Error(
+            `Connection "${args.id}" was created while awaiting approval. Use connection_update to modify it.`
+          );
+        }
         const saved = await store.upsert(args, { allowSecrets: false });
         deps.onConnectionsChanged?.();
         const dashboardUrl = `${deps.getDashboardUrl().replace(/\/+$/, '')}/connector?edit=${encodeURIComponent(saved.id)}`;
@@ -411,8 +419,7 @@ export function createConnectorTools(deps) {
         .strict(),
       handler: async (args, ctx) => {
         const store = deps.getStore();
-        const existing = store.get(String(args.id));
-        if (!existing) throw new Error(`Connection "${args.id}" not found.`);
+        const existing = getVisibleConn(String(args.id), ctx);
         const fields = Object.keys(args).filter((k) => k !== 'id');
         /** @type {Record<string, { from: unknown, to: unknown }>} */
         const changes = {};
@@ -439,10 +446,14 @@ export function createConnectorTools(deps) {
           fields,
           changes,
         });
+        const liveConn = store.get(existing.id);
+        if (!liveConn || !isRemoteAllowed(liveConn, ctx)) {
+          throw new Error(`Connection "${existing.id}" was removed or is no longer available to remote clients.`);
+        }
         const merged = {
-          ...existing,
+          ...liveConn,
           ...args,
-          id: existing.id,
+          id: liveConn.id,
         };
         delete (/** @type {Record<string, unknown>} */ (merged).secrets);
         const saved = await store.upsert(merged, { allowSecrets: false });
@@ -463,13 +474,16 @@ export function createConnectorTools(deps) {
       zodSchema: z.object({ id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
       handler: async (args, ctx) => {
         const store = deps.getStore();
-        const existing = store.get(String(args.id));
-        if (!existing) throw new Error(`Connection "${args.id}" not found.`);
+        const existing = getVisibleConn(String(args.id), ctx);
         await requireConfigApproval(ctx, 'connection_delete', { id: existing.id, name: existing.name });
-        await store.delete(existing.id);
-        await deps.onConnectionDeleted?.(existing.id);
+        const liveConn = store.get(existing.id);
+        if (!liveConn || !isRemoteAllowed(liveConn, ctx)) {
+          throw new Error(`Connection "${existing.id}" was removed or is no longer available to remote clients.`);
+        }
+        await store.delete(liveConn.id);
+        await deps.onConnectionDeleted?.(liveConn.id);
         deps.onConnectionsChanged?.();
-        return { deleted: true, id: existing.id };
+        return { deleted: true, id: liveConn.id };
       },
     },
 
@@ -490,10 +504,13 @@ export function createConnectorTools(deps) {
         .strict(),
       handler: async (args, ctx) => {
         const store = deps.getStore();
-        const existing = store.get(String(args.id));
-        if (!existing) throw new Error(`Connection "${args.id}" not found.`);
+        const existing = getVisibleConn(String(args.id), ctx);
         await requireConfigApproval(ctx, 'connection_toggle', { id: existing.id, enabled: Boolean(args.enabled) });
-        const saved = await store.toggle(existing.id, Boolean(args.enabled));
+        const liveConn = store.get(existing.id);
+        if (!liveConn || !isRemoteAllowed(liveConn, ctx)) {
+          throw new Error(`Connection "${existing.id}" was removed or is no longer available to remote clients.`);
+        }
+        const saved = await store.toggle(liveConn.id, Boolean(args.enabled));
         deps.onConnectionsChanged?.();
         return { connection: store.toPublic(saved) };
       },
@@ -542,6 +559,9 @@ export function createConnectorTools(deps) {
           name: args.name,
           webhookUrl: masked,
         });
+        if (store.get(String(args.id))) {
+          throw new Error(`Connection "${args.id}" was created while awaiting approval.`);
+        }
         const saved = await store.upsert(
           {
             id: args.id,

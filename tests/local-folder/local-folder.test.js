@@ -12,6 +12,7 @@ import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
+import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import {
   createAstTools,
   extractAstOutline,
@@ -1533,3 +1534,81 @@ describe('secret-guard branch coverage', () => {
     });
   });
 }
+
+describe('MountManager remote opt-in defaults, scoped verifyWithinMount, and clientIp propagation', () => {
+  it('defaults allowRemoteMcp to false in addMount/replaceMounts and gates createScopedView.verifyWithinMount', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-mm-w5-')));
+    const pubDir = path.join(tmp, 'pub-w5');
+    const privDir = path.join(tmp, 'priv-w5');
+    await mkdir(pubDir, { recursive: true });
+    await mkdir(privDir, { recursive: true });
+    await writeFile(path.join(pubDir, 'ok.txt'), 'ok', 'utf8');
+    await writeFile(path.join(privDir, 'no.txt'), 'no', 'utf8');
+    try {
+      const mm = new MountManager();
+      const addedDefault = mm.addMount(privDir, { readOnly: false });
+      assert.equal(addedDefault.allowRemoteMcp, false);
+
+      const replaced = mm.replaceMounts([
+        { path: pubDir, readOnly: false, allowRemoteMcp: true },
+        { path: privDir, readOnly: false },
+      ]);
+      const pubMount = replaced.find((m) => m.name === 'pub-w5');
+      const privMount = replaced.find((m) => m.name === 'priv-w5');
+      assert.equal(pubMount?.allowRemoteMcp, true);
+      assert.equal(privMount?.allowRemoteMcp, false);
+
+      const scoped = mm.createScopedView((m) => m.allowRemoteMcp === true, {
+        deniedMessage: 'Mount is not available to remote clients.',
+      });
+      await scoped.verifyWithinMount(path.join(pubDir, 'ok.txt'), 'pub-w5');
+      await assert.rejects(
+        () => scoped.verifyWithinMount(path.join(privDir, 'no.txt'), 'priv-w5'),
+        /not available to remote/i
+      );
+      await assert.rejects(
+        () => scoped.verifyWithinMount(path.join(tmp, 'outside.txt'), 'pub-w5'),
+        /escapes mounted workspace root/i
+      );
+      await assert.rejects(
+        () => scoped.verifyWithinMount(path.join(tmp, 'x.txt'), 'missing-mount'),
+        /not available to remote/i
+      );
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates runtime.clientIp into ApprovalQueue requests from LocalFolderService', async () => {
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ip-w5-')));
+    try {
+      const approvalQueue = new ApprovalQueue();
+      /** @type {string[]} */
+      const seenIps = [];
+      approvalQueue.on('requested', (item) => {
+        seenIps.push(item.clientIp);
+        approvalQueue.decide(item.id, false, 'Test deny');
+      });
+      const svc = new LocalFolderService({
+        enabled: true,
+        requireWriteApproval: true,
+        approvalQueue,
+        enableWatcher: false,
+      });
+      svc.mounts.addMount(tmp, { readOnly: false, allowRemoteMcp: true });
+      await assert.rejects(
+        () =>
+          svc.callTool(
+            'write_file',
+            { path: `${path.basename(tmp)}/note.txt`, content: 'hi' },
+            { scopes: ['folder:write'], isLocalhost: false, isRemoteClient: true },
+            { clientIp: '203.0.113.42' }
+          ),
+        /denied/i
+      );
+      assert.deepEqual(seenIps, ['203.0.113.42']);
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+});

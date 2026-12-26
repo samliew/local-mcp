@@ -6,7 +6,7 @@ import { checkSecretGuard } from '../../local-folder/secret-guard.js';
 import { quoteSqliteIdent } from '../../shared/sql-guard.js';
 
 /**
- * Resolves and validates a SQLite file path using canonical `realpathSync`
+ * Resolves and validates a SQLite file path using canonical `realpathSync.native`
  * and `SecretGuard` before opening the database.
  *
  * @param {string} filePath
@@ -17,7 +17,7 @@ export function resolveSafeSqlitePath(filePath) {
   if (!trimmed) {
     throw new Error('SQLite connection is missing filePath.');
   }
-  const canonical = fs.realpathSync(trimmed);
+  const canonical = fs.realpathSync.native(trimmed);
   const st = fs.statSync(canonical);
   if (!st.isFile()) {
     throw new Error(`SQLite path "${path.basename(canonical)}" is not a regular file.`);

@@ -1,22 +1,9 @@
 // @ts-check
 import dagre from '@dagrejs/dagre';
+import { escapeXml } from '../shared/audit-formatter.js';
 
 const VALID_STATUSES = new Set(['queued', 'running', 'succeeded', 'failed', 'skipped', 'cancelled', 'idle']);
-
-/**
- * Escapes XML/HTML special characters for safe SVG text rendering.
- *
- * @param {unknown} value
- * @returns {string}
- */
-function escapeXml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+let nextDagSvgId = 0;
 
 /**
  * Truncates a label cleanly so it fits inside a fixed-width DAG node.
@@ -34,13 +21,13 @@ function truncateLabel(text, maxLen) {
  * Computes a deterministic directed acyclic graph layout for a `local-automation` workflow
  * using `@dagrejs/dagre`.
  *
- * @param {{ name?: string, steps?: Array<{ id?: string, tool?: string, dependsOn?: string[], if?: string, foreach?: unknown }> }} workflow
+ * @param {{ name?: string, steps?: Array<{ id?: string, tool?: string, dependsOn?: string[], when?: string }> }} workflow
  * @param {{ rankdir?: 'TB' | 'LR', nodeWidth?: number, nodeHeight?: number }} [options]
  * @returns {{
  *   title: string,
  *   width: number,
  *   height: number,
- *   nodes: Array<{ id: string, tool: string, hasIf: boolean, hasForeach: boolean, x: number, y: number, width: number, height: number }>,
+ *   nodes: Array<{ id: string, tool: string, hasWhen: boolean, x: number, y: number, width: number, height: number }>,
  *   edges: Array<{ from: string, to: string, points: Array<{ x: number, y: number }> }>,
  * }}
  */
@@ -64,7 +51,7 @@ export function computeWorkflowDagLayout(workflow, options = {}) {
   });
   g.setDefaultEdgeLabel(() => ({}));
 
-  /** @type {Map<string, { id: string, tool: string, hasIf: boolean, hasForeach: boolean }>} */
+  /** @type {Map<string, { id: string, tool: string, hasWhen: boolean }>} */
   const metaMap = new Map();
   /** @type {string[]} */
   const orderedIds = [];
@@ -78,9 +65,8 @@ export function computeWorkflowDagLayout(workflow, options = {}) {
       id = `${id}_${suffix}`;
     }
     const tool = String(step.tool || 'action');
-    const hasIf = typeof step.if === 'string' && step.if.trim().length > 0;
-    const hasForeach = step.foreach !== undefined && step.foreach !== null && step.foreach !== '';
-    metaMap.set(id, { id, tool, hasIf, hasForeach });
+    const hasWhen = typeof step.when === 'string' && step.when.trim().length > 0;
+    metaMap.set(id, { id, tool, hasWhen });
     orderedIds.push(id);
     g.setNode(id, { width: nodeWidth, height: nodeHeight });
   }
@@ -109,7 +95,7 @@ export function computeWorkflowDagLayout(workflow, options = {}) {
 
   const nodes = orderedIds.map((id) => {
     const pos = g.node(id) || { x: nodeWidth / 2, y: nodeHeight / 2, width: nodeWidth, height: nodeHeight };
-    const meta = metaMap.get(id) || { id, tool: 'action', hasIf: false, hasForeach: false };
+    const meta = metaMap.get(id) || { id, tool: 'action', hasWhen: false };
     return {
       ...meta,
       x: Math.round(pos.x),
@@ -151,12 +137,15 @@ export function renderWorkflowDagSvg(layout, runState = {}) {
     );
   }
 
+  nextDagSvgId += 1;
+  const markerId = `lmcp-dag-arrow-${nextDagSvgId}`;
+
   const edgePaths = layout.edges
     .map((edge) => {
       if (!edge.points.length) return '';
       const d = edge.points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x} ${pt.y}`).join(' ');
       return (
-        `<path class="lmcp-dag-edge" d="${d}" fill="none" marker-end="url(#lmcp-dag-arrow)" ` +
+        `<path class="lmcp-dag-edge" d="${d}" fill="none" marker-end="url(#${markerId})" ` +
         `data-edge-from="${escapeXml(edge.from)}" data-edge-to="${escapeXml(edge.to)}" />`
       );
     })
@@ -170,17 +159,16 @@ export function renderWorkflowDagSvg(layout, runState = {}) {
       const x = Math.round(node.x - node.width / 2);
       const y = Math.round(node.y - node.height / 2);
       const safeId = escapeXml(node.id);
+      const safeTool = escapeXml(node.tool);
       const safeIdLabel = escapeXml(truncateLabel(node.id, 22));
       const safeToolLabel = escapeXml(truncateLabel(node.tool, 26));
-      const pills = [];
-      if (node.hasIf) pills.push('if');
-      if (node.hasForeach) pills.push('foreach');
-      const pillText = pills.length > 0 ? pills.join(' · ') : status;
+      const pillText = node.hasWhen ? (status === 'idle' ? 'when' : `when · ${status}`) : status;
 
       return (
         `<g class="lmcp-dag-node lmcp-dag-status-${status}" tabindex="0" role="button" ` +
-        `aria-label="${safeId} (${escapeXml(node.tool)}) — ${status}" ` +
-        `data-step-id="${safeId}" transform="translate(${x}, ${y})">` +
+        `aria-label="${safeId} (${safeTool}) — ${status}" ` +
+        `data-step-id="${safeId}" data-tool="${safeTool}" data-has-when="${node.hasWhen ? '1' : '0'}" ` +
+        `transform="translate(${x}, ${y})">` +
         `<rect class="lmcp-dag-box" width="${node.width}" height="${node.height}" rx="8" ry="8" />` +
         `<text class="lmcp-dag-title" x="12" y="24">${safeIdLabel}</text>` +
         `<text class="lmcp-dag-tool" x="12" y="44">${safeToolLabel}</text>` +
@@ -195,7 +183,7 @@ export function renderWorkflowDagSvg(layout, runState = {}) {
     `viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}">` +
     `<title>${safeTitle}</title>` +
     `<defs>` +
-    `<marker id="lmcp-dag-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
+    `<marker id="${markerId}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
     `<path d="M 0 0 L 10 5 L 0 10 z" class="lmcp-dag-arrow-head" />` +
     `</marker>` +
     `</defs>` +

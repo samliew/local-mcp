@@ -109,7 +109,7 @@ export class MountManager {
       name,
       rootPath: canonical,
       readOnly: Boolean(options.readOnly),
-      allowRemoteMcp: options.allowRemoteMcp !== undefined ? Boolean(options.allowRemoteMcp) : true,
+      allowRemoteMcp: options.allowRemoteMcp !== undefined ? Boolean(options.allowRemoteMcp) : false,
       addedAt: new Date().toISOString(),
     };
     this._mounts.push(mount);
@@ -163,7 +163,7 @@ export class MountManager {
         name,
         rootPath: canonical,
         readOnly: Boolean(item.readOnly),
-        allowRemoteMcp: item.allowRemoteMcp !== undefined ? Boolean(item.allowRemoteMcp) : true,
+        allowRemoteMcp: item.allowRemoteMcp !== undefined ? Boolean(item.allowRemoteMcp) : false,
         addedAt: new Date().toISOString(),
       });
     }
@@ -172,12 +172,6 @@ export class MountManager {
     return this.listMounts();
   }
 
-  /**
-   * Finds a mount by name.
-   *
-   * @param {string} name
-   * @returns {FolderMount | null}
-   */
   /**
    * Updates whether a mounted folder is accessible to remote/tunneled AI clients.
    *
@@ -198,8 +192,8 @@ export class MountManager {
 
   /**
    * Creates a read-only scoped view over this MountManager that only exposes mounts
-   * satisfying `predicate` and rejects direct `resolvePath` access to filtered mounts
-   * with a uniform error without leaking mount existence.
+   * satisfying `predicate` and rejects direct `resolvePath` / `verifyWithinMount` access
+   * to filtered mounts with a uniform error without leaking mount existence.
    *
    * @param {(mount: FolderMount) => boolean} predicate
    * @param {{ deniedMessage?: string }} [options]
@@ -230,6 +224,20 @@ export class MountManager {
           throw new Error(deniedMessage);
         }
         return self.resolvePath(input);
+      },
+      /**
+       * Re-verifies containment strictly for mounts allowed by `predicate` (fail closed).
+       *
+       * @param {string} absPath
+       * @param {string} mountName
+       * @returns {Promise<void>}
+       */
+      async verifyWithinMount(absPath, mountName) {
+        const m = self.getMount(mountName);
+        if (!m || !predicate(m)) {
+          throw new Error(deniedMessage);
+        }
+        return self.verifyWithinMount(absPath, mountName);
       },
     };
   }

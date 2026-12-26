@@ -536,6 +536,42 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
       const updatedText = await readFile(path.join(rootDir, 'mod1.js'), 'utf8');
       assert.match(updatedText, /logger\.info\("item"/);
     });
+
+    it('succeeds on approval-gated ast_replace with a real MountManager (verifyWithinMount arg order)', async () => {
+      const realMounts = new MountManager();
+      const mount = realMounts.addMount(rootDir, { readOnly: false });
+      const astTools = new Map(createAstTools().map((t) => [t.name, t]));
+      const replaceTool = /** @type {any} */ (astTools.get('ast_replace'));
+      let approvalCalls = 0;
+      const res = /** @type {Record<string, any>} */ (
+        await replaceTool.handler(
+          {
+            mount: mount.name,
+            path: 'mod2.js',
+            pattern: 'console.log($MSG, $$$REST)',
+            replacement: 'logger.warn($MSG, $$$REST)',
+            dryRun: false,
+          },
+          {
+            mounts: realMounts,
+            getSecurity: () => ({
+              readOnly: false,
+              secretGuardEnabled: true,
+              shellEnabled: false,
+              requireWriteApproval: true,
+            }),
+            requestApproval: async () => {
+              approvalCalls += 1;
+              return { approved: true, reason: 'ok' };
+            },
+          }
+        )
+      );
+      assert.equal(approvalCalls, 1);
+      assert.equal(res.filesChanged, 1);
+      const updatedText = await readFile(path.join(rootDir, 'mod2.js'), 'utf8');
+      assert.match(updatedText, /logger\.warn\("item"/);
+    });
   });
 }
 

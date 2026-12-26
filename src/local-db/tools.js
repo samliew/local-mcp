@@ -5,7 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { createTtlCache } from '../shared/cache.js';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
-import { redactInlineCredentials } from '../shared/audit-log.js';
+import { scrubSecretsDeep } from '../shared/audit-log.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
@@ -14,6 +14,7 @@ import {
   executeDbWrite,
   executeRedisDbCommand,
   explainDb,
+  isTableBlocked,
   listDbSchemas,
   MAX_EXPORT_ROWS,
   MAX_QUERY_ROWS,
@@ -75,7 +76,7 @@ function requireEnabledConnection(store, connectionId, ctx = undefined, enforceR
 }
 
 /**
- * Creates all 8 MCP tools for `Local DB`.
+ * Creates all 10 MCP tools for `Local DB`.
  *
  * @param {{
  *   getStore: () => import('./connection-store.js').DbConnectionStore,
@@ -84,12 +85,13 @@ function requireEnabledConnection(store, connectionId, ctx = undefined, enforceR
  *   getAuthCooldown?: () => import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
  *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
  *   getFolderReadOnly?: () => boolean,
+ *   schemaCache?: ReturnType<typeof createTtlCache<string, any>>,
  *   onMetric?: (kind: 'query' | 'write' | 'writeBlocked' | 'approvalRequested' | 'export') => void,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createDbTools(deps) {
-  const schemaCache = createTtlCache({ max: 64, ttlMs: 15_000 });
+  const schemaCache = deps.schemaCache ?? createTtlCache({ max: 64, ttlMs: 15_000 });
   const {
     getStore,
     getReadOnly,
@@ -177,10 +179,12 @@ export function createDbTools(deps) {
           store.recordTestResult(conn.id, true, null, res.version);
           return { connectionId: conn.id, driver: conn.driver, ...res };
         } catch (err) {
-          let msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
-          for (const sec of store.getAllSecretValues()) {
-            if (sec && msg.includes(sec)) msg = msg.split(sec).join('[REDACTED]');
-          }
+          const msg = String(
+            scrubSecretsDeep(err instanceof Error ? err.message : String(err), store.getAllSecretValues(), {
+              minLen: 4,
+              redactInline: true,
+            })
+          );
           store.recordTestResult(conn.id, false, msg);
           throw new Error(`Connection test failed for "${conn.id}": ${msg}`);
         }
@@ -221,14 +225,17 @@ export function createDbTools(deps) {
           objects = await withDbAuthCooldown(conn, getAuthCooldown(), () => listDbSchemas(conn));
           schemaCache.set(cacheKey, objects);
         }
+        const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+        const visibleObjects =
+          blocked.size > 0 ? objects.filter((item) => !isTableBlocked(blocked, item.name, item.schema)) : objects;
         store.recordUse(conn.id);
         onMetric('query');
         return {
           connectionId: conn.id,
           driver: conn.driver,
-          count: objects.length,
+          count: visibleObjects.length,
           cached,
-          objects,
+          objects: visibleObjects,
         };
       },
     },
@@ -269,12 +276,20 @@ export function createDbTools(deps) {
         const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
         const tableName = String(args.table);
         const schemaName = typeof args.schema === 'string' ? args.schema : undefined;
+        const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+        const defaultSchema =
+          schemaName || (conn.driver === 'postgres' ? 'public' : conn.driver === 'duckdb' ? 'main' : undefined);
+        if (isTableBlocked(blocked, tableName, defaultSchema)) {
+          throw new Error(`Access denied: table "${tableName}" is in blockedTables for this connection.`);
+        }
         const cacheKey = `${conn.id}:table:${schemaName || ''}:${tableName}`;
         let info = /** @type {Awaited<ReturnType<typeof describeDbTable>> | undefined} */ (schemaCache.get(cacheKey));
         const cached = info !== undefined;
         if (!info) {
           info = await withDbAuthCooldown(conn, getAuthCooldown(), () => describeDbTable(conn, tableName, schemaName));
           schemaCache.set(cacheKey, info);
+        } else if (isTableBlocked(blocked, info.table, info.schema)) {
+          throw new Error(`Access denied: table "${tableName}" is in blockedTables for this connection.`);
         }
         store.recordUse(conn.id);
         onMetric('query');
@@ -501,7 +516,9 @@ export function createDbTools(deps) {
           throw new Error(`Writes were disabled on "${liveConn.id}" while awaiting approval; write aborted.`);
         }
 
-        const res = await executeDbWrite(liveConn, sql, Array.isArray(args.params) ? args.params : []);
+        const res = await withDbAuthCooldown(liveConn, getAuthCooldown(), () =>
+          executeDbWrite(liveConn, sql, Array.isArray(args.params) ? args.params : [])
+        );
         schemaCache.deleteByPrefix(`${liveConn.id}:`);
         store.recordUse(conn.id);
         onMetric('write');
@@ -778,8 +795,8 @@ export function createDbTools(deps) {
         }
 
         if (classified.kind === 'write') {
-          const callerScopes = Array.isArray(ctx?.scopes) ? ctx.scopes : null;
-          if (callerScopes && !callerScopes.includes('*') && !callerScopes.includes('db:write')) {
+          const callerScopes = Array.isArray(ctx?.scopes) ? ctx.scopes : [];
+          if (!callerScopes.includes('*') && !callerScopes.includes('db:write')) {
             onMetric('writeBlocked');
             throw new Error(`Insufficient scope: Redis write command "${classified.command}" requires "db:write".`);
           }
@@ -828,13 +845,17 @@ export function createDbTools(deps) {
             onMetric('writeBlocked');
             throw new Error(`Writes were disabled on "${liveConn.id}" while awaiting approval; Redis write aborted.`);
           }
-          const res = await executeRedisDbCommand(liveConn, classified.command, cmdArgs);
+          const res = await withDbAuthCooldown(liveConn, getAuthCooldown(), () =>
+            executeRedisDbCommand(liveConn, classified.command, cmdArgs)
+          );
           store.recordUse(liveConn.id);
           onMetric('write');
           return { connectionId: liveConn.id, driver: liveConn.driver, ...res };
         }
 
-        const res = await executeRedisDbCommand(conn, classified.command, cmdArgs);
+        const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          executeRedisDbCommand(conn, classified.command, cmdArgs)
+        );
         store.recordUse(conn.id);
         onMetric('query');
         return { connectionId: conn.id, driver: conn.driver, ...res };

@@ -27,3 +27,20 @@ test('editor.bundle.js exists, parses cleanly, and stays within size budgets', a
   // Ensure our custom theme in editor-client.js never exceeds font-weight 500
   assert.equal(/fontWeight\s*:\s*['"]?(?:600|700|800|900|bold|bolder)/i.test(src), false);
 });
+
+test('lintYamlText flags leading tabs outside blocks and skips literal/folded block scalars', async () => {
+  const { lintYamlText } = await import('../../src/shared/editor-client.js');
+
+  const withTab = lintYamlText('name: demo\n\tbad: true\n');
+  assert.equal(withTab.length, 1);
+  assert.match(withTab[0].message, /spaces, not tabs/i);
+
+  const literalBlock = lintYamlText('script: |\n\techo one\n  echo two\n\t  echo three\nnext: ok\n\tbad: true\n');
+  assert.equal(literalBlock.length, 1, 'should skip literal block tabs and catch tab after block ends');
+
+  const indentedLiteral = lintYamlText('steps:\n  - run: |-\n      echo a\n      \techo b\n\tbad: 1\n');
+  assert.equal(indentedLiteral.length, 1);
+
+  const foldedBlock = lintYamlText('desc: >\n  line 1\n  \tline 2\n  \n  line 3\n\tbad: 2\n');
+  assert.equal(foldedBlock.length, 1);
+});

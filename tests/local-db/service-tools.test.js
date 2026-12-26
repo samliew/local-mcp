@@ -7,8 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import { renderDbDashboardView } from '../../src/local-db/dashboard-view.js';
 import { LocalDbService } from '../../src/local-db/service.js';
+import { __setPgModuleForTest, closePostgresPools } from '../../src/local-db/drivers/postgres-driver.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { AuthCooldownTracker } from '../../src/shared/auth-cooldown.js';
+import { createTtlCache } from '../../src/shared/cache.js';
 import { SettingsStore } from '../../src/shared/settings-store.js';
 import { createDbTools } from '../../src/local-db/tools.js';
 
@@ -595,6 +598,240 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       );
       assert.equal(jsonRes.format, 'json');
       assert.equal(jsonRes.rowCount, 1);
+    });
+
+    it('invalidates schemaCache on upsert/delete/resetPool, re-filters blockedTables on cache hits, and propagates clientIp', async () => {
+      const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-db-cache-')));
+      const file = path.join(tmp, 'cache.db');
+      const seed = new DatabaseSync(file);
+      seed.exec(`
+        CREATE TABLE pub_items (id INTEGER PRIMARY KEY, val TEXT);
+        CREATE TABLE secret_audit (id INTEGER PRIMARY KEY, note TEXT);
+      `);
+      seed.close();
+
+      const settingsStore = new SettingsStore(path.join(tmp, 'config.json'));
+      await settingsStore.load();
+      const approvalQueue = new ApprovalQueue();
+      const svc = new LocalDbService({
+        enabled: true,
+        settingsStore,
+        approvalQueue,
+      });
+
+      try {
+        const store = svc.getConnectionStore();
+        await store.upsert({
+          id: 'cache-db',
+          name: 'Cache DB',
+          driver: 'sqlite',
+          filePath: file,
+          allowWrites: true,
+          blockedTables: [],
+        });
+
+        // Warm schema and table caches
+        const s1 = /** @type {any} */ (
+          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+        );
+        assert.equal(s1.cached, false);
+        assert.ok(s1.objects.some((/** @type {any} */ o) => o.name === 'secret_audit'));
+
+        const s2 = /** @type {any} */ (
+          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+        );
+        assert.equal(s2.cached, true);
+
+        const d1 = /** @type {any} */ (
+          await svc.callTool(
+            'db_describe_table',
+            { connectionId: 'cache-db', table: 'secret_audit' },
+            { scopes: ['db:read'] }
+          )
+        );
+        assert.equal(d1.cached, false);
+        assert.equal(d1.table, 'secret_audit');
+
+        // Updating blockedTables via store.upsert must invalidate cache and never leak secret_audit
+        await store.upsert({
+          id: 'cache-db',
+          blockedTables: ['secret_audit'],
+        });
+        const s3 = /** @type {any} */ (
+          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+        );
+        assert.equal(s3.cached, false);
+        assert.ok(!s3.objects.some((/** @type {any} */ o) => o.name === 'secret_audit'));
+
+        await assert.rejects(
+          () =>
+            svc.callTool(
+              'db_describe_table',
+              { connectionId: 'cache-db', table: 'secret_audit' },
+              { scopes: ['db:read'] }
+            ),
+          /blockedTables/i
+        );
+
+        // resetPool invalidates cache even for SQLite
+        const s4 = /** @type {any} */ (
+          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+        );
+        assert.equal(s4.cached, true);
+        await svc.resetPool('cache-db');
+        const s5 = /** @type {any} */ (
+          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+        );
+        assert.equal(s5.cached, false);
+
+        // Store delete also invalidates cache
+        await store.delete('cache-db');
+        assert.equal(svc._schemaCache.size, 0);
+
+        // Direct cache-hit blockedTables re-filtering (even when cache is stale/un-invalidated)
+        const sharedCache = createTtlCache({ max: 16, ttlMs: 15_000 });
+        sharedCache.set('c1:schemas', [
+          { schema: 'main', name: 'public_t', type: 'table' },
+          { schema: 'main', name: 'newly_blocked', type: 'table' },
+        ]);
+        sharedCache.set('c1:table::newly_blocked', {
+          schema: 'main',
+          table: 'newly_blocked',
+          columns: [],
+          indexes: [],
+        });
+        const directTools = createDbTools({
+          getStore: () =>
+            /** @type {any} */ ({
+              getFull: () => ({
+                id: 'c1',
+                name: 'C1',
+                driver: 'sqlite',
+                filePath: file,
+                enabled: true,
+                allowWrites: false,
+                blockedTables: ['newly_blocked'],
+                redactedColumns: [],
+              }),
+              listPublic: () => [],
+              recordUse: () => {},
+              getAllSecretValues: () => [],
+            }),
+          getReadOnly: () => false,
+          schemaCache: sharedCache,
+        });
+        assert.equal(directTools.length, 10);
+        const directMap = new Map(directTools.map((t) => [t.name, t]));
+        const filtered = await /** @type {any} */ (directMap.get('db_list_schemas')).handler(
+          { connectionId: 'c1' },
+          {}
+        );
+        assert.equal(filtered.cached, true);
+        assert.deepEqual(
+          filtered.objects.map((/** @type {any} */ o) => o.name),
+          ['public_t']
+        );
+        await assert.rejects(
+          () =>
+            /** @type {any} */ (directMap.get('db_describe_table')).handler(
+              { connectionId: 'c1', table: 'newly_blocked' },
+              {}
+            ),
+          /blockedTables/i
+        );
+
+        // Real clientIp propagation into ApprovalQueue
+        await store.upsert({
+          id: 'ip-db',
+          name: 'IP DB',
+          driver: 'sqlite',
+          filePath: file,
+          allowWrites: true,
+          allowRemoteMcp: true,
+        });
+        /** @type {Array<import('../../src/shared/approval-queue.js').PendingApprovalSnapshot>} */
+        const reqs = [];
+        approvalQueue.once('requested', (snap) => {
+          reqs.push(snap);
+          approvalQueue.decide(snap.id, false, 'check ip');
+        });
+        await assert.rejects(
+          () =>
+            svc.callTool(
+              'db_execute',
+              { connectionId: 'ip-db', sql: "INSERT INTO pub_items (val) VALUES ('x')" },
+              { scopes: ['db:read', 'db:write'] },
+              { clientIp: '198.51.100.7' }
+            ),
+          /check ip/
+        );
+        assert.equal(reqs[0].clientIp, '198.51.100.7');
+      } finally {
+        await svc.stop();
+        await rm(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('guards db_execute with AuthCooldownTracker on Postgres auth failure', async () => {
+      let connectAttempts = 0;
+      class AuthFailPool {
+        on() {}
+        async connect() {
+          connectAttempts += 1;
+          const err = /** @type {Error & { code?: string }} */ (
+            new Error('password authentication failed for user "u"')
+          );
+          err.code = '28P01';
+          throw err;
+        }
+        async end() {}
+      }
+      __setPgModuleForTest({ Pool: AuthFailPool });
+      const tracker = new AuthCooldownTracker({ cooldownMs: 60_000 });
+      const pgConn = /** @type {any} */ ({
+        id: 'pg-lockout',
+        name: 'PG Lockout',
+        driver: 'postgres',
+        enabled: true,
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'app',
+        username: 'u',
+        allowWrites: true,
+        blockedTables: [],
+        redactedColumns: [],
+        secrets: { password: 'bad-password' },
+      });
+      const tools = createDbTools({
+        getStore: () =>
+          /** @type {any} */ ({
+            getFull: (/** @type {string} */ id) => (id === 'pg-lockout' ? pgConn : null),
+            listPublic: () => [pgConn],
+            recordUse: () => {},
+            getAllSecretValues: () => ['bad-password'],
+          }),
+        getReadOnly: () => false,
+        getAuthCooldown: () => tracker,
+      });
+      const execTool = /** @type {any} */ (tools.find((t) => t.name === 'db_execute'));
+      const approveCtx = { requestApproval: async () => ({ approved: true }) };
+      try {
+        await assert.rejects(
+          () => execTool.handler({ connectionId: 'pg-lockout', sql: "INSERT INTO t VALUES ('a')" }, approveCtx),
+          /password authentication failed/
+        );
+        assert.equal(connectAttempts, 1);
+
+        // Second attempt must be short-circuited by cooldown without touching driver
+        await assert.rejects(
+          () => execTool.handler({ connectionId: 'pg-lockout', sql: "INSERT INTO t VALUES ('b')" }, approveCtx),
+          /paused for .* after a rejected credential/i
+        );
+        assert.equal(connectAttempts, 1);
+      } finally {
+        await closePostgresPools();
+        __setPgModuleForTest(null);
+      }
     });
   });
 }

@@ -84,18 +84,10 @@ export function computeDbCredentialFingerprint(conn) {
  */
 export async function withDbAuthCooldown(conn, authCooldown, fn) {
   const fp = computeDbCredentialFingerprint(conn);
-  if (authCooldown && fp) {
-    authCooldown.assertNotBlocked('db', conn.id, fp, conn.name || conn.id);
+  if (!authCooldown || !fp) {
+    return fn();
   }
-  try {
-    return await fn();
-  } catch (err) {
-    if (authCooldown && fp && isDbAuthFailureError(conn.driver, err)) {
-      const msg = err instanceof Error ? err.message : String(err);
-      authCooldown.recordAuthFailure('db', conn.id, fp, msg);
-    }
-    throw err;
-  }
+  return authCooldown.run('db', conn.id, fp, (err) => isDbAuthFailureError(conn.driver, err), fn, conn.name || conn.id);
 }
 
 /**
@@ -122,7 +114,7 @@ export async function resetDbPool(id) {
  * @param {string} [schemaName]
  * @returns {boolean}
  */
-function isTableBlocked(blocked, tableName, schemaName) {
+export function isTableBlocked(blocked, tableName, schemaName) {
   const tbl = String(tableName || '')
     .trim()
     .toLowerCase();

@@ -7,11 +7,9 @@
  * boundaries (explicit `allowUnattendedWrite`, aggregated `ApprovalQueue` grants,
  * static scope union preflight, and TOCTOU Read-Only checks).
  */
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
 import { describeCronExpression } from './cron-describe.js';
@@ -21,23 +19,9 @@ import { handleInboundWebhook, WebhookSecretStore } from './webhook-trigger.js';
 import { WorkflowRunner } from './workflow-runner.js';
 import { WorkflowStore } from './workflow-store.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const AUTOMATION_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_AUTOMATION_PANEL_URI = 'ui://local-automation/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedAutomationPanelHtml;
-function loadAutomationPanelHtml() {
-  if (cachedAutomationPanelHtml !== undefined) return cachedAutomationPanelHtml;
-  try {
-    cachedAutomationPanelHtml = fs.readFileSync(AUTOMATION_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedAutomationPanelHtml = null;
-  }
-  return cachedAutomationPanelHtml;
-}
+const loadAutomationPanelHtml = createPanelHtmlLoader(import.meta.url, 'mcp-app/panel.html');
 
 /**
  * `Local Automation` MCP service (`id: 'automation'`, `routePrefix: '/automation'`).
@@ -104,7 +88,10 @@ export class LocalAutomationService extends McpServiceBase {
 
     const dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
 
-    this._webhookSecrets = new WebhookSecretStore(path.join(dataDir, 'automation', 'webhook-secrets.json'));
+    this._webhookSecrets = new WebhookSecretStore(path.join(dataDir, 'automation', 'webhook-secrets.json'), {
+      auditStore: options.auditStore ?? null,
+      getAuditStore: options.getAuditStore,
+    });
     this._webhookNotifier = options.webhookNotifier ?? null;
     this._webhookInFlight = { count: 0 };
 
@@ -139,9 +126,11 @@ export class LocalAutomationService extends McpServiceBase {
     const origRecordRun = this._workflowStore.recordRun.bind(this._workflowStore);
     this._workflowStore.recordRun = (record) => {
       origRecordRun(record);
-      this._telemetry.workflowRuns += 1;
-      if (record.trigger === 'cron') this._telemetry.scheduledRuns += 1;
-      if (record.status === 'failed' || record.status === 'cancelled') this._telemetry.failedRuns += 1;
+      if (record.status !== 'running') {
+        this._telemetry.workflowRuns += 1;
+        if (record.trigger === 'cron') this._telemetry.scheduledRuns += 1;
+        if (record.status === 'failed' || record.status === 'cancelled') this._telemetry.failedRuns += 1;
+      }
     };
 
     this._runner = new WorkflowRunner({
@@ -207,10 +196,15 @@ export class LocalAutomationService extends McpServiceBase {
         if (!this._approvalQueue) {
           throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
         }
+        const reqClientIp =
+          typeof (/** @type {{ clientIp?: string }} */ (opts).clientIp) === 'string' &&
+          /** @type {{ clientIp?: string }} */ (opts).clientIp?.trim()
+            ? /** @type {string} */ (/** @type {{ clientIp?: string }} */ (opts).clientIp?.trim())
+            : '127.0.0.1';
         const decision = await this._approvalQueue.requestApproval({
           toolName,
           argsSummary: summary,
-          clientIp: '127.0.0.1',
+          clientIp: reqClientIp,
           timeoutMs: this.approvalTimeoutMs,
           signal: opts.signal,
           grantable: opts.grantable ?? false,
@@ -372,14 +366,11 @@ export class LocalAutomationService extends McpServiceBase {
 
   /**
    * @override
-   * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
+   * @param {import('../shared/mcp-service-base.js').McpToolEntry} _tool
    * @param {unknown} _result
    */
-  _onToolExecuted(tool, _result) {
+  _onToolExecuted(_tool, _result) {
     this._telemetry.totalRequests += 1;
-    if (tool.name === 'automation_workflow_run' || tool.name.startsWith('macro_')) {
-      this._telemetry.workflowRuns += 1;
-    }
   }
 
   /**

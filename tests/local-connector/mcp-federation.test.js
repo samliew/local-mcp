@@ -526,4 +526,144 @@ describe('McpFederationManager guarded fetch & scope checks', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('prevents foo vs foo-bar prefix collisions, fails closed when unmatched, and forwards isEnforceRemoteTargetOptIn/clientIp/grantable', async () => {
+    const tmpDir = createTempDir();
+    try {
+      const settingsStore = new SettingsStore(path.join(tmpDir, 'config.json'));
+      await settingsStore.load();
+      const cfg = settingsStore.get();
+      await settingsStore.update({
+        services: {
+          ...cfg.services,
+          connector: {
+            ...cfg.services.connector,
+            enabled: true,
+            connections: [
+              {
+                id: 'foo',
+                name: 'Foo MCP',
+                kind: 'mcp-stdio',
+                command: 'node',
+                args: ['-v'],
+                enabled: true,
+                allowRemoteMcp: true,
+                baseUrl: '',
+                auth: { type: 'none' },
+                readOnly: false,
+                requireApproval: 'off',
+                pathAllowlist: [],
+              },
+              {
+                id: 'foo-bar',
+                name: 'Foo Bar MCP',
+                kind: 'mcp-stdio',
+                command: 'node',
+                args: ['-v'],
+                enabled: true,
+                allowRemoteMcp: false,
+                baseUrl: '',
+                auth: { type: 'none' },
+                readOnly: false,
+                requireApproval: 'off',
+                pathAllowlist: [],
+              },
+            ],
+          },
+        },
+      });
+
+      const approvalQueue = new ApprovalQueue();
+      /** @type {Array<{ clientIp: string, grantable: boolean | undefined }>} */
+      const seenApprovals = [];
+      approvalQueue.on('requested', (item) => {
+        seenApprovals.push({ clientIp: item.clientIp, grantable: item.grantable });
+        approvalQueue.decide(item.id, false, 'Denied');
+      });
+
+      const enforceOptInSvc = new LocalConnectorService({
+        enabled: true,
+        settingsStore,
+        approvalQueue,
+        isEnforceRemoteTargetOptIn: () => true,
+      });
+
+      // Longest-prefix fallback for unowned tool entries prevents foo matching foo-bar
+      assert.equal(
+        enforceOptInSvc._isToolVisibleForCaller(/** @type {any} */ ({ name: 'mcp_foo_bar_delete' }), {
+          isLocalhost: false,
+          isRemoteClient: true,
+        }),
+        false
+      );
+      assert.equal(
+        enforceOptInSvc._isToolVisibleForCaller(/** @type {any} */ ({ name: 'mcp_foo_read' }), {
+          isLocalhost: false,
+          isRemoteClient: true,
+        }),
+        true
+      );
+      // Explicit connectionId always wins (no prefix collision even if tool name starts with mcp_foo_)
+      assert.equal(
+        enforceOptInSvc._isToolVisibleForCaller(
+          /** @type {any} */ ({ name: 'mcp_foo_secret', connectionId: 'foo-bar' }),
+          { isLocalhost: false, isRemoteClient: true }
+        ),
+        false
+      );
+      // Unmatched or deleted connectionId fails closed
+      assert.equal(
+        enforceOptInSvc._isToolVisibleForCaller(/** @type {any} */ ({ name: 'mcp_deleted_tool' }), {
+          isLocalhost: false,
+          isRemoteClient: true,
+        }),
+        false
+      );
+      assert.equal(
+        enforceOptInSvc._isToolVisibleForCaller(
+          /** @type {any} */ ({ name: 'mcp_foo_orphan', connectionId: 'deleted-conn' }),
+          { isLocalhost: false, isRemoteClient: true }
+        ),
+        false
+      );
+
+      // isEnforceRemoteTargetOptIn: () => false is forwarded to McpServiceBase super()
+      const optOutSvc = new LocalConnectorService({
+        enabled: true,
+        settingsStore,
+        approvalQueue,
+        isEnforceRemoteTargetOptIn: () => false,
+      });
+      assert.equal(optOutSvc._isEnforceRemoteTargetOptIn(), false);
+      assert.equal(
+        optOutSvc._isToolVisibleForCaller(
+          /** @type {any} */ ({ name: 'mcp_foo_bar_delete', connectionId: 'foo-bar' }),
+          { isLocalhost: false, isRemoteClient: true }
+        ),
+        true
+      );
+
+      // _requestFederatedApproval honors explicit clientIp and grantable: false
+      await assert.rejects(
+        () =>
+          enforceOptInSvc._requestFederatedApproval('mcp_foo_delete', 'delete', {
+            clientIp: '198.51.100.9',
+            grantable: false,
+          }),
+        /Denied/i
+      );
+      assert.deepEqual(seenApprovals[0], { clientIp: '198.51.100.9', grantable: false });
+
+      // AsyncLocalStorage propagates runtime.clientIp through callTool
+      await enforceOptInSvc._requestClientIp.run('203.0.113.7', async () => {
+        await assert.rejects(() => enforceOptInSvc._requestFederatedApproval('mcp_foo_write', 'write'), /Denied/i);
+      });
+      assert.deepEqual(seenApprovals[1], { clientIp: '203.0.113.7', grantable: true });
+
+      await enforceOptInSvc.stop();
+      await optOutSvc.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -408,4 +408,79 @@ describe('Local Connector HTTP client', () => {
     assert.equal(truncRes.truncated, true);
     assert.ok(String(truncRes.body).includes('[truncated]'));
   });
+
+  it('scrubs short secrets (>=4), object keys, deep nesting, __proto__, and inline error credentials', async () => {
+    const scrubList = buildSecretScrubList({ apiKey: 'abcd' });
+    assert.ok(scrubList.includes('abcd'));
+    assert.equal(scrubSecrets('tok=abcd', scrubList), 'tok=[REDACTED]');
+
+    // Build JSON deeper than maxDepth=16 with secret in key, value, inline cred, and __proto__
+    /** @type {any} */
+    let deep = { leaf: 'ok' };
+    for (let i = 0; i < 18; i += 1) {
+      deep = { nest: deep };
+    }
+    const rawJson = `{"__proto__":{"polluted":true},"key_abcd":"val_abcd","note":"password is supersecretval","deep":${JSON.stringify(deep)}}`;
+
+    const client = new ConnectorHttpClient({
+      connectionStore: /** @type {any} */ ({
+        getSettings: () => ({ maxResponseBytes: 16384, timeoutMs: 5000 }),
+        recordHealth: () => {},
+        get: () => undefined,
+      }),
+      oauthManager: /** @type {any} */ ({
+        getAccessToken: async () => '',
+        forceRefresh: async () => '',
+      }),
+      fetchFn: async () => ({
+        finalUrl: 'https://api.example.com/test',
+        status: 200,
+        contentType: 'application/json',
+        headers: {},
+        body: Buffer.from(rawJson, 'utf8'),
+      }),
+    });
+
+    const conn = /** @type {any} */ ({
+      id: 'scrub-api',
+      name: 'Scrub API',
+      kind: 'rest',
+      baseUrl: 'https://api.example.com',
+      auth: { type: 'apiKey', apiKey: { in: 'header', name: 'X-Api-Key' } },
+      secrets: { apiKey: 'abcd' },
+      enabled: true,
+      readOnly: false,
+      requireApproval: 'off',
+      pathAllowlist: [],
+    });
+
+    const res = await client.executeRequest({ conn, method: 'GET', path: '/test' });
+    const body = /** @type {Record<string, any>} */ (res.body);
+    assert.equal({}.hasOwnProperty.call(body, '__proto__'), false);
+    assert.equal(/** @type {any} */ ({}).polluted, undefined);
+    assert.equal(body['key_[REDACTED]'], 'val_[REDACTED]');
+    assert.ok(!String(body.note).includes('supersecretval'));
+    assert.ok(JSON.stringify(body.deep).includes('[TRUNCATED]'));
+
+    // executeRequest catch path redacts inline credentials even when not in scrubList
+    const errClient = new ConnectorHttpClient({
+      connectionStore: /** @type {any} */ ({
+        getSettings: () => ({ maxResponseBytes: 4096, timeoutMs: 5000 }),
+        recordHealth: () => {},
+        get: () => undefined,
+      }),
+      oauthManager: /** @type {any} */ ({
+        getAccessToken: async () => '',
+        forceRefresh: async () => '',
+      }),
+      fetchFn: async () => {
+        throw new Error('Upstream failed for https://user:secretpass@api.example.com/x');
+      },
+    });
+    await assert.rejects(
+      () =>
+        errClient.executeRequest({ conn: { ...conn, auth: { type: 'none' }, secrets: {} }, method: 'GET', path: '/x' }),
+      (/** @type {Error} */ err) => !err.message.includes('secretpass') && err.message.includes('[REDACTED]')
+    );
+  });
 });

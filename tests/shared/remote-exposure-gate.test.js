@@ -99,10 +99,13 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-remote-folder-')));
     const pubDir = path.join(tmp, 'public-docs');
     const privDir = path.join(tmp, 'private-vault');
+    const defaultDir = path.join(tmp, 'default-local');
     await fs.mkdir(pubDir, { recursive: true });
     await fs.mkdir(privDir, { recursive: true });
+    await fs.mkdir(defaultDir, { recursive: true });
     await fs.writeFile(path.join(pubDir, 'hello.txt'), 'public ok', 'utf8');
     await fs.writeFile(path.join(privDir, 'secret.txt'), 'private data', 'utf8');
+    await fs.writeFile(path.join(defaultDir, 'local.txt'), 'default local', 'utf8');
 
     try {
       const auditLog = new AuditLog({ maxEntries: 50 });
@@ -112,11 +115,12 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
       });
       svc.mounts.addMount(pubDir, { readOnly: false, allowRemoteMcp: true });
       svc.mounts.addMount(privDir, { readOnly: false, allowRemoteMcp: false });
+      svc.mounts.addMount(defaultDir, { readOnly: false });
 
       const localList = /** @type {any} */ (
         await svc.callTool('list_mounts', {}, { scopes: ['folder:read'], isLocalhost: true, isRemoteClient: false })
       );
-      assert.equal(localList.mounts.length, 2);
+      assert.equal(localList.mounts.length, 3);
 
       const remoteList = /** @type {any} */ (
         await svc.callTool('list_mounts', {}, { scopes: ['folder:read'], isLocalhost: false, isRemoteClient: true })

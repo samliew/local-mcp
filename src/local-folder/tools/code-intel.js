@@ -856,7 +856,7 @@ export function createAstTools() {
               throw new Error(liveGuard.reason || `Secret Guard blocked ${edit.relPath} after approval.`);
             }
             if (typeof ctx.mounts.verifyWithinMount === 'function') {
-              await ctx.mounts.verifyWithinMount(liveMount, edit.absPath);
+              await ctx.mounts.verifyWithinMount(edit.absPath, liveMount.name);
             }
           }
         }

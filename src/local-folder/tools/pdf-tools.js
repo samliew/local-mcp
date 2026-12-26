@@ -207,7 +207,7 @@ async function maybeApprovePdfWrite(ctx, sec, toolName, mountName, relPath, titl
   if (typeof ctx.mounts?.resolvePath === 'function') {
     const resolved = await ctx.mounts.resolvePath({ mount: mountName, path: relPath });
     if (typeof ctx.mounts?.verifyWithinMount === 'function') {
-      await ctx.mounts.verifyWithinMount(resolved.mount, resolved.absPath);
+      await ctx.mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
     }
   }
 }

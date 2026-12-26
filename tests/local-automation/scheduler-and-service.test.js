@@ -460,4 +460,73 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('counts workflowRuns, scheduledRuns, and failedRuns exactly once per completed/failed run', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-auto-telem-'));
+    try {
+      let shouldFail = false;
+      const svc = new LocalAutomationService({
+        enabled: true,
+        dataDir: tmpDir,
+        dispatchTool: async () => {
+          if (shouldFail) throw new Error('boom');
+          return { content: [{ type: 'text', text: '{"ok":true}' }] };
+        },
+        inspectTool: () => ({ isReadOnly: true, requiredScope: 'folder:read', isFederatedUntrusted: false }),
+      });
+      await svc.start();
+      svc.getWorkflowStore().upsert({
+        id: 'telem-wf',
+        name: 'Telemetry WF',
+        enabled: true,
+        exposeAsTool: true,
+        schedule: { cron: '*/5 * * * *', enabled: true, timezone: 'UTC', allowUnattendedWrite: false },
+        steps: [{ id: 's1', service: 'folder', tool: 'folder_list', readOnlyHint: true }],
+      });
+      svc.syncWorkflows();
+
+      const auth = {
+        method: /** @type {'token'} */ ('token'),
+        scopes: ['automation:read', 'automation:write', 'folder:read'],
+      };
+      // 1. MCP automation_workflow_run
+      await svc._dispatchRpc(
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'automation_workflow_run', arguments: { id: 'telem-wf' } },
+        },
+        auth,
+        '127.0.0.1',
+        'POST',
+        '/automation'
+      );
+      assert.equal(svc.getTelemetry().workflowRuns, 1);
+      assert.equal(svc.getTelemetry().scheduledRuns, 0);
+      assert.equal(svc.getTelemetry().failedRuns, 0);
+
+      // 2. Macro invocation
+      await svc._dispatchRpc(
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'macro_telem-wf', arguments: {} } },
+        auth,
+        '127.0.0.1',
+        'POST',
+        '/automation'
+      );
+      assert.equal(svc.getTelemetry().workflowRuns, 2);
+
+      // 3. Cron run that fails
+      shouldFail = true;
+      await svc.getScheduler().executeScheduledWorkflow('telem-wf', new Date('2026-12-23T12:00:00Z'));
+      const t = svc.getTelemetry();
+      assert.equal(t.workflowRuns, 3);
+      assert.equal(t.scheduledRuns, 1);
+      assert.equal(t.failedRuns, 1);
+
+      await svc.stop();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

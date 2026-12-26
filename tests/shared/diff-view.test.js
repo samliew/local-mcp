@@ -57,3 +57,24 @@ test('renderStructuredDiffHtml strictly escapes HTML/XSS payloads', () => {
   assert.match(withoutMarks, /&lt;script&gt;/);
   assert.match(withoutMarks, /&lt;img /);
 });
+
+test('renderStructuredDiffHtml skips diffWordsWithSpace when line pair exceeds 2000 chars', () => {
+  const longOld = `${'a'.repeat(1100)} OLD <tag>`;
+  const longNew = `${'a'.repeat(1100)} NEW <img src=x>`;
+  const html = renderStructuredDiffHtml(longOld, longNew, { mode: 'split' });
+
+  assert.equal(html.includes('diff-word-del'), false);
+  assert.equal(html.includes('diff-word-add'), false);
+  assert.match(html, /&lt;tag&gt;/);
+  assert.match(html, /&lt;img src=x&gt;/);
+});
+
+test('renderStructuredDiffHtml caches modified pairs in unified mode with multi-line blocks', () => {
+  const html = renderStructuredDiffHtml('alpha old1\nbeta old2\ngamma\n', 'alpha new1\nbeta new2\ngamma\n', {
+    mode: 'unified',
+  });
+  assert.match(html, /<mark class="diff-word-del">old1<\/mark>/);
+  assert.match(html, /<mark class="diff-word-del">old2<\/mark>/);
+  assert.match(html, /<mark class="diff-word-add">new1<\/mark>/);
+  assert.match(html, /<mark class="diff-word-add">new2<\/mark>/);
+});

@@ -460,8 +460,16 @@ export function decide(input) {
     };
   }
 
-  // 5. Path allowlist check
-  const allowlisted = matchAllowlist(conn.pathAllowlist, upperMethod, normalizedPath);
+  // 5. Path allowlist check (preserve raw query string so query-bearing patterns remain active)
+  const rawInput = String(path ?? '').trim();
+  const qIdx = rawInput.indexOf('?');
+  const hIdx = rawInput.indexOf('#');
+  let rawQuery = '';
+  if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
+    rawQuery = hIdx === -1 ? rawInput.slice(qIdx) : rawInput.slice(qIdx, hIdx);
+  }
+  const pathForAllowlist = rawQuery ? `${normalizedPath}${rawQuery}` : normalizedPath;
+  const allowlisted = matchAllowlist(conn.pathAllowlist, upperMethod, pathForAllowlist);
 
   // 6. Effective connection readOnly & requireApproval (action override ?? connection setting)
   const effectiveReadOnly = action?.readOnly !== undefined ? action.readOnly : conn.readOnly;

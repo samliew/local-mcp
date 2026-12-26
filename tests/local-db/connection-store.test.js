@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -35,11 +35,25 @@ describe('local-db DbConnectionStore', () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('validates slugs, SQLite paths, SecretGuard blocks, and identifier lists', () => {
+  it('validates slugs, SQLite paths, SecretGuard blocks, and identifier lists', async () => {
     assert.deepEqual(normalizeIdentifierList('users, tokens, USERS, '), ['users', 'tokens']);
     assert.throws(() => validateSqliteFilePath(''), /requires a filePath/i);
     assert.throws(() => validateSqliteFilePath(':memory:'), /not allowed/i);
     assert.throws(() => validateSqliteFilePath(path.join(tmpDir, '.env')), /sensitive file path/i);
+
+    // Symlink pointing to a SecretGuard-blocked file must be rejected
+    const envTarget = path.join(tmpDir, '.env');
+    await writeFile(envTarget, 'SECRET=1');
+    const envLink = path.join(tmpDir, 'innocent.sqlite');
+    await symlink(envTarget, envLink);
+    assert.throws(() => validateSqliteFilePath(envLink), /sensitive file path/i);
+
+    // Non-existent DB path under a symlinked parent directory pointing to a SecretGuard dir must be rejected
+    const sshDir = path.join(tmpDir, '.ssh');
+    await mkdir(sshDir, { recursive: true });
+    const dirLink = path.join(tmpDir, 'safe-dir-link');
+    await symlink(sshDir, dirLink, 'dir');
+    assert.throws(() => validateSqliteFilePath(path.join(dirLink, 'new.sqlite')), /sensitive file path/i);
   });
 
   it('upserts SQLite & Postgres connections, masks secrets, toggles, tracks health, and deletes', async () => {

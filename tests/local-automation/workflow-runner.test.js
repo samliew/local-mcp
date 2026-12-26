@@ -8,6 +8,7 @@ import { validateWorkflowDefinition } from '../../src/local-automation/schema.js
 import { WorkflowRunner, verifyWorkflowApprovalGrant } from '../../src/local-automation/workflow-runner.js';
 import { WorkflowStore } from '../../src/local-automation/workflow-store.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
 
 describe('Local Automation — WorkflowRunner', () => {
   it('executes DAG layers in topological order, supports when skip and onError continue', async () => {
@@ -207,5 +208,47 @@ describe('WorkflowRunner fail-closed unknown tool classification', () => {
     });
     assert.equal(cls.isReadOnly, false);
     assert.equal(cls.requiredScope, 'folder:write');
+  });
+
+  it('propagates clientIp to ApprovalQueue and AuditLog entries', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-runner-ip-'));
+    try {
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      const approvalQueue = new ApprovalQueue();
+      const auditLog = new AuditLog({ maxEntries: 20 });
+      const runner = new WorkflowRunner({
+        workflowStore: store,
+        approvalQueue,
+        auditLog,
+        dispatchTool: async () => ({ content: [{ type: 'text', text: '{"ok":true}' }] }),
+        inspectTool: () => ({ isReadOnly: false, requiredScope: 'folder:write', isFederatedUntrusted: false }),
+      });
+
+      const wf = validateWorkflowDefinition({
+        id: 'ip-wf',
+        name: 'IP WF',
+        steps: [{ id: 'w1', service: 'folder', tool: 'folder_write' }],
+      });
+
+      const runPromise = runner.run(wf, {
+        callerScopes: ['folder:write'],
+        trigger: 'webhook',
+        clientIp: '203.0.113.42',
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+      const pending = approvalQueue.getPending();
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0].clientIp, '203.0.113.42');
+      approvalQueue.decide(pending[0].id, true);
+
+      const rec = await runPromise;
+      assert.equal(rec.status, 'completed');
+      const entries = auditLog.getRecent(5);
+      assert.ok(entries.length >= 1);
+      assert.equal(entries[0].clientIp, '203.0.113.42');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

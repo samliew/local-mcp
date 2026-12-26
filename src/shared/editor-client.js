@@ -118,17 +118,47 @@ function lintJsonText(text) {
 }
 
 /**
- * Lightweight structural YAML linter catching leading tabs (forbidden in YAML indentation).
+ * Lightweight structural YAML linter catching leading tabs (forbidden in YAML indentation),
+ * skipping literal (`|`) and folded (`>`) block scalar interiors.
  *
  * @param {string} text
  * @returns {Array<{ from: number, to: number, severity: 'error', message: string }>}
  */
-function lintYamlText(text) {
+export function lintYamlText(text) {
   /** @type {Array<{ from: number, to: number, severity: 'error', message: string }>} */
   const diagnostics = [];
   let offset = 0;
+  let inBlock = false;
+  let blockHeaderIndent = 0;
+  /** @type {number | null} */
+  let blockContentIndent = null;
+  const blockHeaderRe = /^( *)(?:-\s+|[^#\n]+?:\s+)[|>]([+-]?)(\d*)(?:\s+#.*)?$/;
   const lines = text.split('\n');
   for (const line of lines) {
+    if (inBlock) {
+      if (/^[ \r]*$/.test(line)) {
+        offset += line.length + 1;
+        continue;
+      }
+      const leadSpaces = (/^ */.exec(line) || [''])[0].length;
+      if (blockContentIndent === null) {
+        if (leadSpaces > blockHeaderIndent || (blockHeaderIndent === 0 && line.startsWith('\t'))) {
+          blockContentIndent = leadSpaces > blockHeaderIndent ? leadSpaces : 0;
+          offset += line.length + 1;
+          continue;
+        }
+        inBlock = false;
+      } else if (
+        (blockContentIndent > 0 && leadSpaces >= blockContentIndent) ||
+        (blockContentIndent === 0 && (leadSpaces > blockHeaderIndent || line.startsWith('\t')))
+      ) {
+        offset += line.length + 1;
+        continue;
+      } else {
+        inBlock = false;
+      }
+    }
+
     const tabIdx = /^ *\t/.exec(line);
     if (tabIdx) {
       const from = offset + tabIdx[0].length - 1;
@@ -138,6 +168,14 @@ function lintYamlText(text) {
         severity: 'error',
         message: 'YAML indentation must use spaces, not tabs.',
       });
+    } else if (!/^\s*#/.test(line)) {
+      const headerMatch = blockHeaderRe.exec(line.replace(/\r$/, ''));
+      if (headerMatch) {
+        inBlock = true;
+        blockHeaderIndent = headerMatch[1].length;
+        const explicitIndent = headerMatch[3] ? Number(headerMatch[3]) : 0;
+        blockContentIndent = explicitIndent > 0 ? blockHeaderIndent + explicitIndent : null;
+      }
     }
     offset += line.length + 1;
   }
@@ -161,7 +199,7 @@ function buildLanguageExtensions(lang) {
   }
 }
 
-/** @type {WeakMap<HTMLTextAreaElement, { view: EditorView, host: HTMLDivElement }>} */
+/** @type {WeakMap<HTMLTextAreaElement, { view: EditorView, host: HTMLDivElement, labelController: AbortController }>} */
 const mountedEditors = new WeakMap();
 
 /**
@@ -174,6 +212,7 @@ export function destroyEditor(textareaEl) {
   if (!textareaEl) return false;
   const entry = mountedEditors.get(textareaEl);
   if (!entry) return false;
+  entry.labelController.abort();
   entry.view.destroy();
   entry.host.remove();
   textareaEl.style.display = '';
@@ -193,7 +232,8 @@ export function mountEditor(textareaEl, options = {}) {
   destroyEditor(textareaEl);
 
   const lang = options.lang || 'text';
-  const readOnly = Boolean(options.readOnly || textareaEl.readOnly);
+  const disabled = Boolean(textareaEl.disabled);
+  const readOnly = Boolean(options.readOnly || textareaEl.readOnly || disabled);
   const doc = globalThis.document;
   if (!doc) return null;
 
@@ -255,6 +295,45 @@ export function mountEditor(textareaEl, options = {}) {
   if (readOnly) {
     extensions.push(EditorState.readOnly.of(true));
   }
+  if (disabled) {
+    extensions.push(EditorView.editable.of(false));
+  }
+
+  /** @type {HTMLElement[]} */
+  const labels = [];
+  if (textareaEl.labels && textareaEl.labels.length > 0) {
+    for (const lbl of Array.from(textareaEl.labels)) {
+      if (lbl) labels.push(lbl);
+    }
+  } else if (textareaEl.id && typeof doc.querySelectorAll === 'function') {
+    const escapedId =
+      typeof globalThis.CSS?.escape === 'function'
+        ? globalThis.CSS.escape(textareaEl.id)
+        : textareaEl.id.replace(/["\\]/g, '\\$&');
+    for (const lbl of Array.from(doc.querySelectorAll(`label[for="${escapedId}"]`))) {
+      labels.push(/** @type {HTMLElement} */ (lbl));
+    }
+  }
+
+  /** @type {Record<string, string>} */
+  const contentAttrs = {};
+  const ariaLabel = typeof textareaEl.getAttribute === 'function' ? textareaEl.getAttribute('aria-label') : null;
+  const ariaLabelledBy =
+    typeof textareaEl.getAttribute === 'function' ? textareaEl.getAttribute('aria-labelledby') : null;
+  if (ariaLabel) {
+    contentAttrs['aria-label'] = ariaLabel;
+  } else if (ariaLabelledBy) {
+    contentAttrs['aria-labelledby'] = ariaLabelledBy;
+  } else if (labels.length > 0) {
+    const lblText = labels[0].textContent?.trim();
+    if (lblText) contentAttrs['aria-label'] = lblText;
+  }
+  if (disabled) {
+    contentAttrs['aria-disabled'] = 'true';
+  }
+  if (Object.keys(contentAttrs).length > 0) {
+    extensions.push(EditorView.contentAttributes.of(contentAttrs));
+  }
 
   const view = new EditorView({
     state: EditorState.create({
@@ -264,7 +343,21 @@ export function mountEditor(textareaEl, options = {}) {
     parent: host,
   });
 
-  mountedEditors.set(textareaEl, { view, host });
+  const labelController = new globalThis.AbortController();
+  for (const lbl of labels) {
+    if (typeof lbl.addEventListener !== 'function') continue;
+    lbl.addEventListener(
+      'click',
+      (ev) => {
+        if (disabled) return;
+        ev.preventDefault();
+        view.focus();
+      },
+      { signal: labelController.signal }
+    );
+  }
+
+  mountedEditors.set(textareaEl, { view, host, labelController });
 
   return {
     view,
@@ -281,12 +374,6 @@ export function mountEditor(textareaEl, options = {}) {
   };
 }
 
-/**
- * Automatically mounts CodeMirror 6 on all unmounted `<textarea data-lmcp-editor="...">` inside `rootEl`.
- *
- * @param {ParentNode} [rootEl]
- * @returns {number} Number of editors newly mounted.
- */
 /**
  * Pushes a programmatically updated `<textarea>.value` into its mounted CodeMirror instance.
  *
@@ -305,6 +392,12 @@ export function syncFromTextarea(textareaEl) {
   return true;
 }
 
+/**
+ * Automatically mounts CodeMirror 6 on all unmounted `<textarea data-lmcp-editor="...">` inside `rootEl`.
+ *
+ * @param {ParentNode} [rootEl]
+ * @returns {number} Number of editors newly mounted.
+ */
 export function enhanceAll(rootEl = globalThis.document) {
   if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return 0;
   let count = 0;

@@ -6,11 +6,9 @@
  * outbound webhooks with per-connection allowlists, origin locking, self-port &
  * IMDS protection, `ApprovalQueue` scoped grants, and secret scrubbing.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_CONNECTOR_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { ConnectionStore } from './connection-store.js';
@@ -22,23 +20,9 @@ import { McpFederationManager } from './mcp-federation.js';
 import { buildProjectedMcpTools, createMcpFederationTools } from './mcp-federation-tools.js';
 import { createConnectorTools } from './tools.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const CONNECTOR_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_CONNECTOR_PANEL_URI = 'ui://local-connector/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedConnectorPanelHtml;
-function loadConnectorPanelHtml() {
-  if (cachedConnectorPanelHtml !== undefined) return cachedConnectorPanelHtml;
-  try {
-    cachedConnectorPanelHtml = fs.readFileSync(CONNECTOR_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedConnectorPanelHtml = null;
-  }
-  return cachedConnectorPanelHtml;
-}
+const loadConnectorPanelHtml = createPanelHtmlLoader(import.meta.url, 'mcp-app/panel.html');
 
 /**
  * Formats an approval summary with short critical fields first (within 200 chars).
@@ -108,11 +92,14 @@ export class LocalConnectorService extends McpServiceBase {
       trayEnabled: options.trayEnabled ?? false,
       readOnly: options.readOnly ?? false,
       isGlobalReadOnly: options.isGlobalReadOnly,
+      isEnforceRemoteTargetOptIn: options.isEnforceRemoteTargetOptIn,
       auditLog: options.auditLog ?? null,
       approvalQueue: options.approvalQueue ?? null,
       llmRouter: options.llmRouter ?? null,
     });
 
+    /** @type {AsyncLocalStorage<string>} */
+    this._requestClientIp = new AsyncLocalStorage();
     this._settingsStore = options.settingsStore ?? null;
     this._authCooldown = options.authCooldown ?? null;
     this._getConnectorSettings =
@@ -182,6 +169,8 @@ export class LocalConnectorService extends McpServiceBase {
     this._rateLimiter = new TokenBucketLimiter();
     /** @type {Set<string>} */
     this._projectedMcpToolNames = new Set();
+    /** @type {Map<string, string>} */
+    this._projectedMcpToolOwners = new Map();
 
     this._mcpFederation = new McpFederationManager({
       connectionStore: this._connectionStore,
@@ -229,25 +218,7 @@ export class LocalConnectorService extends McpServiceBase {
         getRateLimiter: () => this._rateLimiter,
         isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
         isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
-        requireApproval: async (toolName, summary, opts = {}) => {
-          if (!this._approvalQueue) {
-            throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
-          }
-          this._telemetry.approvalsRequested += 1;
-          const decision = await this._approvalQueue.requestApproval({
-            toolName,
-            argsSummary: summary,
-            clientIp: '127.0.0.1',
-            timeoutMs: this.approvalTimeoutMs,
-            signal: opts.signal,
-            scopeKey: opts.grantScopeKey,
-            grantable: true,
-            preview: /** @type {any} */ (opts.preview),
-          });
-          if (!decision.approved) {
-            throw new Error(decision.reason || `Operator denied ${toolName}.`);
-          }
-        },
+        requireApproval: (toolName, summary, opts) => this._requestFederatedApproval(toolName, summary, opts),
         onApiCall: () => {
           this._telemetry.apiCalls += 1;
         },
@@ -387,6 +358,35 @@ export class LocalConnectorService extends McpServiceBase {
   }
 
   /**
+   * Requests operator approval for federated MCP tool calls, propagating caller `clientIp`
+   * (via explicit `opts.clientIp` or request-scoped `AsyncLocalStorage`) and honoring `opts.grantable`.
+   *
+   * @param {string} toolName
+   * @param {string} summary
+   * @param {{ grantScopeKey?: string, grantable?: boolean, clientIp?: string, preview?: Record<string, unknown>, signal?: AbortSignal }} [opts]
+   */
+  async _requestFederatedApproval(toolName, summary, opts = {}) {
+    if (!this._approvalQueue) {
+      throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
+    }
+    this._telemetry.approvalsRequested += 1;
+    const rawIp = opts.clientIp ?? this._requestClientIp.getStore();
+    const requestApproval = this._createApprovalRequester(
+      { clientIp: rawIp, signal: opts.signal },
+      { timeoutMs: this.approvalTimeoutMs }
+    );
+    const decision = await requestApproval(toolName, summary, {
+      scopeKey: opts.grantScopeKey,
+      grantable: opts.grantable ?? true,
+      preview: /** @type {any} */ (opts.preview),
+      signal: opts.signal,
+    });
+    if (!decision.approved) {
+      throw new Error(decision.reason || `Operator denied ${toolName}.`);
+    }
+  }
+
+  /**
    * Re-synchronizes dynamically projected `mcp_<slug>_<toolName>` tools in the registry.
    */
   _syncProjectedMcpTools() {
@@ -394,30 +394,19 @@ export class LocalConnectorService extends McpServiceBase {
       this._tools.delete(prevName);
     }
     this._projectedMcpToolNames.clear();
+    this._projectedMcpToolOwners.clear();
+    /** @type {Map<string, string>} */
+    const ownerByExposedName = new Map();
+    for (const entry of this._mcpFederation.getProjectedTools()) {
+      ownerByExposedName.set(entry.tool.exposedName, entry.connection.id);
+    }
     const projected = buildProjectedMcpTools({
       getStore: () => this._connectionStore,
       getFederation: () => this._mcpFederation,
       getRateLimiter: () => this._rateLimiter,
       isEffectiveReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
-      requireApproval: async (toolName, summary, opts = {}) => {
-        if (!this._approvalQueue) {
-          throw new Error(`Approval required for ${toolName}, but approval queue is unavailable (fail closed).`);
-        }
-        this._telemetry.approvalsRequested += 1;
-        const decision = await this._approvalQueue.requestApproval({
-          toolName,
-          argsSummary: summary,
-          clientIp: '127.0.0.1',
-          timeoutMs: this.approvalTimeoutMs,
-          signal: opts.signal,
-          scopeKey: opts.grantScopeKey,
-          grantable: true,
-          preview: /** @type {any} */ (opts.preview),
-        });
-        if (!decision.approved) {
-          throw new Error(decision.reason || `Operator denied ${toolName}.`);
-        }
-      },
+      isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
+      requireApproval: (toolName, summary, opts) => this._requestFederatedApproval(toolName, summary, opts),
       onApiCall: () => {
         this._telemetry.apiCalls += 1;
       },
@@ -427,9 +416,29 @@ export class LocalConnectorService extends McpServiceBase {
     });
     for (const tool of projected) {
       if (this._tools.has(tool.name)) continue; // never collide with built-in tools
+      const ownerId = ownerByExposedName.get(tool.name);
+      if (ownerId) {
+        /** @type {any} */ (tool).connectionId = ownerId;
+        this._projectedMcpToolOwners.set(tool.name, ownerId);
+      }
       this.registerTool(tool);
       this._projectedMcpToolNames.add(tool.name);
     }
+  }
+
+  /**
+   * @override
+   * @param {string} name
+   * @param {Record<string, unknown>} args
+   * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string }} [runtime]
+   * @returns {Promise<unknown>}
+   */
+  callTool(name, args, authContext, runtime = {}) {
+    const clientIp =
+      typeof runtime.clientIp === 'string' && runtime.clientIp.trim() ? runtime.clientIp.trim() : undefined;
+    if (!clientIp) return super.callTool(name, args, authContext, runtime);
+    return this._requestClientIp.run(clientIp, () => super.callTool(name, args, authContext, runtime));
   }
 
   /** @override */
@@ -504,51 +513,61 @@ export class LocalConnectorService extends McpServiceBase {
   }
 
   /**
-   * Wires `ApprovalQueue` with `scopeKey` / `grantable` and short-field-first summaries.
+   * Checks whether a projected federated `mcp_*` tool is visible to the caller.
+   * Matches by explicit `connectionId` first (preventing prefix collisions like `foo` vs `foo-bar`),
+   * falls back to longest-prefix matching for unowned entries, and fails closed when unmatched.
    *
-   * @override
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, toolProfile?: string, clientIp?: string }} runtime
-   * @returns {Record<string, unknown>}
-   */
-  /**
    * @override
    * @param {import('../shared/mcp-service-base.js').McpToolEntry} tool
    * @param {Record<string, unknown> | undefined} authContext
    */
   _isToolVisibleForCaller(tool, authContext) {
     if (!tool.name.startsWith('mcp_')) return true;
+    const rawOwnerId = /** @type {{ connectionId?: unknown }} */ (/** @type {unknown} */ (tool)).connectionId;
+    const explicitOwnerId =
+      typeof rawOwnerId === 'string' && rawOwnerId ? rawOwnerId : this._projectedMcpToolOwners.get(tool.name);
     const conns = this._connectionStore.list().filter((c) => c.kind === 'mcp-stdio' || c.kind === 'mcp-http');
-    const matched = conns.find((c) => tool.name.startsWith(`mcp_${c.id.replace(/-/g, '_')}_`));
-    if (!matched) return true;
+    let matched;
+    if (explicitOwnerId) {
+      matched = conns.find((c) => c.id === explicitOwnerId);
+    } else if (this._projectedMcpToolNames.has(tool.name)) {
+      return false;
+    } else {
+      const sorted = [...conns].sort((a, b) => b.id.length - a.id.length);
+      matched = sorted.find(
+        (c) => tool.name.startsWith(`mcp_${c.id}_`) || tool.name.startsWith(`mcp_${c.id.replace(/-/g, '_')}_`)
+      );
+    }
+    if (!matched) return false;
     return isTargetAllowedForCaller(matched, authContext, {
       enforceRemoteTargetOptIn: this._isEnforceRemoteTargetOptIn(),
       defaultAllow: false,
     });
   }
 
-  /** @override @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime */
+  /**
+   * Wires `ApprovalQueue` with `scopeKey` / `grantable` and short-field-first summaries.
+   *
+   * @override
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime
+   * @returns {Record<string, unknown>}
+   */
   _buildToolContext(runtime) {
     const base = super._buildToolContext(runtime);
-    const approvalQueue = this._approvalQueue;
+    const requestApproval = this._createApprovalRequester(runtime, {
+      timeoutMs: this.approvalTimeoutMs,
+      grantable: false,
+    });
     return {
       ...base,
       requestApproval: async (
         /** @type {string} */ toolName,
         /** @type {Record<string, unknown>} */ args,
-        /** @type {{ scopeKey?: string, grantable?: boolean }} */ opts = {}
+        /** @type {{ scopeKey?: string, grantable?: boolean, preview?: import('../shared/approval-queue.js').ApprovalPreview | null }} */ opts = {}
       ) => {
-        if (!approvalQueue) return { approved: false, reason: 'Approval queue unavailable (fail closed).' };
         const sanitized = this._sanitizeAuditArgs(toolName, args);
         const argsSummary = formatConnectorApprovalSummary(toolName, sanitized);
-        return approvalQueue.requestApproval({
-          toolName,
-          argsSummary,
-          clientIp: runtime.clientIp ?? '127.0.0.1',
-          timeoutMs: this.approvalTimeoutMs,
-          signal: runtime.signal,
-          scopeKey: opts.scopeKey,
-          grantable: opts.grantable ?? false,
-        });
+        return requestApproval(toolName, argsSummary, opts);
       },
     };
   }

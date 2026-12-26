@@ -1,20 +1,8 @@
 // @ts-check
 import { diffLines, diffWordsWithSpace } from 'diff';
+import { escapeHtml } from './audit-formatter.js';
 
-/**
- * Escapes HTML special characters for safe rendering inside diff tables.
- *
- * @param {unknown} value
- * @returns {string}
- */
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const MAX_WORD_DIFF_LINE_SUM = 2000;
 
 /**
  * Splits a diff chunk value into individual lines without a phantom trailing empty line.
@@ -33,12 +21,16 @@ function splitChunkLines(chunkValue) {
 
 /**
  * Computes intra-line word-level HTML highlights for a modified line pair.
+ * Skips word-level diffing when `oldLine.length + newLine.length > MAX_WORD_DIFF_LINE_SUM`.
  *
  * @param {string} oldLine
  * @param {string} newLine
  * @returns {{ oldHtml: string, newHtml: string }}
  */
 function highlightModifiedPair(oldLine, newLine) {
+  if (oldLine.length + newLine.length > MAX_WORD_DIFF_LINE_SUM) {
+    return { oldHtml: escapeHtml(oldLine), newHtml: escapeHtml(newLine) };
+  }
   const parts = diffWordsWithSpace(oldLine, newLine);
   let oldHtml = '';
   let newHtml = '';
@@ -165,9 +157,18 @@ export function renderStructuredDiffHtml(oldText, newText, options = {}) {
         }
       } else {
         const pairLen = Math.min(delLines.length, addLines.length);
+        /** @type {Array<{ oldHtml: string, newHtml: string } | undefined>} */
+        const pairCache = new Array(pairLen);
+        const getPair = (/** @type {number} */ k) => {
+          let cached = pairCache[k];
+          if (!cached) {
+            cached = highlightModifiedPair(delLines[k], addLines[k]);
+            pairCache[k] = cached;
+          }
+          return cached;
+        };
         for (let k = 0; k < delLines.length && !truncated; k += 1) {
-          const oldHtml =
-            k < pairLen ? highlightModifiedPair(delLines[k], addLines[k]).oldHtml : escapeHtml(delLines[k]);
+          const oldHtml = k < pairLen ? getPair(k).oldHtml : escapeHtml(delLines[k]);
           pushRow({
             type: 'change',
             oldLn: oldLn++,
@@ -178,8 +179,7 @@ export function renderStructuredDiffHtml(oldText, newText, options = {}) {
           });
         }
         for (let k = 0; k < addLines.length && !truncated; k += 1) {
-          const newHtml =
-            k < pairLen ? highlightModifiedPair(delLines[k], addLines[k]).newHtml : escapeHtml(addLines[k]);
+          const newHtml = k < pairLen ? getPair(k).newHtml : escapeHtml(addLines[k]);
           pushRow({
             type: 'change',
             oldLn: '',
@@ -262,7 +262,7 @@ export function renderStructuredDiffHtml(oldText, newText, options = {}) {
     }
   }
 
-  const colSpan = mode === 'split' ? 4 : 4;
+  const colSpan = 4;
   const htmlRows = rows.map((r) => {
     if (r.type === 'collapse') {
       return `<tr class="diff-collapsed"><td colspan="${colSpan}" class="mono">… ${r.collapsedCount} unchanged lines …</td></tr>`;

@@ -14,9 +14,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
-import { redactInlineCredentials } from '../shared/audit-log.js';
+import { redactInlineCredentials, scrubSecretsDeep } from '../shared/audit-log.js';
 import { killProcessTree } from '../shared/force-stop.js';
 import { processRegistry } from '../shared/process-registry.js';
+import {
+  assertNoControlChars as assertNoControlCharsBase,
+  assertSafeCliArg as assertSafeCliArgBase,
+} from '../shared/subprocess-runner.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -160,11 +164,7 @@ export class MdmIpcError extends Error {
  * @returns {string}
  */
 function scrubToken(message, token) {
-  let out = String(message ?? '');
-  if (token && token.length >= 4) {
-    out = out.split(token).join('[REDACTED]');
-  }
-  return out;
+  return String(scrubSecretsDeep(String(message ?? ''), token ? [token] : [], { minLen: 4, redactInline: true }));
 }
 
 /**
@@ -174,11 +174,14 @@ function scrubToken(message, token) {
  * @param {string} value
  */
 function assertNoControlChars(fieldName, value) {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 32 || code === 127) {
-      throw new MdmIpcError(`Invalid control characters in "${fieldName}".`, 'invalid_argument', false);
-    }
+  try {
+    assertNoControlCharsBase(value, fieldName);
+  } catch (err) {
+    throw new MdmIpcError(
+      err instanceof Error ? err.message : `Invalid control characters in "${fieldName}".`,
+      'invalid_argument',
+      false
+    );
   }
 }
 
@@ -189,19 +192,7 @@ function assertNoControlChars(fieldName, value) {
  * @param {string} value
  */
 function assertSafeCliArg(fieldName, value) {
-  const str = String(value ?? '');
-  if (!str) {
-    throw new Error(`Missing required CLI argument "${fieldName}".`);
-  }
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code < 32 || code === 127) {
-      throw new Error(`Invalid control characters in CLI argument "${fieldName}".`);
-    }
-  }
-  if (str.startsWith('-')) {
-    throw new Error(`CLI argument "${fieldName}" must not start with "-".`);
-  }
+  assertSafeCliArgBase(String(value ?? ''), fieldName);
 }
 
 /**

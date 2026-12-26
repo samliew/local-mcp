@@ -1306,5 +1306,124 @@ describe('Local Connector MCP tools & service', () => {
       const started = await oauthStart.handler({ connectionId: 'oauth-api' }, {});
       assert.match(started.authorizeUrl, /connect=oauth-api/);
     });
+
+    it('gates connection_update/delete/toggle by remote exposure and re-fetches liveConn after approval', async () => {
+      /** @type {Map<string, any>} */
+      const map = new Map([
+        [
+          'priv-api',
+          {
+            id: 'priv-api',
+            name: 'Private API',
+            kind: 'rest',
+            baseUrl: 'https://priv.example.com',
+            enabled: true,
+            allowRemoteMcp: false,
+            auth: { type: 'none' },
+            readOnly: false,
+            requireApproval: 'writes',
+            pathAllowlist: [],
+          },
+        ],
+        [
+          'pub-api',
+          {
+            id: 'pub-api',
+            name: 'Public API',
+            kind: 'rest',
+            baseUrl: 'https://pub.example.com',
+            enabled: true,
+            allowRemoteMcp: true,
+            auth: { type: 'none' },
+            readOnly: false,
+            requireApproval: 'writes',
+            pathAllowlist: [],
+          },
+        ],
+      ]);
+      const store = /** @type {any} */ ({
+        get: (/** @type {string} */ id) => (map.has(id) ? { ...map.get(id) } : null),
+        upsert: async (/** @type {any} */ item) => {
+          map.set(item.id, { ...item });
+          return map.get(item.id);
+        },
+        delete: async (/** @type {string} */ id) => map.delete(id),
+        toggle: async (/** @type {string} */ id, /** @type {boolean} */ enabled) => {
+          const cur = map.get(id);
+          cur.enabled = enabled;
+          return { ...cur };
+        },
+        toPublic: (/** @type {any} */ c) => c,
+      });
+      const tools = new Map(
+        createConnectorTools({
+          getStore: () => store,
+          getHttpClient: () => /** @type {any} */ ({ executeRequest: async () => ({ status: 200, ok: true }) }),
+          getOAuthManager: () => /** @type {any} */ ({}),
+          getRateLimiter: () => /** @type {any} */ ({ consume: () => ({ allowed: true }) }),
+          getSettings: () => /** @type {any} */ ({ readOnly: false, defaultRateLimitPerMin: 60 }),
+          getReadOnly: () => false,
+          isEnforceRemoteTargetOptIn: () => true,
+          getBlockedLocalPorts: () => [8931, 8932, 8933],
+          getDashboardUrl: () => 'http://127.0.0.1:8933',
+        }).map((t) => [t.name, t])
+      );
+
+      const remoteCtx = {
+        isLocalhost: false,
+        isRemoteClient: true,
+        requestApproval: async () => ({ approved: true }),
+      };
+
+      // Remote callers cannot mutate local-only connections
+      await assert.rejects(
+        () => /** @type {any} */ (tools.get('connection_update')).handler({ id: 'priv-api', name: 'X' }, remoteCtx),
+        /not available to remote/i
+      );
+      await assert.rejects(
+        () => /** @type {any} */ (tools.get('connection_delete')).handler({ id: 'priv-api' }, remoteCtx),
+        /not available to remote/i
+      );
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (tools.get('connection_toggle')).handler({ id: 'priv-api', enabled: false }, remoteCtx),
+        /not available to remote/i
+      );
+
+      // Post-approval TOCTOU: operator change during approval is preserved when merging liveConn
+      const updateRes = /** @type {any} */ (
+        await /** @type {any} */ (tools.get('connection_update')).handler(
+          { id: 'pub-api', name: 'Agent Rename' },
+          {
+            isLocalhost: true,
+            isRemoteClient: false,
+            requestApproval: async () => {
+              const cur = map.get('pub-api');
+              cur.rateLimitPerMin = 12;
+              return { approved: true };
+            },
+          }
+        )
+      );
+      assert.equal(updateRes.connection.name, 'Agent Rename');
+      assert.equal(updateRes.connection.rateLimitPerMin, 12);
+
+      // Post-approval TOCTOU: revoking allowRemoteMcp during approval blocks connection_call_api
+      await assert.rejects(
+        () =>
+          /** @type {any} */ (tools.get('connection_call_api')).handler(
+            { connectionId: 'pub-api', method: 'POST', path: '/items' },
+            {
+              isLocalhost: false,
+              isRemoteClient: true,
+              requestApproval: async () => {
+                map.get('pub-api').allowRemoteMcp = false;
+                return { approved: true };
+              },
+            }
+          ),
+        /no longer available to remote/i
+      );
+    });
   });
 }

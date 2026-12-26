@@ -1,4 +1,5 @@
 // @ts-check
+import { redactInlineCredentials, scrubSecretsDeep } from '../shared/audit-log.js';
 import { computeCredentialFingerprint } from '../shared/auth-cooldown.js';
 import { pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { buildWebhookRequest, redactWebhookText } from '../shared/webhook-notifier.js';
@@ -10,9 +11,10 @@ const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const MAX_RETRIES = 2;
 const MAX_RETRY_DELAY_MS = 5_000;
 const MAX_TEXT_PREVIEW_CHARS = 200_000;
+const MIN_SECRET_SCRUB_LEN = 4;
 
 /**
- * Builds a deduplicated list of plain and encoded secret variants (length >= 8)
+ * Builds a deduplicated list of plain and encoded secret variants (length >= 4)
  * to scrub from responses, headers, and error messages.
  *
  * @param {import('../shared/settings-store.js').ConnectorSecrets | undefined} secrets
@@ -23,12 +25,16 @@ export function buildSecretScrubList(secrets) {
   const set = new Set();
   if (!secrets || typeof secrets !== 'object') return [];
   const addVariants = (/** @type {string} */ val) => {
-    if (typeof val !== 'string' || val.length < 8) return;
+    if (typeof val !== 'string' || val.length < MIN_SECRET_SCRUB_LEN) return;
     set.add(val);
-    const urlEnc = encodeURIComponent(val);
-    if (urlEnc.length >= 8) set.add(urlEnc);
+    try {
+      const urlEnc = encodeURIComponent(val);
+      if (urlEnc.length >= MIN_SECRET_SCRUB_LEN) set.add(urlEnc);
+    } catch {
+      // Ignore malformed lone surrogates.
+    }
     const jsonEsc = JSON.stringify(val).slice(1, -1);
-    if (jsonEsc.length >= 8) set.add(jsonEsc);
+    if (jsonEsc.length >= MIN_SECRET_SCRUB_LEN) set.add(jsonEsc);
   };
   for (const val of Object.values(secrets)) {
     if (typeof val === 'string') addVariants(val);
@@ -55,32 +61,11 @@ export function buildSecretScrubList(secrets) {
 export function scrubSecrets(text, scrubList) {
   let out = String(text ?? '');
   for (const s of scrubList) {
-    if (s.length >= 8) {
+    if (s.length >= MIN_SECRET_SCRUB_LEN) {
       out = out.split(s).join('[REDACTED]');
     }
   }
   return out;
-}
-
-/**
- * Recursively scrubs secret strings from parsed JSON values.
- *
- * @param {unknown} val
- * @param {string[]} scrubList
- * @returns {unknown}
- */
-function scrubJsonValue(val, scrubList) {
-  if (typeof val === 'string') return scrubSecrets(val, scrubList);
-  if (Array.isArray(val)) return val.map((item) => scrubJsonValue(item, scrubList));
-  if (val && typeof val === 'object') {
-    /** @type {Record<string, unknown>} */
-    const out = {};
-    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (val))) {
-      out[k] = scrubJsonValue(v, scrubList);
-    }
-    return out;
-  }
-  return val;
 }
 
 /**
@@ -333,7 +318,9 @@ export class ConnectorHttpClient {
       });
       return shaped;
     } catch (err) {
-      const safeMsg = scrubSecrets(err instanceof Error ? err.message : String(err), scrubList);
+      const safeMsg = redactInlineCredentials(
+        scrubSecrets(err instanceof Error ? err.message : String(err), scrubList)
+      );
       this._store.recordHealth(conn.id, {
         lastUsedAt: new Date().toISOString(),
         lastError: safeMsg,
@@ -428,7 +415,9 @@ export class ConnectorHttpClient {
       });
       return shaped;
     } catch (err) {
-      const safeMsg = redactWebhookText(scrubSecrets(err instanceof Error ? err.message : String(err), scrubList));
+      const safeMsg = redactInlineCredentials(
+        redactWebhookText(scrubSecrets(err instanceof Error ? err.message : String(err), scrubList))
+      );
       this._store.recordHealth(conn.id, {
         lastUsedAt: new Date().toISOString(),
         lastError: safeMsg,
@@ -526,7 +515,12 @@ export class ConnectorHttpClient {
       const rawText = res.body.toString('utf8');
       if (isJson && rawText.trim()) {
         try {
-          const parsedJson = scrubJsonValue(JSON.parse(rawText), scrubList);
+          const parsedJson = scrubSecretsDeep(JSON.parse(rawText), scrubList, {
+            minLen: MIN_SECRET_SCRUB_LEN,
+            maxDepth: 16,
+            scrubKeys: true,
+            redactInline: true,
+          });
           const serialised = JSON.stringify(parsedJson);
           if (serialised && serialised.length > MAX_TEXT_PREVIEW_CHARS) {
             truncated = true;

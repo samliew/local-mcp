@@ -1,10 +1,8 @@
 // @ts-check
-import fs, { watch } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { watch } from 'node:fs';
 import { z } from 'zod';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
-import { McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
+import { createPanelHtmlLoader, McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { MountManager } from './mount-manager.js';
@@ -28,23 +26,9 @@ import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { createSemanticSearchTools } from './tools/search-tools.js';
 import { createWebTools } from './tools/web-tools.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const FOLDER_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_FOLDER_PANEL_URI = 'ui://local-folder/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedFolderPanelHtml;
-function loadFolderPanelHtml() {
-  if (cachedFolderPanelHtml !== undefined) return cachedFolderPanelHtml;
-  try {
-    cachedFolderPanelHtml = fs.readFileSync(FOLDER_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedFolderPanelHtml = null;
-  }
-  return cachedFolderPanelHtml;
-}
+const loadFolderPanelHtml = createPanelHtmlLoader(import.meta.url, 'mcp-app/panel.html');
 
 /**
  * Clean-room `Local Folder` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -93,6 +77,7 @@ export class LocalFolderService extends McpServiceBase {
       trayEnabled: options.trayEnabled ?? true,
       readOnly: options.readOnly ?? false,
       isGlobalReadOnly: options.isGlobalReadOnly,
+      isEnforceRemoteTargetOptIn: options.isEnforceRemoteTargetOptIn,
       auditLog: options.auditLog ?? null,
       approvalQueue: options.approvalQueue ?? null,
       llmRouter: options.llmRouter ?? null,
@@ -464,7 +449,7 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -472,7 +457,7 @@ export class LocalFolderService extends McpServiceBase {
     const scopedMounts =
       runtime.isRemoteClient && enforceRemote
         ? this.mounts.createScopedView(
-            (m) => isTargetAllowedForCaller(m, runtime, { enforceRemoteTargetOptIn: true, defaultAllow: true }),
+            (m) => isTargetAllowedForCaller(m, runtime, { enforceRemoteTargetOptIn: true, defaultAllow: false }),
             { deniedMessage: 'Mount is not available to remote AI clients.' }
           )
         : this.mounts;
@@ -487,26 +472,8 @@ export class LocalFolderService extends McpServiceBase {
       }),
       /**
        * Requests interactive operator approval (with optional diff/structured preview) via ApprovalQueue.
-       *
-       * @param {string} toolName
-       * @param {string | null} argsSummary
-       * @param {{ scopeKey?: string, grantable?: boolean, preview?: import('../shared/approval-queue.js').ApprovalPreview | null }} [opts]
        */
-      requestApproval: (toolName, argsSummary, opts = {}) => {
-        if (!this._approvalQueue) {
-          return Promise.resolve({ approved: false, reason: 'Approval queue unavailable (fail closed).' });
-        }
-        return this._approvalQueue.requestApproval({
-          toolName,
-          argsSummary,
-          clientIp: 'local',
-          timeoutMs: this._approvalTimeoutMs,
-          signal: runtime.signal,
-          scopeKey: opts.scopeKey,
-          grantable: opts.grantable,
-          preview: opts.preview ?? null,
-        });
-      },
+      requestApproval: this._createApprovalRequester(runtime, { timeoutMs: this._approvalTimeoutMs }),
       /**
        * @param {string} mountName
        * @param {{ reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }} [opts]
@@ -527,7 +494,7 @@ export class LocalFolderService extends McpServiceBase {
    * @param {string} name
    * @param {Record<string, unknown>} args
    * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string }} [runtime]
    * @returns {Promise<unknown>}
    */
   async callTool(name, args, authContext, runtime = {}) {

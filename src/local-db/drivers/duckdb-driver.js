@@ -144,7 +144,7 @@ function normaliseCell(val) {
 
 /**
  * Resolves and validates a DuckDB file path using `SecretGuard`.
- * Disallows `:memory:` and control characters. If the file exists, validates canonical `realpathSync`.
+ * Disallows `:memory:` and control characters. If the file exists, validates canonical `realpathSync.native`.
  *
  * @param {string} filePath
  * @param {{ mustExist?: boolean }} [opts]
@@ -163,7 +163,7 @@ export function resolveSafeDuckDbPath(filePath, opts = {}) {
   }
   let resolved;
   if (fs.existsSync(trimmed)) {
-    resolved = fs.realpathSync(trimmed);
+    resolved = fs.realpathSync.native(trimmed);
     const st = fs.statSync(resolved);
     if (!st.isFile()) {
       throw new Error(`DuckDB path "${path.basename(resolved)}" is not a regular file.`);
@@ -173,7 +173,7 @@ export function resolveSafeDuckDbPath(filePath, opts = {}) {
       throw new Error(`DuckDB file "${path.basename(trimmed)}" does not exist.`);
     }
     const parent = path.dirname(path.resolve(trimmed));
-    const canonicalParent = fs.existsSync(parent) ? fs.realpathSync(parent) : parent;
+    const canonicalParent = fs.existsSync(parent) ? fs.realpathSync.native(parent) : parent;
     resolved = path.join(canonicalParent, path.basename(trimmed));
   }
   if (checkSecretGuard(resolved).blocked) {
@@ -191,11 +191,11 @@ export function resolveSafeDuckDbPath(filePath, opts = {}) {
  */
 function isInsideMountedRoots(candidatePath, mountedRoots) {
   const canonicalCandidate = fs.existsSync(candidatePath)
-    ? fs.realpathSync(candidatePath)
+    ? fs.realpathSync.native(candidatePath)
     : path.resolve(candidatePath);
   for (const root of mountedRoots) {
     if (!root) continue;
-    const canonicalRoot = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+    const canonicalRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : path.resolve(root);
     const rel = path.relative(canonicalRoot, canonicalCandidate);
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
       return true;
@@ -289,7 +289,7 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
     /** @type {string} */
     let canonical;
     try {
-      canonical = fs.realpathSync(resolved);
+      canonical = fs.realpathSync.native(resolved);
     } catch {
       throw new Error(`Access denied: "${path.basename(resolved)}" does not exist or is a dangling symlink.`);
     }
@@ -420,22 +420,87 @@ function closeEntry(resolvedPath, entry) {
 }
 
 /**
- * Closes the pooled DuckDB handle for a given connection ID or resolved file path.
+ * Closes the pooled DuckDB handle for a given connection ID or file path.
+ * For connection IDs, ref-counts `entry.connIds` so sibling connections sharing
+ * the same DuckDB file remain open until the last referencing connection closes.
  *
  * @param {string} idOrPath
  */
 export async function closeDuckDbPool(idOrPath) {
-  const mappedPath = pathByConnId.get(idOrPath) ?? idOrPath;
-  const entry = poolByPath.get(mappedPath);
-  if (entry) {
-    closeEntry(mappedPath, entry);
+  /** @type {string | null} */
+  let targetPath = pathByConnId.get(idOrPath) ?? null;
+  const isConnId = targetPath !== null;
+  if (!targetPath) {
+    if (poolByPath.has(idOrPath) || inflightPoolCreates.has(idOrPath)) {
+      targetPath = idOrPath;
+    } else {
+      try {
+        const canonical = resolveSafeDuckDbPath(idOrPath);
+        if (poolByPath.has(canonical) || inflightPoolCreates.has(canonical)) {
+          targetPath = canonical;
+        }
+      } catch {
+        // Not a valid or active DuckDB path — safe no-op
+      }
+    }
   }
+  if (!targetPath) return;
+
+  await withDuckDbPathLock(targetPath, async () => {
+    while (inflightPoolCreates.has(targetPath)) {
+      try {
+        await inflightPoolCreates.get(targetPath);
+      } catch {
+        // ignore failed open during close
+      }
+    }
+    const currentPath = isConnId ? (pathByConnId.get(idOrPath) ?? targetPath) : targetPath;
+    const entry = poolByPath.get(currentPath);
+    if (!entry) {
+      if (isConnId && pathByConnId.get(idOrPath) === currentPath) {
+        pathByConnId.delete(idOrPath);
+      }
+      return;
+    }
+    if (isConnId) {
+      entry.connIds.delete(idOrPath);
+      if (pathByConnId.get(idOrPath) === currentPath) {
+        pathByConnId.delete(idOrPath);
+      }
+      if (entry.connIds.size === 0) {
+        closeEntry(currentPath, entry);
+      }
+      return;
+    }
+    closeEntry(currentPath, entry);
+  });
 }
 
 /**
  * Closes all pooled DuckDB handles (critical for clean shutdown and Windows temp-dir cleanup).
  */
 export async function closeDuckDbPools() {
+  const paths = new Set([...poolByPath.keys(), ...inflightPoolCreates.keys(), ...pathByConnId.values()]);
+  await Promise.all(
+    [...paths].map((resolvedPath) =>
+      withDuckDbPathLock(resolvedPath, async () => {
+        while (inflightPoolCreates.has(resolvedPath)) {
+          try {
+            await inflightPoolCreates.get(resolvedPath);
+          } catch {
+            // ignore failed open during shutdown
+          }
+        }
+        const entry = poolByPath.get(resolvedPath);
+        if (entry) {
+          closeEntry(resolvedPath, entry);
+        }
+      })
+    )
+  );
+  while (inflightPoolCreates.size > 0) {
+    await Promise.allSettled([...inflightPoolCreates.values()]);
+  }
   for (const [resolvedPath, entry] of [...poolByPath.entries()]) {
     closeEntry(resolvedPath, entry);
   }
@@ -502,14 +567,17 @@ async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) 
  */
 export async function testDuckDbConnection(conn) {
   const t0 = Date.now();
-  const { connection } = await acquireDuckDbPool(conn);
-  const res = await runDuckDbQuery(connection, 'SELECT version() AS version');
-  const ver = res.rows[0]?.version ?? 'unknown';
-  return {
-    ok: true,
-    version: `DuckDB ${ver}`,
-    latencyMs: Date.now() - t0,
-  };
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn);
+    const res = await runDuckDbQuery(connection, 'SELECT version() AS version');
+    const ver = res.rows[0]?.version ?? 'unknown';
+    return {
+      ok: true,
+      version: `DuckDB ${ver}`,
+      latencyMs: Date.now() - t0,
+    };
+  });
 }
 
 /**
@@ -519,16 +587,19 @@ export async function testDuckDbConnection(conn) {
  * @returns {Promise<Array<{ schema: string, name: string, type: string }>>}
  */
 export async function listDuckDbSchemas(conn) {
-  const { connection } = await acquireDuckDbPool(conn);
-  const res = await runDuckDbQuery(
-    connection,
-    "SELECT table_schema AS schema_name, table_name AS name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END AS type FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog') ORDER BY table_schema, table_name"
-  );
-  return res.rows.map((r) => ({
-    schema: String(r.schema_name ?? 'main'),
-    name: String(r.name ?? ''),
-    type: String(r.type ?? 'table'),
-  }));
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn);
+    const res = await runDuckDbQuery(
+      connection,
+      "SELECT table_schema AS schema_name, table_name AS name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END AS type FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog') ORDER BY table_schema, table_name"
+    );
+    return res.rows.map((r) => ({
+      schema: String(r.schema_name ?? 'main'),
+      name: String(r.name ?? ''),
+      type: String(r.type ?? 'table'),
+    }));
+  });
 }
 
 /**
@@ -539,33 +610,36 @@ export async function listDuckDbSchemas(conn) {
  * @param {string} [schemaName='main']
  */
 export async function describeDuckDbTable(conn, tableName, schemaName = 'main') {
-  const { connection } = await acquireDuckDbPool(conn);
-  const schema = schemaName || 'main';
-  const exists = await runDuckDbQuery(
-    connection,
-    'SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_name = ?',
-    [schema, tableName]
-  );
-  if (exists.rows.length === 0) {
-    throw new Error(`Table or view "${tableName}" not found in schema "${schema}".`);
-  }
-  const cols = await runDuckDbQuery(
-    connection,
-    'SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position',
-    [schema, tableName]
-  );
-  return {
-    schema,
-    table: tableName,
-    columns: cols.rows.map((c) => ({
-      name: String(c.column_name ?? ''),
-      type: String(c.data_type ?? ''),
-      nullable: String(c.is_nullable ?? 'YES').toUpperCase() !== 'NO',
-      defaultValue: c.column_default ?? null,
-      primaryKey: false,
-    })),
-    indexes: [],
-  };
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn);
+    const schema = schemaName || 'main';
+    const exists = await runDuckDbQuery(
+      connection,
+      'SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_name = ?',
+      [schema, tableName]
+    );
+    if (exists.rows.length === 0) {
+      throw new Error(`Table or view "${tableName}" not found in schema "${schema}".`);
+    }
+    const cols = await runDuckDbQuery(
+      connection,
+      'SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position',
+      [schema, tableName]
+    );
+    return {
+      schema,
+      table: tableName,
+      columns: cols.rows.map((c) => ({
+        name: String(c.column_name ?? ''),
+        type: String(c.data_type ?? ''),
+        nullable: String(c.is_nullable ?? 'YES').toUpperCase() !== 'NO',
+        defaultValue: c.column_default ?? null,
+        primaryKey: false,
+      })),
+      indexes: [],
+    };
+  });
 }
 
 /**
@@ -583,7 +657,7 @@ export async function queryDuckDb(conn, sql, params, maxRows, opts = {}) {
     allowMountedFiles: Boolean(conn.allowMountedFiles),
     mountedRoots: opts.mountedRoots ?? [],
   });
-  const resolvedPath = conn.filePath && conn.filePath !== ':memory:' ? path.resolve(conn.filePath) : ':memory:';
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   return withDuckDbPathLock(resolvedPath, async () => {
     const { connection } = await acquireDuckDbPool(conn, {
       requireExternalAccess: policy.usesMountedFiles,
@@ -617,7 +691,7 @@ export async function explainDuckDb(conn, sql, params = [], opts = {}) {
     allowMountedFiles: Boolean(conn.allowMountedFiles),
     mountedRoots: opts.mountedRoots ?? [],
   });
-  const resolvedPath = conn.filePath && conn.filePath !== ':memory:' ? path.resolve(conn.filePath) : ':memory:';
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   return withDuckDbPathLock(resolvedPath, async () => {
     const { connection } = await acquireDuckDbPool(conn, {
       requireExternalAccess: policy.usesMountedFiles,
@@ -637,29 +711,32 @@ export async function explainDuckDb(conn, sql, params = [], opts = {}) {
  */
 export async function executeDuckDbWrite(conn, sql, params = []) {
   validateDuckDbSqlPolicy(sql, { allowMountedFiles: false, mountedRoots: [] });
-  const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: false });
-  await connection.run('BEGIN TRANSACTION');
-  try {
-    const reader =
-      Array.isArray(params) && params.length > 0
-        ? await connection.runAndReadAll(sql, params)
-        : await connection.runAndReadAll(sql);
-    await connection.run('COMMIT');
-    const rows = typeof reader.getRowObjectsJS === 'function' ? reader.getRowObjectsJS() : [];
-    const firstVal = rows[0] ? Object.values(rows[0])[0] : 0;
-    const changes = typeof firstVal === 'bigint' ? Number(firstVal) : Number(firstVal || 0);
-    return {
-      changes: Number.isFinite(changes) ? changes : 0,
-      lastInsertRowid: null,
-    };
-  } catch (err) {
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: false });
+    await connection.run('BEGIN TRANSACTION');
     try {
-      await connection.run('ROLLBACK');
-    } catch {
-      // ignore rollback error
+      const reader =
+        Array.isArray(params) && params.length > 0
+          ? await connection.runAndReadAll(sql, params)
+          : await connection.runAndReadAll(sql);
+      await connection.run('COMMIT');
+      const rows = typeof reader.getRowObjectsJS === 'function' ? reader.getRowObjectsJS() : [];
+      const firstVal = rows[0] ? Object.values(rows[0])[0] : 0;
+      const changes = typeof firstVal === 'bigint' ? Number(firstVal) : Number(firstVal || 0);
+      return {
+        changes: Number.isFinite(changes) ? changes : 0,
+        lastInsertRowid: null,
+      };
+    } catch (err) {
+      try {
+        await connection.run('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
     }
-    throw err;
-  }
+  });
 }
 
 export { quoteSqliteIdent };

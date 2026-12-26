@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  ALLOWED_TARGET_SERVICES,
   parseWorkflowDocument,
   serializeWorkflowDocument,
   validateWorkflowDefinition,
@@ -175,5 +176,15 @@ steps:
       auditStore.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('includes ssh in ALLOWED_TARGET_SERVICES from service-catalog.js', () => {
+    assert.ok(ALLOWED_TARGET_SERVICES.includes('ssh'));
+    const wf = validateWorkflowDefinition({
+      id: 'ssh-check',
+      name: 'SSH Check',
+      steps: [{ id: 's1', service: 'ssh', tool: 'ssh_exec', args: { command: 'uptime' } }],
+    });
+    assert.equal(wf.steps[0].service, 'ssh');
   });
 });
