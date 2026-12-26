@@ -1,6 +1,6 @@
 # Local Desktop Native Computer-Use & Live HUD Overlay Plan
 
-**Status:** In Progress  
+**Status:** Completed  
 **Target Service:** `src/local-desktop/` (`LocalDesktopService`)  
 **Inspiration:** Native JS/`koffi`/`sharp` reproduction of the highest-value computer-use ideas from `Yahiaashry/ComputerDive` (MIT) without introducing a Rust toolchain, MSVC build requirement, or external MCP sidecar.
 

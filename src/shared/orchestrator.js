@@ -639,6 +639,11 @@ export class LocalBrowserMcpOrchestrator {
       allowClipboardWrite: initialSettings.services.desktop.allowClipboardWrite,
       allowDesktopInput: initialSettings.services.desktop.allowDesktopInput,
       allowElevated: false,
+      hudOverlayEnabled: initialSettings.services.desktop.hudOverlayEnabled,
+      cornerFailsafeEnabled: initialSettings.services.desktop.cornerFailsafeEnabled,
+      escapeKillSwitchEnabled: initialSettings.services.desktop.escapeKillSwitchEnabled,
+      blockAltF4: initialSettings.services.desktop.blockAltF4,
+      maxInputActionsPerMinute: initialSettings.services.desktop.maxInputActionsPerMinute,
       elevatedHelper: this.elevatedHelper,
       maxImageWidth: initialSettings.services.desktop.maxImageWidth,
       imageQuality: initialSettings.services.desktop.imageQuality,
@@ -1317,6 +1322,12 @@ export class LocalBrowserMcpOrchestrator {
             allowClipboardWrite: this.desktopService.allowClipboardWrite,
             allowDesktopInput: this.desktopService.allowDesktopInput,
             allowElevated: this.desktopService.allowElevated,
+            hudOverlayEnabled: this.desktopService.hudOverlayEnabled,
+            hudStatus: this.desktopService.hudController.getStatus(),
+            cornerFailsafeEnabled: this.desktopService.cornerFailsafeEnabled,
+            escapeKillSwitchEnabled: this.desktopService.escapeKillSwitchEnabled,
+            blockAltF4: this.desktopService.blockAltF4,
+            maxInputActionsPerMinute: this.desktopService.maxInputActionsPerMinute,
             inputBackend: this.desktopService.inputAdapter.backendName,
             elevatedHelper: this.elevatedHelper.getStatus(),
             enableOpenApi: Boolean(s.services?.desktop?.enableOpenApi),
@@ -1369,8 +1380,28 @@ export class LocalBrowserMcpOrchestrator {
             this.desktopService.allowDesktopInput = patch.allowDesktopInput;
             if (!patch.allowDesktopInput) {
               await this.desktopService.inputAdapter.abortAll().catch(() => {});
+              this.desktopService.hudController.stop();
             }
           }
+          if (typeof patch.hudOverlayEnabled === 'boolean') {
+            this.desktopService.hudOverlayEnabled = patch.hudOverlayEnabled;
+          }
+          if (typeof patch.cornerFailsafeEnabled === 'boolean') {
+            this.desktopService.cornerFailsafeEnabled = patch.cornerFailsafeEnabled;
+          }
+          if (typeof patch.escapeKillSwitchEnabled === 'boolean') {
+            this.desktopService.escapeKillSwitchEnabled = patch.escapeKillSwitchEnabled;
+          }
+          if (typeof patch.blockAltF4 === 'boolean') {
+            this.desktopService.blockAltF4 = patch.blockAltF4;
+          }
+          if (typeof patch.maxInputActionsPerMinute === 'number' && Number.isFinite(patch.maxInputActionsPerMinute)) {
+            this.desktopService.maxInputActionsPerMinute = Math.min(
+              1000,
+              Math.max(10, Math.round(patch.maxInputActionsPerMinute))
+            );
+          }
+          this.desktopService.syncInputSafetySettings();
           if (typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)) {
             this.desktopService.maxImageWidth = Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)));
           }
@@ -1387,6 +1418,11 @@ export class LocalBrowserMcpOrchestrator {
                 allowScreenCapture: this.desktopService.allowScreenCapture,
                 allowClipboardWrite: this.desktopService.allowClipboardWrite,
                 allowDesktopInput: this.desktopService.allowDesktopInput,
+                hudOverlayEnabled: this.desktopService.hudOverlayEnabled,
+                cornerFailsafeEnabled: this.desktopService.cornerFailsafeEnabled,
+                escapeKillSwitchEnabled: this.desktopService.escapeKillSwitchEnabled,
+                blockAltF4: this.desktopService.blockAltF4,
+                maxInputActionsPerMinute: this.desktopService.maxInputActionsPerMinute,
                 maxImageWidth: this.desktopService.maxImageWidth,
                 imageQuality: this.desktopService.imageQuality,
                 disabledTools: Array.from(this.desktopService.disabledTools),
@@ -3687,6 +3723,12 @@ export class LocalBrowserMcpOrchestrator {
       this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
       this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
       this.desktopService.allowDesktopInput = updated.services.desktop.allowDesktopInput;
+      this.desktopService.hudOverlayEnabled = updated.services.desktop.hudOverlayEnabled;
+      this.desktopService.cornerFailsafeEnabled = updated.services.desktop.cornerFailsafeEnabled;
+      this.desktopService.escapeKillSwitchEnabled = updated.services.desktop.escapeKillSwitchEnabled;
+      this.desktopService.blockAltF4 = updated.services.desktop.blockAltF4;
+      this.desktopService.maxInputActionsPerMinute = updated.services.desktop.maxInputActionsPerMinute;
+      this.desktopService.syncInputSafetySettings();
       if (!updated.services.desktop.allowElevated && this.desktopService.allowElevated) {
         this.desktopService.allowElevated = false;
         await this.desktopService.inputAdapter.abortAll().catch(() => {});

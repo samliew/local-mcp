@@ -204,6 +204,11 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} allowClipboardWrite
  * @property {boolean} allowDesktopInput
  * @property {boolean} allowElevated
+ * @property {boolean} hudOverlayEnabled
+ * @property {boolean} cornerFailsafeEnabled
+ * @property {boolean} escapeKillSwitchEnabled
+ * @property {boolean} blockAltF4
+ * @property {number} maxInputActionsPerMinute
  * @property {number} maxImageWidth
  * @property {number} imageQuality
  * @property {string[]} disabledTools
@@ -804,6 +809,11 @@ export const DEFAULT_USER_SETTINGS = {
       allowClipboardWrite: false,
       allowDesktopInput: false,
       allowElevated: false,
+      hudOverlayEnabled: true,
+      cornerFailsafeEnabled: true,
+      escapeKillSwitchEnabled: true,
+      blockAltF4: false,
+      maxInputActionsPerMinute: 300,
       maxImageWidth: 1280,
       imageQuality: 80,
       disabledTools: [],
@@ -2358,6 +2368,20 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof dp.allowClipboardWrite === 'boolean')
         next.services.desktop.allowClipboardWrite = dp.allowClipboardWrite;
       if (typeof dp.allowDesktopInput === 'boolean') next.services.desktop.allowDesktopInput = dp.allowDesktopInput;
+      if (typeof dp.hudOverlayEnabled === 'boolean') next.services.desktop.hudOverlayEnabled = dp.hudOverlayEnabled;
+      if (typeof dp.cornerFailsafeEnabled === 'boolean') {
+        next.services.desktop.cornerFailsafeEnabled = dp.cornerFailsafeEnabled;
+      }
+      if (typeof dp.escapeKillSwitchEnabled === 'boolean') {
+        next.services.desktop.escapeKillSwitchEnabled = dp.escapeKillSwitchEnabled;
+      }
+      if (typeof dp.blockAltF4 === 'boolean') next.services.desktop.blockAltF4 = dp.blockAltF4;
+      if (typeof dp.maxInputActionsPerMinute === 'number' && Number.isFinite(dp.maxInputActionsPerMinute)) {
+        next.services.desktop.maxInputActionsPerMinute = Math.min(
+          1000,
+          Math.max(10, Math.round(dp.maxInputActionsPerMinute))
+        );
+      }
       if (typeof dp.allowElevated === 'boolean') next.services.desktop.allowElevated = dp.allowElevated;
       if (typeof dp.maxImageWidth === 'number' && Number.isFinite(dp.maxImageWidth)) {
         next.services.desktop.maxImageWidth = Math.min(3840, Math.max(320, Math.round(dp.maxImageWidth)));

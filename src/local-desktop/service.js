@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { McpServiceBase } from '../shared/mcp-service-base.js';
 import { MeshCtrlClient } from './meshctrl-client.js';
+import { DesktopHudController } from './hud-overlay.js';
 import { DesktopInputAdapter } from './input-adapter.js';
 import { createDesktopInputTools } from './input-tools.js';
 import { createRemoteDesktopTools } from './remote-desktop-tools.js';
@@ -46,6 +47,12 @@ export class LocalDesktopService extends McpServiceBase {
    *   allowClipboardWrite?: boolean,
    *   allowDesktopInput?: boolean,
    *   allowElevated?: boolean,
+   *   hudOverlayEnabled?: boolean,
+   *   cornerFailsafeEnabled?: boolean,
+   *   escapeKillSwitchEnabled?: boolean,
+   *   blockAltF4?: boolean,
+   *   maxInputActionsPerMinute?: number,
+   *   hudController?: DesktopHudController | null,
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   inputAdapter?: DesktopInputAdapter | null,
    *   maxImageWidth?: number,
@@ -100,12 +107,27 @@ export class LocalDesktopService extends McpServiceBase {
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
     this.allowDesktopInput = options.allowDesktopInput ?? false;
     this.allowElevated = options.allowElevated ?? false;
+    this.hudOverlayEnabled = options.hudOverlayEnabled ?? true;
+    this.cornerFailsafeEnabled = options.cornerFailsafeEnabled ?? true;
+    this.escapeKillSwitchEnabled = options.escapeKillSwitchEnabled ?? true;
+    this.blockAltF4 = options.blockAltF4 ?? false;
+    this.maxInputActionsPerMinute = options.maxInputActionsPerMinute ?? 300;
     this._elevatedHelper = options.elevatedHelper ?? null;
     this.inputAdapter =
       options.inputAdapter ??
       new DesktopInputAdapter({
         elevatedHelper: this._elevatedHelper,
       });
+    this.hudController =
+      options.hudController ??
+      new DesktopHudController({
+        enabled: this.hudOverlayEnabled,
+        onEscape: () => {
+          void this.inputAdapter.abortAll();
+        },
+      });
+    this.inputAdapter.setHudController(this.hudController);
+    this.syncInputSafetySettings();
     this.approvalTimeoutMs = options.approvalTimeoutMs ?? 60_000;
     this._approvalRequired = options.approvalRequired !== false;
     this._screenshotGallery = options.screenshotGallery ?? null;
@@ -201,6 +223,12 @@ export class LocalDesktopService extends McpServiceBase {
         allowClipboardWrite: this.allowClipboardWrite,
         allowDesktopInput: this.allowDesktopInput,
         allowElevated: this.allowElevated,
+        hudOverlayEnabled: this.hudOverlayEnabled,
+        hudStatus: this.hudController.getStatus(),
+        cornerFailsafeEnabled: this.cornerFailsafeEnabled,
+        escapeKillSwitchEnabled: this.escapeKillSwitchEnabled,
+        blockAltF4: this.blockAltF4,
+        maxInputActionsPerMinute: this.maxInputActionsPerMinute,
         elevatedHelperActive: Boolean(this._elevatedHelper?.getStatus().active),
         inputBackend: this.inputAdapter.backendName,
         maxImageWidth: this.maxImageWidth,
@@ -316,7 +344,19 @@ export class LocalDesktopService extends McpServiceBase {
    *
    * @returns {Promise<void>}
    */
+  /** Synchronises safety & HUD settings onto `inputAdapter` and `hudController`. */
+  syncInputSafetySettings() {
+    this.inputAdapter.setSafetyConfig({
+      cornerFailsafeEnabled: this.cornerFailsafeEnabled,
+      escapeKillSwitchEnabled: this.escapeKillSwitchEnabled,
+      blockAltF4: this.blockAltF4,
+      maxActionsPerMinute: this.maxInputActionsPerMinute,
+    });
+    this.hudController.setEnabled(this.allowDesktopInput && this.hudOverlayEnabled);
+  }
+
   async stop() {
+    this.hudController.stop();
     await this.inputAdapter.abortAll();
     await super.stop();
     if (this._meshcentral) {

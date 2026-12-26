@@ -390,6 +390,12 @@ function renderDesktopWidgetsScript(opts) {
  *   enableOpenApi?: boolean,
  *   allowClipboardWrite: boolean,
  *   allowDesktopInput?: boolean,
+ *   hudOverlayEnabled?: boolean,
+ *   hudStatus?: { supported: boolean, enabled: boolean, active: boolean, escaped: boolean, error?: string | null },
+ *   cornerFailsafeEnabled?: boolean,
+ *   escapeKillSwitchEnabled?: boolean,
+ *   blockAltF4?: boolean,
+ *   maxInputActionsPerMinute?: number,
  *   allowElevated?: boolean,
  *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
  *   isSameMachine?: boolean,
@@ -736,6 +742,52 @@ ${
           </div>
           <div class="row mt-10">
             <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-hud">
+                    <span class="toggle-title">Live HUD Overlay (Win32)</span>
+                    <span class="switch"><input id="set-desk-hud" type="checkbox" data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Shows a click-through blue border &amp; "PRESS ESC TO STOP" banner during Windows desktop automation.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-esc">
+                    <span class="toggle-title">ESC Kill-Switch</span>
+                    <span class="switch"><input id="set-desk-esc" type="checkbox" data-autosave-key="escapeKillSwitchEnabled" ${state.escapeKillSwitchEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Halts automation immediately when Escape is pressed.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-corner">
+                    <span class="toggle-title">Top-Left (0, 0) Failsafe</span>
+                    <span class="switch"><input id="set-desk-corner" type="checkbox" data-autosave-key="cornerFailsafeEnabled" ${state.cornerFailsafeEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Aborts mouse injection if the cursor sits in the top-left corner.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-altf4">
+                    <span class="toggle-title">Block Alt+F4 Hotkey</span>
+                    <span class="switch"><input id="set-desk-altf4" type="checkbox" data-autosave-key="blockAltF4" ${state.blockAltF4 ? 'checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Blocks Alt+F4 in addition to Win+L and Ctrl+Alt+Del.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="row mt-10">
+            <div class="field">
               <label for="set-desk-width">Max Screenshot Width (px)</label>
               <input id="set-desk-width" type="number" min="320" max="3840" data-autosave-key="maxImageWidth" value="${state.maxImageWidth}" />
               <div class="field-desc">Resizes captured screenshots to this maximum width (320–3840).</div>
@@ -744,6 +796,11 @@ ${
               <label for="set-desk-quality">JPEG Quality (20–100)</label>
               <input id="set-desk-quality" type="number" min="20" max="100" data-autosave-key="imageQuality" value="${state.imageQuality}" />
               <div class="field-desc">Compression quality for JPEG screenshots (20–100).</div>
+            </div>
+            <div class="field">
+              <label for="set-desk-rpm">Max Input Actions / Min</label>
+              <input id="set-desk-rpm" type="number" min="10" max="1000" data-autosave-key="maxInputActionsPerMinute" value="${state.maxInputActionsPerMinute ?? 300}" />
+              <div class="field-desc">Rolling 60-second safety rate limit for desktop input (10–1000).</div>
             </div>
           </div>
           ${renderOpenApiToggleHtml({
