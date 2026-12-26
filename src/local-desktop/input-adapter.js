@@ -1,4 +1,5 @@
 // @ts-check
+import { sleepAbortable } from '../shared/mcp-service-base.js';
 import { createDarwinInputBackend } from './input-darwin.js';
 import { createWin32InputBackend } from './input-win32.js';
 import { createX11InputBackend } from './input-x11.js';
@@ -10,6 +11,9 @@ export const MAX_SCROLL_NOTCHES = 20;
 export const MAX_TYPE_CHARS = 2_000;
 export const MAX_TYPE_DELAY_MS = 100;
 export const DEFAULT_TYPE_DELAY_MS = 8;
+
+const VALID_MOUSE_ACTIONS = new Set(['move', 'click', 'double_click', 'down', 'up', 'drag', 'scroll']);
+const VALID_KEYBOARD_ACTIONS = new Set(['type', 'press', 'hotkey', 'down', 'up']);
 
 /**
  * Checks whether a hotkey combination is blocked because it breaks the OS desktop session
@@ -62,6 +66,17 @@ export function validateBatchSteps(steps, opts = {}) {
       continue;
     }
     if (step.kind === 'mouse') {
+      if (!VALID_MOUSE_ACTIONS.has(step.action)) {
+        throw new Error(`PREFLIGHT_INVALID: Step ${i} has unsupported mouse action "${step.action}".`);
+      }
+      if ((step.x === undefined) !== (step.y === undefined)) {
+        throw new Error(`PREFLIGHT_INVALID: Step ${i} mouse coordinates require both x and y when provided.`);
+      }
+      if ((step.toX === undefined) !== (step.toY === undefined)) {
+        throw new Error(
+          `PREFLIGHT_INVALID: Step ${i} mouse target coordinates require both toX and toY when provided.`
+        );
+      }
       if (step.action === 'move' && (step.x === undefined || step.y === undefined)) {
         throw new Error(`PREFLIGHT_INVALID: Step ${i} mouse move requires x and y.`);
       }
@@ -92,6 +107,9 @@ export function validateBatchSteps(steps, opts = {}) {
       continue;
     }
     if (step.kind === 'keyboard') {
+      if (!VALID_KEYBOARD_ACTIONS.has(step.action)) {
+        throw new Error(`PREFLIGHT_INVALID: Step ${i} has unsupported keyboard action "${step.action}".`);
+      }
       if (step.action === 'type') {
         const text = String(step.text ?? '');
         if (text.includes('\0')) {
@@ -112,7 +130,9 @@ export function validateBatchSteps(steps, opts = {}) {
           throw new Error(`PREFLIGHT_INVALID: Step ${i} ${step.action} requires a key.`);
         }
       }
+      continue;
     }
+    throw new Error(`PREFLIGHT_INVALID: Step ${i} has unsupported kind "${step.kind}".`);
   }
 }
 
@@ -254,6 +274,8 @@ export class DesktopInputAdapter {
     this._activeAbort = null;
     /** @type {boolean} */
     this._callAllowElevated = true;
+    /** @type {number} */
+    this._inBatch = 0;
     /** @type {import('./capture-helpers.js').CaptureViewport | null} */
     this._lastCaptureViewport = null;
     /** @type {number[]} */
@@ -332,16 +354,19 @@ export class DesktopInputAdapter {
   }
 
   /**
-   * Checks the top-left (0, 0) failsafe corner against a live cursor position.
+   * Checks the top-left virtual-desktop failsafe corner against a live cursor position.
    *
    * @param {{ x: number, y: number }} pos
+   * @param {{ left?: number, top?: number } | null} [virtualBounds]
    */
-  _checkCornerFailsafe(pos) {
+  _checkCornerFailsafe(pos, virtualBounds) {
     if (!this._safety.cornerFailsafeEnabled) return;
     const corner = this._safety.cornerFailsafePx;
-    if (pos.x >= 0 && pos.x <= corner && pos.y >= 0 && pos.y <= corner) {
+    const originX = Number.isFinite(virtualBounds?.left) ? Number(virtualBounds?.left) : 0;
+    const originY = Number.isFinite(virtualBounds?.top) ? Number(virtualBounds?.top) : 0;
+    if (pos.x >= originX && pos.x <= originX + corner && pos.y >= originY && pos.y <= originY + corner) {
       throw new Error(
-        `FAILSAFE_CORNER: Cursor is at (${pos.x}, ${pos.y}) in top-left failsafe corner; move mouse away from (0, 0) to resume.`
+        `FAILSAFE_CORNER: Cursor is at (${pos.x}, ${pos.y}) in top-left failsafe corner; move mouse away from (${originX}, ${originY}) to resume.`
       );
     }
   }
@@ -366,7 +391,6 @@ export class DesktopInputAdapter {
     return this._backend.name;
   }
 
-  /** @returns {boolean} */
   /** @returns {boolean} */
   _shouldUseElevatedPipe() {
     if (this._callAllowElevated === false) return false;
@@ -428,7 +452,8 @@ export class DesktopInputAdapter {
 
   /**
    * Executes a multi-step batch while holding the single-writer mutex across all steps,
-   * guaranteeing held keys and buttons are released on completion, abort, or error.
+   * pinning `allowElevated` across all nested calls and guaranteeing held keys and buttons
+   * are released on completion, abort, or error.
    *
    * @template T
    * @param {(api: {
@@ -437,10 +462,16 @@ export class DesktopInputAdapter {
    *   checkTakeover: (x: number, y: number) => Promise<void>,
    *   checkEscapeKillSwitch: () => Promise<void>,
    * }) => Promise<T>} fn
+   * @param {{ allowElevated?: boolean }} [options]
    * @returns {Promise<T>}
    */
-  async runBatch(fn) {
+  async runBatch(fn, options = {}) {
     return this._withMutex(async () => {
+      const prevAllowElevated = this._callAllowElevated;
+      if (typeof options.allowElevated === 'boolean') {
+        this._callAllowElevated = options.allowElevated;
+      }
+      this._inBatch += 1;
       try {
         return await fn({
           mouse: (params) => this._mouseUnlocked(params),
@@ -449,7 +480,9 @@ export class DesktopInputAdapter {
           checkEscapeKillSwitch: () => this.checkEscapeKillSwitch(),
         });
       } finally {
+        this._inBatch -= 1;
         await this.releaseAllHeld();
+        this._callAllowElevated = prevAllowElevated;
       }
     });
   }
@@ -467,9 +500,20 @@ export class DesktopInputAdapter {
    */
   async _checkTakeover(expectedX, expectedY) {
     const live = await this._backend.getCursorPosition();
-    if (live.x === 0 && live.y === 0 && (expectedX !== 0 || expectedY !== 0)) {
+    const originX = Number.isFinite(live.virtualBounds?.left) ? Number(live.virtualBounds.left) : 0;
+    const originY = Number.isFinite(live.virtualBounds?.top) ? Number(live.virtualBounds.top) : 0;
+    const atExactOrigin = live.x === originX && live.y === originY && (expectedX !== originX || expectedY !== originY);
+    const corner = this._safety.cornerFailsafeEnabled ? this._safety.cornerFailsafePx : 0;
+    const inCorner =
+      this._safety.cornerFailsafeEnabled &&
+      live.x >= originX &&
+      live.x <= originX + corner &&
+      live.y >= originY &&
+      live.y <= originY + corner &&
+      !(expectedX >= originX && expectedX <= originX + corner && expectedY >= originY && expectedY <= originY + corner);
+    if (atExactOrigin || inCorner) {
       throw new Error(
-        'PHYSICAL_TAKEOVER: Pointer moved to top-left (0, 0) emergency kill-switch corner; aborting automation.'
+        `PHYSICAL_TAKEOVER: Pointer moved to top-left (${originX}, ${originY}) emergency kill-switch corner; aborting automation.`
       );
     }
     const dist = Math.hypot(live.x - expectedX, live.y - expectedY);
@@ -531,6 +575,9 @@ export class DesktopInputAdapter {
    * @param {AbortSignal} [signal]
    */
   async _dispatchType(text, delayMs, signal) {
+    if (signal?.aborted) {
+      throw new Error('Keyboard typing aborted.');
+    }
     if (this._shouldUseElevatedPipe()) {
       await this._elevatedHelper?.request('desktop.input.keyboardType', { text, delayMs }, { signal });
       return;
@@ -588,7 +635,7 @@ export class DesktopInputAdapter {
     const button = params.button ?? 'left';
     await this.checkEscapeKillSwitch();
     const cur = await this._backend.getCursorPosition();
-    this._checkCornerFailsafe(cur);
+    this._checkCornerFailsafe(cur, cur.virtualBounds);
     this._checkAndRecordRateLimit();
     this._hudController?.notifyActivity?.({ kind: 'mouse', action: params.action });
     const resolvePt = (/** @type {number} */ px, /** @type {number} */ py) =>
@@ -605,7 +652,12 @@ export class DesktopInputAdapter {
     const localAc = new AbortController();
     this._activeAbort = localAc;
     const onOuterAbort = () => localAc.abort();
-    params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    if (params.signal?.aborted) {
+      localAc.abort();
+    } else {
+      params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    let stepError = false;
 
     try {
       if (params.action === 'scroll') {
@@ -641,7 +693,7 @@ export class DesktopInputAdapter {
           expectedY = Math.round(start.y + (end.y - start.y) * t);
           await this._dispatchMouseMove(expectedX, expectedY);
           if (this._dragStepDelayMs > 0 && i < steps) {
-            await new Promise((r) => setTimeout(r, this._dragStepDelayMs));
+            await sleepAbortable(this._dragStepDelayMs, localAc.signal);
           }
         }
         await this._dispatchMouseButton(button, 'up');
@@ -681,10 +733,13 @@ export class DesktopInputAdapter {
         return { ok: true, action: params.action, button, ...(target ?? {}), elevated: this.isElevated };
       }
       throw new Error(`Unsupported mouse action "${params.action}".`);
+    } catch (err) {
+      stepError = true;
+      throw err;
     } finally {
       params.signal?.removeEventListener('abort', onOuterAbort);
       if (this._activeAbort === localAc) this._activeAbort = null;
-      if (params.action !== 'down' || localAc.signal.aborted) {
+      if (stepError || localAc.signal.aborted || (this._inBatch === 0 && params.action !== 'down')) {
         await this.releaseAllHeld();
       }
     }
@@ -725,7 +780,12 @@ export class DesktopInputAdapter {
     const localAc = new AbortController();
     this._activeAbort = localAc;
     const onOuterAbort = () => localAc.abort();
-    params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    if (params.signal?.aborted) {
+      localAc.abort();
+    } else {
+      params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    let stepError = false;
 
     try {
       if (params.action === 'type') {
@@ -789,10 +849,13 @@ export class DesktopInputAdapter {
         return { ok: true, action: 'press', key, elevated: this.isElevated };
       }
       throw new Error(`Unsupported keyboard action "${params.action}".`);
+    } catch (err) {
+      stepError = true;
+      throw err;
     } finally {
       params.signal?.removeEventListener('abort', onOuterAbort);
       if (this._activeAbort === localAc) this._activeAbort = null;
-      if (params.action !== 'down' || localAc.signal.aborted) {
+      if (stepError || localAc.signal.aborted || (this._inBatch === 0 && params.action !== 'down')) {
         await this.releaseAllHeld();
       }
     }

@@ -54,49 +54,126 @@ function blendPixelBgra(buf, width, height, x, y, r, g, b, a) {
 }
 
 /**
- * Renders a click-through HUD frame into a premultiplied 32-bit BGRA pixel buffer:
- * - Feathered electric-blue glowing border around all 4 edges
- * - Top-centre translucent dark pill with `"LOCAL MCP ACTIVE - PRESS ESC TO STOP"`
- * - Optional live blue cursor ring + pulse ring
- *
- * @param {Uint8Array} buf
- * @param {number} width
- * @param {number} height
- * @param {{
+ * @typedef {{ left: number, top: number, right: number, bottom: number }} HudDirtyRect
+ */
+
+/**
+ * @typedef {{
  *   cursorX?: number | null,
  *   cursorY?: number | null,
  *   pulseActive?: boolean,
  *   bannerText?: string,
- * }} [state]
+ * }} HudFrameState
  */
-export function renderHudFrameBgra(buf, width, height, state = {}) {
-  buf.fill(0);
+
+/**
+ * @typedef {{
+ *   w: number,
+ *   h: number,
+ *   borderThickness: number,
+ *   text: string,
+ *   scale: number,
+ *   charAdvance: number,
+ *   textW: number,
+ *   textH: number,
+ *   pillX: number,
+ *   pillY: number,
+ *   pillW: number,
+ *   pillH: number,
+ *   radius: number,
+ * }} HudLayout
+ */
+
+/**
+ * Clips a half-open rect `[left, right) x [top, bottom)` to `[0, w) x [0, h)`.
+ *
+ * @param {HudDirtyRect} rect
+ * @param {number} w
+ * @param {number} h
+ * @returns {HudDirtyRect | null}
+ */
+function clipToFrame(rect, w, h) {
+  const left = Math.max(0, Math.floor(rect.left));
+  const top = Math.max(0, Math.floor(rect.top));
+  const right = Math.min(w, Math.ceil(rect.right));
+  const bottom = Math.min(h, Math.ceil(rect.bottom));
+  if (right <= left || bottom <= top) return null;
+  return { left, top, right, bottom };
+}
+
+/**
+ * Returns whether two half-open rects overlap or touch.
+ *
+ * @param {HudDirtyRect} a
+ * @param {HudDirtyRect} b
+ * @returns {boolean}
+ */
+function rectsOverlap(a, b) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+/**
+ * Merges overlapping half-open dirty rects while keeping disjoint rects separate.
+ *
+ * @param {Array<HudDirtyRect | null>} rects
+ * @returns {HudDirtyRect[]}
+ */
+function mergeOverlappingRects(rects) {
+  /** @type {HudDirtyRect[]} */
+  const out = [];
+  for (const r of rects) {
+    if (!r || r.right <= r.left || r.bottom <= r.top) continue;
+    let cur = { ...r };
+    let merged = true;
+    while (merged) {
+      merged = false;
+      for (let i = out.length - 1; i >= 0; i -= 1) {
+        if (rectsOverlap(cur, out[i])) {
+          const other = out[i];
+          cur = {
+            left: Math.min(cur.left, other.left),
+            top: Math.min(cur.top, other.top),
+            right: Math.max(cur.right, other.right),
+            bottom: Math.max(cur.bottom, other.bottom),
+          };
+          out.splice(i, 1);
+          merged = true;
+        }
+      }
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+/**
+ * Zeroes only the pixels inside a half-open rect `[left, right) x [top, bottom)`.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} width
+ * @param {HudDirtyRect} rect
+ */
+function clearBufRect(buf, width, rect) {
+  for (let y = rect.top; y < rect.bottom; y += 1) {
+    const start = (y * width + rect.left) * 4;
+    const end = (y * width + rect.right) * 4;
+    buf.fill(0, start, end);
+  }
+}
+
+/**
+ * Computes static layout geometry for the HUD border and top-centre banner pill.
+ *
+ * @param {number} width
+ * @param {number} height
+ * @param {string} [bannerText]
+ * @returns {HudLayout}
+ */
+function computeHudLayout(width, height, bannerText) {
   const w = Math.max(1, Math.floor(width));
   const h = Math.max(1, Math.floor(height));
   const borderThickness = Math.min(10, Math.max(4, Math.floor(Math.min(w, h) / 80)));
-  const glowBoost = state.pulseActive ? 1.15 : 1.0;
-
-  // 1. Feathered electric-blue border (#38BDF8 -> #3B82F6)
-  for (let d = 0; d < borderThickness; d += 1) {
-    const falloff = 1 - d / borderThickness;
-    const alpha = Math.min(245, Math.round((d < 2 ? 230 : 185 * falloff * falloff) * glowBoost));
-    const r = d < 2 ? 56 : 59;
-    const g = d < 2 ? 189 : 130;
-    const b = d < 2 ? 248 : 246;
-    // Top & bottom edges
-    for (let x = d; x < w - d; x += 1) {
-      blendPixelBgra(buf, w, h, x, d, r, g, b, alpha);
-      blendPixelBgra(buf, w, h, x, h - 1 - d, r, g, b, alpha);
-    }
-    // Left & right edges
-    for (let y = d + 1; y < h - 1 - d; y += 1) {
-      blendPixelBgra(buf, w, h, d, y, r, g, b, alpha);
-      blendPixelBgra(buf, w, h, w - 1 - d, y, r, g, b, alpha);
-    }
-  }
-
-  // 2. Top-centre translucent pill with bitmap text
-  const text = String(state.bannerText ?? HUD_BANNER_TEXT).toUpperCase();
+  const text = String(bannerText ?? HUD_BANNER_TEXT).toUpperCase();
   const scale = w >= 900 ? 2 : 1;
   const charAdvance = 6 * scale;
   const textW = Math.max(1, text.length * charAdvance - scale);
@@ -108,61 +185,246 @@ export function renderHudFrameBgra(buf, width, height, state = {}) {
   const pillX = Math.max(4, Math.floor((w - pillW) / 2));
   const pillY = Math.min(h - pillH - 4, borderThickness + 8);
   const radius = Math.floor(pillH / 2);
+  return { w, h, borderThickness, text, scale, charAdvance, textW, textH, pillX, pillY, pillW, pillH, radius };
+}
 
-  if (pillW > 12 && pillH > 8) {
-    for (let py = 0; py < pillH; py += 1) {
-      for (let px = 0; px < pillW; px += 1) {
-        let dx = 0;
-        if (px < radius) dx = radius - px;
-        else if (px >= pillW - radius) dx = px - (pillW - radius - 1);
-        const dy = py - radius;
-        const dist = Math.hypot(dx, dy);
-        if (dx > 0 && dist > radius) continue;
-        const isEdge = py === 0 || py === pillH - 1 || (dx > 0 && dist >= radius - 1.5);
-        if (isEdge) {
-          blendPixelBgra(buf, w, h, pillX + px, pillY + py, 56, 189, 248, 220);
-        } else {
-          blendPixelBgra(buf, w, h, pillX + px, pillY + py, 15, 23, 42, 215);
-        }
+/**
+ * Computes the clipped bounding rect of the cursor ring + pulse ring for a state.
+ *
+ * @param {number} width
+ * @param {number} height
+ * @param {number | null | undefined} cursorX
+ * @param {number | null | undefined} cursorY
+ * @param {boolean | undefined} pulseActive
+ * @returns {HudDirtyRect | null}
+ */
+export function getHudCursorRect(width, height, cursorX, cursorY, pulseActive) {
+  if (
+    typeof cursorX !== 'number' ||
+    typeof cursorY !== 'number' ||
+    !Number.isFinite(cursorX) ||
+    !Number.isFinite(cursorY)
+  ) {
+    return null;
+  }
+  const cx = Math.round(cursorX);
+  const cy = Math.round(cursorY);
+  const outerR = pulseActive ? 22 : 16;
+  const pad = outerR + 2;
+  return clipToFrame({ left: cx - pad, top: cy - pad, right: cx + pad + 1, bottom: cy + pad + 1 }, width, height);
+}
+
+/**
+ * Draws the feathered electric-blue border clipped to `clipRect` (or full frame if omitted).
+ *
+ * @param {Uint8Array} buf
+ * @param {number} w
+ * @param {number} h
+ * @param {number} borderThickness
+ * @param {boolean} pulseActive
+ * @param {HudDirtyRect | null} [clipRect]
+ */
+function drawHudBorder(buf, w, h, borderThickness, pulseActive, clipRect = null) {
+  const glowBoost = pulseActive ? 1.15 : 1.0;
+  const minX = clipRect ? clipRect.left : 0;
+  const maxX = clipRect ? clipRect.right : w;
+  const minY = clipRect ? clipRect.top : 0;
+  const maxY = clipRect ? clipRect.bottom : h;
+
+  for (let d = 0; d < borderThickness; d += 1) {
+    const falloff = 1 - d / borderThickness;
+    const alpha = Math.min(245, Math.round((d < 2 ? 230 : 185 * falloff * falloff) * glowBoost));
+    const r = d < 2 ? 56 : 59;
+    const g = d < 2 ? 189 : 130;
+    const b = d < 2 ? 248 : 246;
+    const drawTop = d >= minY && d < maxY;
+    const botY = h - 1 - d;
+    const drawBot = botY >= minY && botY < maxY;
+    if (drawTop || drawBot) {
+      const xs = Math.max(d, minX);
+      const xe = Math.min(w - d, maxX);
+      for (let x = xs; x < xe; x += 1) {
+        if (drawTop) blendPixelBgra(buf, w, h, x, d, r, g, b, alpha);
+        if (drawBot) blendPixelBgra(buf, w, h, x, botY, r, g, b, alpha);
       }
     }
+    const drawLeft = d >= minX && d < maxX;
+    const rightX = w - 1 - d;
+    const drawRight = rightX >= minX && rightX < maxX;
+    if (drawLeft || drawRight) {
+      const ys = Math.max(d + 1, minY);
+      const ye = Math.min(h - 1 - d, maxY);
+      for (let y = ys; y < ye; y += 1) {
+        if (drawLeft) blendPixelBgra(buf, w, h, d, y, r, g, b, alpha);
+        if (drawRight) blendPixelBgra(buf, w, h, rightX, y, r, g, b, alpha);
+      }
+    }
+  }
+}
 
-    const startX = pillX + Math.floor((pillW - textW) / 2);
-    const startY = pillY + Math.floor((pillH - textH) / 2);
-    for (let ci = 0; ci < text.length; ci += 1) {
-      const glyph = FONT_5X7[text[ci]] ?? FONT_5X7[' '];
-      const gx = startX + ci * charAdvance;
-      for (let row = 0; row < 7; row += 1) {
-        const bits = glyph[row];
-        for (let col = 0; col < 5; col += 1) {
-          if ((bits & (1 << (4 - col))) !== 0) {
-            for (let sy = 0; sy < scale; sy += 1) {
-              for (let sx = 0; sx < scale; sx += 1) {
-                blendPixelBgra(buf, w, h, gx + col * scale + sx, startY + row * scale + sy, 241, 245, 249, 250);
-              }
+/**
+ * Draws the top-centre translucent pill and bitmap text clipped to `clipRect`.
+ *
+ * @param {Uint8Array} buf
+ * @param {HudLayout} layout
+ * @param {HudDirtyRect | null} [clipRect]
+ */
+function drawHudPill(buf, layout, clipRect = null) {
+  const { w, h, text, scale, charAdvance, textW, textH, pillX, pillY, pillW, pillH, radius } = layout;
+  if (pillW <= 12 || pillH <= 8) return;
+  const pillRect = { left: pillX, top: pillY, right: pillX + pillW, bottom: pillY + pillH };
+  if (clipRect && !rectsOverlap(clipRect, pillRect)) return;
+
+  const pxStart = clipRect ? Math.max(0, clipRect.left - pillX) : 0;
+  const pxEnd = clipRect ? Math.min(pillW, clipRect.right - pillX) : pillW;
+  const pyStart = clipRect ? Math.max(0, clipRect.top - pillY) : 0;
+  const pyEnd = clipRect ? Math.min(pillH, clipRect.bottom - pillY) : pillH;
+
+  for (let py = pyStart; py < pyEnd; py += 1) {
+    for (let px = pxStart; px < pxEnd; px += 1) {
+      let dx = 0;
+      if (px < radius) dx = radius - px;
+      else if (px >= pillW - radius) dx = px - (pillW - radius - 1);
+      const dy = py - radius;
+      const dist = Math.hypot(dx, dy);
+      if (dx > 0 && dist > radius) continue;
+      const isEdge = py === 0 || py === pillH - 1 || (dx > 0 && dist >= radius - 1.5);
+      if (isEdge) {
+        blendPixelBgra(buf, w, h, pillX + px, pillY + py, 56, 189, 248, 220);
+      } else {
+        blendPixelBgra(buf, w, h, pillX + px, pillY + py, 15, 23, 42, 215);
+      }
+    }
+  }
+
+  const startX = pillX + Math.floor((pillW - textW) / 2);
+  const startY = pillY + Math.floor((pillH - textH) / 2);
+  for (let ci = 0; ci < text.length; ci += 1) {
+    const glyph = FONT_5X7[text[ci]] ?? FONT_5X7[' '];
+    const gx = startX + ci * charAdvance;
+    if (clipRect && (gx + 5 * scale <= clipRect.left || gx >= clipRect.right)) continue;
+    for (let row = 0; row < 7; row += 1) {
+      const yBase = startY + row * scale;
+      if (clipRect && (yBase + scale <= clipRect.top || yBase >= clipRect.bottom)) continue;
+      const bits = glyph[row];
+      for (let col = 0; col < 5; col += 1) {
+        if ((bits & (1 << (4 - col))) !== 0) {
+          for (let sy = 0; sy < scale; sy += 1) {
+            const yy = yBase + sy;
+            if (clipRect && (yy < clipRect.top || yy >= clipRect.bottom)) continue;
+            for (let sx = 0; sx < scale; sx += 1) {
+              const xx = gx + col * scale + sx;
+              if (clipRect && (xx < clipRect.left || xx >= clipRect.right)) continue;
+              blendPixelBgra(buf, w, h, xx, yy, 241, 245, 249, 250);
             }
           }
         }
       }
     }
   }
+}
 
-  // 3. Optional live cursor ring + activity pulse ring
-  if (typeof state.cursorX === 'number' && typeof state.cursorY === 'number') {
-    const cx = Math.round(state.cursorX);
-    const cy = Math.round(state.cursorY);
-    const outerR = state.pulseActive ? 22 : 16;
-    for (let dy = -outerR - 2; dy <= outerR + 2; dy += 1) {
-      for (let dx = -outerR - 2; dx <= outerR + 2; dx += 1) {
-        const dist = Math.hypot(dx, dy);
-        if (Math.abs(dist - 14) <= 1.6) {
-          blendPixelBgra(buf, w, h, cx + dx, cy + dy, 56, 189, 248, 225);
-        } else if (state.pulseActive && Math.abs(dist - outerR) <= 1.4) {
-          blendPixelBgra(buf, w, h, cx + dx, cy + dy, 59, 130, 246, 165);
-        }
+/**
+ * Draws the live blue cursor ring and optional activity pulse ring.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} w
+ * @param {number} h
+ * @param {HudFrameState} state
+ */
+function drawHudCursor(buf, w, h, state) {
+  if (
+    typeof state.cursorX !== 'number' ||
+    typeof state.cursorY !== 'number' ||
+    !Number.isFinite(state.cursorX) ||
+    !Number.isFinite(state.cursorY)
+  ) {
+    return;
+  }
+  const cx = Math.round(state.cursorX);
+  const cy = Math.round(state.cursorY);
+  const outerR = state.pulseActive ? 22 : 16;
+  for (let dy = -outerR - 2; dy <= outerR + 2; dy += 1) {
+    for (let dx = -outerR - 2; dx <= outerR + 2; dx += 1) {
+      const dist = Math.hypot(dx, dy);
+      if (Math.abs(dist - 14) <= 1.6) {
+        blendPixelBgra(buf, w, h, cx + dx, cy + dy, 56, 189, 248, 225);
+      } else if (state.pulseActive && Math.abs(dist - outerR) <= 1.4) {
+        blendPixelBgra(buf, w, h, cx + dx, cy + dy, 59, 130, 246, 165);
       }
     }
   }
+}
+
+/**
+ * Renders a click-through HUD frame into a premultiplied 32-bit BGRA pixel buffer:
+ * - Feathered electric-blue glowing border around all 4 edges
+ * - Top-centre translucent dark pill with `"LOCAL MCP ACTIVE - PRESS ESC TO STOP"`
+ * - Optional live blue cursor ring + pulse ring
+ *
+ * @param {Uint8Array} buf
+ * @param {number} width
+ * @param {number} height
+ * @param {HudFrameState} [state]
+ */
+export function renderHudFrameBgra(buf, width, height, state = {}) {
+  buf.fill(0);
+  const layout = computeHudLayout(width, height, state.bannerText);
+  drawHudBorder(buf, layout.w, layout.h, layout.borderThickness, Boolean(state.pulseActive));
+  drawHudPill(buf, layout);
+  drawHudCursor(buf, layout.w, layout.h, state);
+}
+
+/**
+ * Incrementally updates a premultiplied 32-bit BGRA HUD buffer by clearing and redrawing
+ * only the dirty bounding rectangles (previous cursor, new cursor, and border/pill when
+ * pulse state changes) instead of zeroing the entire 4K framebuffer on every tick.
+ * Returns the list of modified half-open dirty rects.
+ *
+ * @param {Uint8Array} buf
+ * @param {number} width
+ * @param {number} height
+ * @param {HudFrameState | null} prevState
+ * @param {HudFrameState} nextState
+ * @returns {HudDirtyRect[]}
+ */
+export function renderHudFrameDirtyRects(buf, width, height, prevState, nextState) {
+  const layout = computeHudLayout(width, height, nextState.bannerText);
+  const { w, h, borderThickness, pillX, pillY, pillW, pillH } = layout;
+  const nextText = String(nextState.bannerText ?? HUD_BANNER_TEXT).toUpperCase();
+  const prevText = prevState ? String(prevState.bannerText ?? HUD_BANNER_TEXT).toUpperCase() : null;
+
+  if (!prevState || prevText !== nextText) {
+    renderHudFrameBgra(buf, w, h, nextState);
+    return [{ left: 0, top: 0, right: w, bottom: h }];
+  }
+
+  const prevCursorRect = getHudCursorRect(w, h, prevState.cursorX, prevState.cursorY, prevState.pulseActive);
+  const nextCursorRect = getHudCursorRect(w, h, nextState.cursorX, nextState.cursorY, nextState.pulseActive);
+  const pulseChanged = Boolean(prevState.pulseActive) !== Boolean(nextState.pulseActive);
+
+  /** @type {Array<HudDirtyRect | null>} */
+  const rawDirty = [prevCursorRect, nextCursorRect];
+  if (pulseChanged) {
+    rawDirty.push(
+      clipToFrame({ left: 0, top: 0, right: w, bottom: borderThickness }, w, h),
+      clipToFrame({ left: 0, top: h - borderThickness, right: w, bottom: h }, w, h),
+      clipToFrame({ left: 0, top: borderThickness, right: borderThickness, bottom: h - borderThickness }, w, h),
+      clipToFrame({ left: w - borderThickness, top: borderThickness, right: w, bottom: h - borderThickness }, w, h)
+    );
+    if (pillW > 12 && pillH > 8) {
+      rawDirty.push(clipToFrame({ left: pillX, top: pillY, right: pillX + pillW, bottom: pillY + pillH }, w, h));
+    }
+  }
+
+  const dirtyRects = mergeOverlappingRects(rawDirty);
+  for (const rect of dirtyRects) {
+    clearBufRect(buf, w, rect);
+    drawHudBorder(buf, w, h, borderThickness, Boolean(nextState.pulseActive), rect);
+    drawHudPill(buf, layout, rect);
+  }
+  drawHudCursor(buf, w, h, nextState);
+  return dirtyRects;
 }
 
 /**
@@ -256,10 +518,33 @@ async function runWin32HudWorker() {
       // Ignore if host already set DPI awareness.
     }
 
-    const left = Number(workerData?.left ?? 0) || 0;
-    const top = Number(workerData?.top ?? 0) || 0;
-    const width = Math.max(320, Number(workerData?.width) || Number(GetSystemMetrics(0)) || 1920);
-    const height = Math.max(200, Number(workerData?.height) || Number(GetSystemMetrics(1)) || 1080);
+    // Prefer explicit workerData bounds, then virtual desktop (SM_*VIRTUALSCREEN), then primary monitor.
+    const explicitW = Number(workerData?.width);
+    const explicitH = Number(workerData?.height);
+    const hasExplicitSize = Number.isFinite(explicitW) && Number.isFinite(explicitH) && explicitW > 0 && explicitH > 0;
+    const virtLeft = Number(GetSystemMetrics(76)) || 0;
+    const virtTop = Number(GetSystemMetrics(77)) || 0;
+    const virtWidth = Number(GetSystemMetrics(78)) || 0;
+    const virtHeight = Number(GetSystemMetrics(79)) || 0;
+    const primWidth = Number(GetSystemMetrics(0)) || 1920;
+    const primHeight = Number(GetSystemMetrics(1)) || 1080;
+
+    const left = hasExplicitSize
+      ? Number.isFinite(Number(workerData?.left))
+        ? Math.round(Number(workerData.left))
+        : 0
+      : virtWidth > 0 && virtHeight > 0
+        ? virtLeft
+        : 0;
+    const top = hasExplicitSize
+      ? Number.isFinite(Number(workerData?.top))
+        ? Math.round(Number(workerData.top))
+        : 0
+      : virtWidth > 0 && virtHeight > 0
+        ? virtTop
+        : 0;
+    const width = Math.max(320, hasExplicitSize ? Math.round(explicitW) : virtWidth > 0 ? virtWidth : primWidth);
+    const height = Math.max(200, hasExplicitSize ? Math.round(explicitH) : virtHeight > 0 ? virtHeight : primHeight);
 
     // WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
     const exStyle = 0x00080000 | 0x00000020 | 0x00000008 | 0x08000000 | 0x00000080;
@@ -285,40 +570,75 @@ async function runWin32HudWorker() {
       return;
     }
 
-    const screenDc = GetDC(0);
-    const memDc = CreateCompatibleDC(screenDc);
-    const bmih = {
-      biSize: 40,
-      biWidth: width,
-      biHeight: -height, // top-down DIB
-      biPlanes: 1,
-      biBitCount: 32,
-      biCompression: 0, // BI_RGB
-      biSizeImage: width * height * 4,
-      biXPelsPerMeter: 0,
-      biYPelsPerMeter: 0,
-      biClrUsed: 0,
-      biClrImportant: 0,
-    };
-    const bitsPtrOut = [0];
-    const hBitmap = CreateDIBSection(memDc, bmih, 0, bitsPtrOut, 0, 0);
-    const prevObj = hBitmap ? SelectObject(memDc, hBitmap) : 0;
-    const frameBuf = new Uint8Array(width * height * 4);
-    const dstPt = { x: left, y: top };
-    const dstSize = { cx: width, cy: height };
-    const srcPt = { x: 0, y: 0 };
-    const blend = { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
-    const msg = { hwnd: 0, message: 0, wParam: 0, lParam: 0, time: 0, pt: { x: 0, y: 0 } };
-
-    ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
-    parentPort.postMessage({ type: 'started', width, height });
+    /** @type {number | bigint} */
+    let screenDc = 0;
+    /** @type {number | bigint} */
+    let memDc = 0;
+    /** @type {number | bigint} */
+    let hBitmap = 0;
+    /** @type {number | bigint} */
+    let prevObj = 0;
+    /** @type {Uint8Array | null} */
+    let frameBuf = null;
 
     try {
+      screenDc = GetDC(0);
+      if (!screenDc) {
+        parentPort.postMessage({ type: 'error', message: 'GetDC failed for HUD overlay.' });
+        return;
+      }
+      memDc = CreateCompatibleDC(screenDc);
+      if (!memDc) {
+        parentPort.postMessage({ type: 'error', message: 'CreateCompatibleDC failed for HUD overlay.' });
+        return;
+      }
+      const bmih = {
+        biSize: 40,
+        biWidth: width,
+        biHeight: -height, // top-down DIB
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: 0, // BI_RGB
+        biSizeImage: width * height * 4,
+        biXPelsPerMeter: 0,
+        biYPelsPerMeter: 0,
+        biClrUsed: 0,
+        biClrImportant: 0,
+      };
+      const bitsPtrOut = [0];
+      hBitmap = CreateDIBSection(memDc, bmih, 0, bitsPtrOut, 0, 0);
+      if (!hBitmap || !bitsPtrOut[0]) {
+        parentPort.postMessage({ type: 'error', message: 'CreateDIBSection failed for HUD overlay.' });
+        return;
+      }
+      prevObj = SelectObject(memDc, hBitmap);
+      const byteLength = width * height * 4;
+      let directView = false;
+      try {
+        if (typeof koffi.view === 'function') {
+          const ab = koffi.view(bitsPtrOut[0], byteLength);
+          frameBuf = new Uint8Array(ab);
+          directView = true;
+        }
+      } catch {
+        directView = false;
+      }
+      if (!frameBuf) {
+        frameBuf = new Uint8Array(byteLength);
+      }
+
+      const dstPt = { x: left, y: top };
+      const dstSize = { cx: width, cy: height };
+      const srcPt = { x: 0, y: 0 };
+      const blend = { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+      const msg = { hwnd: 0, message: 0, wParam: 0, lParam: 0, time: 0, pt: { x: 0, y: 0 } };
+
+      ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
+      parentPort.postMessage({ type: 'started', width, height });
+
       let lastDraw = 0;
-      let lastCursorX = Number.NaN;
-      let lastCursorY = Number.NaN;
-      let lastPulse = false;
-      let drawnOnce = false;
+      /** @type {HudFrameState | null} */
+      let prevState = null;
       const pt = { x: 0, y: 0 };
       while (running) {
         if ((Number(GetAsyncKeyState(0x1b)) & 0x8000) !== 0) {
@@ -336,23 +656,34 @@ async function runWin32HudWorker() {
           const cursorX = Number(pt.x) - left;
           const cursorY = Number(pt.y) - top;
           const pulseActive = now < pulseUntil;
-          if (!drawnOnce || cursorX !== lastCursorX || cursorY !== lastCursorY || pulseActive !== lastPulse) {
-            drawnOnce = true;
-            lastCursorX = cursorX;
-            lastCursorY = cursorY;
-            lastPulse = pulseActive;
-            renderHudFrameBgra(frameBuf, width, height, {
-              cursorX,
-              cursorY,
-              pulseActive,
-            });
-            koffi.encode(bitsPtrOut[0], 'uint8', frameBuf, frameBuf.length);
+          if (
+            !prevState ||
+            cursorX !== prevState.cursorX ||
+            cursorY !== prevState.cursorY ||
+            pulseActive !== prevState.pulseActive
+          ) {
+            /** @type {HudFrameState} */
+            const nextState = { cursorX, cursorY, pulseActive };
+            const dirtyRects = renderHudFrameDirtyRects(frameBuf, width, height, prevState, nextState);
+            prevState = nextState;
+            if (!directView) {
+              const basePtr = BigInt(bitsPtrOut[0]);
+              for (const rect of dirtyRects) {
+                for (let y = rect.top; y < rect.bottom; y += 1) {
+                  const rowStart = (y * width + rect.left) * 4;
+                  const rowEnd = (y * width + rect.right) * 4;
+                  const slice = frameBuf.subarray(rowStart, rowEnd);
+                  koffi.encode(basePtr + BigInt(rowStart), 'uint8', slice, slice.length);
+                }
+              }
+            }
             UpdateLayeredWindow(hwnd, screenDc, dstPt, dstSize, memDc, srcPt, 0, blend, 2);
           }
         }
         await new Promise((r) => setTimeout(r, 16));
       }
     } finally {
+      frameBuf = null;
       if (prevObj) SelectObject(memDc, prevObj);
       if (hBitmap) DeleteObject(hBitmap);
       if (memDc) DeleteDC(memDc);

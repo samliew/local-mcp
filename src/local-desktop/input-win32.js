@@ -1,4 +1,5 @@
 // @ts-check
+import { sleepAbortable } from '../shared/mcp-service-base.js';
 
 const SM_XVIRTUALSCREEN = 76;
 const SM_YVIRTUALSCREEN = 77;
@@ -52,6 +53,7 @@ export const WIN32_VK_MAP = Object.freeze({
   meta: 0x5b,
   win: 0x5b,
   super: 0x5b,
+  cmd: 0x5b,
   f1: 0x70,
   f2: 0x71,
   f3: 0x72,
@@ -106,7 +108,7 @@ export function toWin32AbsoluteCoords(x, y, bounds) {
 
 /**
  * Builds the sequence of Win32 keyboard input events for a string, converting `\r\n`/`\n` -> `VK_RETURN`,
- * `\t` -> `VK_TAB`, and all other UTF-16 code units (including surrogate pairs) to `KEYEVENTF_UNICODE`.
+ * `\t` -> `VK_TAB`, and iterating Unicode code points so non-BMP UTF-16 surrogate pairs stay together.
  *
  * @param {string} text
  * @returns {Array<{ type: number, ki: { wVk: number, wScan: number, dwFlags: number, time: number, dwExtraInfo: number } }>}
@@ -115,8 +117,7 @@ export function buildWin32TypeEvents(text) {
   const normalized = String(text ?? '').replace(/\r\n/g, '\n');
   /** @type {Array<{ type: number, ki: { wVk: number, wScan: number, dwFlags: number, time: number, dwExtraInfo: number } }>} */
   const events = [];
-  for (let i = 0; i < normalized.length; i += 1) {
-    const ch = normalized[i];
+  for (const ch of normalized) {
     if (ch === '\n') {
       events.push({ type: INPUT_KEYBOARD, ki: { wVk: 0x0d, wScan: 0, dwFlags: 0, time: 0, dwExtraInfo: 0 } });
       events.push({
@@ -133,15 +134,17 @@ export function buildWin32TypeEvents(text) {
       });
       continue;
     }
-    const codeUnit = normalized.charCodeAt(i);
-    events.push({
-      type: INPUT_KEYBOARD,
-      ki: { wVk: 0, wScan: codeUnit, dwFlags: KEYEVENTF_UNICODE, time: 0, dwExtraInfo: 0 },
-    });
-    events.push({
-      type: INPUT_KEYBOARD,
-      ki: { wVk: 0, wScan: codeUnit, dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 },
-    });
+    for (let j = 0; j < ch.length; j += 1) {
+      const codeUnit = ch.charCodeAt(j);
+      events.push({
+        type: INPUT_KEYBOARD,
+        ki: { wVk: 0, wScan: codeUnit, dwFlags: KEYEVENTF_UNICODE, time: 0, dwExtraInfo: 0 },
+      });
+      events.push({
+        type: INPUT_KEYBOARD,
+        ki: { wVk: 0, wScan: codeUnit, dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 },
+      });
+    }
   }
   return events;
 }
@@ -384,12 +387,13 @@ export function createWin32InputBackend(opts = {}) {
      * @param {AbortSignal} [signal]
      */
     async keyboardType(text, delayMs = 8, signal) {
-      const events = buildWin32TypeEvents(text);
-      for (let i = 0; i < events.length; i += 2) {
+      const normalized = String(text ?? '').replace(/\r\n/g, '\n');
+      const chars = Array.from(normalized);
+      for (let i = 0; i < chars.length; i += 1) {
         if (signal?.aborted) throw new Error('Keyboard typing aborted.');
-        await dispatchInputs(events.slice(i, i + 2));
-        if (delayMs > 0 && i + 2 < events.length) {
-          await new Promise((r) => setTimeout(r, delayMs));
+        await dispatchInputs(buildWin32TypeEvents(chars[i]));
+        if (delayMs > 0 && i + 1 < chars.length) {
+          await sleepAbortable(delayMs, signal);
         }
       }
     },

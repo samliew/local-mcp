@@ -2,13 +2,93 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { inspectMeshCentralWebCert } from '../../scripts/setup-meshcentral.mjs';
+import { formatApprovalArgsSummary } from '../shared/audit-log.js';
+import { raceAbort, sleepAbortable } from '../shared/mcp-service-base.js';
 import { FrameDeduplicator } from '../shared/perf.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../shared/settings-store.js';
-import { parseJsonFromLlmText, runSingleLlmTurn, sanitizeToolOutputForLlm } from '../shared/task-agent-runner.js';
+import {
+  createDeadlineController,
+  parseJsonFromLlmText,
+  runSingleLlmTurn,
+  runVisionActionLoop,
+  sanitizeToolOutputForLlm,
+} from '../shared/task-agent-runner.js';
 import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const WATCH_FRAME_DEDUP = new FrameDeduplicator(16);
+const SAFETY_GUARDRAIL_ERR_RE = /kill-switch|ESC|failsafe|takeover|aborted|RATE_LIMIT_EXCEEDED|rate limit/i;
+
+const DesktopMouseActionSchema = z
+  .object({
+    kind: z.literal('mouse'),
+    action: z.enum(['click', 'double_click', 'right_click', 'move', 'scroll']),
+    x: z.number().finite().min(0).max(1000).optional(),
+    y: z.number().finite().min(0).max(1000).optional(),
+    button: z.enum(['left', 'right', 'middle']).optional(),
+    deltaY: z.number().finite().min(-100).max(100).optional(),
+  })
+  .strict();
+
+const DesktopKeyboardActionSchema = z
+  .object({
+    kind: z.literal('keyboard'),
+    action: z.enum(['type', 'press', 'hotkey']),
+    text: z.string().max(2000).optional(),
+    key: z.string().trim().min(1).max(64).optional(),
+    modifiers: z.array(z.string().trim().min(1).max(32)).max(4).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.action === 'type' && typeof val.text !== 'string') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'text is required for keyboard type action.' });
+    }
+    if ((val.action === 'press' || val.action === 'hotkey') && !val.key) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'key is required for keyboard press/hotkey action.' });
+    }
+  });
+
+const DesktopWaitActionSchema = z
+  .object({
+    kind: z.literal('wait'),
+    ms: z.number().finite().min(50).max(5000).optional(),
+  })
+  .strict();
+
+const DesktopVisionActionSchema = z.discriminatedUnion('kind', [
+  DesktopMouseActionSchema,
+  DesktopKeyboardActionSchema,
+  DesktopWaitActionSchema,
+]);
+
+const DesktopLlmResponseSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('done'),
+      summary: z.string().max(2000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal('blocked'),
+      reason: z.string().max(2000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal('fail'),
+      reason: z.string().max(2000).optional(),
+      summary: z.string().max(2000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal('act'),
+      thought: z.string().max(500).optional(),
+      action: DesktopVisionActionSchema,
+    })
+    .strict(),
+]);
 
 const RunDesktopTaskArgsSchema = z
   .object({
@@ -65,35 +145,6 @@ const ClipboardTransformArgsSchema = z.object({
     .optional(),
 });
 
-/**
- * Races a promise against an optional AbortSignal, cleaning up the listener on settle.
- *
- * @template T
- * @param {Promise<T>} promise
- * @param {AbortSignal} [signal]
- * @returns {Promise<T>}
- */
-function raceAbort(promise, signal) {
-  if (!signal) return promise;
-  if (signal.aborted) {
-    return Promise.reject(new Error('Operation aborted.'));
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new Error('Operation aborted.'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (val) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(val);
-      },
-      (err) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      }
-    );
-  });
-}
-
 const GuidedHandoffArgsSchema = z
   .object({
     context: z
@@ -134,25 +185,43 @@ const DiagnoseArgsSchema = z
   .strict();
 
 /**
- * Sleeps for `ms` milliseconds, rejecting early if `signal` aborts.
+ * Extracts explicit physical display bounds from a `screen_capture` result viewport
+ * (falling back to `displayBounds` when present, or `undefined` to let the adapter fall back).
  *
- * @param {number} ms
- * @param {AbortSignal} [signal]
- * @returns {Promise<void>}
+ * @param {Record<string, any> | null | undefined} shot
+ * @returns {{ left: number, top: number, width: number, height: number } | undefined}
  */
-function sleepAbortable(ms, signal) {
-  if (signal?.aborted) return Promise.reject(new Error('Task aborted by caller.'));
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error('Task aborted by caller.'));
+function extractCaptureDisplayBounds(shot) {
+  const vp = shot?.viewport;
+  if (
+    vp &&
+    Number.isFinite(vp.physicalLeft) &&
+    Number.isFinite(vp.physicalTop) &&
+    Number.isFinite(vp.physicalWidth) &&
+    Number.isFinite(vp.physicalHeight) &&
+    vp.physicalWidth > 0 &&
+    vp.physicalHeight > 0
+  ) {
+    return {
+      left: vp.physicalLeft,
+      top: vp.physicalTop,
+      width: vp.physicalWidth,
+      height: vp.physicalHeight,
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+  }
+  const db = shot?.displayBounds;
+  if (
+    db &&
+    Number.isFinite(db.left) &&
+    Number.isFinite(db.top) &&
+    Number.isFinite(db.width) &&
+    Number.isFinite(db.height) &&
+    db.width > 0 &&
+    db.height > 0
+  ) {
+    return { left: db.left, top: db.top, width: db.width, height: db.height };
+  }
+  return undefined;
 }
 
 /**
@@ -204,21 +273,19 @@ export function createDesktopTaskAgentTools(deps) {
         if (!captureTool) throw new Error('screen_capture tool is not registered.');
 
         const toolCtx = deps.buildContext(ctx?.signal);
-        const [captureRes, activeWinRes] = await raceAbort(
-          Promise.all([
-            captureTool.handler(
-              {
-                ...(args.screen !== undefined ? { screen: args.screen } : {}),
-                format: 'jpeg',
-                ...(args.maxWidth !== undefined ? { maxWidth: args.maxWidth } : {}),
-                ...(args.quality !== undefined ? { quality: args.quality } : {}),
-              },
-              toolCtx
-            ),
-            activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
-          ]),
-          ctx?.signal
-        );
+        const analyzeCapture = Promise.all([
+          captureTool.handler(
+            {
+              ...(args.screen !== undefined ? { screen: args.screen } : {}),
+              format: 'jpeg',
+              ...(args.maxWidth !== undefined ? { maxWidth: args.maxWidth } : {}),
+              ...(args.quality !== undefined ? { quality: args.quality } : {}),
+            },
+            toolCtx
+          ),
+          activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+        ]);
+        const [captureRes, activeWinRes] = await (ctx?.signal ? raceAbort(analyzeCapture, ctx.signal) : analyzeCapture);
 
         const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
           /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
@@ -285,16 +352,14 @@ export function createDesktopTaskAgentTools(deps) {
 
         while (Date.now() - startedAt < maxWait) {
           const toolCtx = deps.buildContext(ctx?.signal);
-          const [captureRes, activeWinRes] = await raceAbort(
-            Promise.all([
-              captureTool.handler(
-                { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
-                toolCtx
-              ),
-              activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
-            ]),
-            ctx?.signal
-          );
+          const watchCapture = Promise.all([
+            captureTool.handler(
+              { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
+              toolCtx
+            ),
+            activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+          ]);
+          const [captureRes, activeWinRes] = await (ctx?.signal ? raceAbort(watchCapture, ctx.signal) : watchCapture);
           lastActiveWin = activeWinRes;
           const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
             /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
@@ -519,16 +584,14 @@ export function createDesktopTaskAgentTools(deps) {
         const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : false;
         const userContext = typeof args.context === 'string' ? args.context.trim().slice(0, 300) : '';
 
-        const [captureRes, activeWinRes] = await raceAbort(
-          Promise.all([
-            captureTool.handler(
-              { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
-              toolCtx
-            ),
-            activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
-          ]),
-          ctx?.signal
-        );
+        const handoffCapture = Promise.all([
+          captureTool.handler(
+            { ...(args.screen !== undefined ? { screen: args.screen } : {}), format: 'jpeg' },
+            toolCtx
+          ),
+          activeWinTool ? activeWinTool.handler({}, toolCtx).catch(() => null) : Promise.resolve(null),
+        ]);
+        const [captureRes, activeWinRes] = await (ctx?.signal ? raceAbort(handoffCapture, ctx.signal) : handoffCapture);
 
         const img = /** @type {{ data?: string, mimeType?: string } | undefined} */ (
           /** @type {Record<string, unknown>} */ (captureRes)?.__imageBlock
@@ -811,6 +874,9 @@ export function createDesktopTaskAgentTools(deps) {
           throw new Error('Screen Capture is disabled. Enable it on the Local Desktop dashboard first.');
         }
         const disabled = deps.getDisabledTools?.() ?? new Set();
+        if (disabled.has('desktop_run_task')) {
+          throw new Error('desktop_run_task is disabled in Per-Tool Access.');
+        }
         if (disabled.has('screen_capture')) {
           throw new Error('screen_capture is disabled in Per-Tool Access.');
         }
@@ -832,31 +898,40 @@ export function createDesktopTaskAgentTools(deps) {
         if (typeof requestApproval !== 'function') {
           throw new Error('Approval queue is required for desktop_run_task.');
         }
-        const approvalRes = await requestApproval(
-          'desktop_run_task',
+        const approvalSummary = formatApprovalArgsSummary(
           {
-            goal: goal.slice(0, 200),
             maxSteps,
             ...(screen ? { screen } : {}),
             ...(approvedElevated ? { elevated: true } : {}),
+            goal,
           },
-          {
-            grantable: false,
-            ...(approvedElevated ? { elevated: true, badge: 'ADMINISTRATOR' } : {}),
-          }
+          { priorityKeys: ['maxSteps', 'screen', 'elevated'], maxLen: 200 }
         );
+        const approvalRes = await requestApproval('desktop_run_task', approvalSummary, {
+          grantable: false,
+          ...(ctx?.signal ? { signal: ctx.signal } : {}),
+          ...(approvedElevated ? { elevated: true, badge: 'ADMINISTRATOR' } : {}),
+        });
         if (!approvalRes?.approved) {
           throw new Error(`Approval denied for "desktop_run_task": ${approvalRes?.reason || 'operator denied'}`);
         }
 
         const checkLivePolicy = () => {
           if (deps.getReadOnly()) return 'Read-Only mode was enabled.';
+          const liveTa = deps.getTaskAgentSettings();
+          if (!liveTa?.enabled) return 'Desktop Task Agent was disabled.';
+          const liveDisabled = deps.getDisabledTools?.() ?? new Set();
+          if (liveDisabled.has('desktop_run_task')) return 'desktop_run_task was disabled in Per-Tool Access.';
+          if (liveDisabled.has('screen_capture')) return 'screen_capture was disabled in Per-Tool Access.';
           const liveSec =
             typeof getSec === 'function' ? getSec() : /** @type {Record<string, any> | undefined} */ (ctx?.security);
           if (liveSec?.readOnly) return 'Read-Only mode was enabled.';
           if (!liveSec?.allowDesktopInput) return 'Desktop Input Control was disabled.';
           if (!liveSec?.allowScreenCapture) return 'Screen Capture was disabled.';
           if (approvedElevated && liveSec?.allowElevated === false) return 'Elevated Access was disabled.';
+          if (!approvedElevated && adapter.isElevated) {
+            return 'Input adapter became elevated after non-elevated approval.';
+          }
           return null;
         };
         const toctouErr = checkLivePolicy();
@@ -864,46 +939,47 @@ export function createDesktopTaskAgentTools(deps) {
           throw new Error(`Aborted desktop_run_task after approval: ${toctouErr}`);
         }
 
+        const totalTimeoutMs = Math.max(50, Number(ta.timeoutMs) || 120_000);
+        const perTurnTimeoutMs = Math.max(50, Math.min(totalTimeoutMs, Number(ta.llmTimeoutMs) || totalTimeoutMs));
+        const deadline = createDeadlineController(totalTimeoutMs, ctx?.signal);
         const hud = deps.getHudController?.() ?? null;
-        hud?.notifyActivity?.();
 
         /** @type {Array<{ step: number, thought: string, action: Record<string, unknown>, ok: boolean, error?: string }>} */
         const stepLog = [];
         let lastProviderId = '';
         let lastModel = '';
+        /** @type {string | null} */
+        let safetyHaltReason = null;
+        /** @type {'blocked' | 'failed'} */
+        let terminalFailureStatus = 'blocked';
 
-        for (let step = 1; step <= maxSteps; step++) {
-          if (ctx?.signal?.aborted) {
+        try {
+          // Clear stale ESC state ONLY once at the start of a newly approved user turn.
+          hud?.resetEscape?.();
+
+          // Verify live ESC kill-switch state before starting/notifying the HUD.
+          try {
+            await adapter.checkEscapeKillSwitch?.();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
             return {
               ok: false,
               status: 'aborted',
-              summary: 'Task aborted by caller.',
-              stepsExecuted: stepLog.length,
+              summary: `Halted by safety guardrail: ${msg}`,
+              stepsExecuted: 0,
               maxSteps,
               steps: stepLog,
               providerId: lastProviderId,
               model: lastModel,
             };
           }
-          if (hud?.getStatus?.().escaped) {
+
+          if (hud?.isEscaped?.() || hud?.getStatus?.().escaped) {
             return {
               ok: false,
               status: 'aborted',
               summary: 'Task aborted by operator ESC kill-switch.',
-              stepsExecuted: stepLog.length,
-              maxSteps,
-              steps: stepLog,
-              providerId: lastProviderId,
-              model: lastModel,
-            };
-          }
-          const liveErr = checkLivePolicy();
-          if (liveErr) {
-            return {
-              ok: false,
-              status: 'policy_revoked',
-              summary: `Stopped mid-task: ${liveErr}`,
-              stepsExecuted: stepLog.length,
+              stepsExecuted: 0,
               maxSteps,
               steps: stepLog,
               providerId: lastProviderId,
@@ -911,71 +987,205 @@ export function createDesktopTaskAgentTools(deps) {
             };
           }
 
-          const innerCtx = deps.buildContext(ctx?.signal);
-          const shot = /** @type {Record<string, any>} */ (
-            await raceAbort(
-              captureTool.handler({ ...(screen ? { screen } : {}), maxWidth, quality: 75 }, innerCtx),
-              ctx?.signal
-            )
-          );
-          const img = shot?.__imageBlock;
-          if (!img || typeof img.data !== 'string' || !img.data) {
-            throw new Error('screen_capture did not return image data.');
+          // Pass virtual desktop bounds (when available) to the HUD overlay worker.
+          /** @type {{ left: number, top: number, width: number, height: number } | undefined} */
+          let initialHudBounds;
+          try {
+            const pos = await adapter.getCursorPosition?.();
+            const vb = pos?.virtualBounds;
+            if (vb && Number.isFinite(vb.width) && Number.isFinite(vb.height) && vb.width > 0 && vb.height > 0) {
+              initialHudBounds = vb;
+            }
+          } catch {
+            // Fall back to HUD controller/worker virtual screen lookup.
           }
+          hud?.start?.(initialHudBounds);
 
-          const historyText =
-            stepLog.length === 0
-              ? 'No prior steps.'
-              : stepLog
-                  .slice(-8)
-                  .map(
-                    (s) =>
-                      `Step ${s.step}: ${s.thought || 'action'} -> ${JSON.stringify(s.action)} (${s.ok ? 'ok' : `error: ${s.error || 'failed'}`})`
-                  )
-                  .join('\n');
+          const loopRes = await runVisionActionLoop({
+            maxSteps,
+            timeoutMs: totalTimeoutMs,
+            signal: deadline.signal,
+            maxConsecutiveFailures: 3,
+            checkAbort: () => {
+              if (safetyHaltReason) return safetyHaltReason;
+              if (hud?.isEscaped?.() || hud?.getStatus?.().escaped) {
+                return 'Task aborted by operator ESC kill-switch.';
+              }
+              return undefined;
+            },
+            checkLivePolicy: () => {
+              const reason = checkLivePolicy();
+              return reason ? { allowed: false, reason } : { allowed: true };
+            },
+            observe: async ({ signal }) => {
+              const innerCtx = deps.buildContext(signal);
+              const shot = /** @type {Record<string, any>} */ (
+                await raceAbort(
+                  captureTool.handler({ ...(screen ? { screen } : {}), maxWidth, quality: 75 }, innerCtx),
+                  signal
+                )
+              );
+              const img = shot?.__imageBlock;
+              if (!img || typeof img.data !== 'string' || !img.data) {
+                throw new Error('screen_capture did not return image data.');
+              }
+              return {
+                shot,
+                img,
+                explicitDisplayBounds: extractCaptureDisplayBounds(shot),
+              };
+            },
+            decideAction: async ({ step, maxSteps: limit, observation, signal }) => {
+              const obs = /** @type {{ img: { data: string, mimeType?: string } }} */ (observation);
+              const historyText =
+                stepLog.length === 0
+                  ? 'No prior steps.'
+                  : stepLog
+                      .slice(-8)
+                      .map(
+                        (s) =>
+                          `Step ${s.step}: ${s.thought || 'action'} -> ${JSON.stringify(s.action)} (${s.ok ? 'ok' : `error: ${s.error || 'failed'}`})`
+                      )
+                      .join('\n');
 
-          const resp = await runSingleLlmTurn({
-            llmRouter,
-            serviceId: 'desktop',
-            telemetry: deps.getTelemetry?.() ?? null,
-            systemPrompt:
-              'You control a local desktop via screenshots and mouse/keyboard input. Respond with JSON ONLY matching one of: ' +
-              '{"status":"done","summary":"..."} | ' +
-              '{"status":"blocked","reason":"..."} | ' +
-              '{"status":"act","thought":"short note","action":{"kind":"mouse","action":"click|double_click|move|scroll","x":0..1000,"y":0..1000,"button":"left|right|middle","deltaY":0}} | ' +
-              '{"status":"act","thought":"short note","action":{"kind":"keyboard","action":"type|press|hotkey","text":"...","key":"enter","modifiers":["ctrl"]}} | ' +
-              '{"status":"act","thought":"short note","action":{"kind":"wait","ms":500}}. ' +
-              'Use normalized_1000 coordinates (0..1000 across the screenshot). Stop immediately with "blocked" if credentials, UAC, or unexpected destructive dialogs appear.',
-            userPrompt: `Goal: ${goal}\nStep: ${step}/${maxSteps}\nHistory:\n${historyText}`,
-            imageBase64: img.data,
-            imageMimeType: img.mimeType || 'image/jpeg',
-            preferVision: true,
-            timeoutMs: ta.timeoutMs,
-            signal: ctx?.signal,
+              const resp = await runSingleLlmTurn({
+                llmRouter,
+                serviceId: 'desktop',
+                telemetry: deps.getTelemetry?.() ?? null,
+                systemPrompt:
+                  'You control a local desktop via screenshots and mouse/keyboard input. Respond with JSON ONLY matching one of: ' +
+                  '{"status":"done","summary":"..."} | ' +
+                  '{"status":"blocked","reason":"..."} | ' +
+                  '{"status":"fail","reason":"..."} | ' +
+                  '{"status":"act","thought":"short note","action":{"kind":"mouse","action":"click|double_click|right_click|move|scroll","x":0..1000,"y":0..1000,"button":"left|right|middle","deltaY":0}} | ' +
+                  '{"status":"act","thought":"short note","action":{"kind":"keyboard","action":"type|press|hotkey","text":"...","key":"enter","modifiers":["ctrl"]}} | ' +
+                  '{"status":"act","thought":"short note","action":{"kind":"wait","ms":500}}. ' +
+                  'Use normalized_1000 coordinates (0..1000 across the screenshot). Stop immediately with "blocked" if credentials, UAC, or unexpected destructive dialogs appear.',
+                userPrompt: `Goal: ${goal}\nStep: ${step}/${limit}\nHistory:\n${historyText}`,
+                imageBase64: obs.img.data,
+                imageMimeType: obs.img.mimeType || 'image/jpeg',
+                preferVision: true,
+                timeoutMs: perTurnTimeoutMs,
+                signal,
+              });
+              lastProviderId = resp.providerId;
+              lastModel = resp.model;
+              return parseJsonFromLlmText(resp.text);
+            },
+            validateAction: (raw) => {
+              if (!raw || typeof raw !== 'object') {
+                return { ok: false, error: 'Vision model did not return a valid JSON action.' };
+              }
+              const parsed = DesktopLlmResponseSchema.safeParse(raw);
+              if (!parsed.success) {
+                const detail = parsed.error.issues
+                  .map((i) => `${i.path.join('.') || 'response'}: ${i.message}`)
+                  .join('; ');
+                return { ok: false, error: `Vision model returned an invalid action: ${detail}` };
+              }
+              const data = parsed.data;
+              if (data.status === 'done') {
+                return {
+                  ok: true,
+                  action: {
+                    type: 'done',
+                    summary: data.summary?.trim() || 'Completed.',
+                  },
+                };
+              }
+              if (data.status === 'blocked' || data.status === 'fail') {
+                terminalFailureStatus = data.status === 'blocked' ? 'blocked' : 'failed';
+                const reason =
+                  data.reason?.trim() ||
+                  (data.status === 'fail' ? data.summary?.trim() : '') ||
+                  'Task blocked by desktop state.';
+                return {
+                  ok: true,
+                  action: { type: 'fail', reason },
+                };
+              }
+              return {
+                ok: true,
+                action: {
+                  type: 'act',
+                  thought: (data.thought ?? '').trim().slice(0, 200),
+                  action: data.action,
+                },
+              };
+            },
+            executeAction: async (validated, { step, maxSteps: limit, observation, signal }) => {
+              const obs =
+                /** @type {{ explicitDisplayBounds?: { left: number, top: number, width: number, height: number } }} */ (
+                  observation
+                );
+              const act = /** @type {z.infer<typeof DesktopVisionActionSchema>} */ (validated.action);
+              const thought = typeof validated.thought === 'string' ? validated.thought : '';
+              const redactedAction =
+                act.kind === 'keyboard' && typeof act.text === 'string'
+                  ? { ...act, text: `[REDACTED_TYPED_TEXT (${act.text.length} chars)]` }
+                  : { ...act };
+
+              let stepPushed = false;
+              try {
+                // Always verify ESC kill-switch BEFORE pulsing the HUD overlay.
+                await adapter.checkEscapeKillSwitch?.();
+                if (hud?.isEscaped?.() || hud?.getStatus?.().escaped) {
+                  throw new Error('USER_ESCAPED: Escape kill-switch pressed; automation halted.');
+                }
+                hud?.notifyActivity?.();
+
+                if (act.kind === 'wait') {
+                  const waitMs = Math.min(5000, Math.max(50, Math.floor(Number(act.ms ?? stepDelayMs))));
+                  await sleepAbortable(waitMs, signal);
+                } else if (act.kind === 'mouse') {
+                  const mouseAction = act.action === 'right_click' ? 'click' : act.action;
+                  const mouseButton = act.action === 'right_click' ? 'right' : act.button;
+                  await adapter.mouse({
+                    action: mouseAction,
+                    ...(typeof act.x === 'number' ? { x: act.x } : {}),
+                    ...(typeof act.y === 'number' ? { y: act.y } : {}),
+                    coordinateSpace: 'normalized_1000',
+                    ...(obs.explicitDisplayBounds ? { displayBounds: obs.explicitDisplayBounds } : {}),
+                    ...(mouseButton ? { button: mouseButton } : {}),
+                    ...(typeof act.deltaY === 'number' ? { deltaY: act.deltaY } : {}),
+                    allowElevated: approvedElevated,
+                    signal,
+                  });
+                } else if (act.kind === 'keyboard') {
+                  await adapter.keyboard({
+                    action: act.action,
+                    ...(typeof act.text === 'string' ? { text: act.text } : {}),
+                    ...(typeof act.key === 'string' ? { key: act.key } : {}),
+                    ...(Array.isArray(act.modifiers) ? { modifiers: act.modifiers.map(String) } : {}),
+                    allowElevated: approvedElevated,
+                    signal,
+                  });
+                }
+
+                stepLog.push({ step, thought, action: redactedAction, ok: true });
+                stepPushed = true;
+                if (act.kind !== 'wait' && step < limit) {
+                  await sleepAbortable(stepDelayMs, signal);
+                }
+                return { ok: true };
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (!stepPushed) {
+                  stepLog.push({ step, thought, action: redactedAction, ok: false, error: msg });
+                }
+                if (SAFETY_GUARDRAIL_ERR_RE.test(msg)) {
+                  safetyHaltReason = `Halted by safety guardrail: ${msg}`;
+                }
+                throw err;
+              }
+            },
           });
-          lastProviderId = resp.providerId;
-          lastModel = resp.model;
 
-          const parsed = parseJsonFromLlmText(resp.text);
-          if (!parsed || typeof parsed !== 'object') {
-            return {
-              ok: false,
-              status: 'blocked',
-              summary: 'Vision model did not return a valid JSON action.',
-              stepsExecuted: stepLog.length,
-              maxSteps,
-              steps: stepLog,
-              providerId: lastProviderId,
-              model: lastModel,
-            };
-          }
-
-          if (parsed.status === 'done') {
+          if (loopRes.status === 'done') {
             return {
               ok: true,
               status: 'completed',
-              summary:
-                typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim() : 'Completed.',
+              summary: loopRes.summary,
               stepsExecuted: stepLog.length,
               maxSteps,
               steps: stepLog,
@@ -983,15 +1193,11 @@ export function createDesktopTaskAgentTools(deps) {
               model: lastModel,
             };
           }
-
-          if (parsed.status === 'blocked') {
+          if (loopRes.status === 'policy_blocked') {
             return {
               ok: false,
-              status: 'blocked',
-              summary:
-                typeof parsed.reason === 'string' && parsed.reason.trim()
-                  ? parsed.reason.trim()
-                  : 'Task blocked by desktop state.',
+              status: 'policy_revoked',
+              summary: `Stopped mid-task: ${loopRes.reason || loopRes.summary}`,
               stepsExecuted: stepLog.length,
               maxSteps,
               steps: stepLog,
@@ -999,16 +1205,11 @@ export function createDesktopTaskAgentTools(deps) {
               model: lastModel,
             };
           }
-
-          const act = /** @type {Record<string, any> | null} */ (
-            parsed.action && typeof parsed.action === 'object' ? parsed.action : null
-          );
-          const thought = typeof parsed.thought === 'string' ? parsed.thought.trim().slice(0, 200) : '';
-          if (!act || typeof act.kind !== 'string') {
+          if (loopRes.status === 'max_steps') {
             return {
               ok: false,
-              status: 'blocked',
-              summary: 'Vision model returned an invalid action object.',
+              status: 'max_steps_reached',
+              summary: `Reached maximum step limit (${maxSteps}) before completing the goal.`,
               stepsExecuted: stepLog.length,
               maxSteps,
               steps: stepLog,
@@ -1016,70 +1217,43 @@ export function createDesktopTaskAgentTools(deps) {
               model: lastModel,
             };
           }
-
-          const redactedAction =
-            act.kind === 'keyboard' && typeof act.text === 'string'
-              ? { ...act, text: `[REDACTED_TYPED_TEXT (${act.text.length} chars)]` }
-              : { ...act };
-
-          try {
-            hud?.notifyActivity?.();
-            if (act.kind === 'wait') {
-              const waitMs = Math.min(5000, Math.max(50, Math.floor(Number(act.ms ?? stepDelayMs))));
-              await sleepAbortable(waitMs, ctx?.signal);
-            } else if (act.kind === 'mouse') {
-              const actionName = String(act.action || 'click');
-              await adapter.mouse({
-                action: /** @type {any} */ (actionName),
-                ...(typeof act.x === 'number' ? { x: act.x } : {}),
-                ...(typeof act.y === 'number' ? { y: act.y } : {}),
-                coordinateSpace: 'normalized_1000',
-                ...(typeof act.button === 'string' ? { button: /** @type {any} */ (act.button) } : {}),
-                ...(typeof act.deltaY === 'number' ? { delta: act.deltaY } : {}),
-              });
-            } else if (act.kind === 'keyboard') {
-              const actionName = String(act.action || 'type');
-              await adapter.keyboard({
-                action: /** @type {any} */ (actionName),
-                ...(typeof act.text === 'string' ? { text: act.text } : {}),
-                ...(typeof act.key === 'string' ? { key: act.key } : {}),
-                ...(Array.isArray(act.modifiers) ? { modifiers: act.modifiers.map(String) } : {}),
-              });
-            } else {
-              throw new Error(`Unsupported desktop_run_task action kind: ${act.kind}`);
-            }
-            stepLog.push({ step, thought, action: redactedAction, ok: true });
-            if (act.kind !== 'wait' && step < maxSteps) {
-              await sleepAbortable(stepDelayMs, ctx?.signal);
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            stepLog.push({ step, thought, action: redactedAction, ok: false, error: msg });
-            if (/kill-switch|ESC|failsafe|takeover|aborted|rate limit/i.test(msg)) {
-              return {
-                ok: false,
-                status: 'aborted',
-                summary: `Halted by safety guardrail: ${msg}`,
-                stepsExecuted: stepLog.length,
-                maxSteps,
-                steps: stepLog,
-                providerId: lastProviderId,
-                model: lastModel,
-              };
-            }
+          if (loopRes.status === 'timed_out' || (loopRes.status === 'aborted' && deadline.isTimedOut())) {
+            return {
+              ok: false,
+              status: 'timed_out',
+              summary: `Task exceeded time budget (${Math.round(totalTimeoutMs / 1000)}s).`,
+              stepsExecuted: stepLog.length,
+              maxSteps,
+              steps: stepLog,
+              providerId: lastProviderId,
+              model: lastModel,
+            };
           }
+          if (loopRes.status === 'failed') {
+            return {
+              ok: false,
+              status: terminalFailureStatus,
+              summary: loopRes.summary,
+              stepsExecuted: stepLog.length,
+              maxSteps,
+              steps: stepLog,
+              providerId: lastProviderId,
+              model: lastModel,
+            };
+          }
+          return {
+            ok: false,
+            status: loopRes.status,
+            summary: loopRes.summary,
+            stepsExecuted: stepLog.length,
+            maxSteps,
+            steps: stepLog,
+            providerId: lastProviderId,
+            model: lastModel,
+          };
+        } finally {
+          deadline.cleanup();
         }
-
-        return {
-          ok: false,
-          status: 'max_steps_reached',
-          summary: `Reached maximum step limit (${maxSteps}) before completing the goal.`,
-          stepsExecuted: stepLog.length,
-          maxSteps,
-          steps: stepLog,
-          providerId: lastProviderId,
-          model: lastModel,
-        };
       },
     },
   ];

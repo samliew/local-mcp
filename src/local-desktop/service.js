@@ -1,9 +1,7 @@
 // @ts-check
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { formatApprovalArgsSummary } from '../shared/audit-log.js';
+import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
 import { MeshCtrlClient } from './meshctrl-client.js';
 import { DesktopHudController } from './hud-overlay.js';
 import { DesktopInputAdapter } from './input-adapter.js';
@@ -13,23 +11,9 @@ import { createDesktopTaskAgentTools } from './task-agent.js';
 import { createDesktopTools } from './tools.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DESKTOP_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_DESKTOP_PANEL_URI = 'ui://local-desktop/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedDesktopPanelHtml;
-function loadDesktopPanelHtml() {
-  if (cachedDesktopPanelHtml !== undefined) return cachedDesktopPanelHtml;
-  try {
-    cachedDesktopPanelHtml = fs.readFileSync(DESKTOP_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedDesktopPanelHtml = null;
-  }
-  return cachedDesktopPanelHtml;
-}
+const loadDesktopPanelHtml = createPanelHtmlLoader(import.meta.url, './mcp-app/panel.html');
 
 /**
  * `Local Desktop` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -432,11 +416,13 @@ export class LocalDesktopService extends McpServiceBase {
   }
 
   /**
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
     const aq = this._approvalQueue;
+    const clientIp =
+      typeof runtime?.clientIp === 'string' && runtime.clientIp.trim() ? runtime.clientIp.trim() : '127.0.0.1';
     return {
       ...super._buildToolContext(runtime),
       approvalRequired: this._approvalRequired,
@@ -462,19 +448,34 @@ export class LocalDesktopService extends McpServiceBase {
         ? async (
             /** @type {string} */ toolName,
             /** @type {Record<string, unknown>} */ args,
-            /** @type {{ grantable?: boolean, elevated?: boolean, badge?: string, scopeKey?: string } | undefined} */ opts
+            /** @type {{ grantable?: boolean, elevated?: boolean, badge?: string, scopeKey?: string, maxGrantTtlMs?: number, signal?: AbortSignal, timeoutMs?: number, preview?: import('../shared/approval-queue.js').ApprovalPreview | null } | undefined} */ opts
           ) => {
             const sanitized = this._sanitizeAuditArgs(toolName, args);
             return aq.requestApproval({
               toolName,
-              argsSummary: JSON.stringify(sanitized).slice(0, 200),
-              clientIp: 'mcp',
-              timeoutMs: this.approvalTimeoutMs,
-              signal: runtime.signal,
+              argsSummary: formatApprovalArgsSummary(sanitized, {
+                priorityKeys: [
+                  'action',
+                  'maxSteps',
+                  'screen',
+                  'elevated',
+                  'button',
+                  'x',
+                  'y',
+                  'url',
+                  'durationMinutes',
+                  'count',
+                ],
+              }),
+              clientIp,
+              timeoutMs: opts?.timeoutMs ?? this.approvalTimeoutMs,
+              signal: opts?.signal ?? runtime.signal,
               scopeKey: opts?.scopeKey ?? `desktop:${toolName}`,
               grantable: opts?.grantable !== undefined ? opts.grantable : toolName !== 'remote_desktop_power',
+              ...(opts?.maxGrantTtlMs !== undefined ? { maxGrantTtlMs: opts.maxGrantTtlMs } : {}),
               ...(opts?.elevated ? { elevated: true } : {}),
               ...(opts?.badge ? { badge: opts.badge } : {}),
+              ...(opts?.preview !== undefined ? { preview: opts.preview } : {}),
             });
           }
         : undefined,

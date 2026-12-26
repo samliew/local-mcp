@@ -1,11 +1,13 @@
 // @ts-check
 import { z } from 'zod';
+import { sleepAbortable } from '../shared/mcp-service-base.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 import { MAX_SCROLL_NOTCHES, MAX_TYPE_CHARS, MAX_TYPE_DELAY_MS, validateBatchSteps } from './input-adapter.js';
 
 const MAX_BATCH_STEPS = 25;
 const MAX_WAIT_MS = 5_000;
 const MAX_BATCH_DURATION_MS = 30_000;
+export const DESKTOP_INPUT_MAX_GRANT_TTL_MS = 300_000;
 
 const boundsSchema = z.object({
   width: z.number().finite().positive(),
@@ -99,6 +101,107 @@ const desktopInputBatchSchema = z.object({
 });
 
 /**
+ * Derives the canonical action class for scoped desktop input approvals.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown>} args
+ * @returns {string}
+ */
+function resolveDesktopActionClass(toolName, args) {
+  if (toolName === 'desktop_input_batch') return 'batch';
+  const raw = String(args?.action ?? '')
+    .trim()
+    .toLowerCase();
+  if (/^[a-z0-9_]+$/.test(raw)) return raw;
+  return 'unknown';
+}
+
+/**
+ * Orders safe, compact metadata before long/redacted fields so the 200-char approval summary
+ * always preserves step count, action class, hotkeys/keys, redacted char count, and target screen.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown>} args
+ * @param {string} actionClass
+ * @returns {Record<string, unknown>}
+ */
+function buildDesktopApprovalArgs(toolName, args, actionClass) {
+  if (toolName === 'desktop_input_batch') {
+    const steps = Array.isArray(args.steps) ? args.steps : [];
+    /** @type {string[]} */
+    const shortcuts = [];
+    let typedChars = 0;
+    for (const rawStep of steps) {
+      if (!rawStep || typeof rawStep !== 'object') continue;
+      const step = /** @type {Record<string, unknown>} */ (rawStep);
+      if (step.kind === 'keyboard') {
+        if (step.action === 'type' && typeof step.text === 'string') {
+          typedChars += step.text.length;
+        } else if (step.action === 'hotkey' && step.key) {
+          const mods = Array.isArray(step.modifiers) ? step.modifiers.map(String) : [];
+          shortcuts.push([...mods, String(step.key)].join('+'));
+        } else if ((step.action === 'press' || step.action === 'down' || step.action === 'up') && step.key) {
+          shortcuts.push(String(step.key));
+        }
+      }
+    }
+    const postShot =
+      args.postScreenshot && typeof args.postScreenshot === 'object'
+        ? /** @type {Record<string, unknown>} */ (args.postScreenshot)
+        : null;
+    const targetScreen = typeof postShot?.screen === 'string' && postShot.screen ? postShot.screen : undefined;
+    /** @type {Record<string, unknown>} */
+    const ordered = {
+      actionClass,
+      stepCount: steps.length,
+    };
+    if (shortcuts.length > 0) ordered.shortcuts = shortcuts;
+    if (typedChars > 0) ordered.typedChars = typedChars;
+    if (targetScreen) ordered.targetScreen = targetScreen;
+    if (args.stopOnError !== undefined) ordered.stopOnError = args.stopOnError;
+    if (args.postScreenshot !== undefined) ordered.postScreenshot = args.postScreenshot;
+    ordered.steps = args.steps;
+    return ordered;
+  }
+
+  if (toolName === 'desktop_keyboard') {
+    /** @type {Record<string, unknown>} */
+    const ordered = { actionClass };
+    if (args.action === 'type' && typeof args.text === 'string') {
+      ordered.charCount = args.text.length;
+    } else if (args.key !== undefined) {
+      const mods = Array.isArray(args.modifiers) ? args.modifiers.map(String) : [];
+      ordered.shortcut = mods.length > 0 ? [...mods, String(args.key)].join('+') : String(args.key);
+    }
+    if (Array.isArray(args.modifiers) && args.modifiers.length > 0) {
+      ordered.modifiers = args.modifiers;
+    }
+    if (args.key !== undefined) ordered.key = args.key;
+    if (args.delayMs !== undefined) ordered.delayMs = args.delayMs;
+    if (args.text !== undefined) ordered.text = args.text;
+    return ordered;
+  }
+
+  if (toolName === 'desktop_mouse') {
+    /** @type {Record<string, unknown>} */
+    const ordered = { actionClass };
+    if (args.button !== undefined) ordered.button = args.button;
+    if (args.coordinateSpace !== undefined) ordered.coordinateSpace = args.coordinateSpace;
+    if (args.x !== undefined) ordered.x = args.x;
+    if (args.y !== undefined) ordered.y = args.y;
+    if (args.toX !== undefined) ordered.toX = args.toX;
+    if (args.toY !== undefined) ordered.toY = args.toY;
+    if (args.deltaY !== undefined) ordered.deltaY = args.deltaY;
+    if (args.displayBounds !== undefined) ordered.displayBounds = args.displayBounds;
+    if (args.expectedBounds !== undefined) ordered.expectedBounds = args.expectedBounds;
+    if (args.steps !== undefined) ordered.steps = args.steps;
+    return ordered;
+  }
+
+  return args;
+}
+
+/**
  * Enforces `allowDesktopInput`, optional `ApprovalQueue`, and post-approval TOCTOU re-checks
  * before dispatching any mutating OS desktop input.
  *
@@ -121,10 +224,14 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter 
     if (typeof ctx.requestApproval !== 'function') {
       throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
     }
-    const decision = await ctx.requestApproval(toolName, args, {
+    const actionClass = resolveDesktopActionClass(toolName, args);
+    const approvalArgs = buildDesktopApprovalArgs(toolName, args, actionClass);
+    const decision = await ctx.requestApproval(toolName, approvalArgs, {
       elevated: isElevated,
       badge: isElevated ? 'ADMINISTRATOR' : undefined,
       grantable: !isElevated,
+      scopeKey: `desktop:${toolName}:${actionClass}`,
+      maxGrantTtlMs: DESKTOP_INPUT_MAX_GRANT_TTL_MS,
     });
     if (!decision?.approved) {
       throw new Error(`Approval denied for "${toolName}": ${decision?.reason ?? 'Denied'}`);
@@ -254,14 +361,15 @@ export function createDesktopInputTools(options) {
         const steps = Array.isArray(args.steps) ? args.steps : [];
         const stopOnError = args.stopOnError !== false;
         const approvedElevated = adapter.isElevated;
-        await enforceDesktopInputGate('desktop_input_batch', args, ctx, approvedElevated, adapter);
 
-        // Pre-flight validation before step 0 runs so invalid later steps never cause partial side effects.
+        // Pre-flight validation BEFORE operator approval so invalid/blocked batches never prompt.
         const safetyCfg = adapter.getSafetyConfig();
         validateBatchSteps(steps, {
           blockAltF4: safetyCfg.blockAltF4,
           hasCaptureViewport: Boolean(adapter.getLastCaptureViewport()),
         });
+
+        await enforceDesktopInputGate('desktop_input_batch', args, ctx, approvedElevated, adapter);
 
         const startedAt = Date.now();
         /** @type {Array<{ index: number, kind: string, ok: boolean, result?: unknown, error?: string }>} */
@@ -269,89 +377,82 @@ export function createDesktopInputTools(options) {
         /** @type {{ x: number, y: number } | null} */
         let lastExpectedPos = null;
 
-        await adapter.runBatch(async (batchApi) => {
-          for (let i = 0; i < steps.length; i += 1) {
-            if (ctx?.signal?.aborted) {
-              results.push({ index: i, kind: String(steps[i]?.kind ?? ''), ok: false, error: 'Batch aborted.' });
-              break;
-            }
-            if (Date.now() - startedAt > MAX_BATCH_DURATION_MS) {
-              results.push({
-                index: i,
-                kind: String(steps[i]?.kind ?? ''),
-                ok: false,
-                error: `Batch exceeded maximum duration of ${MAX_BATCH_DURATION_MS} ms.`,
-              });
-              break;
-            }
-            const liveSec = ctx?.getDesktopSecurity?.();
-            if (
-              liveSec?.readOnly ||
-              liveSec?.allowDesktopInput === false ||
-              (!approvedElevated && adapter.isElevated) ||
-              (approvedElevated && liveSec?.allowElevated === false)
-            ) {
-              results.push({
-                index: i,
-                kind: String(steps[i]?.kind ?? ''),
-                ok: false,
-                error: 'Batch halted: Local Desktop security policy revoked input permission mid-batch.',
-              });
-              break;
-            }
-            const step = steps[i];
-            try {
-              if (lastExpectedPos) {
-                await batchApi.checkTakeover(lastExpectedPos.x, lastExpectedPos.y);
+        await adapter.runBatch(
+          async (batchApi) => {
+            for (let i = 0; i < steps.length; i += 1) {
+              if (ctx?.signal?.aborted) {
+                results.push({ index: i, kind: String(steps[i]?.kind ?? ''), ok: false, error: 'Batch aborted.' });
+                break;
               }
-              if (step.kind === 'wait') {
-                const ms = Math.min(MAX_WAIT_MS, Math.max(1, Math.trunc(step.ms)));
-                const waitEnd = Date.now() + ms;
-                while (Date.now() < waitEnd) {
-                  if (ctx?.signal?.aborted) throw new Error('Wait step aborted.');
-                  await batchApi.checkEscapeKillSwitch();
-                  const chunk = Math.min(25, Math.max(1, waitEnd - Date.now()));
-                  await new Promise((resolve, reject) => {
-                    const timer = setTimeout(() => {
-                      ctx?.signal?.removeEventListener('abort', onAbort);
-                      resolve(undefined);
-                    }, chunk);
-                    const onAbort = () => {
-                      clearTimeout(timer);
-                      reject(new Error('Wait step aborted.'));
-                    };
-                    ctx?.signal?.addEventListener('abort', onAbort, { once: true });
-                  });
-                }
-                results.push({ index: i, kind: 'wait', ok: true, result: { waitedMs: ms } });
-              } else if (step.kind === 'mouse') {
-                const res = await batchApi.mouse({ ...step, signal: ctx?.signal });
-                if (typeof res.x === 'number' && typeof res.y === 'number') {
-                  lastExpectedPos = { x: res.x, y: res.y };
-                } else if (res.to && typeof res.to.x === 'number' && typeof res.to.y === 'number') {
-                  lastExpectedPos = { x: res.to.x, y: res.to.y };
-                }
-                results.push({ index: i, kind: 'mouse', ok: true, result: res });
-              } else if (step.kind === 'keyboard') {
-                const res = await batchApi.keyboard({ ...step, signal: ctx?.signal });
-                results.push({ index: i, kind: 'keyboard', ok: true, result: res });
+              if (Date.now() - startedAt > MAX_BATCH_DURATION_MS) {
+                results.push({
+                  index: i,
+                  kind: String(steps[i]?.kind ?? ''),
+                  ok: false,
+                  error: `Batch exceeded maximum duration of ${MAX_BATCH_DURATION_MS} ms.`,
+                });
+                break;
               }
-            } catch (err) {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              results.push({
-                index: i,
-                kind: String(step?.kind ?? ''),
-                ok: false,
-                error: errMsg,
-              });
-              const isKillSwitch =
-                /PHYSICAL_TAKEOVER|KILL_SWITCH|USER_ESCAPED|FAILSAFE_CORNER|RATE_LIMIT_EXCEEDED|corner|aborted/i.test(
-                  errMsg
-                );
-              if (stopOnError || isKillSwitch) break;
+              const liveSec = ctx?.getDesktopSecurity?.();
+              if (
+                liveSec?.readOnly ||
+                liveSec?.allowDesktopInput === false ||
+                (!approvedElevated && adapter.isElevated) ||
+                (approvedElevated && liveSec?.allowElevated === false)
+              ) {
+                results.push({
+                  index: i,
+                  kind: String(steps[i]?.kind ?? ''),
+                  ok: false,
+                  error: 'Batch halted: Local Desktop security policy revoked input permission mid-batch.',
+                });
+                break;
+              }
+              const step = steps[i];
+              try {
+                if (lastExpectedPos) {
+                  await batchApi.checkTakeover(lastExpectedPos.x, lastExpectedPos.y);
+                }
+                if (step.kind === 'wait') {
+                  const ms = Math.min(MAX_WAIT_MS, Math.max(1, Math.trunc(step.ms)));
+                  const waitEnd = Date.now() + ms;
+                  while (Date.now() < waitEnd) {
+                    if (ctx?.signal?.aborted) throw new Error('Wait step aborted.');
+                    await batchApi.checkEscapeKillSwitch();
+                    const chunk = Math.min(25, Math.max(1, waitEnd - Date.now()));
+                    await sleepAbortable(chunk, ctx?.signal);
+                  }
+                  results.push({ index: i, kind: 'wait', ok: true, result: { waitedMs: ms } });
+                } else if (step.kind === 'mouse') {
+                  const res = await batchApi.mouse({ ...step, signal: ctx?.signal });
+                  if (typeof res.x === 'number' && typeof res.y === 'number') {
+                    lastExpectedPos = { x: res.x, y: res.y };
+                  } else if (res.to && typeof res.to.x === 'number' && typeof res.to.y === 'number') {
+                    lastExpectedPos = { x: res.to.x, y: res.to.y };
+                  }
+                  results.push({ index: i, kind: 'mouse', ok: true, result: res });
+                } else if (step.kind === 'keyboard') {
+                  const res = await batchApi.keyboard({ ...step, signal: ctx?.signal });
+                  results.push({ index: i, kind: 'keyboard', ok: true, result: res });
+                }
+              } catch (err) {
+                const errMsg = err instanceof Error ? err.message : String(err);
+                results.push({
+                  index: i,
+                  kind: String(step?.kind ?? ''),
+                  ok: false,
+                  error: errMsg,
+                });
+                const isKillSwitch =
+                  /PHYSICAL_TAKEOVER|KILL_SWITCH|USER_ESCAPED|FAILSAFE_CORNER|RATE_LIMIT_EXCEEDED|corner|aborted/i.test(
+                    errMsg
+                  );
+                if (stopOnError || isKillSwitch) break;
+              }
             }
-          }
-        });
+          },
+          { allowElevated: approvedElevated }
+        );
 
         const completed = results.filter((r) => r.ok).length;
         const failed = results.length - completed;

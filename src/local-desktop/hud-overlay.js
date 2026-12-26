@@ -5,6 +5,31 @@ const HUD_WORKER_URL = new URL('./hud-worker.js', import.meta.url);
 const DEFAULT_IDLE_HIDE_MS = 6_000;
 
 /**
+ * @typedef {{ left?: number, top?: number, width?: number, height?: number }} HudBounds
+ */
+
+/**
+ * Normalizes optional desktop bounds to finite integer values when width and height are positive.
+ *
+ * @param {HudBounds | null | undefined} bounds
+ * @returns {{ left: number, top: number, width: number, height: number } | null}
+ */
+function normalizeHudBounds(bounds) {
+  if (!bounds || typeof bounds !== 'object') return null;
+  const width = Number(bounds.width);
+  const height = Number(bounds.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  const left = Number(bounds.left ?? 0);
+  const top = Number(bounds.top ?? 0);
+  return {
+    left: Number.isFinite(left) ? Math.round(left) : 0,
+    top: Number.isFinite(top) ? Math.round(top) : 0,
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+/**
  * Manages the pragmatic native click-through HUD overlay worker (`hud-worker.js`).
  * On Windows, spawns a lightweight `worker_threads` Win32 layered window showing a glowing
  * blue border + `"LOCAL MCP ACTIVE - PRESS ESC TO STOP"` pill. On non-Windows platforms,
@@ -16,6 +41,9 @@ export class DesktopHudController {
    *   enabled?: boolean,
    *   platform?: NodeJS.Platform,
    *   idleHideMs?: number,
+   *   bounds?: HudBounds | null,
+   *   getBounds?: () => HudBounds | null | undefined,
+   *   inputAdapter?: { getVirtualBounds?: () => HudBounds | null | undefined } | null,
    *   onEscape?: () => void,
    *   workerFactory?: (workerUrl: URL, options: { workerData?: Record<string, unknown> }) => any,
    * }} [options]
@@ -24,6 +52,9 @@ export class DesktopHudController {
     this._platform = options.platform ?? process.platform;
     this._enabled = Boolean(options.enabled);
     this._idleHideMs = Math.max(500, Math.min(60_000, Number(options.idleHideMs) || DEFAULT_IDLE_HIDE_MS));
+    this._bounds = normalizeHudBounds(options.bounds);
+    this._getBounds = typeof options.getBounds === 'function' ? options.getBounds : null;
+    this._inputAdapter = options.inputAdapter ?? null;
     this._onEscape = options.onEscape ?? null;
     this._workerFactory =
       options.workerFactory ??
@@ -61,6 +92,16 @@ export class DesktopHudController {
     }
   }
 
+  /** @param {HudBounds | null} bounds */
+  setBounds(bounds) {
+    this._bounds = normalizeHudBounds(bounds);
+  }
+
+  /** @param {(() => HudBounds | null | undefined) | null} provider */
+  setBoundsProvider(provider) {
+    this._getBounds = typeof provider === 'function' ? provider : null;
+  }
+
   /** @returns {boolean} */
   isEscaped() {
     return this._escaped;
@@ -72,26 +113,54 @@ export class DesktopHudController {
   }
 
   /**
-   * Starts the HUD overlay worker if enabled and supported on this platform.
+   * Resolves virtual desktop bounds from explicit call args, bounds provider, inputAdapter,
+   * or configured defaults. Returns `{ left: 0, top: 0, width: 0, height: 0 }` when unset so
+   * `hud-worker.js` queries Win32 virtual screen metrics (falling back to primary display).
    *
-   * @param {{ left?: number, top?: number, width?: number, height?: number }} [bounds]
+   * @param {HudBounds} [bounds]
+   * @returns {{ left: number, top: number, width: number, height: number }}
+   */
+  _resolveBounds(bounds) {
+    const explicit = normalizeHudBounds(bounds);
+    if (explicit) return explicit;
+    try {
+      const provided = normalizeHudBounds(this._getBounds?.());
+      if (provided) return provided;
+    } catch {
+      // Fall back to inputAdapter/default bounds if provider throws.
+    }
+    try {
+      const adapterBounds = normalizeHudBounds(this._inputAdapter?.getVirtualBounds?.());
+      if (adapterBounds) return adapterBounds;
+    } catch {
+      // Fall back to default bounds if adapter lookup throws.
+    }
+    if (this._bounds) return { ...this._bounds };
+    return { left: 0, top: 0, width: 0, height: 0 };
+  }
+
+  /**
+   * Starts the HUD overlay worker if enabled, supported, and not halted by ESC.
+   * Never clears `_escaped`; call `resetEscape()` explicitly on a new user-approved turn.
+   *
+   * @param {HudBounds} [bounds]
    * @returns {boolean}
    */
   start(bounds = {}) {
-    if (!this._enabled || !this.supported) return false;
+    if (!this._enabled || !this.supported || this._escaped) return false;
     if (this._worker) {
       this._scheduleIdleHide();
       return true;
     }
-    this._escaped = false;
     this._lastError = null;
+    const resolvedBounds = this._resolveBounds(bounds);
     try {
       const worker = this._workerFactory(HUD_WORKER_URL, {
         workerData: {
-          left: bounds.left ?? 0,
-          top: bounds.top ?? 0,
-          width: bounds.width ?? 0,
-          height: bounds.height ?? 0,
+          left: resolvedBounds.left,
+          top: resolvedBounds.top,
+          width: resolvedBounds.width,
+          height: resolvedBounds.height,
         },
       });
       this._worker = worker;
@@ -145,15 +214,19 @@ export class DesktopHudController {
   }
 
   /**
-   * Pulses the HUD overlay on desktop input activity (auto-starting it if enabled).
+   * Pulses the HUD overlay on desktop input activity (auto-starting it if enabled and not escaped).
    *
    * @param {Record<string, unknown>} [details]
    */
   notifyActivity(details = {}) {
     this._lastActivityAt = Date.now();
-    if (!this._enabled || !this.supported) return;
+    if (!this._enabled || !this.supported || this._escaped) return;
     if (!this._worker) {
-      this.start();
+      const explicitBounds =
+        details && typeof details === 'object' && details.bounds && typeof details.bounds === 'object'
+          ? /** @type {HudBounds} */ (details.bounds)
+          : undefined;
+      this.start(explicitBounds);
     }
     try {
       this._worker?.postMessage?.({ type: 'activity', ...details });
@@ -187,7 +260,6 @@ export class DesktopHudController {
       clearTimeout(graceTimer);
     };
     const graceTimer = setTimeout(forceTerminate, 750);
-    if (typeof graceTimer.unref === 'function') graceTimer.unref();
     if (typeof w.on === 'function') {
       w.on('exit', cleanup);
       w.on('message', (/** @type {any} */ msg) => {

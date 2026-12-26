@@ -590,4 +590,311 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     activeWorker.emit('message', { type: 'stopped' });
     assert.equal(terminated, true);
   });
+
+  it('pins allowElevated in runBatch, preserves held down->move->up inside batch, and releases on error/completion', async () => {
+    /** @type {string[]} */
+    const localOps = [];
+    /** @type {string[]} */
+    const rpcOps = [];
+    /** @type {Array<Record<string, unknown> | undefined>} */
+    const rpcOpts = [];
+    let activeElevated = true;
+
+    const fakeHelper = /** @type {any} */ ({
+      getStatus: () => ({ active: activeElevated, method: 'scheduled-task' }),
+      hasCapability: (/** @type {string} */ cap) => cap === 'desktop.input',
+      request: async (
+        /** @type {string} */ method,
+        /** @type {Record<string, unknown>} */ params,
+        /** @type {Record<string, unknown> | undefined} */ opts
+      ) => {
+        rpcOps.push(`${method}:${JSON.stringify(params)}`);
+        rpcOpts.push(opts);
+        return { ok: true };
+      },
+    });
+
+    const mockBackend = {
+      name: 'mock',
+      getCursorPosition: async () => ({
+        x: 200,
+        y: 200,
+        virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 },
+      }),
+      mouseMove: async (/** @type {number} */ x, /** @type {number} */ y) => {
+        localOps.push(`move:${x},${y}`);
+      },
+      mouseButton: async (/** @type {string} */ b, /** @type {string} */ p) => {
+        localOps.push(`btn:${b}:${p}`);
+      },
+      mouseScroll: async () => {},
+      keyboardKey: async (/** @type {string} */ k, /** @type {string} */ p) => {
+        localOps.push(`key:${k}:${p}`);
+      },
+      keyboardType: async () => {},
+    };
+
+    const adapter = new DesktopInputAdapter({ backend: mockBackend, elevatedHelper: fakeHelper });
+
+    // Non-elevated batch pins _callAllowElevated=false even if caller passes allowElevated:true on step
+    await adapter.runBatch(
+      async (api) => {
+        await api.mouse({ action: 'down', button: 'left', allowElevated: true });
+        await api.mouse({ action: 'move', x: 250, y: 260, allowElevated: true });
+        await api.keyboard({ action: 'down', key: 'shift', allowElevated: true });
+        await api.keyboard({ action: 'press', key: 'a', allowElevated: true });
+        await api.keyboard({ action: 'up', key: 'shift', allowElevated: true });
+        await api.mouse({ action: 'up', button: 'left', allowElevated: true });
+      },
+      { allowElevated: false }
+    );
+    assert.equal(rpcOps.length, 0, 'elevated pipe must not be called inside non-elevated batch');
+    // No premature btn:left:up or key:shift:up between down and up!
+    assert.deepEqual(localOps, [
+      'btn:left:down',
+      'move:250,260',
+      'key:shift:down',
+      'key:a:down',
+      'key:a:up',
+      'key:shift:up',
+      'btn:left:up',
+    ]);
+
+    // Outer finally releases still-held key/button when batch completes without explicit up
+    localOps.length = 0;
+    await adapter.runBatch(
+      async (api) => {
+        await api.mouse({ action: 'down', button: 'right' });
+        await api.keyboard({ action: 'down', key: 'ctrl' });
+      },
+      { allowElevated: false }
+    );
+    assert.ok(localOps.includes('btn:right:up'));
+    assert.ok(localOps.includes('key:ctrl:up'));
+
+    // Step error inside batch still releases held keys/buttons
+    localOps.length = 0;
+    await adapter.runBatch(
+      async (api) => {
+        await api.mouse({ action: 'down', button: 'left' });
+        await assert.rejects(() => api.keyboard({ action: 'hotkey', modifiers: ['win'], key: 'l' }), /BLOCKED_HOTKEY/);
+        assert.ok(localOps.includes('btn:left:up'), 'step error must release held button');
+      },
+      { allowElevated: false }
+    );
+
+    // Elevated keyboardType forwards AbortSignal in 3rd options arg
+    const ac = new AbortController();
+    await adapter.keyboard({ action: 'type', text: 'abc', delayMs: 5, allowElevated: true, signal: ac.signal });
+    const typeIdx = rpcOps.findIndex((op) => op.startsWith('desktop.input.keyboardType:'));
+    assert.ok(typeIdx >= 0);
+    assert.ok(rpcOpts[typeIdx]?.signal instanceof AbortSignal);
+
+    // Pre-aborted signal rejects before issuing RPC
+    const rpcCountBefore = rpcOps.length;
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      () =>
+        adapter.keyboard({ action: 'type', text: 'nope', delayMs: 5, allowElevated: true, signal: preAborted.signal }),
+      /abort/i
+    );
+    assert.equal(rpcOps.length, rpcCountBefore);
+
+    activeElevated = false;
+  });
+
+  it('uses virtualBounds.left/top for negative-origin corner failsafe and takeover checks', async () => {
+    const vb = { left: -1920, top: -100, width: 3840, height: 1180 };
+    let cur = { x: 0, y: 0 };
+    const mockBackend = {
+      name: 'mock',
+      getCursorPosition: async () => ({ x: cur.x, y: cur.y, virtualBounds: vb }),
+      mouseMove: async (/** @type {number} */ nx, /** @type {number} */ ny) => {
+        cur = { x: nx, y: ny };
+      },
+      mouseButton: async () => {},
+      mouseScroll: async () => {},
+      keyboardKey: async () => {},
+      keyboardType: async () => {},
+    };
+    const adapter = new DesktopInputAdapter({ backend: mockBackend, dragStepDelayMs: 0 });
+
+    // (0, 0) is NOT the virtual desktop origin when left=-1920, top=-100
+    const res = await adapter.mouse({ action: 'move', x: 50, y: 50 });
+    assert.equal(res.x, 50);
+
+    // (-1918, -98) IS within corner failsafe of (-1920, -100)
+    cur = { x: -1918, y: -98 };
+    await assert.rejects(() => adapter.mouse({ action: 'move', x: 50, y: 50 }), /FAILSAFE_CORNER/);
+
+    // Takeover check triggers at negative-origin corner (-1920, -100)
+    cur = { x: -1920, y: -100 };
+    await assert.rejects(() => adapter._checkTakeover(-1910, -90), /PHYSICAL_TAKEOVER.*-1920.*-100/);
+  });
+
+  it('rejects partial x/y pairs, partial toX/toY pairs, and unknown kind/action in validateBatchSteps', () => {
+    assert.throws(() => validateBatchSteps([{ kind: 'mouse', action: 'click', x: 100 }]), /both x and y/i);
+    assert.throws(() => validateBatchSteps([{ kind: 'mouse', action: 'click', y: 100 }]), /both x and y/i);
+    assert.throws(
+      () => validateBatchSteps([{ kind: 'mouse', action: 'drag', x: 1, y: 2, toX: 3 }]),
+      /both toX and toY/i
+    );
+    assert.throws(() => validateBatchSteps([{ kind: 'unknown_kind', action: 'click' }]), /unsupported kind/i);
+    assert.throws(() => validateBatchSteps([{ kind: 'mouse', action: 'teleport' }]), /unsupported mouse action/i);
+    assert.throws(
+      () => validateBatchSteps([{ kind: 'keyboard', action: 'mash', key: 'a' }]),
+      /unsupported keyboard action/i
+    );
+  });
+
+  it('normalizes cmd/super aliases across Win32, Darwin, and X11, and keeps Win32 surrogate pairs atomic & abortable', async () => {
+    assert.equal(resolveWin32Vk('cmd'), 0x5b);
+    assert.equal(resolveX11Keysym('cmd'), 0xffeb);
+    assert.equal(resolveDarwinKeycode('super'), 55);
+
+    // Non-BMP surrogate pair in buildWin32TypeEvents emits 4 events (high down/up + low down/up)
+    const emojiEvents = buildWin32TypeEvents('😀');
+    assert.equal(emojiEvents.length, 4);
+    assert.equal(emojiEvents[0].ki.wScan, '😀'.charCodeAt(0));
+    assert.equal(emojiEvents[2].ki.wScan, '😀'.charCodeAt(1));
+
+    // keyboardType sends each code point atomically in a single SendInput batch
+    /** @type {number[]} */
+    const batchSizes = [];
+    const win32 = createWin32InputBackend({
+      bindings: {
+        ensureDpiAware: () => {},
+        getCursorPos: () => ({ x: 0, y: 0 }),
+        setCursorPos: () => true,
+        getVirtualBounds: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+        sendInput: (inputs) => {
+          batchSizes.push(inputs.length);
+          return inputs.length;
+        },
+      },
+    });
+    await win32.keyboardType('a😀b', 0);
+    assert.deepEqual(batchSizes, [2, 4, 2]);
+
+    // keyboardType honors AbortSignal during delay sleep
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 15);
+    const t0 = Date.now();
+    await assert.rejects(() => win32.keyboardType('ab', 500, ac.signal), /abort/i);
+    assert.ok(Date.now() - t0 < 250);
+  });
+
+  it('supports Darwin multi-display union bounds and CGEventSourceKeyState isEscapeKeyDown with graceful fallback', async () => {
+    let escPressed = true;
+    const fakeKoffi = {
+      struct: (/** @type {string} */ name, /** @type {unknown} */ def) => ({ name, def }),
+      load: (/** @type {string} */ lib) => ({
+        func: (/** @type {string} */ sig) => {
+          const fnName = sig.split('(')[0].trim().split(/\s+/).pop() || sig;
+          return (/** @type {unknown[]} */ ...args) => {
+            if (fnName === 'CGGetActiveDisplayList') {
+              const ids = /** @type {Uint32Array} */ (args[1]);
+              const count = /** @type {number[]} */ (args[2]);
+              ids[0] = 1;
+              ids[1] = 2;
+              count[0] = 2;
+              return 0;
+            }
+            if (fnName === 'CGDisplayBounds') {
+              return args[0] === 1
+                ? { origin: { x: 0, y: 0 }, size: { width: 1440, height: 900 } }
+                : { origin: { x: -1280, y: -100 }, size: { width: 1280, height: 720 } };
+            }
+            if (fnName === 'CGDisplayCopyDisplayMode') return { mode: 1 };
+            if (fnName === 'CGDisplayModeGetPixelWidth') return 2880;
+            if (fnName === 'CGDisplayModeGetWidth') return 1440;
+            if (fnName === 'CGEventCreate') return { ev: 1 };
+            if (fnName === 'CGEventGetLocation') return { x: 100, y: 200 };
+            if (fnName === 'CGEventSourceKeyState') {
+              return args[0] === 1 && args[1] === 53 ? escPressed : false;
+            }
+            if (lib.includes('Carbon') && fnName === 'IsSecureEventInputEnabled') return false;
+            return 0;
+          };
+        },
+      }),
+    };
+
+    const backend = createDarwinInputBackend({ loadKoffiFn: async () => fakeKoffi });
+    const pos = await backend.getCursorPosition();
+    // Union of [-1280..-100, 1280x720] and [0..0, 1440x900] => (-1280, -100, 2720, 1000), scaled by 2x
+    assert.deepEqual(pos.virtualBounds, { left: -2560, top: -200, width: 5440, height: 2000 });
+    assert.equal(await backend.isEscapeKeyDown?.(), true);
+    escPressed = false;
+    assert.equal(await backend.isEscapeKeyDown?.(), false);
+
+    // Graceful false when koffi fails to load
+    const broken = createDarwinInputBackend({
+      loadKoffiFn: async () => {
+        throw new Error('no koffi');
+      },
+    });
+    assert.equal(await broken.isEscapeKeyDown?.(), false);
+  });
+
+  it('supports X11 XQueryKeymap isEscapeKeyDown and throws UNMAPPED_KEYSYM instead of dropping chars', async () => {
+    const escKeycode = 9; // byte 1, bit 1
+    let escDown = true;
+    /** @type {Array<{ kc: number, isPress: number }>} */
+    const sentKeys = [];
+    const fakeKoffi = {
+      load: () => ({
+        func: (/** @type {string} */ sig) => {
+          const fnName = sig.split('(')[0].trim().split(/\s+/).pop() || sig;
+          return (/** @type {unknown[]} */ ...args) => {
+            if (fnName === 'XOpenDisplay') return { dpy: 1 };
+            if (fnName === 'XDefaultScreen') return 0;
+            if (fnName === 'XDefaultRootWindow') return 1;
+            if (fnName === 'XKeysymToKeycode') {
+              const sym = Number(args[1]);
+              if (sym === 0xff1b) return escKeycode;
+              if (sym === X11_KEYSYM_MAP.shift) return 50;
+              if (sym === 'a'.charCodeAt(0)) return 38;
+              return 0; // unmapped!
+            }
+            if (fnName === 'XQueryKeymap') {
+              const vec = /** @type {Uint8Array} */ (args[1]);
+              if (escDown) vec[escKeycode >> 3] |= 1 << (escKeycode & 7);
+              return 1;
+            }
+            if (fnName === 'XTestFakeKeyEvent') {
+              sentKeys.push({ kc: Number(args[1]), isPress: Number(args[2]) });
+              return 1;
+            }
+            return 0;
+          };
+        },
+      }),
+    };
+
+    const backend = createX11InputBackend({ env: { DISPLAY: ':0' }, loadKoffiFn: async () => fakeKoffi });
+    assert.equal(await backend.isEscapeKeyDown?.(), true);
+    escDown = false;
+    assert.equal(await backend.isEscapeKeyDown?.(), false);
+
+    // Mapped key works
+    await backend.keyboardKey('a', 'down');
+    assert.equal(sentKeys[0].kc, 38);
+
+    // Unmapped Unicode char throws UNMAPPED_KEYSYM instead of silently dropping
+    await assert.rejects(() => backend.keyboardType('é', 0), /UNMAPPED_KEYSYM/);
+
+    // Unmapped shifted char throws AND still releases Shift_L
+    sentKeys.length = 0;
+    await assert.rejects(() => backend.keyboardType('Z', 0), /UNMAPPED_KEYSYM/);
+    assert.deepEqual(sentKeys, [
+      { kc: 50, isPress: 1 },
+      { kc: 50, isPress: 0 },
+    ]);
+
+    // Graceful false when DISPLAY is unset / X11 unavailable
+    const noDisplay = createX11InputBackend({ env: {} });
+    assert.equal(await noDisplay.isEscapeKeyDown?.(), false);
+  });
 });

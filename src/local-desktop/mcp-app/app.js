@@ -21,6 +21,12 @@ import {
  * @property {boolean} [allowClipboardWrite]
  * @property {boolean} [allowDesktopInput]
  * @property {boolean} [allowElevated]
+ * @property {boolean} [hudOverlayEnabled]
+ * @property {{ supported?: boolean, enabled?: boolean, active?: boolean, escaped?: boolean, lastActivityAt?: number | null, error?: string | null }} [hudStatus]
+ * @property {boolean} [cornerFailsafeEnabled]
+ * @property {boolean} [escapeKillSwitchEnabled]
+ * @property {boolean} [blockAltF4]
+ * @property {number} [maxInputActionsPerMinute]
  * @property {string | null} [inputBackend]
  * @property {boolean} [elevatedHelperActive]
  * @property {number} [maxImageWidth]
@@ -85,12 +91,32 @@ function render(st) {
   if (safety) {
     clearEl(safety);
     safety.className = '';
+    const hudStatus = st.hudStatus;
+    const hudLabel = !st.hudOverlayEnabled
+      ? hudStatus?.supported === false
+        ? 'OFF (unsupported)'
+        : 'OFF'
+      : hudStatus?.supported === false
+        ? 'ON (unsupported)'
+        : hudStatus?.escaped
+          ? 'PAUSED (ESC)'
+          : hudStatus?.active
+            ? 'ACTIVE'
+            : 'ON';
     const rows = [
       ['Read-Only Mode', st.readOnly ? 'ON' : 'OFF'],
       ['Allow Screen Capture', st.allowScreenCapture ? 'ON' : 'OFF'],
       ['Allow Desktop Input', st.allowDesktopInput ? 'ON' : 'OFF'],
       ['Elevated Access (Admin)', st.allowElevated ? 'ON' : 'OFF'],
       ['Allow Clipboard Write', st.allowClipboardWrite ? 'ON' : 'OFF'],
+      ['HUD Overlay', hudLabel],
+      ['Corner Failsafe', st.cornerFailsafeEnabled ? 'ON' : 'OFF'],
+      ['ESC Kill-Switch', st.escapeKillSwitchEnabled ? 'ON' : 'OFF'],
+      ['Block Alt+F4', st.blockAltF4 ? 'ON' : 'OFF'],
+      [
+        'Max Input Rate',
+        Number.isFinite(st.maxInputActionsPerMinute) ? `${st.maxInputActionsPerMinute}/min` : '300/min',
+      ],
     ];
     for (const [label, val] of rows) {
       safety.appendChild(

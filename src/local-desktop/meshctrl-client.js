@@ -15,6 +15,7 @@ import {
   resolveMeshCtrlEntry,
 } from '../../scripts/setup-meshcentral.mjs';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../shared/settings-store.js';
+import { assertSafeCliArg as assertSafeSharedCliArg } from '../shared/subprocess-runner.js';
 import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const execFileAsync = promisify(execFile);
@@ -31,7 +32,12 @@ const VALID_SHARE_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{3,63}$/;
  * @param {string} value
  */
 function assertSafeCliArg(label, value) {
-  if (typeof value !== 'string' || !value || value.startsWith('-') || /[\x00-\x1f\x7f]/.test(value)) {
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid ${label}: leading dashes and control characters are not allowed.`);
+  }
+  try {
+    assertSafeSharedCliArg(value, label);
+  } catch {
     throw new Error(`Invalid ${label}: leading dashes and control characters are not allowed.`);
   }
 }

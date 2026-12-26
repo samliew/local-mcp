@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import clipboard from 'clipboardy';
 import sharp from 'sharp';
 import { z } from 'zod';
+import { createTtlCache } from '../shared/cache.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import {
   buildCaptureOverlaySvg,
@@ -458,8 +459,8 @@ export function createDesktopTools(providers = {}) {
     resize: providers.window?.resize ?? resizeDesktopWindow,
   };
 
-  /** @type {Map<string, { frameHash: string, width: number, height: number, format: string, bytes: number, viewport: import('./capture-helpers.js').CaptureViewport }>} */
-  const lastFrameByKey = new Map();
+  /** @type {ReturnType<typeof createTtlCache<string, { frameHash: string, width: number, height: number, format: string, bytes: number, viewport: import('./capture-helpers.js').CaptureViewport }>>} */
+  const lastFrameByKey = createTtlCache({ max: 32, ttlMs: 300_000 });
 
   return [
     {
@@ -685,10 +686,17 @@ export function createDesktopTools(providers = {}) {
             const fg = await getActiveWin(ctx?.signal);
             const wb = /** @type {{ bounds?: import('./capture-helpers.js').CaptureRegion } | null} */ (fg)?.bounds;
             if (wb && wb.width > 0 && wb.height > 0) {
-              const offsetLeft = displayBounds ? wb.left - displayBounds.left : wb.left;
-              const offsetTop = displayBounds ? wb.top - displayBounds.top : wb.top;
+              const scaleX = displayBounds && displayBounds.width > 0 ? rawWidth / displayBounds.width : 1;
+              const scaleY = displayBounds && displayBounds.height > 0 ? rawHeight / displayBounds.height : 1;
+              const offsetLeft = displayBounds ? (wb.left - displayBounds.left) * scaleX : wb.left;
+              const offsetTop = displayBounds ? (wb.top - displayBounds.top) * scaleY : wb.top;
               cropRegion = clampRegion(
-                { left: offsetLeft, top: offsetTop, width: wb.width, height: wb.height },
+                {
+                  left: offsetLeft,
+                  top: offsetTop,
+                  width: wb.width * scaleX,
+                  height: wb.height * scaleY,
+                },
                 rawWidth,
                 rawHeight
               );
@@ -703,7 +711,8 @@ export function createDesktopTools(providers = {}) {
           basePipeline = basePipeline.extract(cropRegion);
         }
         basePipeline = basePipeline.resize({ width: maxWidth, withoutEnlargement: true });
-        const { data: resizedPng, info: resizedInfo } = await basePipeline.png().toBuffer({ resolveWithObject: true });
+        // Decode to raw pixels once so hashing and final encoding share a single decode pass (no intermediate PNG round-trip).
+        const { data: rawPixels, info: resizedInfo } = await basePipeline.raw().toBuffer({ resolveWithObject: true });
 
         const viewport = computeCaptureViewport({
           displayBounds: displayBounds ?? null,
@@ -713,11 +722,14 @@ export function createDesktopTools(providers = {}) {
           imageWidth: resizedInfo.width,
           imageHeight: resizedInfo.height,
         });
-        ctx.inputAdapter?.setLastCaptureViewport?.(viewport);
+        const isInspectionCapture = Boolean(args.region || args.activeWindowOnly || cropRegion);
+        if (!isInspectionCapture) {
+          ctx.inputAdapter?.setLastCaptureViewport?.(viewport);
+        }
 
         // Hash BEFORE drawing cursor/grid overlays so frame deduplication tracks actual screen content.
-        const frameHash = computeFrameHash(resizedPng);
-        const cacheKey = `${args.screen ?? 'default'}:${cropRegion ? `${cropRegion.left},${cropRegion.top},${cropRegion.width},${cropRegion.height}` : 'full'}:${maxWidth}:${fmt}`;
+        const frameHash = computeFrameHash(rawPixels);
+        const cacheKey = `${args.screen ?? 'default'}:${cropRegion ? `${cropRegion.left},${cropRegion.top},${cropRegion.width},${cropRegion.height}` : 'full'}:${maxWidth}:${fmt}:${quality}`;
         const prevFrame = lastFrameByKey.get(cacheKey);
         if (args.skipUnchanged && prevFrame && prevFrame.frameHash === frameHash) {
           return {
@@ -749,7 +761,13 @@ export function createDesktopTools(providers = {}) {
           }
         }
 
-        let finalPipeline = sharp(resizedPng);
+        let finalPipeline = sharp(rawPixels, {
+          raw: {
+            width: resizedInfo.width,
+            height: resizedInfo.height,
+            channels: resizedInfo.channels,
+          },
+        });
         const overlaySvg = buildCaptureOverlaySvg({
           width: resizedInfo.width,
           height: resizedInfo.height,

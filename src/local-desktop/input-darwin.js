@@ -1,4 +1,5 @@
 // @ts-check
+import { sleepAbortable } from '../shared/mcp-service-base.js';
 
 /** @type {Record<string, number>} */
 export const DARWIN_KEYCODE_MAP = Object.freeze({
@@ -47,6 +48,7 @@ export const DARWIN_KEYCODE_MAP = Object.freeze({
   esc: 53,
   meta: 55,
   win: 55,
+  super: 55,
   cmd: 55,
   shift: 56,
   alt: 58,
@@ -78,6 +80,7 @@ export const DARWIN_KEYCODE_MAP = Object.freeze({
 
 // CoreGraphics event constants
 const kCGHIDEventTap = 0;
+const kCGEventSourceStateHIDSystemState = 1;
 const kCGEventLeftMouseDown = 1;
 const kCGEventLeftMouseUp = 2;
 const kCGEventRightMouseDown = 3;
@@ -112,12 +115,13 @@ export function resolveDarwinKeycode(key) {
  * @property {() => boolean} hasScreenCaptureAccess
  * @property {() => boolean} isSecureEventInputEnabled
  * @property {() => number} getBackingScaleFactor
- * @property {() => { x: number, y: number, width: number, height: number }} getCursorAndBounds
+ * @property {() => { x: number, y: number, left?: number, top?: number, width: number, height: number }} getCursorAndBounds
  * @property {(x: number, y: number) => void} postMouseMove
  * @property {(button: 'left' | 'right' | 'middle', phase: 'down' | 'up', x: number, y: number) => void} postMouseButton
  * @property {(notches: number) => void} postScroll
  * @property {(keyCode: number, keyDown: boolean) => void} postKey
  * @property {(text: string) => void} postUnicodeString
+ * @property {() => boolean} [isEscapeKeyDown]
  */
 
 /**
@@ -136,17 +140,22 @@ async function loadDarwinBindings(loadKoffiFn) {
   const carbon = koffi.load('/System/Library/Frameworks/Carbon.framework/Carbon');
 
   const CGPoint = koffi.struct('LMCP_CGPoint', { x: 'double', y: 'double' });
+  const CGSize = koffi.struct('LMCP_CGSize', { width: 'double', height: 'double' });
+  const CGRect = koffi.struct('LMCP_CGRect', { origin: CGPoint, size: CGSize });
 
   const AXIsProcessTrusted = appServices.func('bool AXIsProcessTrusted()');
   const CGPreflightScreenCaptureAccess = appServices.func('bool CGPreflightScreenCaptureAccess()');
   const IsSecureEventInputEnabled = carbon.func('bool IsSecureEventInputEnabled()');
   const CGMainDisplayID = appServices.func('uint32 CGMainDisplayID()');
+  const CGGetActiveDisplayList = appServices.func('int32 CGGetActiveDisplayList(uint32, _Out_ uint32*, _Out_ uint32*)');
+  const CGDisplayBounds = appServices.func('LMCP_CGRect CGDisplayBounds(uint32)');
   const CGDisplayPixelsWide = appServices.func('size_t CGDisplayPixelsWide(uint32)');
   const CGDisplayPixelsHigh = appServices.func('size_t CGDisplayPixelsHigh(uint32)');
   const CGDisplayCopyDisplayMode = appServices.func('void* CGDisplayCopyDisplayMode(uint32)');
   const CGDisplayModeGetPixelWidth = appServices.func('size_t CGDisplayModeGetPixelWidth(void*)');
   const CGDisplayModeGetWidth = appServices.func('size_t CGDisplayModeGetWidth(void*)');
   const CGDisplayModeRelease = appServices.func('void CGDisplayModeRelease(void*)');
+  const CGEventSourceKeyState = appServices.func('bool CGEventSourceKeyState(uint32, uint16)');
 
   const CGEventCreate = appServices.func('void* CGEventCreate(void*)');
   const CGEventGetLocation = appServices.func('LMCP_CGPoint CGEventGetLocation(void*)');
@@ -163,8 +172,10 @@ async function loadDarwinBindings(loadKoffiFn) {
   const CGEventPost = appServices.func('void CGEventPost(uint32, void*)');
   const CFRelease = appServices.func('void CFRelease(void*)');
 
-  // Keep CGPoint referenced so koffi registers the struct before func signatures.
+  // Keep CoreGraphics structs referenced so koffi registers them before func signatures.
   void CGPoint;
+  void CGSize;
+  void CGRect;
 
   const postAndRelease = (/** @type {unknown} */ ev) => {
     if (!ev) return;
@@ -182,6 +193,13 @@ async function loadDarwinBindings(loadKoffiFn) {
     isAccessibilityTrusted: () => Boolean(AXIsProcessTrusted()),
     hasScreenCaptureAccess: () => Boolean(CGPreflightScreenCaptureAccess()),
     isSecureEventInputEnabled: () => Boolean(IsSecureEventInputEnabled()),
+    isEscapeKeyDown: () => {
+      try {
+        return Boolean(CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, DARWIN_KEYCODE_MAP.escape));
+      } catch {
+        return false;
+      }
+    },
     getBackingScaleFactor: () => {
       try {
         const displayId = CGMainDisplayID();
@@ -203,9 +221,58 @@ async function loadDarwinBindings(loadKoffiFn) {
       return 1;
     },
     getCursorAndBounds: () => {
-      const displayId = CGMainDisplayID();
-      const width = Math.max(1, Number(CGDisplayPixelsWide(displayId)) || 1440);
-      const height = Math.max(1, Number(CGDisplayPixelsHigh(displayId)) || 900);
+      let left = 0;
+      let top = 0;
+      let width = 0;
+      let height = 0;
+      try {
+        const maxDisplays = 16;
+        const displayIds = new Uint32Array(maxDisplays);
+        const displayCount = [0];
+        const err = Number(CGGetActiveDisplayList(maxDisplays, displayIds, displayCount));
+        const count = Math.max(0, Math.min(maxDisplays, Number(displayCount[0]) || 0));
+        if (err === 0 && count > 0) {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (let i = 0; i < count; i += 1) {
+            const rect = CGDisplayBounds(displayIds[i]);
+            const rx = Number(rect?.origin?.x);
+            const ry = Number(rect?.origin?.y);
+            const rw = Number(rect?.size?.width);
+            const rh = Number(rect?.size?.height);
+            if (
+              Number.isFinite(rx) &&
+              Number.isFinite(ry) &&
+              Number.isFinite(rw) &&
+              Number.isFinite(rh) &&
+              rw > 0 &&
+              rh > 0
+            ) {
+              minX = Math.min(minX, rx);
+              minY = Math.min(minY, ry);
+              maxX = Math.max(maxX, rx + rw);
+              maxY = Math.max(maxY, ry + rh);
+            }
+          }
+          if (Number.isFinite(minX) && Number.isFinite(minY) && maxX > minX && maxY > minY) {
+            left = minX;
+            top = minY;
+            width = maxX - minX;
+            height = maxY - minY;
+          }
+        }
+      } catch {
+        // Fall back to main display bounds below.
+      }
+      if (width <= 0 || height <= 0) {
+        const displayId = CGMainDisplayID();
+        left = 0;
+        top = 0;
+        width = Math.max(1, Number(CGDisplayPixelsWide(displayId)) || 1440);
+        height = Math.max(1, Number(CGDisplayPixelsHigh(displayId)) || 900);
+      }
       let x = lastX;
       let y = lastY;
       const ev = CGEventCreate(null);
@@ -222,7 +289,7 @@ async function loadDarwinBindings(loadKoffiFn) {
           CFRelease(ev);
         }
       }
-      return { x, y, width, height };
+      return { x, y, left, top, width, height };
     },
     postMouseMove: (x, y) => {
       lastX = x;
@@ -324,8 +391,8 @@ export function createDarwinInputBackend(opts = {}) {
         x: Math.round(info.x * scale),
         y: Math.round(info.y * scale),
         virtualBounds: {
-          left: 0,
-          top: 0,
+          left: Math.round((info.left ?? 0) * scale),
+          top: Math.round((info.top ?? 0) * scale),
           width: Math.round(info.width * scale),
           height: Math.round(info.height * scale),
         },
@@ -398,8 +465,16 @@ export function createDarwinInputBackend(opts = {}) {
           api.postUnicodeString(ch);
         }
         if (delayMs > 0 && i + 1 < chars.length) {
-          await new Promise((r) => setTimeout(r, delayMs));
+          await sleepAbortable(delayMs, signal);
         }
+      }
+    },
+    async isEscapeKeyDown() {
+      try {
+        const api = await ensureBindings();
+        return Boolean(api.isEscapeKeyDown?.());
+      } catch {
+        return false;
       }
     },
   };

@@ -1,4 +1,5 @@
 // @ts-check
+import { sleepAbortable } from '../shared/mcp-service-base.js';
 
 /** @type {Record<string, number>} */
 export const X11_KEYSYM_MAP = Object.freeze({
@@ -27,6 +28,7 @@ export const X11_KEYSYM_MAP = Object.freeze({
   meta: 0xffeb,
   win: 0xffeb,
   super: 0xffeb,
+  cmd: 0xffeb,
   f1: 0xffbe,
   f2: 0xffbf,
   f3: 0xffc0,
@@ -86,6 +88,7 @@ export function resolveX11Keysym(key) {
  * @property {(button: number, isPress: boolean) => void} fakeButton
  * @property {(keysym: number, isPress: boolean) => void} fakeKeysym
  * @property {() => void} flush
+ * @property {() => boolean} [isEscapeKeyDown]
  */
 
 /**
@@ -110,6 +113,7 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
   const XDisplayHeight = x11.func('int XDisplayHeight(void*, int)');
   const XDefaultScreen = x11.func('int XDefaultScreen(void*)');
   const XKeysymToKeycode = x11.func('uint8 XKeysymToKeycode(void*, ulong)');
+  const XQueryKeymap = x11.func('int XQueryKeymap(void*, uint8*)');
   const XFlush = x11.func('int XFlush(void*)');
   const XQueryPointer = x11.func(
     'int XQueryPointer(void*, ulong, _Out_ ulong*, _Out_ ulong*, _Out_ int*, _Out_ int*, _Out_ int*, _Out_ int*, _Out_ uint*)'
@@ -126,6 +130,17 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
   const root = XDefaultRootWindow(dpy);
 
   return {
+    isEscapeKeyDown: () => {
+      try {
+        const escKc = Number(XKeysymToKeycode(dpy, X11_KEYSYM_MAP.escape));
+        if (!escKc || escKc <= 0 || escKc >= 256) return false;
+        const keys = new Uint8Array(32);
+        XQueryKeymap(dpy, keys);
+        return (keys[escKc >> 3] & (1 << (escKc & 7))) !== 0;
+      } catch {
+        return false;
+      }
+    },
     queryPointer: () => {
       const rootRet = [0];
       const childRet = [0];
@@ -150,9 +165,12 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
     },
     fakeKeysym: (keysym, isPress) => {
       const kc = Number(XKeysymToKeycode(dpy, keysym));
-      if (kc > 0) {
-        XTestFakeKeyEvent(dpy, kc, isPress ? 1 : 0, 0);
+      if (kc <= 0) {
+        throw new Error(
+          `UNMAPPED_KEYSYM: X11 keysym 0x${keysym.toString(16)} has no keycode mapping in the active keyboard layout.`
+        );
       }
+      XTestFakeKeyEvent(dpy, kc, isPress ? 1 : 0, 0);
     },
     flush: () => {
       XFlush(dpy);
@@ -258,8 +276,16 @@ export function createX11InputBackend(opts = {}) {
         }
         api.flush();
         if (delayMs > 0 && i + 1 < chars.length) {
-          await new Promise((r) => setTimeout(r, delayMs));
+          await sleepAbortable(delayMs, signal);
         }
+      }
+    },
+    async isEscapeKeyDown() {
+      try {
+        const api = await ensureBindings();
+        return Boolean(api.isEscapeKeyDown?.());
+      } catch {
+        return false;
       }
     },
   };

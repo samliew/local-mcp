@@ -1032,5 +1032,169 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       assert.equal(winCropped.viewport.physicalLeft, 50);
       assert.equal(winCropped.viewport.physicalTop, 25);
     });
+
+    it('enforces strict inBounds upper bound, DPI-scales activeWindowOnly, keys cache by quality, and preserves full-screen viewport', async () => {
+      // Strict upper bound: imageWidth / imageHeight must be out of bounds
+      const vp = {
+        physicalLeft: 0,
+        physicalTop: 0,
+        physicalWidth: 100,
+        physicalHeight: 50,
+        imageWidth: 100,
+        imageHeight: 50,
+        scaleX: 1,
+        scaleY: 1,
+      };
+      assert.equal(physicalToImagePoint({ x: 99, y: 49 }, vp).inBounds, true);
+      assert.equal(physicalToImagePoint({ x: 100, y: 49 }, vp).inBounds, false);
+      assert.equal(physicalToImagePoint({ x: 99, y: 50 }, vp).inBounds, false);
+
+      // HiDPI raw capture (800x400) for logical displayBounds (400x200 at offset 100,50)
+      const { default: sharp } = await import('sharp');
+      const hiDpiFrame = await sharp({
+        create: { width: 800, height: 400, channels: 3, background: { r: 30, g: 60, b: 90 } },
+      })
+        .png()
+        .toBuffer();
+
+      /** @type {Array<any>} */
+      const recordedViewports = [];
+      const tools = createDesktopTools({
+        clipboard: { read: async () => '', write: async () => {} },
+        screenshot: {
+          listDisplays: async () => [
+            { id: '0', name: 'HiDPI', left: 100, top: 50, width: 400, height: 200, dpiScale: 2 },
+          ],
+          capture: async () => hiDpiFrame,
+        },
+        activeWindow: async () => ({
+          supported: true,
+          title: 'ScaledApp',
+          processName: 'scaled',
+          bounds: { left: 150, top: 75, width: 200, height: 100 },
+        }),
+      });
+      const sc = /** @type {any} */ (tools.find((t) => t.name === 'screen_capture'));
+      const ctx = {
+        ...makeDesktopCtx({ allowScreenCapture: true }),
+        inputAdapter: {
+          setLastCaptureViewport: (/** @type {any} */ v) => {
+            recordedViewports.push(v);
+          },
+        },
+      };
+
+      // Full-screen capture updates global viewport and keys cache by quality
+      const q60 = await sc.handler({ format: 'jpeg', quality: 60, maxWidth: 800, skipUnchanged: true }, ctx);
+      assert.equal(q60.unchanged, false);
+      assert.equal(recordedViewports.length, 1);
+
+      const q90 = await sc.handler({ format: 'jpeg', quality: 90, maxWidth: 800, skipUnchanged: true }, ctx);
+      assert.equal(q90.unchanged, false);
+      assert.equal(recordedViewports.length, 2);
+
+      const q90Repeat = await sc.handler({ format: 'jpeg', quality: 90, maxWidth: 800, skipUnchanged: true }, ctx);
+      assert.equal(q90Repeat.unchanged, true);
+      assert.equal(recordedViewports.length, 3);
+
+      // Region inspection capture returns viewport explicitly but does NOT overwrite global viewport
+      const regionShot = await sc.handler(
+        { format: 'png', region: { left: 40, top: 20, width: 200, height: 100 }, maxWidth: 800 },
+        ctx
+      );
+      assert.equal(regionShot.width, 200);
+      assert.equal(regionShot.height, 100);
+      assert.ok(regionShot.viewport);
+      assert.equal(recordedViewports.length, 3);
+
+      // activeWindowOnly scales logical wb (200x100 at 150,75) by 2x to physical (400x200 at 100,50)
+      // and does NOT overwrite global viewport
+      const winShot = await sc.handler({ format: 'png', activeWindowOnly: true, maxWidth: 800 }, ctx);
+      assert.equal(winShot.width, 400);
+      assert.equal(winShot.height, 200);
+      assert.deepEqual(
+        {
+          left: winShot.viewport.physicalLeft,
+          top: winShot.viewport.physicalTop,
+          width: winShot.viewport.physicalWidth,
+          height: winShot.viewport.physicalHeight,
+        },
+        { left: 150, top: 75, width: 200, height: 100 }
+      );
+      assert.equal(recordedViewports.length, 3);
+    });
+
+    it('propagates real clientIp, maxGrantTtlMs, priority keys, and typed-text redaction in LocalDesktopService approval requests', async () => {
+      /** @type {Array<Record<string, any>>} */
+      const requests = [];
+      const fakeQueue = {
+        requestApproval: async (/** @type {Record<string, any>} */ req) => {
+          requests.push(req);
+          return { approved: true };
+        },
+      };
+      const svc = new LocalDesktopService({
+        approvalQueue: /** @type {any} */ (fakeQueue),
+      });
+      const ctx = svc._buildToolContext({ clientIp: '10.20.30.40' });
+      const requestApproval = /** @type {Function} */ (ctx.requestApproval);
+
+      await requestApproval(
+        'desktop_keyboard',
+        { text: 'super-secret-password', action: 'type' },
+        { maxGrantTtlMs: 15_000, grantable: false }
+      );
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].clientIp, '10.20.30.40');
+      assert.equal(requests[0].maxGrantTtlMs, 15_000);
+      assert.equal(requests[0].grantable, false);
+      assert.ok(requests[0].argsSummary.includes('[REDACTED_TYPED_TEXT (21 chars)]'));
+      assert.ok(!requests[0].argsSummary.includes('super-secret-password'));
+      assert.ok(requests[0].argsSummary.startsWith('{"action":"type"'));
+
+      const longGoal = 'Click through settings '.repeat(12);
+      await requestApproval('desktop_run_task', { goal: longGoal, maxSteps: 5, screen: '0', elevated: true });
+      assert.equal(requests.length, 2);
+      assert.ok(requests[1].argsSummary.length <= 200);
+      assert.ok(requests[1].argsSummary.includes('"maxSteps":5'));
+      assert.ok(requests[1].argsSummary.includes('"screen":"0"'));
+      assert.ok(requests[1].argsSummary.includes('"elevated":true'));
+
+      // Default clientIp falls back to '127.0.0.1' rather than 'mcp'
+      const defaultCtx = svc._buildToolContext({});
+      await /** @type {Function} */ (defaultCtx.requestApproval)('remote_desktop_power', { action: 'sleep' });
+      assert.equal(requests[2].clientIp, '127.0.0.1');
+      await svc.stop();
+    });
+
+    it('exposes persisted safety/HUD fields in desktop_app_get_state and keeps mcp-app/app.js free of innerHTML', async () => {
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const svc = new LocalDesktopService({
+        hudOverlayEnabled: true,
+        cornerFailsafeEnabled: false,
+        escapeKillSwitchEnabled: true,
+        blockAltF4: true,
+        maxInputActionsPerMinute: 120,
+      });
+      const stateTool = svc._tools.get('desktop_app_get_state');
+      assert.ok(stateTool);
+      const state = /** @type {Record<string, any>} */ (await stateTool.handler({}, { isLocalhost: true }));
+      assert.equal(state.hudOverlayEnabled, true);
+      assert.ok(state.hudStatus && typeof state.hudStatus === 'object');
+      assert.equal(state.cornerFailsafeEnabled, false);
+      assert.equal(state.escapeKillSwitchEnabled, true);
+      assert.equal(state.blockAltF4, true);
+      assert.equal(state.maxInputActionsPerMinute, 120);
+      await svc.stop();
+
+      const appSrc = fs.readFileSync(path.resolve('src/local-desktop/mcp-app/app.js'), 'utf8');
+      assert.ok(!appSrc.includes('innerHTML'));
+      assert.ok(appSrc.includes('hudOverlayEnabled'));
+      assert.ok(appSrc.includes('cornerFailsafeEnabled'));
+      assert.ok(appSrc.includes('escapeKillSwitchEnabled'));
+      assert.ok(appSrc.includes('blockAltF4'));
+      assert.ok(appSrc.includes('maxInputActionsPerMinute'));
+    });
   });
 }

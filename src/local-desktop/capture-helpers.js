@@ -149,7 +149,7 @@ export function physicalToImagePoint(cursorPhysical, viewport) {
   const relY = (cursorPhysical.y - viewport.physicalTop) / Math.max(1e-6, viewport.scaleY);
   const x = Math.round(relX);
   const y = Math.round(relY);
-  const inBounds = x >= 0 && x <= viewport.imageWidth && y >= 0 && y <= viewport.imageHeight;
+  const inBounds = x >= 0 && x < viewport.imageWidth && y >= 0 && y < viewport.imageHeight;
   return { x, y, inBounds };
 }
 

@@ -428,4 +428,134 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.equal(res2.__imageBlock, undefined);
     assert.equal(res2.postScreenshot?.unchanged, true);
   });
+
+  it('validates batch pre-flight before prompting approval and applies Settled Decision #3 scoping/TTL/metadata', async () => {
+    const mock = createMockBackend();
+    const aq = new ApprovalQueue();
+    /** @type {Array<Record<string, any>>} */
+    const captured = [];
+    aq.on('requested', (item) => {
+      captured.push(item);
+      aq.decide(item.id, true);
+    });
+
+    const svc = new LocalDesktopService({
+      allowDesktopInput: true,
+      approvalQueue: aq,
+      inputAdapter: new DesktopInputAdapter({ backend: mock.backend }),
+    });
+
+    // Invalid batch must fail pre-flight BEFORE prompting operator
+    await assert.rejects(
+      () =>
+        svc.callTool(
+          'desktop_input_batch',
+          {
+            steps: [
+              { kind: 'mouse', action: 'move', x: 10, y: 10 },
+              { kind: 'keyboard', action: 'hotkey', modifiers: ['ctrl', 'alt'], key: 'delete' },
+            ],
+          },
+          { scopes: ['desktop:write'] }
+        ),
+      /BLOCKED_HOTKEY/
+    );
+    assert.equal(captured.length, 0, 'blocked batch must not prompt for approval');
+
+    // Also test partial x/y fails pre-flight before prompting
+    await assert.rejects(
+      () =>
+        svc.callTool(
+          'desktop_input_batch',
+          {
+            steps: [{ kind: 'mouse', action: 'click', x: 10 }],
+          },
+          { scopes: ['desktop:write'] }
+        ),
+      /both x and y/i
+    );
+    assert.equal(captured.length, 0, 'partial coordinate batch must not prompt for approval');
+
+    // Non-elevated desktop_mouse uses scoped scopeKey and 5-minute maxGrantTtlMs
+    await svc.callTool('desktop_mouse', { action: 'click', x: 50, y: 60 }, { scopes: ['desktop:write'] });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].grantable, true);
+    assert.equal(captured[0].scopeKey, 'desktop:desktop_mouse:click');
+
+    // Non-elevated desktop_keyboard uses scoped scopeKey and puts charCount/actionClass before redacted text
+    await svc.callTool(
+      'desktop_keyboard',
+      { action: 'type', text: 'super-secret-value' },
+      { scopes: ['desktop:write'] }
+    );
+    assert.equal(captured.length, 2);
+    assert.equal(captured[1].grantable, true);
+    assert.equal(captured[1].scopeKey, 'desktop:desktop_keyboard:type');
+    assert.ok(String(captured[1].argsSummary).startsWith('{"actionClass":"type","charCount":18'));
+    assert.ok(!String(captured[1].argsSummary).includes('super-secret-value'));
+
+    // Non-elevated desktop_input_batch puts safe metadata (stepCount, hotkeys, typedChars, targetScreen) first
+    // AND executes down -> move -> up without releasing between steps
+    mock.events.length = 0;
+    const batchRes = /** @type {Record<string, any>} */ (
+      await svc.callTool(
+        'desktop_input_batch',
+        {
+          steps: [
+            { kind: 'mouse', action: 'down', button: 'left' },
+            { kind: 'mouse', action: 'move', x: 120, y: 140 },
+            { kind: 'mouse', action: 'up', button: 'left' },
+            { kind: 'keyboard', action: 'hotkey', modifiers: ['ctrl'], key: 'c' },
+            { kind: 'keyboard', action: 'type', text: 'batch-secret' },
+          ],
+          postScreenshot: { screen: 'primary', format: 'png' },
+        },
+        { scopes: ['desktop:write'] }
+      )
+    );
+    assert.equal(batchRes.ok, true);
+    assert.equal(captured.length, 3);
+    assert.equal(captured[2].grantable, true);
+    assert.equal(captured[2].scopeKey, 'desktop:desktop_input_batch:batch');
+    assert.ok(
+      String(captured[2].argsSummary).includes(
+        '"actionClass":"batch","stepCount":5,"shortcuts":["ctrl+c"],"typedChars":12,"targetScreen":"primary"'
+      )
+    );
+    assert.ok(!String(captured[2].argsSummary).includes('batch-secret'));
+    assert.equal(mock.events[0], 'btn:left:down');
+    assert.equal(mock.events[1], 'move:120,140');
+    assert.equal(mock.events[2], 'btn:left:up');
+  });
+
+  it('passes maxGrantTtlMs=300000 and scoped scopeKey directly to ctx.requestApproval', async () => {
+    const { createDesktopInputTools, DESKTOP_INPUT_MAX_GRANT_TTL_MS } =
+      await import('../../src/local-desktop/input-tools.js');
+    assert.equal(DESKTOP_INPUT_MAX_GRANT_TTL_MS, 300_000);
+    const mock = createMockBackend();
+    const adapter = new DesktopInputAdapter({ backend: mock.backend });
+    const tools = createDesktopInputTools({ getAdapter: () => adapter });
+    const mouseTool = tools.find((t) => t.name === 'desktop_mouse');
+    assert.ok(mouseTool);
+
+    /** @type {Array<{ toolName: string, args: Record<string, unknown>, opts: Record<string, unknown> }>} */
+    const reqs = [];
+    const ctx = {
+      approvalRequired: true,
+      getDesktopSecurity: () => ({ readOnly: false, allowDesktopInput: true, allowElevated: false }),
+      requestApproval: async (
+        /** @type {string} */ toolName,
+        /** @type {Record<string, unknown>} */ args,
+        /** @type {Record<string, unknown>} */ opts
+      ) => {
+        reqs.push({ toolName, args, opts });
+        return { approved: true };
+      },
+    };
+    await mouseTool.handler({ action: 'scroll', deltaY: -3 }, ctx);
+    assert.equal(reqs.length, 1);
+    assert.equal(reqs[0].opts.scopeKey, 'desktop:desktop_mouse:scroll');
+    assert.equal(reqs[0].opts.grantable, true);
+    assert.equal(reqs[0].opts.maxGrantTtlMs, 300_000);
+  });
 });
