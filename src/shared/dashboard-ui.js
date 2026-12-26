@@ -1328,10 +1328,32 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       $('btn-readonly').addEventListener('click', async () => {
         if (state?.settings?.readOnlyMode) return;
+        const roBtn = $('btn-readonly');
+        const postureEl = $('browser-sec-posture');
+        const postureCard = postureEl ? postureEl.closest('.overview-card') : null;
+        const prevBtnText = roBtn ? roBtn.textContent : null;
+        const prevBtnClass = roBtn ? roBtn.className : null;
+        const prevMetricText = postureEl ? postureEl.textContent : null;
+        const prevCardClass = postureCard ? postureCard.className : null;
+        const next = !Boolean(state?.settings?.services?.browser?.readOnly);
+        if (roBtn) {
+          roBtn.textContent = next ? 'Read-Only: ON' : 'Read-Only: OFF';
+          roBtn.className = next ? 'btn warn' : 'btn';
+        }
+        if (postureEl) postureEl.textContent = next ? 'READ-ONLY' : 'STANDARD';
+        if (postureCard) {
+          postureCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+          postureCard.classList.add(next ? 'status-warn' : 'status-info');
+        }
         try {
-          const next = !Boolean(state?.settings?.services?.browser?.readOnly);
           await saveSettingPatch({ services: { browser: { readOnly: next } } }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
-        } catch (err) { showToast('Error: ' + err.message, { type: 'error' }); }
+        } catch (err) {
+          if (roBtn && prevBtnText !== null) roBtn.textContent = prevBtnText;
+          if (roBtn && prevBtnClass !== null) roBtn.className = prevBtnClass;
+          if (postureEl && prevMetricText !== null) postureEl.textContent = prevMetricText;
+          if (postureCard && prevCardClass !== null) postureCard.className = prevCardClass;
+          showToast('Error: ' + err.message, { type: 'error' });
+        }
       });
       $('btn-restart-pw').addEventListener('click', async () => {
         const btn = $('btn-restart-pw');
@@ -1349,6 +1371,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const prevBtnText = labelSpan ? labelSpan.textContent : btn.textContent;
         const prevAria = btn.getAttribute('aria-label') || '';
         const prevTip = btn.getAttribute('data-tooltip') || '';
+        const statusCard = svcStatusEl ? svcStatusEl.closest('.overview-card') : btn.closest('.overview-card');
+        const prevCardClass = statusCard ? statusCard.className : null;
+        const prevDanger = btn.classList.contains('danger');
         const prevDangerHover = btn.classList.contains('btn-danger-hover');
         const prevDataEnabled = btn.getAttribute('data-enabled') || '';
         const nextVerb = enabled ? 'Disable' : 'Enable';
@@ -1357,17 +1382,23 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         else btn.textContent = nextVerb;
         btn.setAttribute('aria-label', nextVerb + ' Local Browser');
         btn.setAttribute('data-tooltip', nextVerb + ' Local Browser');
-        btn.classList.toggle('btn-danger-hover', enabled);
-        btn.classList.remove('danger');
+        btn.classList.toggle('danger', enabled);
+        btn.classList.remove('btn-danger-hover');
         btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
         if (svcStatusEl && prevStatusText !== 'STOPPED') {
           svcStatusEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
+        }
+        if (statusCard && prevStatusText !== 'STOPPED') {
+          statusCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+          if (enabled) statusCard.classList.add('status-ok');
         }
         try {
           await apiPost('/api/services/browser/enable', { enabled });
           await loadInitial();
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });
         } catch (err) {
+          if (statusCard && prevCardClass !== null) statusCard.className = prevCardClass;
+          btn.classList.toggle('danger', prevDanger);
           if (labelSpan) labelSpan.textContent = prevBtnText;
           else btn.textContent = prevBtnText;
           if (prevAria) btn.setAttribute('aria-label', prevAria);

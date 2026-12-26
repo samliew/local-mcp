@@ -3313,6 +3313,13 @@ export class LocalBrowserMcpOrchestrator {
         stopFolderJob: async (jobId) => {
           return this.folderService.callTool('stop_job', { jobId }, { scopes: ['folder:shell'] });
         },
+        rebuildFolderIndex: async (mountName) => {
+          return /** @type {Record<string, unknown>} */ (
+            await this.folderService.callTool('index_rebuild', mountName ? { mount: mountName } : {}, {
+              scopes: ['folder:read'],
+            })
+          );
+        },
         revertFolderSnapshot: async (id, force = false) => {
           try {
             return await this.folderService.snapshots.revert(id, {

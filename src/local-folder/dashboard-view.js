@@ -641,6 +641,7 @@ export function renderFolderDashboardView(state) {
         runEndpoint: '/api/folder/presets/run',
         refreshFnName: 'refreshView',
         includeMount: true,
+        presetsSectionId: 'sec-folder-presets',
       })}
 
       if (typeof window.lmcpInitCollapsibleSections === 'function') {
@@ -749,13 +750,38 @@ export function renderFolderDashboardView(state) {
             danger: true,
           });
           if (!confirmed) return;
-          await window.lmcpPostJson('/api/folder/mounts/remove', { name });
+          const row = btn.closest('tr');
+          if (row) row.hidden = true;
+          try {
+            await window.lmcpPostJson('/api/folder/mounts/remove', { name });
+          } catch (err) {
+            if (row) row.hidden = false;
+            throw err;
+          }
           window.showToast('Unmounted ' + name);
           await refreshView();
         } else if (action === 'toggle-mount-remote') {
           const name = btn.getAttribute('data-name') || '';
           const allowRemoteMcp = btn.getAttribute('data-allow') === 'true';
-          await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
+          const pill = btn.querySelector('.pill');
+          const prevAllow = btn.getAttribute('data-allow') || '';
+          const prevPillClass = pill ? pill.className : null;
+          const prevPillText = pill ? pill.textContent : null;
+          btn.setAttribute('data-allow', allowRemoteMcp ? 'false' : 'true');
+          if (pill) {
+            pill.className = allowRemoteMcp ? 'pill ok' : 'pill warn';
+            pill.textContent = allowRemoteMcp ? 'Allowed' : 'Local-only';
+          }
+          try {
+            await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
+          } catch (err) {
+            btn.setAttribute('data-allow', prevAllow);
+            if (pill && prevPillClass !== null && prevPillText !== null) {
+              pill.className = prevPillClass;
+              pill.textContent = prevPillText;
+            }
+            throw err;
+          }
           window.showToast(allowRemoteMcp ? 'Enabled Remote AI for ' + name : 'Set ' + name + ' to Local-only');
           await refreshView();
         } else if (action === 'toggle-security') {
@@ -783,9 +809,14 @@ export function renderFolderDashboardView(state) {
           const currentPresets = readCurrentPresets();
           const existingNames = new Set(currentPresets.map((p) => p.name));
           const merged = [...currentPresets, ...suggested.filter((p) => !existingNames.has(p.name))];
+          const addedCount = merged.length - currentPresets.length;
+          if (addedCount === 0) {
+            window.showToast('No new presets detected in ' + mount);
+            return;
+          }
           await window.lmcpPostJson('/api/folder/presets', { presets: merged });
-          window.showToast('Added ' + (merged.length - currentPresets.length) + ' suggested presets');
-          await refreshView();
+          window.showToast('Added ' + addedCount + ' suggested preset' + (addedCount === 1 ? '' : 's'));
+          await refreshView(['sec-folder-presets']);
         } else if (action === 'stop-job') {
           const jobId = btn.getAttribute('data-job-id') || '';
           const confirmed = await window.lmcpConfirm({

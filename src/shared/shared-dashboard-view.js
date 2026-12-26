@@ -195,7 +195,7 @@ export function renderSharedDashboardView(state) {
         }
         </div>
         <div class="row mt-8">
-          <button type="button" class="btn btn-sm${s.enabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
+          <button type="button" class="btn btn-sm${s.enabled ? ' danger' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
             ${ICONS.power}<span class="btn-label-hide-sm">${s.enabled ? 'Disable' : 'Enable'}</span>
           </button>
           <button type="button" class="btn btn-sm" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" aria-label="Quick Restart ${escapeHtml(s.name)}" data-tooltip="Reload this service's handler without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
@@ -828,7 +828,7 @@ export function renderSharedDashboardView(state) {
         await window.lmcpCopyWithToast(text);
       }
 
-      async function refreshSharedView() {
+      async function refreshSharedView(onlySectionIds) {
         try {
           const res = await fetch(window.location.pathname, { cache: 'no-store' });
           if (!res.ok) return;
@@ -837,7 +837,7 @@ export function renderSharedDashboardView(state) {
           const revealEl = document.getElementById('new-key-reveal');
           const revealHtml = revealEl ? revealEl.innerHTML : '';
           const revealShown = revealEl ? revealEl.classList.contains('show') : false;
-          const ids = [
+          const allIds = [
             'sec-setup',
             'sec-overview',
             'sec-services',
@@ -847,6 +847,7 @@ export function renderSharedDashboardView(state) {
             'sec-keyring',
             'sec-oauth-clients',
           ];
+          const ids = Array.isArray(onlySectionIds) && onlySectionIds.length > 0 ? onlySectionIds : allIds;
           const urlsDataEl = doc.getElementById('shared-urls-data');
           if (urlsDataEl && urlsDataEl.textContent) {
             try {
@@ -918,10 +919,14 @@ export function renderSharedDashboardView(state) {
             window.lmcpInitCollapsibleSections();
           }
           window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
-          lastLocalGridKey = '';
-          lastCloudGridKey = '';
-          renderSharedProviderGrids();
-          renderSharedConnector();
+          if (ids.includes('sec-shared-providers')) {
+            lastLocalGridKey = '';
+            lastCloudGridKey = '';
+            renderSharedProviderGrids();
+          }
+          if (ids.includes('sec-shared-connector')) {
+            renderSharedConnector();
+          }
           const telemetryDetails = document.querySelector('#sec-shared-telemetry details');
           if (telemetryDetails instanceof HTMLDetailsElement && telemetryDetails.open) {
             void loadTelemetry();
@@ -1439,6 +1444,7 @@ export function renderSharedDashboardView(state) {
                 const prevBtnText = labelSpan ? labelSpan.textContent : el.textContent;
                 const prevAria = el.getAttribute('aria-label') || '';
                 const prevTip = el.getAttribute('data-tooltip') || '';
+                const prevDanger = el.classList.contains('danger');
                 const prevDangerHover = el.classList.contains('btn-danger-hover');
                 const prevDataEnabled = el.getAttribute('data-enabled') || '';
                 const nextVerb = enabled ? 'Disable' : 'Enable';
@@ -1446,8 +1452,8 @@ export function renderSharedDashboardView(state) {
                 else el.textContent = nextVerb;
                 el.setAttribute('aria-label', nextVerb + ' ' + svcName);
                 el.setAttribute('data-tooltip', nextVerb + ' ' + svcName);
-                el.classList.toggle('btn-danger-hover', enabled);
-                el.classList.remove('danger');
+                el.classList.toggle('danger', enabled);
+                el.classList.remove('btn-danger-hover');
                 el.setAttribute('data-enabled', enabled ? 'false' : 'true');
                 if (pill && prevPillText !== 'STOPPED') {
                   pill.textContent = enabled ? 'RUNNING' : 'DISABLED';
@@ -1461,6 +1467,7 @@ export function renderSharedDashboardView(state) {
                   else el.textContent = prevBtnText;
                   if (prevAria) el.setAttribute('aria-label', prevAria);
                   if (prevTip) el.setAttribute('data-tooltip', prevTip);
+                  el.classList.toggle('danger', prevDanger);
                   el.classList.toggle('btn-danger-hover', prevDangerHover);
                   el.setAttribute('data-enabled', prevDataEnabled);
                   if (pill && prevPillText !== null && prevPillClass !== null) {
@@ -1475,31 +1482,66 @@ export function renderSharedDashboardView(state) {
                 const mode = el.getAttribute('data-mode') || 'quick';
                 await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/restart', { mode });
                 window.showToast('Restarted ' + id + ' (' + mode + ')');
+                await refreshSharedView(['sec-overview', 'sec-services']);
               } else if (action === 'restart-all') {
                 const mode = el.getAttribute('data-mode') || 'quick';
                 await window.lmcpPostJson('/api/services/restart-all', { mode });
                 window.showToast('Restarted all services (' + mode + ')');
+                await refreshSharedView(['sec-overview', 'sec-services']);
               } else if (action === 'toggle-tray') {
                 const id = el.getAttribute('data-service') || '';
                 const enabled = el.getAttribute('data-enabled') === 'true';
                 await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/tray', { enabled });
                 window.showToast('Updated tray for ' + id);
+                await refreshSharedView(['sec-services']);
               } else if (action === 'toggle-pause') {
                 const paused = el.getAttribute('data-paused') === 'true';
                 await window.lmcpPostJson('/api/pause', { paused });
                 window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
+                await refreshSharedView(['sec-overview', 'sec-services']);
               } else if (action === 'toggle-funnel') {
                 const enabled = el.getAttribute('data-enabled') === 'true';
                 await window.lmcpPostJson('/api/funnel', { enabled });
                 window.showToast(enabled ? 'Public Access enabled' : 'Public Access disabled');
+                await refreshSharedView(['sec-overview', 'sec-shared-connector', 'sec-shared-settings']);
               } else if (action === 'regenerate-tunnel') {
                 await window.lmcpPostJson('/api/tunnel/regenerate', {});
                 window.showToast('Quick Tunnel regenerated');
+                await refreshSharedView(['sec-overview', 'sec-shared-connector']);
               } else if (action === 'toggle-global-setting') {
                 const key = el.getAttribute('data-key') || '';
                 const value = el.getAttribute('data-value') === 'true';
-                await window.lmcpPostJson('/api/shared/settings', { [key]: value });
-                window.showToast('Settings updated');
+                const postureEl = key === 'readOnlyMode' ? document.getElementById('overview-sec-posture') : null;
+                const postureCard = postureEl ? postureEl.closest('.overview-card') : null;
+                const roSpan = key === 'readOnlyMode' ? el.querySelector('span') : null;
+                const prevPostureText = postureEl ? postureEl.textContent : null;
+                const prevCardClass = postureCard ? postureCard.className : null;
+                const prevBtnWarn = el.classList.contains('warn');
+                const prevDataValue = el.getAttribute('data-value') || '';
+                const prevSpanText = roSpan ? roSpan.textContent : null;
+                if (key === 'readOnlyMode') {
+                  if (postureEl) postureEl.textContent = value ? 'READ-ONLY' : 'STANDARD';
+                  if (postureCard) {
+                    postureCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+                    postureCard.classList.add(value ? 'status-warn' : 'status-info');
+                  }
+                  el.classList.toggle('warn', value);
+                  el.setAttribute('data-value', value ? 'false' : 'true');
+                  if (roSpan) roSpan.textContent = 'Global Read-Only: ' + (value ? 'ON' : 'OFF');
+                }
+                try {
+                  await window.lmcpPostJson('/api/shared/settings', { [key]: value });
+                  window.showToast('Settings updated');
+                } catch (err) {
+                  if (key === 'readOnlyMode') {
+                    if (postureEl && prevPostureText !== null) postureEl.textContent = prevPostureText;
+                    if (postureCard && prevCardClass !== null) postureCard.className = prevCardClass;
+                    el.classList.toggle('warn', prevBtnWarn);
+                    el.setAttribute('data-value', prevDataValue);
+                    if (roSpan && prevSpanText !== null) roSpan.textContent = prevSpanText;
+                  }
+                  throw err;
+                }
               }
               await refreshSharedView();
             } finally {

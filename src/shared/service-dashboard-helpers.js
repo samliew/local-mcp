@@ -200,31 +200,6 @@ export function renderLogViewerClientScript(opts) {
         }
       }
 
-      function syncToolGroupCheckboxes(root) {
-        const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
-        const panels = scope instanceof Element && scope.matches('.subpanel[data-tool-group]')
-          ? [scope]
-          : Array.from(scope.querySelectorAll('.subpanel[data-tool-group]'));
-        for (const panel of panels) {
-          const groupCb = panel.querySelector('input[data-action="toggle-tool-group"]');
-          if (!(groupCb instanceof HTMLInputElement)) continue;
-          const childCbs = Array.from(panel.querySelectorAll('input[data-action="toggle-tool"][data-tool]')).filter(
-            (cb) => cb instanceof HTMLInputElement && !cb.disabled
-          );
-          if (childCbs.length === 0) {
-            groupCb.disabled = true;
-            groupCb.checked = false;
-            groupCb.indeterminate = false;
-            continue;
-          }
-          const enabledCount = childCbs.filter((cb) => cb.checked).length;
-          groupCb.disabled = false;
-          groupCb.checked = enabledCount === childCbs.length;
-          groupCb.indeterminate = enabledCount > 0 && enabledCount < childCbs.length;
-        }
-      }
-      syncToolGroupCheckboxes(document);
-
       document.addEventListener('change', (ev) => {
         const el = ev.target;
         if (el instanceof HTMLSelectElement && el.id === SELECT_ID) {
@@ -1037,7 +1012,7 @@ export function renderServiceStatusCardHtml(opts) {
   const toggleHtml =
     opts.showToggle === false
       ? ''
-      : `\n                <button type="button"${toggleIdAttr} class="btn${isEnabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${sid}" data-enabled="${isEnabled ? 'false' : 'true'}" aria-label="${escapeHtml(`${toggleLabel} ${label}`)}" data-tooltip="${escapeHtml(`${toggleLabel} ${label}`)}">${ICONS.power}<span class="btn-label-hide-sm">${toggleLabel}</span></button>`;
+      : `\n                <button type="button"${toggleIdAttr} class="btn${isEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="${sid}" data-enabled="${isEnabled ? 'false' : 'true'}" aria-label="${escapeHtml(`${toggleLabel} ${label}`)}" data-tooltip="${escapeHtml(`${toggleLabel} ${label}`)}">${ICONS.power}<span class="btn-label-hide-sm">${toggleLabel}</span></button>`;
   const disabledRestartAttr = canRestart ? '' : ' disabled';
   const reloadTip = opts.reloadTooltip || `Reload ${label} settings without restarting the daemon.`;
   const restartTip = opts.restartTooltip || `Fully stop and restart the ${label} service.`;
@@ -1714,6 +1689,31 @@ export function renderServiceClientScript(opts) {
       let refreshPending = false;
       ${opts.helperJs ?? ''}
 
+      function syncToolGroupCheckboxes(root) {
+        const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+        const panels = scope instanceof Element && scope.matches('.subpanel[data-tool-group]')
+          ? [scope]
+          : Array.from(scope.querySelectorAll('.subpanel[data-tool-group]'));
+        for (const panel of panels) {
+          const groupCb = panel.querySelector('input[data-action="toggle-tool-group"]');
+          if (!(groupCb instanceof HTMLInputElement)) continue;
+          const childCbs = Array.from(panel.querySelectorAll('input[data-action="toggle-tool"][data-tool]')).filter(
+            (cb) => cb instanceof HTMLInputElement && !cb.disabled
+          );
+          if (childCbs.length === 0) {
+            groupCb.disabled = true;
+            groupCb.checked = false;
+            groupCb.indeterminate = false;
+            continue;
+          }
+          const enabledCount = childCbs.filter((cb) => cb.checked).length;
+          groupCb.disabled = false;
+          groupCb.checked = enabledCount === childCbs.length;
+          groupCb.indeterminate = enabledCount > 0 && enabledCount < childCbs.length;
+        }
+      }
+      syncToolGroupCheckboxes(document);
+
       function maskUrl(u) {
         if (!u) return '';
         return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages|openapi\\.json)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
@@ -1838,7 +1838,8 @@ export function renderServiceClientScript(opts) {
         return patch;
       }
 
-      async function refreshView() {
+      async function refreshView(onlySectionIds) {
+        const targetIds = Array.isArray(onlySectionIds) && onlySectionIds.length > 0 ? onlySectionIds : ${sectionsJson};
         if (refreshInFlight) {
           refreshPending = true;
           return;
@@ -1849,7 +1850,7 @@ export function renderServiceClientScript(opts) {
           if (!res.ok) return;
           const html = await res.text();
           const doc = new DOMParser().parseFromString(html, 'text/html');
-          for (const id of ${sectionsJson}) {
+          for (const id of targetIds) {
             const nextEl = doc.getElementById(id);
             const curEl = document.getElementById(id);
             if (nextEl && curEl) {
@@ -2162,7 +2163,29 @@ export function renderServiceClientScript(opts) {
         }
         if (action === 'toggle-readonly-btn') {
           const val = btn.getAttribute('data-value') === 'true';
-          await saveSettings({ readOnly: val });
+          const card = btn.closest('.overview-card');
+          const metricEl = card ? card.querySelector('.metric') : null;
+          const prevDataValue = btn.getAttribute('data-value') || '';
+          const prevBtnText = btn.textContent;
+          const prevBtnWarn = btn.classList.contains('warn');
+          const prevCardClass = card ? card.className : null;
+          const prevMetricText = metricEl ? metricEl.textContent : null;
+          btn.setAttribute('data-value', val ? 'false' : 'true');
+          btn.textContent = 'Read-Only: ' + (val ? 'ON' : 'OFF');
+          btn.classList.toggle('warn', val);
+          if (card) {
+            card.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+            card.classList.add(val ? 'status-warn' : 'status-info');
+          }
+          if (metricEl) metricEl.textContent = val ? 'READ-ONLY' : 'STANDARD';
+          const ok = await saveSettings({ readOnly: val });
+          if (!ok) {
+            btn.setAttribute('data-value', prevDataValue);
+            btn.textContent = prevBtnText;
+            btn.classList.toggle('warn', prevBtnWarn);
+            if (card && prevCardClass !== null) card.className = prevCardClass;
+            if (metricEl && prevMetricText !== null) metricEl.textContent = prevMetricText;
+          }
           return;
         }
         if (action === 'toggle-elevated') {
@@ -2199,13 +2222,21 @@ export function renderServiceClientScript(opts) {
             }
             btn.setAttribute('aria-label', labelText + ' ' + sid);
             btn.setAttribute('data-tooltip', labelText + ' the ' + sid + ' service.');
-            btn.classList.toggle('btn-danger-hover', isOn);
+            btn.classList.toggle('danger', isOn);
+            btn.classList.remove('btn-danger-hover');
             btn.setAttribute('data-enabled', isOn ? 'false' : 'true');
           };
+          const statusCard = metricEl ? metricEl.closest('.overview-card') : btn.closest('.overview-card');
+          const prevCardClass = statusCard ? statusCard.className : null;
+          const prevDanger = btn.classList.contains('danger');
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           setToggleBtnState(enabled);
           if (metricEl && prevMetricText !== 'STOPPED') {
             metricEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
+          }
+          if (statusCard && prevMetricText !== 'STOPPED') {
+            statusCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+            if (enabled) statusCard.classList.add('status-ok');
           }
           try {
             const resp = await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid) + '/enable', { enabled });
@@ -2226,6 +2257,8 @@ export function renderServiceClientScript(opts) {
             }
             await refreshView();
           } catch (err) {
+            if (statusCard && prevCardClass !== null) statusCard.className = prevCardClass;
+            btn.classList.toggle('danger', prevDanger);
             const targetSpan = btn.querySelector('.btn-label-hide-sm');
             if (targetSpan) targetSpan.textContent = prevBtnText;
             else if (!hasSvg) btn.textContent = prevBtnText;
@@ -2331,6 +2364,7 @@ export function renderServiceClientScript(opts) {
       });
 
       window.lmcpRefreshView = refreshView;
+      window.lmcpRefreshSections = refreshView;
       window.addEventListener('lmcp:state', () => {
         void refreshView();
       });
@@ -2430,6 +2464,7 @@ export function formatPresetCommandLine(command, args = []) {
  *   runEndpoint: string,
  *   refreshFnName: string,
  *   includeMount?: boolean,
+ *   presetsSectionId?: string,
  * }} opts
  * @returns {string}
  */
@@ -2439,6 +2474,9 @@ export function renderPresetEditorClientJs(opts) {
   const runEndpoint = JSON.stringify(opts.runEndpoint);
   const refreshFn = opts.refreshFnName;
   const includeMount = Boolean(opts.includeMount);
+  const refreshPresetsCall = opts.presetsSectionId
+    ? `${refreshFn}([${JSON.stringify(opts.presetsSectionId)}])`
+    : `${refreshFn}()`;
 
   return `
       function parsePresetCommandLine(raw) {
@@ -2521,8 +2559,13 @@ export function renderPresetEditorClientJs(opts) {
             };
             if (btn instanceof HTMLButtonElement) btn.disabled = true;
             await window.lmcpPostJson(${presetsEndpoint}, { presets: [...currentPresets, nextItem] });
+            const nameEl = document.getElementById('preset-name');
+            const cmdEl = document.getElementById('preset-cmd');
+            if (nameEl instanceof HTMLInputElement) nameEl.value = '';
+            if (cmdEl instanceof HTMLInputElement) cmdEl.value = '';
+            ${includeMount ? "const cwdEl = document.getElementById('preset-cwd'); if (cwdEl instanceof HTMLInputElement) cwdEl.value = '';" : ''}
             if (typeof window.showToast === 'function') window.showToast('Preset added', { type: 'success' });
-            await ${refreshFn}();
+            await ${refreshPresetsCall};
           } catch (err) {
             if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           } finally {
@@ -2595,7 +2638,7 @@ export function renderPresetEditorClientJs(opts) {
             try {
               await window.lmcpPostJson(${presetsEndpoint}, { presets: updated });
               if (typeof window.showToast === 'function') window.showToast('Preset updated', { type: 'success' });
-              await ${refreshFn}();
+              await ${refreshPresetsCall};
             } catch (saveErr) {
               if (typeof window.showToast === 'function') window.showToast('Error: ' + (saveErr && saveErr.message ? saveErr.message : String(saveErr)), { type: 'error' });
               restore();
@@ -2689,7 +2732,7 @@ export function renderPresetEditorClientJs(opts) {
             const next = currentPresets.filter((_, i) => i !== idx);
             await window.lmcpPostJson(${presetsEndpoint}, { presets: next });
             if (typeof window.showToast === 'function') window.showToast('Preset removed', { type: 'success' });
-            await ${refreshFn}();
+            await ${refreshPresetsCall};
           } catch (err) {
             if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           } finally {

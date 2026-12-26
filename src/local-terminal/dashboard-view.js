@@ -397,6 +397,7 @@ export function renderTerminalDashboardView(state) {
         runEndpoint: '/api/terminal/presets/run',
         refreshFnName: 'refreshView',
         includeMount: false,
+        presetsSectionId: 'sec-terminal-presets',
       })}
       if (await handlePresetAction(action, btn)) return;
       if (action === 'kill-session') {
