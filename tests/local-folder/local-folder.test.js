@@ -409,8 +409,8 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(roHtml, /data-tool="edit_file"[^>]*disabled/);
   assert.match(roHtml, /Per-Tool Access/);
   assert.match(roHtml, /Turn individual tools on or off without restarting the service\./);
-  assert.match(roHtml, />Read \(\d+\)<\/div>/);
-  assert.match(roHtml, />Write \(\d+\)<\/div>/);
+  assert.match(roHtml, />Read \(\d+\)<\/span>/);
+  assert.match(roHtml, />Write \(\d+\)<\/span>/);
   assert.match(roHtml, /toggle-field danger-state[\s\S]*?id="set-folder-secret-guard"/);
   assert.match(roHtml, /id="set-folder-readonly"/);
   assert.match(roHtml, /id="set-folder-shell"/);
