@@ -669,7 +669,7 @@ export function renderDownloadDashboardView(state) {
                 </div>
                 <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-dl-approval-add">
-                    <span class="toggle-title">Require Approval for All New Downloads</span>
+                    <span class="toggle-title">Require Download Approval</span>
                     <span class="switch"><input id="set-dl-approval-add" type="checkbox" data-autosave-key="requireApprovalForAdd" ${dlSettings.requireApprovalForAdd ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Asks for your approval in the dashboard before starting any new download from AI services.</div>

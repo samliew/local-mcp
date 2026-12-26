@@ -4433,3 +4433,36 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
 .ta-priority-value {
   color: var(--text);
 }
+
+/* Mobile & narrow-viewport readability polish */
+.row > .field {
+  min-width: 180px;
+}
+
+.pill {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .row > .field {
+    flex: 1 1 100%;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .toggle-title {
+    line-height: 1.3;
+  }
+
+  .btn {
+    white-space: nowrap;
+  }
+}

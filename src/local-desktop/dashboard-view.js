@@ -732,7 +732,7 @@ ${
               <div class="toggle-list">
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-input">
-                    <span class="toggle-title">Allow Desktop Input (Mouse &amp; Keyboard)</span>
+                    <span class="toggle-title">Allow Desktop Input</span>
                     <span class="switch"><input id="set-desk-input" type="checkbox" data-autosave-key="allowDesktopInput" ${state.allowDesktopInput ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Enables native mouse, keyboard, and batched input tools${state.inputBackend ? ` via ${escapeHtml(state.inputBackend)}` : ''}.</div>
@@ -740,7 +740,7 @@ ${
               </div>
             </div>
           </div>
-          <div class="row mt-10">
+          <div class="grid-2col mt-10">
             <div class="field">
               <div class="toggle-list">
                 <div class="toggle-field">

@@ -771,10 +771,14 @@ export function renderSharedDashboardView(state) {
           <p class="field-desc">
             Download your current settings as a portable JSON file, or upload a previously exported JSON file (max 64 KB) to validate and apply immediately.
           </p>
-          <label class="cursor-pointer mt-8 inline-label-row">
-            <input type="checkbox" id="export-include-secrets" checked class="w-auto" />
-            <span>Include secrets &amp; API keys</span>
-          </label>
+          <div class="toggle-list mt-8">
+            <div class="toggle-field">
+              <label class="toggle-row" for="export-include-secrets">
+                <span class="toggle-title">Include secrets &amp; API keys</span>
+                <span class="switch"><input type="checkbox" id="export-include-secrets" checked /><span class="slider"></span></span>
+              </label>
+            </div>
+          </div>
           <div id="settings-io-status" role="status" aria-live="polite" class="muted mt-8"></div>
           <div class="row mt-10">
             <button type="button" class="btn" id="btn-export-settings" data-action="export-settings" data-tooltip="Export current gateway and service settings to a JSON file.">Export JSON</button>

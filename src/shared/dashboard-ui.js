@@ -264,10 +264,10 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-block-sw">
-                      <span class="toggle-title">Block Service Workers (--block-service-workers)</span>
+                      <span class="toggle-title">Block Service Workers</span>
                       <span class="switch"><input id="set-pw-block-sw" type="checkbox" /><span class="slider"></span></span>
                     </label>
-                    <div class="field-desc">Blocks page service workers from caching or intercepting network requests across navigations.</div>
+                    <div class="field-desc">Passes <code>--block-service-workers</code> to prevent page service workers from caching or intercepting network requests.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-background">
@@ -374,9 +374,9 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <div id="pw-cdp-row" class="controls" hidden>
                   <input id="pw-cdp-endpoint" type="text" placeholder="http://127.0.0.1:9222" aria-label="CDP Endpoint URL" data-no-autosave="true" />
                   <button type="button" id="btn-pw-cdp-save" class="btn">Save CDP</button>
-                  <label class="inline-check">
-                    <input id="pw-allow-remote-cdp" type="checkbox" data-no-autosave="true" />
-                    <span>Allow remote CDP</span>
+                  <label class="toggle-row inline-label-row" for="pw-allow-remote-cdp">
+                    <span class="toggle-title">Allow remote CDP</span>
+                    <span class="switch"><input id="pw-allow-remote-cdp" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
                   </label>
                 </div>
                 <div class="field-desc" id="pw-cdp-hint" hidden></div>
