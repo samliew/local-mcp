@@ -867,6 +867,9 @@ export function renderSharedDashboardView(state) {
                 restoreFocus: true,
                 callbacks: {
                   beforeNodeMorphed(oldNode, newNode) {
+                    if (oldNode && oldNode.tagName === 'DIALOG' && oldNode.open) {
+                      return false;
+                    }
                     if (oldNode instanceof HTMLDetailsElement && newNode instanceof HTMLDetailsElement) {
                       if (oldNode.open) newNode.setAttribute('open', '');
                       else newNode.removeAttribute('open');

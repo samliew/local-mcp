@@ -14,6 +14,7 @@ import { API_ENDPOINTS } from '../../src/shared/api-docs-catalog.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
+import { renderFormModalHtml, renderTaskAgentSectionHtml } from '../../src/shared/service-dashboard-helpers.js';
 import {
   renderExtraToolsCardHtml,
   renderServiceClientScript,
@@ -1599,4 +1600,28 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.ok(railIdx > 0 && railIdx < mainIdx, 'section rail must sit outside <main>');
     assert.ok(drawerIdx > mainCloseIdx, 'mobile section drawer dialog must sit outside <main>');
   });
+});
+
+it('renderFormModalHtml and Task Agent priority modal render cleanly', () => {
+  const modalHtml = renderFormModalHtml({
+    id: 'test-modal',
+    title: 'Test Dialog',
+    subtitle: 'Helper subtitle',
+    size: 'lg',
+    bodyHtml: '<p>Body content</p>',
+  });
+  assert.ok(modalHtml.includes('<dialog id="test-modal" class="lmcp-form-dialog lmcp-form-dialog-lg"'));
+  assert.ok(modalHtml.includes('data-lmcp-modal-close'));
+  assert.ok(modalHtml.includes('<p>Body content</p>'));
+
+  const agentHtml = renderTaskAgentSectionHtml({
+    serviceId: 'folder',
+    enabledLabel: 'Enable Folder Agent',
+    enabledDesc: 'Runs local folder tasks.',
+  });
+  assert.ok(agentHtml.includes('ta-priority-bar'));
+  assert.ok(agentHtml.includes('data-lmcp-modal-open="folder-priority-modal"'));
+  assert.ok(agentHtml.includes('<dialog id="folder-priority-modal"'));
+  assert.ok(agentHtml.includes('id="folder-local-fallback-order-summary"'));
+  assert.ok(agentHtml.includes('id="folder-cloud-fallback-order-summary"'));
 });

@@ -611,7 +611,62 @@ ${getDateTimeClientScript()}
         return res && res.confirmed ? String(res.value ?? '') : null;
       };
 
-      const activeRepairKeys = new Set();
+      window.lmcpOpenDialog = function (idOrEl) {
+        const dlg = typeof idOrEl === 'string' ? document.getElementById(idOrEl) : idOrEl;
+        if (!dlg || dlg.tagName !== 'DIALOG') return null;
+        if (!dlg.open) {
+          try {
+            dlg.showModal();
+          } catch {
+            dlg.setAttribute('open', '');
+          }
+        }
+        const firstFocus = dlg.querySelector('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([data-lmcp-modal-close]):not([disabled])');
+        if (firstFocus instanceof HTMLElement) {
+          requestAnimationFrame(() => firstFocus.focus());
+        }
+        return dlg;
+      };
+
+      window.lmcpCloseDialog = function (idOrEl) {
+        const dlg = typeof idOrEl === 'string' ? document.getElementById(idOrEl) : idOrEl;
+        if (!dlg || dlg.tagName !== 'DIALOG') return;
+        if (dlg.open) {
+          try {
+            dlg.close();
+          } catch {
+            dlg.removeAttribute('open');
+          }
+        }
+      };
+
+      document.addEventListener('click', (ev) => {
+        const target = ev.target;
+        if (!(target instanceof Element)) return;
+        const openTrigger = target.closest('[data-lmcp-modal-open]');
+        if (openTrigger) {
+          const modalId = openTrigger.getAttribute('data-lmcp-modal-open');
+          if (modalId) {
+            ev.preventDefault();
+            window.lmcpOpenDialog(modalId);
+            return;
+          }
+        }
+        const closeTrigger = target.closest('[data-lmcp-modal-close]');
+        if (closeTrigger) {
+          const dlg = closeTrigger.closest('dialog');
+          if (dlg && dlg.tagName === 'DIALOG') {
+            ev.preventDefault();
+            window.lmcpCloseDialog(dlg);
+            return;
+          }
+        }
+        if (target && target.tagName === 'DIALOG' && target.classList.contains('lmcp-form-dialog')) {
+          window.lmcpCloseDialog(target);
+        }
+      });
+
+            const activeRepairKeys = new Set();
 
       window.lmcpRunSelfRepair = async function lmcpRunSelfRepair(opts) {
         const normalized = opts && typeof opts === 'object' ? opts : {};

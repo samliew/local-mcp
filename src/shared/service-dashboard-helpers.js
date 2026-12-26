@@ -910,6 +910,73 @@ export function renderAuditSection(opts) {
 }
 
 /**
+ * Renders a reusable native `<dialog>` form/configuration modal shell.
+ * Opened via `[data-lmcp-modal-open="<id>"]` or `window.lmcpOpenDialog(id)`
+ * and closed via `[data-lmcp-modal-close]`, backdrop click, Escape, or `window.lmcpCloseDialog(id)`.
+ *
+ * @param {{
+ *   id: string,
+ *   title: string,
+ *   subtitle?: string,
+ *   bodyHtml: string,
+ *   size?: 'sm' | 'md' | 'lg' | 'xl',
+ *   extraClass?: string,
+ * }} opts
+ * @returns {string}
+ */
+export function renderFormModalHtml(opts) {
+  const id = escapeHtml(opts.id);
+  const title = escapeHtml(opts.title);
+  const subtitleHtml = opts.subtitle ? `<p class="lmcp-form-dialog-subtitle">${escapeHtml(opts.subtitle)}</p>` : '';
+  const sizeClass = opts.size ? ` lmcp-form-dialog-${escapeHtml(opts.size)}` : '';
+  const extraClass = opts.extraClass ? ` ${escapeHtml(opts.extraClass)}` : '';
+  return `<dialog id="${id}" class="lmcp-form-dialog${sizeClass}${extraClass}" aria-labelledby="${id}-title">
+      <div class="lmcp-form-dialog-header">
+        <div>
+          <h3 id="${id}-title" class="lmcp-form-dialog-title">${title}</h3>
+          ${subtitleHtml}
+        </div>
+        <button type="button" class="btn sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">✕</button>
+      </div>
+      <div class="lmcp-form-dialog-body">
+        ${opts.bodyHtml}
+      </div>
+    </dialog>`;
+}
+
+/**
+ * Computes a compact inline summary string for enabled Task Agent providers in priority order.
+ *
+ * @param {Array<{ id: string, name: string, enabled?: boolean }> | undefined} items
+ * @param {string[] | undefined} configuredOrder
+ * @returns {string}
+ */
+function summarizeFallbackOrder(items, configuredOrder) {
+  if (!Array.isArray(items) || items.length === 0) return 'Default order';
+  const map = new Map(items.map((item) => [item.id, item]));
+  /** @type {Array<{ id: string, name: string, enabled?: boolean }>} */
+  const ordered = [];
+  const seen = new Set();
+  for (const id of Array.isArray(configuredOrder) ? configuredOrder : []) {
+    const item = map.get(id);
+    if (item && item.enabled && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(item);
+    }
+  }
+  for (const item of items) {
+    if (item.enabled && !seen.has(item.id)) {
+      seen.add(item.id);
+      ordered.push(item);
+    }
+  }
+  if (ordered.length === 0) return 'None enabled';
+  const top = ordered.slice(0, 3).map((item) => item.name);
+  const extra = ordered.length - top.length;
+  return `${top.join(' → ')}${extra > 0 ? ` (+${extra})` : ''}`;
+}
+
+/**
  * Renders the dual Local / Cloud drag-and-drop fallback priority lists HTML
  * for a sub-service's Task Agent section.
  *
@@ -1057,7 +1124,27 @@ export function renderTaskAgentSectionHtml(opts) {
               ${opts.extraFieldsHtml || ''}
             </div>
           </div>
-          ${renderFallbackOrderListsHtml({ localListId, cloudListId })}
+          <div class="ta-priority-bar my-14">
+            <div class="ta-priority-summary">
+              <div class="ta-priority-line">
+                <span class="ta-priority-label">Local AI:</span>
+                <span id="${escapeHtml(localListId)}-summary" class="ta-priority-value">${escapeHtml(summarizeFallbackOrder(probe?.localRunners, ta.localFallbackOrder))}</span>
+              </div>
+              <div class="ta-priority-line">
+                <span class="ta-priority-label">Cloud AI:</span>
+                <span id="${escapeHtml(cloudListId)}-summary" class="ta-priority-value">${escapeHtml(summarizeFallbackOrder(probe?.cloudProviders, ta.cloudFallbackOrder))}</span>
+              </div>
+            </div>
+            <button type="button" class="btn sm" data-lmcp-modal-open="${sid}-priority-modal">Configure Priority</button>
+          </div>
+          ${renderFormModalHtml({
+            id: `${opts.serviceId}-priority-modal`,
+            title: 'AI Provider Priority',
+            subtitle: 'Drag and drop (or use arrows) to set the order for trying enabled local and cloud AI providers.',
+            size: 'lg',
+            bodyHtml: `${renderFallbackOrderListsHtml({ localListId, cloudListId })}
+              <div class="field-desc mt-10">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>`,
+          })}
           <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>
         </div>
       </details>
@@ -1235,6 +1322,16 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
             if (item.enabled && !seen.has(item.id)) {
               seen.add(item.id);
               enabledOrdered.push(item);
+            }
+          }
+          const summaryEl = document.getElementById(opts.containerId + '-summary');
+          if (summaryEl) {
+            if (!enabledOrdered.length) {
+              summaryEl.textContent = 'None enabled';
+            } else {
+              const topNames = enabledOrdered.slice(0, 3).map((p) => p.name);
+              const extra = enabledOrdered.length - topNames.length;
+              summaryEl.textContent = topNames.join(' → ') + (extra > 0 ? ' (+' + extra + ')' : '');
             }
           }
           const disabledIds = items.filter((p) => !p.enabled).map((p) => p.id);
@@ -1599,6 +1696,9 @@ export function renderServiceClientScript(opts) {
                     restoreFocus: true,
                     callbacks: {
                       beforeNodeMorphed(oldNode, newNode) {
+                        if (oldNode && oldNode.tagName === 'DIALOG' && oldNode.open) {
+                          return false;
+                        }
                         if (activeState && oldNode === activeState.el) {
                           return false;
                         }
