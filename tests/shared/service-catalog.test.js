@@ -47,20 +47,15 @@ describe('service-catalog', () => {
     const selfRepairSrc = await readFile(path.join(REPO_ROOT, 'src/shared/service-self-repair.js'), 'utf8');
 
     for (const svc of SERVICE_CATALOG) {
-      if (svc.id !== 'ssh') {
-        const accentRe = new RegExp(`\\[data-service='${svc.id}'\\]\\s*\\{\\s*--svc-accent:\\s*(#[0-9a-f]{6});`, 'i');
-        const match = scss.match(accentRe);
-        assert.ok(match, `Expected CSS accent color for ${svc.id}`);
-        assert.equal(match[1].toLowerCase(), svc.accentColor.toLowerCase());
+      const accentRe = new RegExp(`\\[data-service='${svc.id}'\\]\\s*\\{\\s*--svc-accent:\\s*(#[0-9a-f]{6});`, 'i');
+      const match = scss.match(accentRe);
+      assert.ok(match, `Expected CSS accent color for ${svc.id}`);
+      assert.equal(match[1].toLowerCase(), svc.accentColor.toLowerCase());
 
-        assert.ok(
-          selfRepairSrc.includes(`${svc.id}: '${svc.label}'`),
-          `Expected SERVICE_LABELS entry for ${svc.id}: '${svc.label}'`
-        );
-      } else {
-        assert.equal(svc.label, 'Local SSH');
-        assert.equal(svc.accentColor, '#2dd4bf');
-      }
+      assert.ok(
+        selfRepairSrc.includes(`${svc.id}: '${svc.label}'`),
+        `Expected SERVICE_LABELS entry for ${svc.id}: '${svc.label}'`
+      );
     }
   });
 

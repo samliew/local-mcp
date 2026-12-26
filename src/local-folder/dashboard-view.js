@@ -184,8 +184,8 @@ export function renderFolderDashboardView(state) {
                   <td class="mono mono-path">${escapeHtml(m.rootPath)}</td>
                   <td class="nowrap">${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
                   <td class="nowrap">
-                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp === false ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
-                      ${m.allowRemoteMcp === false ? '<span class="pill warn">Local-only</span>' : '<span class="pill ok">Allowed</span>'}
+                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp !== true ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
+                      ${m.allowRemoteMcp !== true ? '<span class="pill warn">Local-only</span>' : '<span class="pill ok">Allowed</span>'}
                     </button>
                   </td>
                   <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm danger" data-action="remove-mount" data-name="${escapeHtml(m.name)}">Unmount</button></div></td>

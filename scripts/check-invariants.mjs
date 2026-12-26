@@ -54,6 +54,106 @@ function isCommentLine(trimmed) {
 }
 
 /**
+ * Strips CSS block comments and `//` comment lines while preserving line counts.
+ *
+ * @param {string} css
+ * @returns {string}
+ */
+function stripCssCommentsPreserveLines(css) {
+  const withoutBlock = css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
+  return withoutBlock
+    .split(/\r?\n/)
+    .map((line) => (line.trim().startsWith('//') ? '' : line))
+    .join('\n');
+}
+
+/**
+ * Splits top-level comma-separated arguments starting immediately after `(` at `openParenIdx`.
+ * Respects nested `()`, `[]`, `{}`, quoted strings, and JS comments.
+ *
+ * @param {string} src
+ * @param {number} openParenIdx
+ * @returns {string[] | null}
+ */
+function parseCallArgs(src, openParenIdx) {
+  /** @type {string[]} */
+  const args = [];
+  let depth = 0;
+  let start = openParenIdx + 1;
+  /** @type {string | null} */
+  let quote = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = openParenIdx + 1; i < src.length; i += 1) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+
+    if (ch === '(' || ch === '[' || ch === '{') {
+      depth += 1;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (ch === ')' && depth === 0) {
+        const last = src.slice(start, i).trim();
+        if (last.length > 0 || args.length > 0) args.push(last);
+        return args;
+      }
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      args.push(src.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks whether a single HTML `class` attribute value contains both standalone `btn` and `sm` tokens.
+ *
+ * @param {string} rawClassAttr
+ * @returns {boolean}
+ */
+export function hasStandaloneBtnAndSmClass(rawClassAttr) {
+  const sanitized = rawClassAttr.replace(/\$\{[^}]*\}/g, ' ');
+  const tokens = sanitized.split(/\s+/).filter(Boolean);
+  return tokens.includes('btn') && tokens.includes('sm');
+}
+
+/**
  * Runs all invariant checks against `ROOT`.
  *
  * @returns {Promise<InvariantIssue[]>}
@@ -219,9 +319,11 @@ export async function checkInvariants() {
     }
   }
 
-  // Dashboard CSS minimum font-size >= 12px
+  // Dashboard CSS minimum font-size >= 12px & undefined CSS custom properties
   const scssRel = 'src/shared/css/common.scss';
-  const scssLines = (await readFile(path.join(ROOT, scssRel), 'utf8')).split(/\r?\n/);
+  const scssRaw = await readFile(path.join(ROOT, scssRel), 'utf8');
+  const scssClean = stripCssCommentsPreserveLines(scssRaw);
+  const scssLines = scssRaw.split(/\r?\n/);
   for (let i = 0; i < scssLines.length; i += 1) {
     const trimmed = scssLines[i].trim();
     if (isCommentLine(trimmed)) continue;
@@ -236,6 +338,126 @@ export async function checkInvariants() {
           fix: 'Increase `font-size` to at least `12px` in `src/shared/css/common.scss` and run `npm run build`.',
         });
       }
+    }
+  }
+
+  /** @type {Set<string>} */
+  const definedCssVars = new Set();
+  for (const m of scssClean.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+    definedCssVars.add(m[1]);
+  }
+  for (const m of scssClean.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) {
+    const varName = m[1];
+    if (!definedCssVars.has(varName)) {
+      const lineNo = scssClean.slice(0, m.index).split('\n').length;
+      issues.push({
+        file: scssRel,
+        line: lineNo,
+        rule: 'no-undefined-css-var',
+        message: `Undefined CSS custom property \`${varName}\` referenced in \`common.scss\`.`,
+        fix: `Define \`${varName}:\` in \`:root\` / \`[data-service=...]\` or replace it with an existing theme token in \`src/shared/css/common.scss\`.`,
+      });
+    }
+  }
+
+  // Forbid standalone `class="... btn ... sm"` (must use `btn-sm`) across src/ JS & HTML
+  const uiMarkupFiles = await collectFiles(
+    path.join(ROOT, 'src'),
+    (rel) => rel.endsWith('.js') || rel.endsWith('.html')
+  );
+  for (const rel of uiMarkupFiles) {
+    const content = await readFile(path.join(ROOT, rel), 'utf8');
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (isCommentLine(line.trim())) continue;
+      for (const m of line.matchAll(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+        const clsValue = m[1] ?? m[2] ?? '';
+        if (hasStandaloneBtnAndSmClass(clsValue)) {
+          issues.push({
+            file: rel,
+            line: i + 1,
+            rule: 'no-btn-sm-class',
+            message: `Found non-existent \`.btn ... .sm\` class combination (\`${clsValue}\`).`,
+            fix: 'Replace standalone `sm` with `btn-sm`.',
+          });
+        }
+      }
+    }
+  }
+
+  // Verify every renderToolTogglesHtml(...) call site explicitly passes `groups` (5th argument)
+  for (const rel of srcJsFiles) {
+    if (rel === 'src/shared/service-dashboard-helpers.js') continue;
+    const content = await readFile(path.join(ROOT, rel), 'utf8');
+    const re = /\brenderToolTogglesHtml\s*\(/g;
+    let match;
+    while ((match = re.exec(content)) !== null) {
+      const lineStart = content.lastIndexOf('\n', match.index) + 1;
+      const beforeOnLine = content.slice(lineStart, match.index).trim();
+      if (isCommentLine(beforeOnLine) || /\b(?:function|import|export)\b/.test(beforeOnLine)) {
+        continue;
+      }
+      const openParenIdx = match.index + match[0].length - 1;
+      const args = parseCallArgs(content, openParenIdx);
+      const groupsArg = args?.[4]?.trim() ?? '';
+      if (!args || args.length < 5 || !groupsArg || groupsArg === 'undefined' || groupsArg === 'null') {
+        const lineNo = content.slice(0, match.index).split(/\r?\n/).length;
+        issues.push({
+          file: rel,
+          line: lineNo,
+          rule: 'render-tool-toggles-groups',
+          message: '`renderToolTogglesHtml()` call must explicitly pass a `groups` array as its 5th argument.',
+          fix: 'Pass explicit `[{ key, label }, ...]` groups covering 100% of registered tool categories.',
+        });
+      }
+    }
+  }
+
+  // 9-service catalog parity across common.scss, self-repair, workflow targets, and client-config-generator
+  const { SERVICE_IDS, SELF_REPAIR_SERVICE_IDS, WORKFLOW_TARGET_SERVICE_IDS } =
+    await import('../src/shared/service-catalog.js');
+  const { SUPPORTED_SERVICES } = await import('../src/shared/client-config-generator.js');
+  const selfRepairSet = new Set(SELF_REPAIR_SERVICE_IDS);
+  const workflowTargetSet = new Set(WORKFLOW_TARGET_SERVICE_IDS);
+  const clientConfigSet = new Set(SUPPORTED_SERVICES);
+
+  for (const svcId of SERVICE_IDS) {
+    if (!new RegExp(`\\[data-service=['"]${svcId}['"]\\]`).test(scssClean)) {
+      issues.push({
+        file: scssRel,
+        line: 1,
+        rule: 'service-catalog-parity',
+        message: `Service \`${svcId}\` is missing a \`[data-service='${svcId}']\` theme block in \`common.scss\`.`,
+        fix: `Add \`[data-service='${svcId}'] { --svc-accent: ...; }\` in \`src/shared/css/common.scss\` and run \`npm run build\`.`,
+      });
+    }
+    if (!selfRepairSet.has(svcId)) {
+      issues.push({
+        file: 'src/shared/service-catalog.js',
+        line: 1,
+        rule: 'service-catalog-parity',
+        message: `Service \`${svcId}\` is missing from \`SELF_REPAIR_SERVICE_IDS\`.`,
+        fix: `Enable \`supportsSelfRepair: true\` for \`${svcId}\` in \`SERVICE_CATALOG\`.`,
+      });
+    }
+    if (!workflowTargetSet.has(svcId)) {
+      issues.push({
+        file: 'src/shared/service-catalog.js',
+        line: 1,
+        rule: 'service-catalog-parity',
+        message: `Service \`${svcId}\` is missing from \`WORKFLOW_TARGET_SERVICE_IDS\`.`,
+        fix: `Enable \`supportsWorkflowTarget: true\` for \`${svcId}\` in \`SERVICE_CATALOG\`.`,
+      });
+    }
+    if (!clientConfigSet.has(svcId)) {
+      issues.push({
+        file: 'src/shared/client-config-generator.js',
+        line: 1,
+        rule: 'service-catalog-parity',
+        message: `Service \`${svcId}\` is missing from \`client-config-generator.js\` (\`SUPPORTED_SERVICES\`).`,
+        fix: `Include \`${svcId}\` in \`SUPPORTED_SERVICES\` in \`src/shared/client-config-generator.js\`.`,
+      });
     }
   }
 
@@ -301,5 +523,7 @@ if (isMain) {
     }
     process.exit(1);
   }
-  console.log('Invariant check passed (doc budgets, security, UI, .bat, and MCP tool annotations).');
+  console.log(
+    'Invariant check passed (doc budgets, security, UI, CSS vars, btn-sm, service parity, tool groups, .bat, and MCP tool annotations).'
+  );
 }

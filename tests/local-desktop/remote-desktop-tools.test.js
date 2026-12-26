@@ -1033,7 +1033,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       // Aborted signal
       const ac = new AbortController();
       ac.abort();
-      await assert.rejects(() => analyze.handler({ question: 'what?' }, { signal: ac.signal }), /aborted/i);
+      await assert.rejects(() => analyze.handler({ question: 'what?' }, { signal: ac.signal }), /Request cancelled/i);
 
       // Happy path with optional params
       const res = await analyze.handler({ question: 'What is visible?', screen: '0', maxWidth: 800, quality: 75 }, {});

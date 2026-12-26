@@ -37,8 +37,12 @@ Execute a clean, lockstep release of `@samliew/local-mcp` across npm, GitHub Rel
 - **Version mismatch breaks CI:** `tests/shared/registry-manifest.test.js` fails if `package.json` and `server.json` versions drift.
 - **Node 24 OIDC requirement:** Keep `.github/workflows/release.yml` on Node 24 for npm OIDC Trusted Publishing and preserve the pinned `mcp-publisher` SHA-256 verification.
 - **MCP App bundle drift:** Updating the version string in `src/shared/mcp-app-shell.js` or any `src/*/mcp-app/app.js` requires rebuilding all 9 MCP App HTML bundles (`npm run build`) before pushing.
+- **v3.0.0 pre-release signing key:** Before tagging `v3.0.0`, generate an offline Ed25519 keypair outside any git repo with `node scripts/generate-release-key.mjs <path-to-key.pem>`, upload the private key as `RELEASE_SIGNING_KEY_PEM` (`gh secret set`), and replace the placeholder `PINNED_RELEASE_PUBLIC_KEY_PEM` in `src/shared/update-manager.js`.
+- **v3.0.0 breaking default:** `local-folder` mounts now default `allowRemoteMcp` to `false` (fail-closed opt-in matching other services); call this out in the `v3.0.0` release notes.
 
 ## Bundled Scripts
 
 - Verify version parity across `package.json`, `package-lock.json`, and `server.json`:
   `node .agents/skills/release-and-registry/scripts/check-version-parity.mjs`
+- Generate offline Ed25519 release signing keypair (outside git repo, mode `0600`):
+  `node scripts/generate-release-key.mjs <path-to-private-key.pem>`
