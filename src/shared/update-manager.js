@@ -1649,3 +1649,115 @@ export async function executeUpdate(opts) {
     ...(backupPatchPath ? { backupPatchPath } : {}),
   };
 }
+
+/**
+ * Performs a git fast-forward pull of the current branch and rebuilds project assets
+ * (for nightly/alpha installs on git checkouts). Does not alter signed stable release logic.
+ *
+ * @param {{
+ *   packageRoot: string,
+ *   dataDir: string,
+ *   logsDir: string,
+ *   installMethod?: InstallMethod,
+ *   execFileFn?: typeof defaultExecFile,
+ *   spawnFn?: typeof import('node:child_process').spawn,
+ * }} opts
+ * @returns {Promise<{ ok: boolean, installMethod: InstallMethod, branch: string, commitSha: string, alreadyUpToDate: boolean }>}
+ */
+export async function executeNightlyGitUpdate(opts) {
+  const installMethod = opts.installMethod ?? detectInstallMethod(opts.packageRoot);
+  if (installMethod !== 'git') {
+    throw new Error('Nightly commit updates are only supported for git checkout installs.');
+  }
+  const execFileFn = opts.execFileFn ?? defaultExecFile;
+  const spawnFn = opts.spawnFn;
+  const env = buildMinimalSubprocessEnv();
+
+  await mkdir(opts.logsDir, { recursive: true, mode: 0o700 });
+  const logPath = path.join(opts.logsDir, UPDATE_LOG_FILENAME);
+  let logChain = Promise.resolve();
+  /** @param {string} msg */
+  const logLine = (msg) => {
+    const entry = `[${new Date().toISOString()}] ${msg}\n`;
+    logChain = logChain.then(() => appendFile(logPath, entry, { encoding: 'utf8', mode: 0o600 })).catch(() => {});
+  };
+
+  logLine(`Starting nightly git pull & rebuild (root=${opts.packageRoot})`);
+
+  const branchRes = await execFileFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.packageRoot, env });
+  const branch = (branchRes.stdout || '').trim();
+  if (branchRes.exitCode !== 0 || !branch || branch === 'HEAD') {
+    const msg = 'Cannot pull latest commit from a detached HEAD. Switch to a branch (e.g. main) first.';
+    logLine(`Nightly update aborted: ${msg}`);
+    throw new Error(msg);
+  }
+
+  const statusRes = await execFileFn('git', ['status', '--porcelain'], { cwd: opts.packageRoot, env });
+  if (statusRes.exitCode !== 0) {
+    throw new Error(`git status failed: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`);
+  }
+  if ((statusRes.stdout || '').trim()) {
+    const msg = 'Working tree has uncommitted changes. Commit or stash your changes before pulling latest.';
+    logLine(`Nightly update aborted: ${msg}`);
+    throw new Error(msg);
+  }
+
+  const beforeRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
+  const beforeSha = (beforeRes.stdout || '').trim();
+
+  const fetchRes = await execFileFn('git', ['fetch', 'origin', branch], { cwd: opts.packageRoot, env });
+  if (fetchRes.exitCode !== 0) {
+    throw new Error(`git fetch failed: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
+  }
+
+  const pullRes = await execFileFn('git', ['pull', '--ff-only', 'origin', branch], { cwd: opts.packageRoot, env });
+  if (pullRes.exitCode !== 0) {
+    throw new Error(`git pull --ff-only failed: ${pullRes.stderr.trim() || pullRes.stdout.trim()}`);
+  }
+
+  const afterRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
+  const commitSha = (afterRes.stdout || '').trim();
+  const alreadyUpToDate = Boolean(beforeSha && commitSha && beforeSha === commitSha);
+  logLine(
+    alreadyUpToDate
+      ? `Branch ${branch} already at ${commitSha}; rebuilding assets...`
+      : `Pulled ${branch}: ${beforeSha || 'unknown'} -> ${commitSha || 'unknown'}`
+  );
+
+  const buildScript = path.join(opts.packageRoot, 'scripts', 'build-assets.mjs');
+  const npmInv = resolveNpmInvocation(['install', '--no-audit', '--no-fund']);
+  logLine(`Running: ${npmInv.bin} ${npmInv.args.join(' ')}`);
+  const installRes = await runStreamingCommand(npmInv.bin, npmInv.args, {
+    cwd: opts.packageRoot,
+    env,
+    logFn: logLine,
+    spawnFn,
+  });
+  if (installRes.exitCode !== 0) {
+    throw new Error(`npm install failed (exit ${installRes.exitCode}): ${installRes.outputTail.slice(-400)}`);
+  }
+
+  if (existsSync(buildScript)) {
+    logLine(`Running asset build: ${process.execPath} ${buildScript}`);
+    const buildRes = await runStreamingCommand(process.execPath, [buildScript], {
+      cwd: opts.packageRoot,
+      env,
+      logFn: logLine,
+      spawnFn,
+    });
+    if (buildRes.exitCode !== 0) {
+      throw new Error(`Asset build failed (exit ${buildRes.exitCode}): ${buildRes.outputTail.slice(-400)}`);
+    }
+  }
+
+  await clearLastUpdateError(opts.dataDir);
+  logLine(`Nightly update completed on ${branch} (${commitSha || 'unknown'}).`);
+  await logChain;
+  return {
+    ok: true,
+    installMethod,
+    branch,
+    commitSha,
+    alreadyUpToDate,
+  };
+}

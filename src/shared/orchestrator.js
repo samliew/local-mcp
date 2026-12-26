@@ -3369,6 +3369,7 @@ export class LocalBrowserMcpOrchestrator {
         checkForUpdates: (opts) => this.checkForUpdates(opts),
         dismissUpdate: (version) => this.dismissUpdate(version),
         requestUpdate: (opts) => this.requestUpdate(opts),
+        requestNightlyUpdate: () => this.requestNightlyUpdate(),
         getUpdateLogTail: (maxLines) => this.getUpdateLogTail(maxLines),
         getMaintenanceStatus: () => this.maintenanceManager.getStatus(),
         runMaintenanceInstall: (target, opts) => this.maintenanceManager.runInstall(target, opts),
@@ -5719,9 +5720,65 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
+   * Launches the detached updater worker to pull the latest commit on the current git branch
+   * and rebuild project assets (nightly/alpha update).
+   *
+   * @returns {Promise<{ ok: boolean, statusCode?: number, reason?: string, error?: string, installMethod?: string }>}
+   */
+  async requestNightlyUpdate() {
+    if (this._installMethod !== 'git') {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'not_git_install',
+        error: 'Nightly commit updates are only supported for git checkout installs.',
+      };
+    }
+    if (this._updating || this._restarting) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'update_in_progress',
+        error: 'An update or restart is already in progress.',
+      };
+    }
+    const lock = await acquireUpdateLock(this.config.dataDir);
+    if (!lock.acquired) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'update_locked',
+        error: `Another update is already running (PID ${lock.existingPid ?? 'unknown'}).`,
+      };
+    }
+    this._updating = true;
+    this._scheduleStateBroadcast();
+    this._log('[update] Launching detached nightly updater (git pull --ff-only & rebuild)...');
+    setTimeout(() => {
+      void (async () => {
+        try {
+          await this.stop();
+          await this._spawnUpdateDaemon({ nightly: true });
+        } catch (err) {
+          this._log(
+            `[update] Failed to launch detached nightly updater: ${err instanceof Error ? err.message : String(err)}`
+          );
+        } finally {
+          await releaseUpdateLock(this.config.dataDir).catch(() => {});
+          this._onShutdown();
+        }
+      })();
+    }, 150);
+    return {
+      ok: true,
+      installMethod: this._installMethod,
+    };
+  }
+
+  /**
    * Spawns a single detached, hidden Node.js updater worker (`bin/local-mcp.js update ... --daemon-child`).
    *
-   * @param {{ targetVersion?: string, forceCleanGit?: boolean }} [opts]
+   * @param {{ targetVersion?: string, forceCleanGit?: boolean, nightly?: boolean }} [opts]
    * @param {typeof spawn} [spawnFn]
    * @returns {Promise<void>}
    */
@@ -5788,19 +5845,20 @@ export function buildRestartDaemonArgs(rawArgv, cliScriptPath = CLI_SCRIPT_PATH)
  *
  * @param {string[]} rawArgv
  * @param {string} [cliScriptPath]
- * @param {{ targetVersion?: string, forceCleanGit?: boolean }} [opts]
+ * @param {{ targetVersion?: string, forceCleanGit?: boolean, nightly?: boolean }} [opts]
  * @returns {string[]}
  */
 export function buildUpdateDaemonArgs(rawArgv, cliScriptPath = CLI_SCRIPT_PATH, opts = {}) {
   const passthroughIdx = rawArgv.indexOf('--');
   const rawMainArgs = (passthroughIdx === -1 ? rawArgv : rawArgv.slice(0, passthroughIdx)).filter(
-    (a) => a !== '--daemon' && a !== '--daemon-child' && a !== '--force-clean'
+    (a) => a !== '--daemon' && a !== '--daemon-child' && a !== '--force-clean' && a !== '--nightly'
   );
   const mainArgs = rawMainArgs.length > 0 && !rawMainArgs[0].startsWith('-') ? rawMainArgs.slice(1) : rawMainArgs;
   const extraArgs = passthroughIdx === -1 ? [] : rawArgv.slice(passthroughIdx);
   const updateFlags = [];
   if (opts.targetVersion) updateFlags.push('--target-version', opts.targetVersion);
   if (opts.forceCleanGit) updateFlags.push('--force-clean');
+  if (opts.nightly) updateFlags.push('--nightly');
   return [cliScriptPath, 'update', ...mainArgs, ...updateFlags, '--daemon-child', ...extraArgs];
 }
 

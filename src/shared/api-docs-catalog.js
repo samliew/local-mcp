@@ -352,8 +352,8 @@ export const API_ENDPOINTS = [
       'Returns the current version, latest release metadata, install method, auto-update settings, last error, and sanitised HTML release notes.',
     requestExample: null,
     responseExample: {
-      currentVersion: '3.0.0',
-      latestVersion: '3.1.0',
+      currentVersion: '2.1.0',
+      latestVersion: '2.2.0',
       updateAvailable: true,
       installMethod: 'git',
       updateCheckEnabled: true,
@@ -386,7 +386,7 @@ export const API_ENDPOINTS = [
     summary: 'Force an immediate release check (bypasses 1-hour cache)',
     description: 'Queries GitHub Releases (with npm registry fallback) and returns the refreshed update status.',
     requestExample: {},
-    responseExample: { currentVersion: '3.0.0', latestVersion: '3.0.0', updateAvailable: false, fromCache: false },
+    responseExample: { currentVersion: '2.1.0', latestVersion: '2.1.0', updateAvailable: false, fromCache: false },
     statusCodes: [
       { code: 200, description: 'Fresh update check completed.' },
       { code: 501, description: 'Update check is not supported in this mode.' },
@@ -479,6 +479,27 @@ export const API_ENDPOINTS = [
       { code: 403, description: 'Forbidden: requires loopback or enabled LAN access.' },
       { code: 409, description: 'Pre-flight check failed, already up to date, or update already in progress.' },
       { code: 501, description: 'Software update is not supported in this mode.' },
+    ],
+  },
+  {
+    id: 'update-nightly-post',
+    method: 'POST',
+    path: '/api/update/nightly',
+    category: 'status-lifecycle',
+    summary: 'Pull latest commit from origin and rebuild assets (git installs only)',
+    description:
+      'Permitted on same-machine loopback and direct allowlisted LAN clients when LAN access is enabled. Launches the detached updater worker with --nightly to run git pull --ff-only, npm install, asset rebuild, and daemon restart.',
+    requestExample: {},
+    responseExample: {
+      ok: true,
+      installMethod: 'git',
+      message: 'Pulling latest commit from origin, rebuilding assets, and restarting...',
+    },
+    statusCodes: [
+      { code: 200, description: 'Nightly update worker scheduled.' },
+      { code: 403, description: 'Forbidden: requires loopback or enabled LAN access.' },
+      { code: 409, description: 'Not a git install, update locked, or update already in progress.' },
+      { code: 501, description: 'Nightly commit updates are not supported in this mode.' },
     ],
   },
   {

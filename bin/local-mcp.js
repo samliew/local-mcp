@@ -17,6 +17,7 @@ import {
   acquireUpdateLock,
   checkForLatestRelease,
   detectInstallMethod,
+  executeNightlyGitUpdate,
   executeUpdate,
   releaseUpdateLock,
   runUpdatePreflight,
@@ -826,6 +827,7 @@ async function main() {
           a !== '--daemon' &&
           a !== '--daemon-child' &&
           a !== '--force-clean' &&
+          a !== '--nightly' &&
           a !== '--target-version' &&
           rawArgv[idx - 1] !== '--target-version'
       );
@@ -850,6 +852,29 @@ async function main() {
       }
     };
     try {
+      if (config.updateNightly) {
+        targetVersion = 'nightly';
+        const installMethod = detectInstallMethod(projectRoot);
+        if (installMethod !== 'git') {
+          throw new Error('Nightly commit updates are only supported for git checkout installs.');
+        }
+        console.log('Pulling latest commit from origin and rebuilding Local MCP (nightly)...');
+        await stopRunningInstance(config);
+        stoppedOldInstance = true;
+        const nightlyRes = await executeNightlyGitUpdate({
+          packageRoot: projectRoot,
+          dataDir: config.dataDir,
+          logsDir: config.logsDir,
+          installMethod,
+        });
+        await clearLastBuildError(config.dataDir);
+        console.log(
+          `Successfully rebuilt Local MCP on ${nightlyRes.branch} (${nightlyRes.commitSha || 'latest'}). Starting updated daemon...`
+        );
+        await releaseUpdateLock(config.dataDir);
+        await spawnFreshDaemon();
+        return;
+      }
       const checkRes = await checkForLatestRelease({
         currentVersion,
         dataDir: config.dataDir,

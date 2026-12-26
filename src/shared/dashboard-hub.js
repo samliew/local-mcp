@@ -394,6 +394,11 @@ export function renderDeveloperHubView(state) {
             <button type="button" id="btn-hub-check-updates" class="btn">Check for Updates</button>
             <button
               type="button"
+              id="btn-hub-nightly-update"
+              class="btn${installMethod === 'git' ? '' : ' hidden'}"${canRunMaintenance ? '' : ' data-loopback-locked="true" data-tooltip="Applying updates requires loopback or enabled LAN access."'}
+            >Pull &amp; Rebuild Latest</button>
+            <button
+              type="button"
               id="btn-hub-apply-update"
               class="btn primary${updateAvailable ? '' : ' hidden'}"${canRunMaintenance ? '' : ' data-loopback-locked="true" data-tooltip="Applying updates requires loopback or enabled LAN access."'}
             >Update Now</button>${canRunMaintenance ? '' : `\n            <span id="hub-apply-update-lock-hint" class="lock-hint${updateAvailable ? '' : ' hidden'}" data-tooltip="Applying updates requires loopback or enabled LAN access.">Loopback only</span>`}
@@ -557,6 +562,8 @@ export function renderDeveloperHubView(state) {
     }
     if (latestEl) latestEl.textContent = data.latestVersion ? 'v' + data.latestVersion : 'Not checked';
     if (methodEl && data.installMethod) methodEl.textContent = String(data.installMethod);
+    const nightlyEl = document.getElementById('btn-hub-nightly-update');
+    if (nightlyEl && data.installMethod) nightlyEl.classList.toggle('hidden', data.installMethod !== 'git');
     if (checkedEl) {
       if (data.checkedAt) {
         checkedEl.setAttribute('data-local-ts', String(data.checkedAt));
@@ -620,6 +627,33 @@ export function renderDeveloperHubView(state) {
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
       } finally {
         if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = false;
+      }
+    });
+  }
+
+  const nightlyBtn = document.getElementById('btn-hub-nightly-update');
+  if (nightlyBtn) {
+    nightlyBtn.addEventListener('click', async () => {
+      if (nightlyBtn instanceof HTMLButtonElement && nightlyBtn.disabled) return;
+      const confirmed = typeof window.lmcpConfirm === 'function'
+        ? await window.lmcpConfirm({
+            title: 'Pull & Rebuild Latest Commit (Nightly)',
+            message: 'Pull the latest commit from origin on the current branch, rebuild assets, and restart Local MCP? Requires a clean working tree.',
+            confirmLabel: 'Pull & Rebuild',
+            cancelLabel: 'Cancel',
+          })
+        : true;
+      if (!confirmed) return;
+      if (nightlyBtn instanceof HTMLButtonElement) nightlyBtn.disabled = true;
+      try {
+        const data = await window.lmcpPostJson('/api/update/nightly', {});
+        window.showToast(
+          (data && data.message) || 'Pulling latest commit and restarting Local MCP...',
+          { type: 'success', durationMs: 8000 }
+        );
+      } catch (err) {
+        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        if (nightlyBtn instanceof HTMLButtonElement) nightlyBtn.disabled = false;
       }
     });
   }

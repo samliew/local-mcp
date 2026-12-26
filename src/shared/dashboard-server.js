@@ -316,6 +316,7 @@ const MAX_SSE_CLIENTS = 50;
  * @property {(opts?: { bypassCache?: boolean }) => Promise<Record<string, unknown>>} [checkForUpdates]
  * @property {(version?: string | null) => Promise<Record<string, unknown>>} [dismissUpdate]
  * @property {(opts?: { auto?: boolean }) => Promise<{ ok: boolean, statusCode?: number, reason?: string, error?: string, targetVersion?: string, installMethod?: string }>} [requestUpdate]
+ * @property {() => Promise<{ ok: boolean, statusCode?: number, reason?: string, error?: string, installMethod?: string }>} [requestNightlyUpdate]
  * @property {(maxLines?: number) => Promise<{ exists: boolean, lines: string[], text: string, logPath: string }>} [getUpdateLogTail]
  * @property {() => Promise<import('./maintenance-manager.js').MaintenanceStatusSnapshot>} [getMaintenanceStatus]
  * @property {(target: string, opts?: { authorized?: boolean, force?: boolean, clientIp?: string }) => Promise<import('./maintenance-manager.js').MaintenanceInstallResult>} [runMaintenanceInstall]
@@ -914,6 +915,7 @@ function isLanMaintenancePostPath(pathname) {
     pathname === '/api/update/dismiss' ||
     pathname === '/api/update/check' ||
     pathname === '/api/update/apply' ||
+    pathname === '/api/update/nightly' ||
     pathname === '/api/agent/probe' ||
     pathname === '/api/agent/test' ||
     pathname === '/api/download/install' ||
@@ -3799,6 +3801,32 @@ export class DashboardServer {
           targetVersion: result.targetVersion,
           installMethod: result.installMethod,
           message: `Updating Local MCP to v${result.targetVersion || 'latest'} and restarting...`,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/update/nightly') {
+        if (!this._isMaintenanceAuthorized(req)) {
+          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or enabled LAN access.' });
+          return;
+        }
+        if (!this._controller.requestNightlyUpdate) {
+          sendJson(res, 501, { error: 'Nightly commit updates are not supported in this mode.' });
+          return;
+        }
+        const result = await this._controller.requestNightlyUpdate();
+        if (!result.ok) {
+          sendJson(res, result.statusCode ?? 409, {
+            ok: false,
+            reason: result.reason ?? 'preflight_failed',
+            error: result.error ?? 'Nightly update could not be started.',
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          installMethod: result.installMethod,
+          message: 'Pulling latest commit from origin, rebuilding assets, and restarting...',
         });
         return;
       }

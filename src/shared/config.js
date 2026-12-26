@@ -140,6 +140,7 @@ export const PACKAGE_VERSION = (() => {
  * @property {boolean} autoUpdateEnabled
  * @property {string | null} updateTargetVersion
  * @property {boolean} updateForceClean
+ * @property {boolean} updateNightly
  * @property {number} rateLimitMaxFailures
  * @property {number} rateLimitWindowMs
  * @property {number} rateLimitLockoutMs
@@ -594,6 +595,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   /** @type {string | null} */
   let updateTargetVersion = null;
   let updateForceClean = false;
+  let updateNightly = false;
 
   let idx = 0;
   if (mainArgs.length > 0 && !mainArgs[0].startsWith('-')) {
@@ -675,6 +677,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         break;
       case '--force-clean':
         updateForceClean = true;
+        break;
+      case '--nightly':
+        updateNightly = true;
         break;
       case '--funnel':
         funnelEnabled = true;
@@ -1057,6 +1062,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     autoUpdateEnabled,
     updateTargetVersion,
     updateForceClean,
+    updateNightly,
     rateLimitMaxFailures,
     rateLimitWindowMs,
     rateLimitLockoutMs,
