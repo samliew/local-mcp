@@ -6,6 +6,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import sharp from 'sharp';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
+import {
+  buildCaptureOverlaySvg,
+  clampRegion,
+  computeCaptureViewport,
+  computeFrameHash,
+  physicalToImagePoint,
+} from '../../src/local-desktop/capture-helpers.js';
 import { createDesktopTaskAgentTools } from '../../src/local-desktop/task-agent.js';
 import {
   createDesktopTools,
@@ -914,6 +921,116 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       );
       assert.ok(batchRes && Array.isArray(batchRes.results));
       assert.equal(batchRes.results.length, 2);
+    });
+
+    it('supports region crop, activeWindowOnly crop, cursor/grid SVG overlays, and frame deduplication in screen_capture', async () => {
+      // Pure helper assertions
+      const h1 = computeFrameHash(Buffer.from([1, 2, 3, 4]));
+      const h2 = computeFrameHash(Buffer.from([1, 2, 3, 5]));
+      assert.equal(h1.length, 16);
+      assert.notEqual(h1, h2);
+      assert.equal(computeFrameHash(Buffer.alloc(600_000, 7)).length, 16);
+
+      assert.deepEqual(clampRegion({ left: -20, top: 10, width: 200, height: 150 }, 100, 100), {
+        left: 0,
+        top: 10,
+        width: 100,
+        height: 90,
+      });
+      assert.throws(() => clampRegion({ left: 0, top: 0, width: 0, height: 10 }, 100, 100), /positive/i);
+      assert.throws(() => clampRegion({ left: Number.NaN, top: 0, width: 10, height: 10 }, 100, 100), /finite/i);
+
+      const vp = computeCaptureViewport({
+        displayBounds: { left: 100, top: 50, width: 1920, height: 1080 },
+        cropRegion: { left: 100, top: 100, width: 960, height: 540 },
+        rawWidth: 1920,
+        rawHeight: 1080,
+        imageWidth: 480,
+        imageHeight: 270,
+      });
+      assert.equal(vp.physicalLeft, 200);
+      assert.equal(vp.physicalTop, 150);
+      assert.equal(vp.scaleX, 2);
+      assert.deepEqual(physicalToImagePoint({ x: 300, y: 250 }, vp), { x: 50, y: 50, inBounds: true });
+
+      assert.equal(buildCaptureOverlaySvg({ width: 100, height: 100 }), null);
+      const svg = buildCaptureOverlaySvg({ width: 400, height: 300, showGrid: true, cursor: { x: 120, y: 80 } });
+      assert.ok(svg && svg.toString('utf8').includes('<circle') && svg.toString('utf8').includes('>500<'));
+
+      // Real sharp-generated test PNGs (400x200)
+      const { default: sharp } = await import('sharp');
+      const frameA = await sharp({
+        create: { width: 400, height: 200, channels: 3, background: { r: 20, g: 40, b: 80 } },
+      })
+        .png()
+        .toBuffer();
+      const frameB = await sharp({
+        create: { width: 400, height: 200, channels: 3, background: { r: 80, g: 40, b: 20 } },
+      })
+        .png()
+        .toBuffer();
+
+      let currentFrame = frameA;
+      let capturedViewport = null;
+      const tools = createDesktopTools({
+        clipboard: { read: async () => '', write: async () => {} },
+        screenshot: {
+          listDisplays: async () => [{ id: '0', name: 'Main', left: 0, top: 0, width: 400, height: 200, dpiScale: 1 }],
+          capture: async () => currentFrame,
+        },
+        activeWindow: async () => ({
+          supported: true,
+          title: 'App',
+          processName: 'app',
+          bounds: { left: 50, top: 25, width: 200, height: 100 },
+        }),
+        getCursorPosition: async () => ({ x: 100, y: 60 }),
+      });
+      const sc = /** @type {any} */ (tools.find((t) => t.name === 'screen_capture'));
+      const ctx = {
+        ...makeDesktopCtx({ allowScreenCapture: true }),
+        inputAdapter: {
+          setLastCaptureViewport: (/** @type {any} */ v) => {
+            capturedViewport = v;
+          },
+        },
+      };
+
+      // 1. First capture with drawCursor + showGrid + skipUnchanged -> returns full image & sets viewport
+      const first = await sc.handler({ format: 'png', drawCursor: true, showGrid: true, skipUnchanged: true }, ctx);
+      assert.equal(first.unchanged, false);
+      assert.ok(first.__imageBlock?.data);
+      assert.equal(first.width, 400);
+      assert.deepEqual(first.cursorImage, { x: 100, y: 60, inBounds: true });
+      assert.ok(capturedViewport);
+
+      // 2. Second identical capture with skipUnchanged -> omits __imageBlock
+      const second = await sc.handler({ format: 'png', drawCursor: true, showGrid: true, skipUnchanged: true }, ctx);
+      assert.equal(second.unchanged, true);
+      assert.equal(second.__imageBlock, undefined);
+      assert.equal(second.bytes, 0);
+      assert.equal(second.frameHash, first.frameHash);
+
+      // 3. Frame changes -> returns new image
+      currentFrame = frameB;
+      const third = await sc.handler({ format: 'png', skipUnchanged: true }, ctx);
+      assert.equal(third.unchanged, false);
+      assert.ok(third.__imageBlock?.data);
+      assert.notEqual(third.frameHash, first.frameHash);
+
+      // 4. Explicit region crop
+      const cropped = await sc.handler({ format: 'png', region: { left: 20, top: 10, width: 160, height: 80 } }, ctx);
+      assert.equal(cropped.width, 160);
+      assert.equal(cropped.height, 80);
+      assert.equal(cropped.viewport.physicalLeft, 20);
+      assert.equal(cropped.viewport.physicalTop, 10);
+
+      // 5. activeWindowOnly crop
+      const winCropped = await sc.handler({ format: 'png', activeWindowOnly: true }, ctx);
+      assert.equal(winCropped.width, 200);
+      assert.equal(winCropped.height, 100);
+      assert.equal(winCropped.viewport.physicalLeft, 50);
+      assert.equal(winCropped.viewport.physicalTop, 25);
     });
   });
 }

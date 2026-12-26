@@ -7,6 +7,13 @@ import clipboard from 'clipboardy';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
+import {
+  buildCaptureOverlaySvg,
+  clampRegion,
+  computeCaptureViewport,
+  computeFrameHash,
+  physicalToImagePoint,
+} from './capture-helpers.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -23,10 +30,12 @@ export async function queryActiveWindow(signal) {
       const ps = [
         'Add-Type -TypeDefinition @"',
         'using System; using System.Runtime.InteropServices; using System.Text;',
+        '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }',
         'public class Win32Fg {',
         '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
         '  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);',
         '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);',
+        '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);',
         '}',
         '"@',
         '$h=[Win32Fg]::GetForegroundWindow();',
@@ -34,7 +43,9 @@ export async function queryActiveWindow(signal) {
         '[void][Win32Fg]::GetWindowText($h,$sb,512);',
         '$p=0; [void][Win32Fg]::GetWindowThreadProcessId($h,[ref]$p);',
         '$proc=Get-Process -Id $p -ErrorAction SilentlyContinue;',
-        '@{title=$sb.ToString();processName=if($proc){$proc.ProcessName}else{""}}|ConvertTo-Json -Compress',
+        '$r=New-Object RECT; $hasR=[Win32Fg]::GetWindowRect($h,[ref]$r);',
+        '$b=if($hasR -and ($r.Right-$r.Left) -gt 0 -and ($r.Bottom-$r.Top) -gt 0){@{left=$r.Left;top=$r.Top;width=($r.Right-$r.Left);height=($r.Bottom-$r.Top)}}else{$null};',
+        '@{title=$sb.ToString();processName=if($proc){$proc.ProcessName}else{""};bounds=$b}|ConvertTo-Json -Compress',
       ].join(' ');
       const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
         timeout: 4_000,
@@ -42,10 +53,21 @@ export async function queryActiveWindow(signal) {
         ...(signal ? { signal } : {}),
       });
       const parsed = JSON.parse(stdout.trim() || '{}');
+      const b = parsed.bounds && typeof parsed.bounds === 'object' ? parsed.bounds : null;
       return {
         supported: true,
         title: String(parsed.title ?? ''),
         processName: String(parsed.processName ?? ''),
+        ...(b && Number(b.width) > 0 && Number(b.height) > 0
+          ? {
+              bounds: {
+                left: Number(b.left) || 0,
+                top: Number(b.top) || 0,
+                width: Number(b.width),
+                height: Number(b.height),
+              },
+            }
+          : {}),
       };
     }
     if (process.platform === 'darwin') {
@@ -414,7 +436,8 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
  * @param {{
  *   clipboard?: { read: () => Promise<string>, write: (text: string) => Promise<void> },
  *   screenshot?: { capture: (opts?: Record<string, unknown>) => Promise<Buffer>, listDisplays: () => Promise<unknown[]> },
- *   activeWindow?: () => Promise<{ supported: boolean, title?: string, processName?: string }>,
+ *   activeWindow?: (signal?: AbortSignal) => Promise<{ supported: boolean, title?: string, processName?: string, bounds?: import('./capture-helpers.js').CaptureRegion }>,
+ *   getCursorPosition?: () => Promise<{ x: number, y: number }>,
  *   ocr?: (imageBuf: Buffer, language?: string) => Promise<{ text: string, confidence: number, language: string }>,
  *   window?: {
  *     list?: () => Promise<{ supported: boolean, windows: DesktopWindowInfo[] }>,
@@ -434,6 +457,9 @@ export function createDesktopTools(providers = {}) {
     focus: providers.window?.focus ?? focusDesktopWindow,
     resize: providers.window?.resize ?? resizeDesktopWindow,
   };
+
+  /** @type {Map<string, { frameHash: string, width: number, height: number, format: string, bytes: number, viewport: import('./capture-helpers.js').CaptureViewport }>} */
+  const lastFrameByKey = new Map();
 
   return [
     {
@@ -527,7 +553,8 @@ export function createDesktopTools(providers = {}) {
       name: 'screen_capture',
       category: 'read',
       requiredScope: 'desktop:read',
-      description: 'Capture a display screenshot, resized and compressed via sharp, returning an image block.',
+      description:
+        'Capture a display screenshot (with optional region/active-window crop, cursor marker, 0..1000 grid overlay, and frame deduplication), resized and compressed via sharp.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
@@ -536,6 +563,34 @@ export function createDesktopTools(providers = {}) {
           format: { type: 'string', enum: ['jpeg', 'png'] },
           maxWidth: { type: 'number' },
           quality: { type: 'number' },
+          region: {
+            type: 'object',
+            description: 'Optional crop rectangle in display pixels { left, top, width, height }.',
+            properties: {
+              left: { type: 'number' },
+              top: { type: 'number' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+            },
+            required: ['left', 'top', 'width', 'height'],
+          },
+          activeWindowOnly: {
+            type: 'boolean',
+            description: 'When true, crops to the foreground window bounds if available.',
+          },
+          drawCursor: {
+            type: 'boolean',
+            description: 'When true, overlays an electric-blue cursor ring + crosshair at the live cursor position.',
+          },
+          showGrid: {
+            type: 'boolean',
+            description: 'When true, overlays a 10x10 0..1000 coordinate grid for precise visual targeting.',
+          },
+          skipUnchanged: {
+            type: 'boolean',
+            description:
+              'When true, omits the image payload and returns { unchanged: true } if the 64-bit frame hash matches the previous capture.',
+          },
         },
       },
       zodSchema: z.object({
@@ -543,6 +598,18 @@ export function createDesktopTools(providers = {}) {
         format: z.enum(['jpeg', 'png']).optional(),
         maxWidth: z.number().finite().min(320).max(3840).optional(),
         quality: z.number().finite().min(20).max(100).optional(),
+        region: z
+          .object({
+            left: z.number().finite(),
+            top: z.number().finite(),
+            width: z.number().finite().positive(),
+            height: z.number().finite().positive(),
+          })
+          .optional(),
+        activeWindowOnly: z.boolean().optional(),
+        drawCursor: z.boolean().optional(),
+        showGrid: z.boolean().optional(),
+        skipUnchanged: z.boolean().optional(),
       }),
       outputSchema: {
         type: 'object',
@@ -552,9 +619,13 @@ export function createDesktopTools(providers = {}) {
           imageWidth: { type: 'integer' },
           imageHeight: { type: 'integer' },
           displayBounds: { type: 'object' },
+          viewport: { type: 'object' },
           scaleFactor: { type: 'number' },
           format: { type: 'string' },
           bytes: { type: 'integer' },
+          frameHash: { type: 'string' },
+          unchanged: { type: 'boolean' },
+          cursorImage: { type: 'object' },
         },
         required: ['width', 'height', 'format', 'bytes'],
       },
@@ -570,18 +641,6 @@ export function createDesktopTools(providers = {}) {
         const fmt = args.format === 'png' ? 'png' : 'jpeg';
         const maxWidth = Math.min(3840, Math.max(320, Number(args.maxWidth) || sec.maxImageWidth || 1280));
         const quality = Math.min(100, Math.max(20, Number(args.quality) || sec.imageQuality || 80));
-
-        let pipeline = sharp(rawBuf).resize({ width: maxWidth, withoutEnlargement: true });
-        pipeline = fmt === 'png' ? pipeline.png() : pipeline.jpeg({ quality, mozjpeg: true });
-        const { data: outBuf, info } = await pipeline.toBuffer({ resolveWithObject: true });
-        const mimeType = fmt === 'png' ? 'image/png' : 'image/jpeg';
-        ctx.recordScreenshot?.({
-          toolName: 'screen_capture',
-          mimeType,
-          buffer: outBuf,
-          originalBytes: rawBuf.length,
-          optimizedBytes: outBuf.length,
-        });
 
         /** @type {{ left: number, top: number, width: number, height: number } | undefined} */
         let displayBounds;
@@ -613,6 +672,114 @@ export function createDesktopTools(providers = {}) {
           // Optional display bounds enrichment; never fail screen_capture.
         }
 
+        const rawMeta = await sharp(rawBuf).metadata();
+        const rawWidth = Math.max(1, Number(rawMeta.width) || 1);
+        const rawHeight = Math.max(1, Number(rawMeta.height) || 1);
+
+        /** @type {import('./capture-helpers.js').CaptureRegion | null} */
+        let cropRegion = null;
+        if (args.region && typeof args.region === 'object') {
+          cropRegion = clampRegion(/** @type {any} */ (args.region), rawWidth, rawHeight);
+        } else if (args.activeWindowOnly) {
+          try {
+            const fg = await getActiveWin(ctx?.signal);
+            const wb = /** @type {{ bounds?: import('./capture-helpers.js').CaptureRegion } | null} */ (fg)?.bounds;
+            if (wb && wb.width > 0 && wb.height > 0) {
+              const offsetLeft = displayBounds ? wb.left - displayBounds.left : wb.left;
+              const offsetTop = displayBounds ? wb.top - displayBounds.top : wb.top;
+              cropRegion = clampRegion(
+                { left: offsetLeft, top: offsetTop, width: wb.width, height: wb.height },
+                rawWidth,
+                rawHeight
+              );
+            }
+          } catch {
+            // Fall back to full display capture if foreground window bounds are unavailable.
+          }
+        }
+
+        let basePipeline = sharp(rawBuf);
+        if (cropRegion) {
+          basePipeline = basePipeline.extract(cropRegion);
+        }
+        basePipeline = basePipeline.resize({ width: maxWidth, withoutEnlargement: true });
+        const { data: resizedPng, info: resizedInfo } = await basePipeline.png().toBuffer({ resolveWithObject: true });
+
+        const viewport = computeCaptureViewport({
+          displayBounds: displayBounds ?? null,
+          cropRegion,
+          rawWidth,
+          rawHeight,
+          imageWidth: resizedInfo.width,
+          imageHeight: resizedInfo.height,
+        });
+        ctx.inputAdapter?.setLastCaptureViewport?.(viewport);
+
+        // Hash BEFORE drawing cursor/grid overlays so frame deduplication tracks actual screen content.
+        const frameHash = computeFrameHash(resizedPng);
+        const cacheKey = `${args.screen ?? 'default'}:${cropRegion ? `${cropRegion.left},${cropRegion.top},${cropRegion.width},${cropRegion.height}` : 'full'}:${maxWidth}:${fmt}`;
+        const prevFrame = lastFrameByKey.get(cacheKey);
+        if (args.skipUnchanged && prevFrame && prevFrame.frameHash === frameHash) {
+          return {
+            unchanged: true,
+            frameHash,
+            width: prevFrame.width,
+            height: prevFrame.height,
+            imageWidth: prevFrame.width,
+            imageHeight: prevFrame.height,
+            ...(displayBounds ? { displayBounds } : {}),
+            viewport,
+            ...(scaleFactor !== undefined ? { scaleFactor } : {}),
+            format: fmt,
+            bytes: 0,
+          };
+        }
+
+        /** @type {{ x: number, y: number, inBounds: boolean } | null} */
+        let cursorImage = null;
+        if (args.drawCursor) {
+          try {
+            const getCursor = providers.getCursorPosition ?? (() => ctx.inputAdapter?.getCursorPosition?.());
+            const pos = await getCursor();
+            if (pos && typeof pos.x === 'number' && typeof pos.y === 'number') {
+              cursorImage = physicalToImagePoint({ x: pos.x, y: pos.y }, viewport);
+            }
+          } catch {
+            // Best-effort cursor overlay; never fail screen_capture.
+          }
+        }
+
+        let finalPipeline = sharp(resizedPng);
+        const overlaySvg = buildCaptureOverlaySvg({
+          width: resizedInfo.width,
+          height: resizedInfo.height,
+          showGrid: Boolean(args.showGrid),
+          cursor: cursorImage,
+        });
+        if (overlaySvg) {
+          finalPipeline = finalPipeline.composite([{ input: overlaySvg, top: 0, left: 0 }]);
+        }
+        finalPipeline = fmt === 'png' ? finalPipeline.png() : finalPipeline.jpeg({ quality, mozjpeg: true });
+        const { data: outBuf, info } = await finalPipeline.toBuffer({ resolveWithObject: true });
+        const mimeType = fmt === 'png' ? 'image/png' : 'image/jpeg';
+
+        lastFrameByKey.set(cacheKey, {
+          frameHash,
+          width: info.width,
+          height: info.height,
+          format: fmt,
+          bytes: outBuf.length,
+          viewport,
+        });
+
+        ctx.recordScreenshot?.({
+          toolName: 'screen_capture',
+          mimeType,
+          buffer: outBuf,
+          originalBytes: rawBuf.length,
+          optimizedBytes: outBuf.length,
+        });
+
         return {
           __imageBlock: {
             data: outBuf.toString('base64'),
@@ -623,9 +790,15 @@ export function createDesktopTools(providers = {}) {
           imageWidth: info.width,
           imageHeight: info.height,
           ...(displayBounds ? { displayBounds } : {}),
+          viewport,
           ...(scaleFactor !== undefined ? { scaleFactor } : {}),
           format: fmt,
           bytes: outBuf.length,
+          frameHash,
+          unchanged: false,
+          ...(cursorImage
+            ? { cursorImage: { x: cursorImage.x, y: cursorImage.y, inBounds: cursorImage.inBounds } }
+            : {}),
         };
       },
     },
