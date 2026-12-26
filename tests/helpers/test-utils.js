@@ -242,3 +242,36 @@ export function createMockStream() {
     },
   });
 }
+
+/**
+ * Creates a mock `DomainRouteContext` for testing `/api/<service>/*` route modules.
+ *
+ * @param {string} method
+ * @param {string} pathname
+ * @param {Record<string, unknown>} [body]
+ * @param {Record<string, unknown>} [controllerOverrides]
+ */
+export function makeMockDomainRouteCtx(method, pathname, body = {}, controllerOverrides = {}) {
+  /** @type {{ status: number, payload: any } | null} */
+  let sent = null;
+  let broadcastCount = 0;
+  const ctx = /** @type {any} */ ({
+    req: {},
+    res: {},
+    method,
+    pathname,
+    controller: {
+      getStatusSnapshot: async () => ({ ok: true }),
+      ...controllerOverrides,
+    },
+    broadcastState: () => {
+      broadcastCount += 1;
+    },
+    readJsonBody: async () => body,
+    sendJson: (/** @type {any} */ _res, /** @type {number} */ status, /** @type {any} */ payload) => {
+      sent = { status, payload };
+    },
+    formatSafeErrorMessage: (/** @type {unknown} */ err) => (err instanceof Error ? err.message : String(err)),
+  });
+  return { ctx, getSent: () => sent, getBroadcastCount: () => broadcastCount };
+}

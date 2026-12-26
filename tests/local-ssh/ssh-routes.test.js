@@ -2,39 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { handleSshRoutes } from '../../src/shared/dashboard-routes/ssh-routes.js';
-
-/**
- * Builds a minimal mock `DomainRouteContext` for unit-testing `handleSshRoutes`.
- *
- * @param {string} method
- * @param {string} pathname
- * @param {Record<string, unknown>} [body]
- * @param {Record<string, unknown>} [controllerOverrides]
- */
-function makeCtx(method, pathname, body = {}, controllerOverrides = {}) {
-  /** @type {{ status: number, payload: any } | null} */
-  let sent = null;
-  let broadcastCount = 0;
-  const ctx = /** @type {any} */ ({
-    req: {},
-    res: {},
-    method,
-    pathname,
-    controller: {
-      getStatusSnapshot: async () => ({ ok: true }),
-      ...controllerOverrides,
-    },
-    broadcastState: () => {
-      broadcastCount += 1;
-    },
-    readJsonBody: async () => body,
-    sendJson: (/** @type {any} */ _res, /** @type {number} */ status, /** @type {any} */ payload) => {
-      sent = { status, payload };
-    },
-    formatSafeErrorMessage: (/** @type {unknown} */ err) => (err instanceof Error ? err.message : String(err)),
-  });
-  return { ctx, getSent: () => sent, getBroadcastCount: () => broadcastCount };
-}
+import { makeMockDomainRouteCtx as makeCtx } from '../helpers/test-utils.js';
 
 describe('handleSshRoutes (/api/ssh/*)', () => {
   it('ignores non-SSH routes and returns 501 when Local SSH controller methods are absent', async () => {
