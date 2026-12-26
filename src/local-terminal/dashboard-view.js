@@ -274,10 +274,20 @@ ${
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
-          ${renderToolTogglesHtml(state.registeredTools ?? [], state.disabledTools ?? [], effectiveRo, [], undefined, {
-            globalReadOnly: Boolean(state.globalReadOnly),
-            descriptions: TOOL_LAYMAN_DESCRIPTIONS,
-          })}
+          ${renderToolTogglesHtml(
+            state.registeredTools ?? [],
+            state.disabledTools ?? [],
+            effectiveRo,
+            [],
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'write', label: 'Write' },
+            ],
+            {
+              globalReadOnly: Boolean(state.globalReadOnly),
+              descriptions: TOOL_LAYMAN_DESCRIPTIONS,
+            }
+          )}
         </div>
       </details>
     </div>

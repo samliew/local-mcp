@@ -1625,3 +1625,32 @@ it('renderFormModalHtml and Task Agent priority modal render cleanly', () => {
   assert.ok(agentHtml.includes('id="folder-local-fallback-order-summary"'));
   assert.ok(agentHtml.includes('id="folder-cloud-fallback-order-summary"'));
 });
+
+describe('Per-Tool Access group toggles (Phase 3)', () => {
+  it('renders group toggle switches with checked, unchecked, indeterminate, and disabled states', async () => {
+    const { renderToolTogglesHtml } = await import('../../src/shared/service-dashboard-helpers.js');
+    const html = renderToolTogglesHtml(
+      [
+        { name: 'read_a', category: 'read' },
+        { name: 'read_b', category: 'read' },
+        { name: 'write_a', category: 'write' },
+        { name: 'write_b', category: 'write' },
+        { name: 'locked_a', category: 'combo' },
+      ],
+      ['write_a'],
+      false,
+      ['locked_a'],
+      [
+        { key: 'read', label: 'Read' },
+        { key: 'write', label: 'Write' },
+        { key: 'combo', label: 'Combo' },
+      ]
+    );
+    // Read: all enabled -> checked, not indeterminate
+    assert.match(html, /data-action="toggle-tool-group" data-group="read" data-indeterminate="false" checked/);
+    // Write: 1 of 2 enabled -> indeterminate, unchecked
+    assert.match(html, /data-action="toggle-tool-group" data-group="write" data-indeterminate="true"\s+\/>/);
+    // Combo: all blocked -> disabled
+    assert.match(html, /data-action="toggle-tool-group" data-group="combo" data-indeterminate="false"\s+disabled/);
+  });
+});

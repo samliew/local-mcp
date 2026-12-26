@@ -937,7 +937,17 @@ export function renderConnectorDashboardView(state) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveRo, undefined, undefined, { globalReadOnly: Boolean(state.globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS })}
+          ${renderToolTogglesHtml(
+            tools,
+            disabledTools,
+            effectiveRo,
+            [],
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'write', label: 'Write' },
+            ],
+            { globalReadOnly: Boolean(state.globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS }
+          )}
         </div>
       </details>
     </div>

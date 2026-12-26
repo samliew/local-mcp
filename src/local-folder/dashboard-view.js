@@ -246,11 +246,11 @@ export function renderFolderDashboardView(state) {
                   <td class="mono">${escapeHtml(s.tool)}</td>
                   <td class="mono">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
                   <td class="nowrap">
-                    <button type="button" class="btn sm" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">Diff</button>
+                    <button type="button" class="btn btn-sm" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">Diff</button>
                     ${
                       s.reverted
                         ? '<span class="pill">Reverted</span>'
-                        : `<button type="button" class="btn sm" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
+                        : `<button type="button" class="btn btn-sm" data-action="undo-snapshot" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Revert this file to its pre-edit snapshot.">Undo</button>`
                     }
                   </td>
                 </tr>`;

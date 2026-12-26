@@ -1004,36 +1004,94 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           host.replaceChildren();
           return;
         }
-        host.innerHTML = renderToolTogglesHtml(tools, disabledList, readOnly, [], undefined, {
-          globalReadOnly,
-          descriptions: browserToolDescriptions,
+        host.innerHTML = renderToolTogglesHtml(
+          tools,
+          disabledList,
+          readOnly,
+          [],
+          [
+            { key: 'read', label: 'Read' },
+            { key: 'write', label: 'Write' },
+            { key: 'combo', label: 'Combo' },
+            { key: 'agent', label: 'Task Agent' },
+            { key: 'app', label: 'Interactive UI' },
+          ],
+          {
+            globalReadOnly,
+            descriptions: browserToolDescriptions,
+          }
+        );
+        host.querySelectorAll('input[data-action="toggle-tool-group"]').forEach((cb) => {
+          if (cb instanceof HTMLInputElement) {
+            cb.indeterminate = cb.getAttribute('data-indeterminate') === 'true';
+          }
         });
       }
 
       $('browser-tool-toggles')?.addEventListener('change', (ev) => {
         const target = ev.target;
-        if (!(target instanceof HTMLInputElement) || target.getAttribute('data-action') !== 'toggle-tool') return;
-        const tool = target.getAttribute('data-tool');
-        if (!tool) return;
-        const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
-          ? [...state.settings.services.browser.disabledTools]
-          : [];
-        const nextSet = new Set(prevDisabled);
-        if (target.checked) nextSet.delete(tool);
-        else nextSet.add(tool);
-        const nextDisabled = Array.from(nextSet);
-        if (state?.settings?.services?.browser) {
-          state.settings.services.browser.disabledTools = nextDisabled;
-        }
-        void saveSettingPatch(
-          { services: { browser: { disabledTools: nextDisabled } } },
-          (target.checked ? 'Enabled ' : 'Disabled ') + tool
-        ).then((ok) => {
-          if (!ok && state?.settings?.services?.browser) {
-            state.settings.services.browser.disabledTools = prevDisabled;
-            renderState();
+        if (!(target instanceof HTMLInputElement)) return;
+        const action = target.getAttribute('data-action');
+        if (action === 'toggle-tool') {
+          const tool = target.getAttribute('data-tool');
+          if (!tool) return;
+          const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+            ? [...state.settings.services.browser.disabledTools]
+            : [];
+          const nextSet = new Set(prevDisabled);
+          if (target.checked) nextSet.delete(tool);
+          else nextSet.add(tool);
+          const nextDisabled = Array.from(nextSet);
+          if (state?.settings?.services?.browser) {
+            state.settings.services.browser.disabledTools = nextDisabled;
           }
-        });
+          void saveSettingPatch(
+            { services: { browser: { disabledTools: nextDisabled } } },
+            (target.checked ? 'Enabled ' : 'Disabled ') + tool
+          ).then((ok) => {
+            if (!ok && state?.settings?.services?.browser) {
+              state.settings.services.browser.disabledTools = prevDisabled;
+              renderState();
+            }
+          });
+          return;
+        }
+        if (action === 'toggle-tool-group') {
+          const panel = target.closest('.subpanel[data-tool-group]');
+          if (!panel) return;
+          const nextChecked = target.checked;
+          target.indeterminate = false;
+          const childCbs = Array.from(panel.querySelectorAll('input[data-action="toggle-tool"][data-tool]')).filter(
+            (cb) => cb instanceof HTMLInputElement && !cb.disabled
+          );
+          if (childCbs.length === 0) return;
+          const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+            ? [...state.settings.services.browser.disabledTools]
+            : [];
+          const nextSet = new Set(prevDisabled);
+          for (const cb of childCbs) {
+            cb.checked = nextChecked;
+            const tn = cb.getAttribute('data-tool');
+            if (tn) {
+              if (nextChecked) nextSet.delete(tn);
+              else nextSet.add(tn);
+            }
+          }
+          const nextDisabled = Array.from(nextSet);
+          if (state?.settings?.services?.browser) {
+            state.settings.services.browser.disabledTools = nextDisabled;
+          }
+          const grpLabel = target.getAttribute('data-group') || 'group';
+          void saveSettingPatch(
+            { services: { browser: { disabledTools: nextDisabled } } },
+            (nextChecked ? 'Enabled all ' : 'Disabled all ') + grpLabel + ' tools'
+          ).then((ok) => {
+            if (!ok && state?.settings?.services?.browser) {
+              state.settings.services.browser.disabledTools = prevDisabled;
+              renderState();
+            }
+          });
+        }
       });
 
       function renderSyntheticTools() {

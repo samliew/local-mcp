@@ -436,7 +436,7 @@ export function renderAutomationDashboardView(data) {
         <div class="sec-body">
           <div class="controls mb-10">
             <button type="button" class="btn primary sm" data-lmcp-modal-open="wf-editor-modal">+ New / Edit Workflow</button>
-            <button type="button" class="btn sm" data-lmcp-modal-open="wf-audit-macro-modal">Audit-to-Macro Builder…</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="wf-audit-macro-modal">Audit-to-Macro Builder…</button>
           </div>
           <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
             <script id="automation-page-meta" type="application/json">${pageMetaJson}</script>

@@ -1044,7 +1044,10 @@ ${
                   state.disabledTools ?? [],
                   effectiveRo,
                   Object.keys(remoteBlockedReasons),
-                  undefined,
+                  [
+                    { key: 'read', label: 'Read' },
+                    { key: 'write', label: 'Write' },
+                  ],
                   {
                     globalReadOnly: Boolean(state.globalReadOnly),
                     blockedReasons: remoteBlockedReasons,

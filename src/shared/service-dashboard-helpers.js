@@ -199,6 +199,31 @@ export function renderLogViewerClientScript(opts) {
         }
       }
 
+      function syncToolGroupCheckboxes(root) {
+        const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+        const panels = scope instanceof Element && scope.matches('.subpanel[data-tool-group]')
+          ? [scope]
+          : Array.from(scope.querySelectorAll('.subpanel[data-tool-group]'));
+        for (const panel of panels) {
+          const groupCb = panel.querySelector('input[data-action="toggle-tool-group"]');
+          if (!(groupCb instanceof HTMLInputElement)) continue;
+          const childCbs = Array.from(panel.querySelectorAll('input[data-action="toggle-tool"][data-tool]')).filter(
+            (cb) => cb instanceof HTMLInputElement && !cb.disabled
+          );
+          if (childCbs.length === 0) {
+            groupCb.disabled = true;
+            groupCb.checked = false;
+            groupCb.indeterminate = false;
+            continue;
+          }
+          const enabledCount = childCbs.filter((cb) => cb.checked).length;
+          groupCb.disabled = false;
+          groupCb.checked = enabledCount === childCbs.length;
+          groupCb.indeterminate = enabledCount > 0 && enabledCount < childCbs.length;
+        }
+      }
+      syncToolGroupCheckboxes(document);
+
       document.addEventListener('change', (ev) => {
         const el = ev.target;
         if (el instanceof HTMLSelectElement && el.id === SELECT_ID) {
@@ -809,10 +834,16 @@ export function renderToolTogglesHtml(
         .filter((t) => (t.category || 'read') === g.key)
         .sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')));
       if (items.length === 0) return '';
+      let toggleableCount = 0;
+      let toggleableEnabledCount = 0;
       const chips = items
         .map((t) => {
           const blocked = (readOnly && g.key !== 'read' && !t.readOnlyAllowed) || blockedSet.has(t.name);
           const enabled = !disabledSet.has(t.name) && !blocked;
+          if (!blocked) {
+            toggleableCount += 1;
+            if (enabled) toggleableEnabledCount += 1;
+          }
           const desc = (descs && descs[t.name]) || t.description || '';
           let reason = '';
           if (!enabled) {
@@ -829,13 +860,26 @@ export function renderToolTogglesHtml(
           const tooltip = desc && reason ? desc + ' ' + reason : reason || desc;
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
           return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input type="checkbox" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            <span class="switch switch-sm"><input type="checkbox" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
         .join('\n');
-      return `<div class="subpanel">
-        <div class="subpanel-title">${escapeHtml(g.label)} (${items.length})</div>
+      const allBlocked = toggleableCount === 0;
+      const allToggleableEnabled = !allBlocked && toggleableEnabledCount === toggleableCount;
+      const isPartial = !allBlocked && toggleableEnabledCount > 0 && toggleableEnabledCount < toggleableCount;
+      const groupTooltip = allBlocked
+        ? 'All tools in this group are locked by service security policy.'
+        : allToggleableEnabled
+          ? 'Disable all unlocked tools in ' + g.label + '.'
+          : 'Enable all unlocked tools in ' + g.label + '.';
+      return `<div class="subpanel" data-tool-group="${escapeHtml(g.key)}">
+        <div class="subpanel-title subpanel-title-toggle">
+          <span>${escapeHtml(g.label)} (${items.length})</span>
+          <label class="tool-group-toggle${allBlocked ? ' disabled' : ' cursor-pointer'}" data-tooltip="${escapeHtml(groupTooltip)}">
+            <span class="switch switch-sm"><input type="checkbox" class="w-auto" aria-label="Toggle all ${escapeHtml(g.label)} tools" data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}" ${allToggleableEnabled ? 'checked' : ''} ${allBlocked ? 'disabled' : ''} /><span class="slider"></span></span>
+          </label>
+        </div>
         <div class="tool-toggle-grid">${chips}</div>
       </div>`;
     })
@@ -1747,7 +1791,7 @@ export function renderServiceClientScript(opts) {
               }
             }
           }
-          // Re-sync currentDisabledTools from freshly rendered per-tool checkboxes
+          // Re-sync currentDisabledTools and group checkboxes from freshly rendered per-tool checkboxes
           const toolCbs = document.querySelectorAll('input[data-action="toggle-tool"][data-tool]');
           if (toolCbs.length > 0) {
             const nextDisabled = new Set();
@@ -1759,6 +1803,7 @@ export function renderServiceClientScript(opts) {
             });
             currentDisabledTools = nextDisabled;
           }
+          syncToolGroupCheckboxes(document);
           if (typeof window.lmcpInitCollapsibleSections === 'function') {
             window.lmcpInitCollapsibleSections();
           }
@@ -1788,13 +1833,53 @@ export function renderServiceClientScript(opts) {
           const tool = target.getAttribute('data-tool');
           if (!tool || !(target instanceof HTMLInputElement)) return;
           const nextChecked = target.checked;
+          const pill = target.closest('.tool-toggle-item');
+          if (pill) pill.classList.toggle('disabled', !nextChecked);
           if (nextChecked) currentDisabledTools.delete(tool);
           else currentDisabledTools.add(tool);
+          syncToolGroupCheckboxes(target.closest('.subpanel[data-tool-group]') || document);
           void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
             if (!ok) {
               target.checked = !nextChecked;
+              if (pill) pill.classList.toggle('disabled', nextChecked);
               if (nextChecked) currentDisabledTools.add(tool);
               else currentDisabledTools.delete(tool);
+              syncToolGroupCheckboxes(target.closest('.subpanel[data-tool-group]') || document);
+            }
+          });
+          return;
+        }
+        if (action === 'toggle-tool-group') {
+          if (!(target instanceof HTMLInputElement)) return;
+          const panel = target.closest('.subpanel[data-tool-group]');
+          if (!panel) return;
+          const nextChecked = target.checked;
+          target.indeterminate = false;
+          const childCbs = Array.from(panel.querySelectorAll('input[data-action="toggle-tool"][data-tool]')).filter(
+            (cb) => cb instanceof HTMLInputElement && !cb.disabled
+          );
+          if (childCbs.length === 0) return;
+          const prevStates = childCbs.map((cb) => ({ cb, checked: cb.checked, tool: cb.getAttribute('data-tool') || '' }));
+          const prevDisabledSnapshot = new Set(currentDisabledTools);
+          for (const { cb, tool } of prevStates) {
+            cb.checked = nextChecked;
+            const pill = cb.closest('.tool-toggle-item');
+            if (pill) pill.classList.toggle('disabled', !nextChecked);
+            if (tool) {
+              if (nextChecked) currentDisabledTools.delete(tool);
+              else currentDisabledTools.add(tool);
+            }
+          }
+          syncToolGroupCheckboxes(panel);
+          void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
+            if (!ok) {
+              currentDisabledTools = prevDisabledSnapshot;
+              for (const { cb, checked } of prevStates) {
+                cb.checked = checked;
+                const pill = cb.closest('.tool-toggle-item');
+                if (pill) pill.classList.toggle('disabled', !checked);
+              }
+              syncToolGroupCheckboxes(panel);
             }
           });
           return;

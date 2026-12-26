@@ -196,7 +196,7 @@ export function renderSshDashboardHtml(state) {
         <div class="sec-body">
           <div class="controls mb-10">
             <button type="button" class="btn primary sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
-            <button type="button" class="btn sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
           </div>
           <div class="table-wrap">
             <table>

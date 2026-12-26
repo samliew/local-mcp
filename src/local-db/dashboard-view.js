@@ -404,7 +404,7 @@ export function renderDbDashboardView(data) {
           <script id="db-page-meta" type="application/json">${pageMetaJson}</script>
           <div class="controls mb-10">
             <button type="button" class="btn primary sm" data-action="db-open-new">+ Add Connection</button>
-            <button type="button" class="btn sm" data-lmcp-modal-open="db-secrets-modal">Update Credentials…</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="db-secrets-modal">Update Credentials…</button>
           </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Database Connections">
             <table>
@@ -429,7 +429,7 @@ export function renderDbDashboardView(data) {
             size: 'lg',
             bodyHtml: `<div id="db-editor-panel">
             <div class="controls mb-8">
-              <button type="button" class="btn sm" data-action="db-form-reset">Reset Form</button>
+              <button type="button" class="btn btn-sm" data-action="db-form-reset">Reset Form</button>
             </div>
             <div class="row mt-10">
               <div class="field">
@@ -623,7 +623,17 @@ export function renderDbDashboardView(data) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi, openApiUrl })}
-          ${renderToolTogglesHtml(tools, disabledTools, effectiveReadOnly, undefined, undefined, { globalReadOnly: Boolean(globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS })}
+          ${renderToolTogglesHtml(
+            tools,
+            disabledTools,
+            effectiveReadOnly,
+            [],
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'write', label: 'Write' },
+            ],
+            { globalReadOnly: Boolean(globalReadOnly), descriptions: TOOL_LAYMAN_DESCRIPTIONS }
+          )}
         </div>
       </details>
     </div>
