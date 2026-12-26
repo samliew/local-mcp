@@ -1514,7 +1514,10 @@ export class DashboardServer {
         }
         const html = renderFolderDashboardView(
           /** @type {Parameters<typeof renderFolderDashboardView>[0]} */ (
-            maybeRedactSsrState(await this._controller.getFolderDashboardState())
+            /** @type {unknown} */ ({
+              ...maybeRedactSsrState(await this._controller.getFolderDashboardState()),
+              isSameMachine: sameMachine,
+            })
           )
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1560,7 +1563,10 @@ export class DashboardServer {
         }
         const html = renderDownloadDashboardView(
           /** @type {Parameters<typeof renderDownloadDashboardView>[0]} */ (
-            maybeRedactSsrState(await this._controller.getDownloadDashboardState())
+            /** @type {unknown} */ ({
+              ...maybeRedactSsrState(await this._controller.getDownloadDashboardState()),
+              isSameMachine: sameMachine,
+            })
           )
         );
         await sendDashboardHtml(req, res, 200, html);

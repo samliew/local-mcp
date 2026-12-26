@@ -271,7 +271,7 @@ export function renderDashboardShell(options) {
         const closeMenu = (restoreFocus) => {
           menu.classList.remove('open');
           btn.setAttribute('aria-expanded', 'false');
-          if (restoreFocus) btn.focus();
+          if (restoreFocus) btn.focus({ preventScroll: true });
         };
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -279,7 +279,7 @@ export function renderDashboardShell(options) {
           btn.setAttribute('aria-expanded', open ? 'true' : 'false');
           if (open) {
             const first = getMenuItems()[0];
-            if (first instanceof HTMLElement) first.focus();
+            if (first instanceof HTMLElement) first.focus({ preventScroll: true });
           }
         });
         btn.addEventListener('keydown', (e) => {

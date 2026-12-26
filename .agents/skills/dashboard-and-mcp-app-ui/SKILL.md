@@ -16,7 +16,7 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 
 ## Steps
 
-1. **Keep styles in `common.scss` and rebuild bundles.** Put all dashboard CSS in `src/shared/css/common.scss` (never inline `<style>` overrides in view modules). Keep `font-weight <= 500`, `font-size >= 12px`, `color-scheme: dark` on `:root`, and WCAG AA contrast on `.btn.primary` and `.btn.danger:hover`. Run `npm run build` whenever `common.scss` or any `mcp-app/` source changes so `build:check` passes in CI.
+1. **Keep styles in `common.scss` and rebuild bundles.** Put dashboard CSS in `src/shared/css/common.scss` (no inline `<style>`). Keep `font-weight <= 500`, `font-size >= 12px`, `color-scheme: dark`, and AA contrast on `.btn.primary`/`.btn.danger:hover`. Run `npm run build` after `common.scss` or `mcp-app/` edits.
    - **Mobile (`<=640px`) & touch hygiene:** Keep the single-row sticky topbar compact, avoid double-padding on `.sec-body`, keep mobile inputs at `16px` (prevents iOS Safari auto-zoom), and expand hit areas under `@media (pointer: coarse)`.
    - **Icons, tooltips, color & de-pilling:** Use `src/shared/dashboard-icons.js` (`renderIconButton`) for icon-only table row actions (`.btn-icon`) and responsive card/section buttons (icon+label on desktop, icon-only on `<=640px`). Rely on the shell's universal top-layer `popover="hint"` tooltip engine (`[title]` / `[data-tooltip]` on hover, `:focus-visible`, and touch-hold). Use per-service `--svc-accent` colors, status-tinted `.overview-card.status-{ok,warn,err}`, `.btn-danger-hover` for routine destructive actions, `.nav-status-dot` in the nav picker, inline `.lock-hint` (`Loopback only`/`RO`) on locked controls, a 1-line compact `<details>` Setup Guide, and flat `.tool-toggle-grid` (retaining `.pill.disabled` on disabled items).
 2. **Preserve Idiomorph morph state.** Dashboard refreshes use `window.Idiomorph.morph` via `refreshView()`. Any client-populated widget inside a refreshed section must:
@@ -32,8 +32,11 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
    - For confirm-gated checkboxes, set `data-no-autosave="true"` (never `data-autosave-key`), prompt only on `false -> true`, revert `.checked` on cancel, and roll back dependent controls if the POST fails.
    - Double-escape regex character classes (`\\s+`, `\\d`) and newline literals (`\\n`, `/\\r?\\n/`) inside JS template literals that emit inline `<script>` tags, and verify with `node --test tests/shared/dashboard-script-syntax.test.js`.
 
-4. **Enforce MCP App panel safety.** Never use `innerHTML` in any `src/*/mcp-app/app.js` panel (use DOM builders from `src/shared/mcp-app-shell.js`). Restrict mutating controls via `canMutate()` (same-machine `localhost`, Read-Only OFF, non-`readonly` key profile). Keep `mcp-app-base.css` dark-mode fallback and input styles intact.
-5. **Maintain API catalog, CSP parity, and visual checks.** Update `src/shared/api-docs-catalog.js` in lockstep with `/api/*` routes. Send all HTML via `sendHtml()` / `sendDashboardHtml()`, keeping `img-src 'self' data:` on service views and scoping `HUB_HTML_CSP` (`https:` images) to `/hub` only. After CSS or view edits, run a headless Playwright check (`1440px` + `390px`) to verify zero overflow, zero console errors, and clean layout.
+4. **Enforce MCP App panel safety.** Never use `innerHTML` in `src/*/mcp-app/app.js` (use `mcp-app-shell.js` builders). Gate mutations via `canMutate()` (`localhost`, Read-Only OFF, non-`readonly` key). Keep `mcp-app-base.css` dark-mode fallback.
+
+- **LAN visibility:** Pass `isSameMachine: sameMachine` into SSR views. When `false`, hide host-screen-only buttons (`toggle-tray`, `pick-folder`, `pick-download-folder`, `#btn-elevated-task-{install,uninstall}`). Keep headless user-space actions visible (`install-mdm`, `mdm-update-helpers`, `launch-remote-desktop`, `revoke-all-remote-shares`), and show `install-meshagent`/`uninstall-meshagent` when `elevatedHelper.taskInstalled` or `method === 'scheduled-task'`.
+
+5. **Maintain API catalog, CSP parity, and visual checks.** Keep `api-docs-catalog.js` synced with `/api/*`. Send HTML via `sendHtml()`/`sendDashboardHtml()`, scoping `HUB_HTML_CSP` (`img-src https:`) to `/hub`. Verify `1440px` + `390px` in Playwright after CSS/view edits.
 
 ## Gotchas
 

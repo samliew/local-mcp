@@ -469,6 +469,9 @@ export function renderDesktopDashboardView(state) {
   const mcCert = state.meshcentralCert ?? null;
   const mcInstalled = mc ? mc.installed !== false : true;
   const mcState = !mcSettings.enabled ? 'disabled' : !mcInstalled ? 'not_installed' : (mc?.state ?? 'stopped');
+  const canManageMeshAgent =
+    state.isSameMachine !== false ||
+    Boolean(state.elevatedHelper?.taskInstalled || state.elevatedHelper?.method === 'scheduled-task');
   const mcStatusText = mcState.toUpperCase().replace(/_/g, ' ');
   const mcStatusPillClass =
     mcState === 'running'
@@ -611,7 +614,9 @@ export function renderDesktopDashboardView(state) {
           href: '#sec-desktop-meshcentral',
           linkLabel: 'Remote Plugin',
           linkTooltip: 'Jump to Remote Plugin section.',
-          extraActionsHtml: `<button type="button" class="btn" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`,
+          extraActionsHtml: canManageMeshAgent
+            ? `<button type="button" class="btn" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`
+            : '',
           autoDone: mcAgentOnline,
         },
       ],
@@ -842,14 +847,18 @@ export function renderDesktopDashboardView(state) {
               ${mcTlsPillHtml}
               <span class="meta mono">HTTPS :${mcPort}${mcSettings.lanOnly ? ' (LAN)' : ''}</span>
             </div>
-            <div class="controls mt-0">
+            ${
+              canManageMeshAgent
+                ? `<div class="controls mt-0">
               ${
                 mcAgentEnrolled
                   ? `<button type="button" class="btn" data-action="install-meshagent" data-reinstall="true" data-tooltip="Reinstall the Remote Agent on this computer.">Reinstall</button>
                      <button type="button" class="btn danger" data-action="uninstall-meshagent" data-tooltip="Uninstall the Remote Agent from this computer.">Uninstall</button>`
                   : `<button type="button" class="btn" data-action="install-meshagent"${mcState === 'not_installed' ? ' disabled title="Install the Remote Plugin package first (npm install)."' : ' data-tooltip="Download and install the Remote Agent on this computer (requires admin permission)."'}>Install Agent</button>`
               }
-            </div>
+            </div>`
+                : ''
+            }
           </div>
 
           ${

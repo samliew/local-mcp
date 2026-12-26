@@ -164,31 +164,35 @@ export function renderSharedDashboardView(state) {
           <span class="pill ${pillClass}">${escapeHtml(statusText)}</span>
         </h2>
         <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Requests: ${s.totalRequests ?? 0} • Sessions: ${s.activeSessions ?? 0}</div>
-        <div class="row mt-8">
+        <div class="row mt-8">${
+          isSameMachine
+            ? `
           <button type="button" class="btn btn-sm" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
-          </button>${
-            isWindows && (s.id === 'desktop' || s.id === 'terminal')
-              ? (() => {
-                  const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
-                  const svcRo = Boolean(
-                    state.settings?.readOnlyMode ||
-                    (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
-                  );
-                  const elevTooltip = svcRo
-                    ? 'Blocked while Read-Only Mode is ON.'
-                    : !isSameMachine
-                      ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
-                      : `Enable or disable Administrator (Elevated) access for ${s.name} (loopback only).`;
-                  const elevDisabled = svcRo;
-                  const lockHint = svcRo
-                    ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevTooltip)}">${ICONS.lock} RO</span>`
-                    : '';
-                  return `
+          </button>`
+            : ''
+        }${
+          isWindows && (s.id === 'desktop' || s.id === 'terminal')
+            ? (() => {
+                const elevOn = Boolean(s.details && /** @type {Record<string, unknown>} */ (s.details).allowElevated);
+                const svcRo = Boolean(
+                  state.settings?.readOnlyMode ||
+                  (s.details && /** @type {Record<string, unknown>} */ (s.details).readOnly)
+                );
+                const elevTooltip = svcRo
+                  ? 'Blocked while Read-Only Mode is ON.'
+                  : !isSameMachine
+                    ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
+                    : `Enable or disable Administrator (Elevated) access for ${s.name} (loopback only).`;
+                const elevDisabled = svcRo;
+                const lockHint = svcRo
+                  ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevTooltip)}">${ICONS.lock} RO</span>`
+                  : '';
+                return `
           <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>${lockHint}</span>`;
-                })()
-              : ''
-          }
+              })()
+            : ''
+        }
         </div>
         <div class="row mt-8">
           <button type="button" class="btn btn-sm${s.enabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
@@ -452,10 +456,14 @@ export function renderSharedDashboardView(state) {
                     <span class="muted">Allow Elevated Terminal in Task Policy</span>
                     <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" data-no-autosave="true"${elevatedTaskTerminal ? ' checked' : ''}${readOnlyMode ? ' disabled' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="row mt-8 row-wrap">
-                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${!isSameMachine ? ' title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task' : 'Install Task'}</button>
-                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskInstalled ? '' : ' hidden'}${!isSameMachine ? ' title="Loopback only: open this dashboard on localhost to manage the Scheduled Task."' : ' data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file."'}>Remove</button>
-                  </div>
+                  ${
+                    isSameMachine
+                      ? `<div class="row mt-8 row-wrap">
+                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="false"${readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task' : 'Install Task'}</button>
+                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="false"${elevatedTaskInstalled ? '' : ' hidden'} data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file.">Remove</button>
+                  </div>`
+                      : ''
+                  }
                   <div class="field-desc">Optional Windows Scheduled Task (<code>LocalMCP-ElevatedWorker</code>) with Admin-only <code>worker-policy.json</code> so Elevated Access starts without repeated UAC prompts.</div>
                 </div>`
                     : ''
