@@ -1,9 +1,11 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { redactInlineCredentials } from './audit-log.js';
 
 export const DEFAULT_AUTH_COOLDOWN_MS = 900_000; // 15 minutes
 export const MIN_AUTH_COOLDOWN_MS = 60_000; // 1 minute
 export const MAX_AUTH_COOLDOWN_MS = 3_600_000; // 1 hour
+export const DEFAULT_MAX_AUTH_COOLDOWN_ENTRIES = 1000;
 
 /**
  * @typedef {Object} AuthCooldownRecord
@@ -95,6 +97,7 @@ export class AuthCooldownTracker {
   /**
    * @param {{
    *   cooldownMs?: number,
+   *   maxEntries?: number,
    *   getCooldownMs?: () => number,
    *   now?: () => number,
    *   onCooldownTriggered?: (entry: PublicAuthCooldownEntry) => void,
@@ -102,6 +105,10 @@ export class AuthCooldownTracker {
    */
   constructor(options = {}) {
     this._defaultCooldownMs = clampAuthCooldownMs(options.cooldownMs);
+    this._maxEntries =
+      typeof options.maxEntries === 'number' && Number.isFinite(options.maxEntries) && options.maxEntries >= 1
+        ? Math.floor(options.maxEntries)
+        : DEFAULT_MAX_AUTH_COOLDOWN_ENTRIES;
     this._getCooldownMs = options.getCooldownMs ?? (() => this._defaultCooldownMs);
     this._now = options.now ?? (() => Date.now());
     this._onCooldownTriggered = options.onCooldownTriggered ?? null;
@@ -116,6 +123,17 @@ export class AuthCooldownTracker {
    */
   _key(serviceId, targetId) {
     return `${String(serviceId || '').toLowerCase()}:${String(targetId || '').toLowerCase()}`;
+  }
+
+  /**
+   * @param {number} now
+   */
+  _pruneExpired(now) {
+    for (const [key, rec] of this._records.entries()) {
+      if (now >= rec.expiresAtMs) {
+        this._records.delete(key);
+      }
+    }
   }
 
   /**
@@ -167,6 +185,35 @@ export class AuthCooldownTracker {
   }
 
   /**
+   * Executes `fn` guarded by the failed-auth cooldown circuit breaker.
+   * Throws immediately when `(serviceId, targetId, fingerprint)` is in cooldown,
+   * and activates cooldown if `fn` rejects with an error matching `isAuthError`.
+   *
+   * @template T
+   * @param {string} serviceId
+   * @param {string} targetId
+   * @param {string | null | undefined} fingerprint
+   * @param {(err: unknown) => boolean} isAuthError
+   * @param {() => Promise<T>} fn
+   * @param {string} [targetLabel]
+   * @returns {Promise<T>}
+   */
+  async run(serviceId, targetId, fingerprint, isAuthError, fn, targetLabel) {
+    if (fingerprint) {
+      this.assertNotBlocked(serviceId, targetId, fingerprint, targetLabel);
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      if (fingerprint && isAuthError(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.recordAuthFailure(serviceId, targetId, fingerprint, msg);
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Records a rejected authentication attempt for `(serviceId, targetId, credentialFingerprint)`.
    *
    * @param {string} serviceId
@@ -178,7 +225,7 @@ export class AuthCooldownTracker {
   recordAuthFailure(serviceId, targetId, credentialFingerprint, reason) {
     const now = this._now();
     const windowMs = clampAuthCooldownMs(this._getCooldownMs());
-    const cleanReason = String(reason || 'Authentication rejected').slice(0, 240);
+    const cleanReason = redactInlineCredentials(String(reason || 'Authentication rejected')).slice(0, 240);
     /** @type {AuthCooldownRecord} */
     const rec = {
       serviceId: String(serviceId),
@@ -188,7 +235,17 @@ export class AuthCooldownTracker {
       expiresAtMs: now + windowMs,
       reason: cleanReason,
     };
-    this._records.set(this._key(serviceId, targetId), rec);
+    const key = this._key(serviceId, targetId);
+    this._records.delete(key);
+    if (this._records.size >= this._maxEntries) {
+      this._pruneExpired(now);
+      while (this._records.size >= this._maxEntries) {
+        const oldestKey = this._records.keys().next().value;
+        if (oldestKey === undefined) break;
+        this._records.delete(oldestKey);
+      }
+    }
+    this._records.set(key, rec);
     /** @type {PublicAuthCooldownEntry} */
     const pub = {
       serviceId: rec.serviceId,
@@ -233,7 +290,7 @@ export class AuthCooldownTracker {
         triggeredAt: new Date(rec.triggeredAtMs).toISOString(),
         expiresAt: new Date(rec.expiresAtMs).toISOString(),
         remainingMs: Math.max(0, rec.expiresAtMs - now),
-        reason: rec.reason,
+        reason: redactInlineCredentials(rec.reason),
       });
     }
     return out;

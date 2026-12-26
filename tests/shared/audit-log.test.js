@@ -5,7 +5,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { AuditLog, parseMcpRpcSummary, redactInlineCredentials } from '../../src/shared/audit-log.js';
+import {
+  AuditLog,
+  formatApprovalArgsSummary,
+  parseMcpRpcSummary,
+  redactInlineCredentials,
+  scrubSecretsDeep,
+} from '../../src/shared/audit-log.js';
 
 describe('AuditLog and MCP JSON-RPC parser', () => {
   it('extracts tool calls and redacts sensitive fields and active tokens', () => {
@@ -173,5 +179,85 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('scrubSecretsDeep scrubs nested values, encoded variants, object keys, enforces maxDepth, and skips prototype keys', () => {
+    const rawSecret = 'my secret/tok+1';
+    const encodedSecret = encodeURIComponent(rawSecret);
+    /** @type {Record<string, unknown>} */
+    const payload = JSON.parse(
+      JSON.stringify({
+        ok: 42,
+        flag: true,
+        url: `https://example.com/?k=${encodedSecret}`,
+        nested: [{ note: `val=${rawSecret} password=PlainPass123` }],
+        [`hdr-${rawSecret}`]: 'clean',
+        short: 'abc',
+        __proto__: { polluted: true },
+        constructor: 'skip',
+        prototype: 'skip',
+      })
+    );
+    const scrubbed = /** @type {Record<string, any>} */ (
+      scrubSecretsDeep(payload, [rawSecret, 'abc'], { minLen: 4, maxDepth: 16 })
+    );
+    assert.equal(scrubbed.ok, 42);
+    assert.equal(scrubbed.flag, true);
+    assert.equal(scrubbed.short, 'abc');
+    assert.equal(scrubbed.url, 'https://example.com/?k=[REDACTED]');
+    assert.equal(scrubbed.nested[0].note.includes(rawSecret), false);
+    assert.equal(scrubbed.nested[0].note.includes('PlainPass123'), false);
+    assert.equal(scrubbed['hdr-[REDACTED]'], 'clean');
+    assert.equal(Object.prototype.hasOwnProperty.call(scrubbed, 'constructor'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(scrubbed, 'prototype'), false);
+    assert.equal(/** @type {any} */ ({}).polluted, undefined);
+
+    // scrubKeys: false and redactInline: false options
+    const partial = /** @type {Record<string, any>} */ (
+      scrubSecretsDeep({ [`k-${rawSecret}`]: `password=KeepMe99 ${rawSecret}` }, [rawSecret], {
+        scrubKeys: false,
+        redactInline: false,
+      })
+    );
+    assert.equal(partial[`k-${rawSecret}`], 'password=KeepMe99 [REDACTED]');
+
+    // maxDepth truncates deeper values
+    const deep = scrubSecretsDeep({ a: { b: { c: 'leaf' } } }, [], { maxDepth: 1 });
+    assert.deepEqual(deep, { a: { b: '[TRUNCATED]' } });
+
+    // Circular objects do not throw
+    /** @type {Record<string, unknown>} */
+    const cyclic = { name: rawSecret };
+    cyclic.self = cyclic;
+    const cyclicOut = /** @type {Record<string, unknown>} */ (scrubSecretsDeep(cyclic, [rawSecret]));
+    assert.equal(cyclicOut.name, '[REDACTED]');
+    assert.equal(cyclicOut.self, '[CIRCULAR]');
+
+    // Longest-first avoids partial redaction leftovers
+    const longest = scrubSecretsDeep('tok=abc12345', ['abc1', 'abc12345']);
+    assert.equal(longest, 'tok=[REDACTED]');
+  });
+
+  it('formatApprovalArgsSummary prioritizes critical keys, redacts inline credentials, and caps length', () => {
+    const summary = formatApprovalArgsSummary(
+      {
+        goal: `Login with password=SecretPass99 and ${'x'.repeat(400)}`,
+        maxSteps: 8,
+        screen: 1,
+        elevated: true,
+        apiKey: 'sk-super-secret-value-1234567890',
+      },
+      { priorityKeys: ['maxSteps', 'screen', 'elevated'], maxLen: 200 }
+    );
+    assert.ok(summary.length <= 200);
+    assert.ok(summary.startsWith('{"maxSteps":8,"screen":1,"elevated":true,'));
+    assert.equal(summary.includes('SecretPass99'), false);
+
+    const shortCap = formatApprovalArgsSummary({ host: 'prod.internal', command: 'echo hello' }, { maxLen: 20 });
+    assert.equal(shortCap.length, 20);
+    assert.ok(shortCap.endsWith('...'));
+
+    assert.equal(formatApprovalArgsSummary(null), '{}');
+    assert.equal(formatApprovalArgsSummary('password=MyPass123'), 'password=[REDACTED]');
   });
 });

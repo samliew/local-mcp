@@ -9,7 +9,12 @@ import { LocalConnectorService } from '../../src/local-connector/service.js';
 import { LocalDbService } from '../../src/local-db/service.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
-import { isRemoteCallerContext, isRemoteRequest, isTargetAllowedForCaller } from '../../src/shared/remote-exposure.js';
+import {
+  isRemoteCallerContext,
+  isRemoteRequest,
+  isTargetAllowedForCaller,
+  normalizeCallerFlags,
+} from '../../src/shared/remote-exposure.js';
 
 describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
   it('classifies direct loopback vs tunneled/forwarded HTTP requests accurately', () => {
@@ -63,6 +68,19 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
     assert.equal(isRemoteCallerContext({ isLocalhost: false }), true);
     assert.equal(isRemoteCallerContext({ isRemoteClient: true }), true);
     assert.equal(isRemoteCallerContext({ isRemoteClient: false, isLocalhost: false }), false);
+
+    assert.deepEqual(normalizeCallerFlags(undefined), { isRemoteClient: false, isLocalhost: true });
+    assert.deepEqual(normalizeCallerFlags({ isLocalhost: true }), { isRemoteClient: false, isLocalhost: true });
+    assert.deepEqual(normalizeCallerFlags({ isLocalhost: false }), { isRemoteClient: true, isLocalhost: false });
+    assert.deepEqual(normalizeCallerFlags({ isRemoteClient: true }), { isRemoteClient: true, isLocalhost: false });
+    assert.deepEqual(normalizeCallerFlags({ isRemoteClient: true, isLocalhost: true }), {
+      isRemoteClient: true,
+      isLocalhost: false,
+    });
+    assert.deepEqual(normalizeCallerFlags({ isRemoteClient: false, isLocalhost: false }), {
+      isRemoteClient: false,
+      isLocalhost: false,
+    });
 
     assert.equal(isTargetAllowedForCaller({ allowRemoteMcp: false }, { isRemoteClient: false }), true);
     assert.equal(isTargetAllowedForCaller({ allowRemoteMcp: false }, { isRemoteClient: true }), false);

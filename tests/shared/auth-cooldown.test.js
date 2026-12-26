@@ -217,4 +217,69 @@ describe('Phase 2 — Failed-Auth Cooldown / Account-Lockout Guard', () => {
     assert.equal(result, 'ok');
     assert.equal(attempts, 2);
   });
+
+  it('run() wraps async operations, redacts stored reasons, and bounds maxEntries with expiry/FIFO eviction', async () => {
+    let nowMs = 2_000_000;
+    const tracker = new AuthCooldownTracker({ cooldownMs: 60_000, maxEntries: 2, now: () => nowMs });
+    const fp = computeCredentialFingerprint(['ssh', 'key-1']);
+    const isAuthErr = (/** @type {unknown} */ err) => err instanceof Error && /auth/i.test(err.message);
+
+    // Non-auth error is rethrown without triggering cooldown
+    await assert.rejects(
+      () =>
+        tracker.run('ssh', 'host-1', fp, isAuthErr, async () => {
+          throw new Error('network timeout');
+        }),
+      /network timeout/
+    );
+    assert.equal(tracker.check('ssh', 'host-1', fp).blocked, false);
+
+    // Auth error triggers cooldown and redacts inline credentials in stored/listed reason
+    await assert.rejects(
+      () =>
+        tracker.run('ssh', 'host-1', fp, isAuthErr, async () => {
+          throw new Error('auth rejected: password=SuperSecretPassword99 token=ghp_1234567890abcdef');
+        }),
+      /auth rejected/
+    );
+    const active = tracker.listActiveCooldowns();
+    assert.equal(active.length, 1);
+    assert.equal(active[0].reason.includes('SuperSecretPassword99'), false);
+    assert.equal(active[0].reason.includes('ghp_1234567890abcdef'), false);
+
+    // Subsequent run() with same fingerprint is blocked before calling fn
+    let called = false;
+    await assert.rejects(
+      () =>
+        tracker.run('ssh', 'host-1', fp, isAuthErr, async () => {
+          called = true;
+          return 'ok';
+        }),
+      /paused for 1m/i
+    );
+    assert.equal(called, false);
+
+    // Null/empty fingerprint bypasses cooldown tracking cleanly
+    const bypass = await tracker.run('ssh', 'host-1', null, isAuthErr, async () => 'bypass-ok');
+    assert.equal(bypass, 'bypass-ok');
+
+    // maxEntries = 2: adding host-2 fills cap; adding host-3 evicts oldest (host-1)
+    tracker.recordAuthFailure('ssh', 'host-2', fp, 'denied');
+    nowMs += 1_000;
+    tracker.recordAuthFailure('ssh', 'host-3', fp, 'denied');
+    const remaining = tracker
+      .listActiveCooldowns()
+      .map((e) => e.targetId)
+      .sort();
+    assert.deepEqual(remaining, ['host-2', 'host-3']);
+
+    // Expired entries are pruned before evicting active entries
+    nowMs += 59_001; // host-2 expired, host-3 still active (expires at +60_000 from 2_001_000)
+    tracker.recordAuthFailure('ssh', 'host-4', fp, 'denied');
+    const afterPrune = tracker
+      .listActiveCooldowns()
+      .map((e) => e.targetId)
+      .sort();
+    assert.deepEqual(afterPrune, ['host-3', 'host-4']);
+  });
 });

@@ -2,10 +2,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  createDeadlineController,
   parseJsonFromLlmText,
   runLlmToolLoop,
   runSingleLlmTurn,
+  runVisionActionLoop,
   sanitizeToolOutputForLlm,
+  withApprovalGuard,
 } from '../../src/shared/task-agent-runner.js';
 import { WebhookNotifier, buildWebhookRequest, redactWebhookText } from '../../src/shared/webhook-notifier.js';
 
@@ -383,3 +386,302 @@ describe('task-agent-runner', () => {
     });
   });
 }
+
+describe('createDeadlineController, withApprovalGuard, and runVisionActionLoop', () => {
+  it('createDeadlineController enforces timeout, propagates caller abort, and cleans up cleanly', async () => {
+    const timed = createDeadlineController(60);
+    await new Promise((resolve) => timed.signal.addEventListener('abort', resolve, { once: true }));
+    assert.equal(timed.isTimedOut(), true);
+    assert.match(String(timed.signal.reason?.message ?? ''), /exceeded time budget/);
+    timed.cleanup();
+
+    const preAc = new AbortController();
+    preAc.abort(new Error('caller cancelled'));
+    const preDeadline = createDeadlineController(60_000, preAc.signal);
+    assert.equal(preDeadline.signal.aborted, true);
+    assert.equal(preDeadline.isTimedOut(), false);
+    assert.match(String(preDeadline.signal.reason?.message ?? ''), /caller cancelled/);
+    preDeadline.cleanup();
+
+    const cleanDeadline = createDeadlineController(60_000);
+    cleanDeadline.cleanup();
+    assert.equal(cleanDeadline.signal.aborted, false);
+    assert.equal(cleanDeadline.isTimedOut(), false);
+  });
+
+  it('withApprovalGuard runs preCheck, fails closed, forwards options, and enforces postCheck TOCTOU', async () => {
+    /** @type {string[]} */
+    const order = [];
+
+    // Fails closed if requestApproval is missing, after preCheck runs.
+    await assert.rejects(
+      () =>
+        withApprovalGuard({
+          ctx: {},
+          toolName: 'desktop_run_task',
+          summary: 'click ok',
+          preCheck: () => {
+            order.push('pre');
+          },
+        }),
+      /unavailable \(fail closed\)/
+    );
+    assert.deepEqual(order, ['pre']);
+
+    // Pre-aborted signal rejects before calling requestApproval.
+    const preAc = new AbortController();
+    preAc.abort();
+    let reqCalled = false;
+    await assert.rejects(
+      () =>
+        withApprovalGuard({
+          ctx: {
+            requestApproval: async () => {
+              reqCalled = true;
+              return { approved: true };
+            },
+          },
+          toolName: 'desktop_run_task',
+          summary: 'x',
+          signal: preAc.signal,
+        }),
+      /aborted by caller/
+    );
+    assert.equal(reqCalled, false);
+
+    // Denied decision throws without invoking postCheck.
+    let postRan = false;
+    await assert.rejects(
+      () =>
+        withApprovalGuard({
+          ctx: {
+            requestApproval: async () => ({ approved: false, reason: 'Operator said no.' }),
+          },
+          toolName: 'desktop_run_task',
+          summary: 'x',
+          postCheck: () => {
+            postRan = true;
+          },
+        }),
+      /Operator said no/
+    );
+    assert.equal(postRan, false);
+
+    // Approved decision forwards options and runs postCheck(decision) after approval resolves.
+    order.length = 0;
+    const ac = new AbortController();
+    /** @type {Record<string, unknown> | undefined} */
+    let capturedOpts;
+    const decision = await withApprovalGuard({
+      ctx: {
+        requestApproval: async (name, summary, opts) => {
+          assert.equal(name, 'desktop_run_task');
+          assert.equal(summary, 'summary');
+          capturedOpts = opts;
+          order.push('approve');
+          return { approved: true, reason: 'ok', grantId: 'g-1' };
+        },
+      },
+      toolName: 'desktop_run_task',
+      summary: 'summary',
+      scopeKey: 'desktop:primary',
+      grantable: true,
+      maxGrantTtlMs: 300_000,
+      signal: ac.signal,
+      preCheck: () => {
+        order.push('pre');
+      },
+      postCheck: (d) => {
+        assert.equal(d.grantId, 'g-1');
+        order.push('post');
+      },
+    });
+    assert.equal(decision.approved, true);
+    assert.deepEqual(order, ['pre', 'approve', 'post']);
+    assert.deepEqual(capturedOpts, {
+      scopeKey: 'desktop:primary',
+      grantable: true,
+      maxGrantTtlMs: 300_000,
+      signal: ac.signal,
+    });
+
+    // TOCTOU: postCheck failure blocks even after approval resolves.
+    await assert.rejects(
+      () =>
+        withApprovalGuard({
+          ctx: {
+            requestApproval: async () => ({ approved: true, reason: 'ok' }),
+          },
+          toolName: 'desktop_run_task',
+          summary: 'x',
+          postCheck: () => {
+            throw new Error('Read-Only enabled during approval wait.');
+          },
+        }),
+      /Read-Only enabled/
+    );
+  });
+
+  it('runVisionActionLoop handles done, fail, maxSteps, maxConsecutiveFailures, policy blocks, timeout, and abort', async () => {
+    /** @type {string[]} */
+    const policyStages = [];
+    /** @type {string[]} */
+    const progressStatuses = [];
+    let stepNum = 0;
+
+    // 1. Happy path with validation failure recovery then done.
+    const doneRes = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      maxConsecutiveFailures: 2,
+      checkLivePolicy: (stage) => {
+        policyStages.push(stage);
+        return { allowed: true };
+      },
+      observe: async ({ step }) => ({ step, frame: `f${step}` }),
+      decideAction: async ({ step }) => {
+        stepNum = step;
+        if (step === 1) return { bad: true };
+        if (step === 2) return { type: 'click', x: 10, y: 20 };
+        return { type: 'done', summary: 'Finished cleanly.' };
+      },
+      validateAction: (raw) => {
+        const obj = /** @type {Record<string, unknown>} */ (raw);
+        if (obj.bad) return { ok: false, error: 'bad schema' };
+        return { ok: true, action: obj };
+      },
+      executeAction: async (action) => ({ executed: action.type }),
+      onProgress: (info) => {
+        progressStatuses.push(info.status);
+      },
+    });
+    assert.equal(stepNum, 3);
+    assert.equal(doneRes.status, 'done');
+    assert.equal(doneRes.completed, true);
+    assert.equal(doneRes.steps, 3);
+    assert.equal(doneRes.summary, 'Finished cleanly.');
+    assert.equal(doneRes.consecutiveFailures, 0);
+    assert.deepEqual(policyStages, ['observe', 'observe', 'execute', 'observe']);
+    assert.deepEqual(progressStatuses, ['running', 'done']);
+
+    // 2. Explicit fail action.
+    const failRes = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      observe: async () => ({}),
+      decideAction: async () => ({ type: 'fail', reason: 'Dialog missing.' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({}),
+    });
+    assert.equal(failRes.status, 'failed');
+    assert.equal(failRes.completed, false);
+    assert.equal(failRes.reason, 'Dialog missing.');
+
+    // 3. maxSteps reached.
+    const maxStepRes = await runVisionActionLoop({
+      maxSteps: 2,
+      timeoutMs: 5000,
+      observe: async () => ({}),
+      decideAction: async () => ({ type: 'wait' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({ ok: true }),
+    });
+    assert.equal(maxStepRes.status, 'max_steps');
+    assert.equal(maxStepRes.steps, 2);
+
+    // 4. maxConsecutiveFailures reached via executeAction returning { ok: false }.
+    const maxFailRes = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      maxConsecutiveFailures: 2,
+      observe: async () => ({}),
+      decideAction: async () => ({ type: 'click' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({ ok: false, error: 'click missed' }),
+    });
+    assert.equal(maxFailRes.status, 'max_failures');
+    assert.equal(maxFailRes.steps, 2);
+    assert.equal(maxFailRes.consecutiveFailures, 2);
+    assert.equal(maxFailRes.reason, 'click missed');
+
+    // 5. Live policy flipped between observe and execute blocks execution.
+    let observeDone = false;
+    let execCalled = false;
+    const policyRes = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      checkLivePolicy: (stage) => {
+        if (stage === 'execute' && observeDone) {
+          return { allowed: false, reason: 'Read-Only turned on' };
+        }
+        return true;
+      },
+      observe: async () => {
+        observeDone = true;
+        return {};
+      },
+      decideAction: async () => ({ type: 'click' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => {
+        execCalled = true;
+        return { ok: true };
+      },
+    });
+    assert.equal(policyRes.status, 'policy_blocked');
+    assert.equal(policyRes.reason, 'Read-Only turned on');
+    assert.equal(execCalled, false);
+
+    // 6. checkAbort hook stops cleanly.
+    const checkAbortRes = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      checkAbort: () => ({ aborted: true, reason: 'Failsafe corner triggered' }),
+      observe: async () => ({}),
+      decideAction: async () => ({ type: 'click' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({}),
+    });
+    assert.equal(checkAbortRes.status, 'aborted');
+    assert.equal(checkAbortRes.reason, 'Failsafe corner triggered');
+    assert.equal(checkAbortRes.steps, 0);
+
+    // 7. Shared total deadline timeout across steps.
+    const timeoutRes = await runVisionActionLoop({
+      maxSteps: 10,
+      timeoutMs: 60,
+      observe: async ({ signal }) => {
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(resolve, 500);
+          signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(t);
+              reject(new Error('aborted'));
+            },
+            { once: true }
+          );
+        });
+        return {};
+      },
+      decideAction: async () => ({ type: 'click' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({}),
+    });
+    assert.equal(timeoutRes.status, 'timed_out');
+
+    // 8. Caller AbortSignal aborts cleanly.
+    const callerAc = new AbortController();
+    callerAc.abort(new Error('user stop'));
+    const abortRes = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      signal: callerAc.signal,
+      observe: async () => ({}),
+      decideAction: async () => ({ type: 'click' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({}),
+    });
+    assert.equal(abortRes.status, 'aborted');
+    assert.equal(abortRes.reason, 'user stop');
+  });
+});

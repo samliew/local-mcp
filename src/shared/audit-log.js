@@ -97,6 +97,181 @@ export function redactInlineCredentials(text) {
   return out;
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DEFAULT_APPROVAL_ARGS_MAX_LEN = 200;
+
+/**
+ * Builds a deduplicated, longest-first list of literal secret needles (including URL-encoded variants).
+ *
+ * @param {Iterable<unknown> | null | undefined} secrets
+ * @param {number} minLen
+ * @returns {string[]}
+ */
+function buildSecretNeedles(secrets, minLen) {
+  if (!secrets) return [];
+  /** @type {Set<string>} */
+  const set = new Set();
+  for (const raw of secrets) {
+    if (typeof raw !== 'string' || raw.length < minLen) continue;
+    set.add(raw);
+    try {
+      const encoded = encodeURIComponent(raw);
+      if (encoded !== raw && encoded.length >= minLen) {
+        set.add(encoded);
+      }
+    } catch {
+      // Ignore malformed lone surrogates that encodeURIComponent rejects.
+    }
+  }
+  return [...set].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Replaces every secret needle in `text` and optionally applies `redactInlineCredentials()`.
+ *
+ * @param {string} text
+ * @param {string[]} needles
+ * @param {boolean} redactInline
+ * @returns {string}
+ */
+function scrubString(text, needles, redactInline) {
+  let out = text;
+  for (const needle of needles) {
+    if (out.includes(needle)) {
+      out = out.split(needle).join('[REDACTED]');
+    }
+  }
+  return redactInline ? redactInlineCredentials(out) : out;
+}
+
+/**
+ * Deeply scrubs secret strings (and optionally their URL-encoded forms, object keys,
+ * and inline credentials) from primitives, arrays, and plain objects.
+ *
+ * Enforces `maxDepth` (returning `'[TRUNCATED]'` past `maxDepth`), guards against circular
+ * references, and skips `__proto__`, `constructor`, and `prototype` keys.
+ *
+ * @param {unknown} value
+ * @param {Iterable<unknown> | null | undefined} secrets
+ * @param {{ minLen?: number, maxDepth?: number, scrubKeys?: boolean, redactInline?: boolean }} [options]
+ * @returns {unknown}
+ */
+export function scrubSecretsDeep(
+  value,
+  secrets,
+  { minLen = 4, maxDepth = 16, scrubKeys = true, redactInline = true } = {}
+) {
+  const effectiveMinLen = Number.isFinite(minLen) && minLen > 0 ? Math.floor(minLen) : 4;
+  const effectiveMaxDepth = Number.isFinite(maxDepth) && maxDepth >= 0 ? Math.floor(maxDepth) : 16;
+  const needles = buildSecretNeedles(secrets, effectiveMinLen);
+  /** @type {WeakSet<object>} */
+  const seen = new WeakSet();
+
+  /**
+   * @param {unknown} node
+   * @param {number} depth
+   * @returns {unknown}
+   */
+  const walk = (node, depth) => {
+    if (depth > effectiveMaxDepth) return '[TRUNCATED]';
+    if (node === null || node === undefined) return node;
+    if (typeof node === 'string') return scrubString(node, needles, redactInline);
+    if (typeof node !== 'object') return node;
+    if (node instanceof Date || node instanceof RegExp) return node;
+    if (seen.has(node)) return '[CIRCULAR]';
+    seen.add(node);
+    try {
+      if (Array.isArray(node)) {
+        return node.map((item) => walk(item, depth + 1));
+      }
+      /** @type {Record<string, unknown>} */
+      const out = {};
+      for (const [rawKey, rawVal] of Object.entries(/** @type {Record<string, unknown>} */ (node))) {
+        if (UNSAFE_OBJECT_KEYS.has(rawKey)) continue;
+        const key = scrubKeys ? scrubString(rawKey, needles, redactInline) : rawKey;
+        if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+        out[key] = walk(rawVal, depth + 1);
+      }
+      return out;
+    } finally {
+      seen.delete(node);
+    }
+  };
+
+  return walk(value, 0);
+}
+
+/**
+ * Formats tool call arguments into a compact, inline-credential-redacted JSON summary
+ * for approval prompts, placing `priorityKeys` first so critical short fields (e.g.
+ * `maxSteps`, `screen`, `elevated`, `action`, `host`) are never truncated away by long fields.
+ *
+ * @param {unknown} args
+ * @param {{ priorityKeys?: string[], maxLen?: number }} [options]
+ * @returns {string}
+ */
+export function formatApprovalArgsSummary(args, { priorityKeys = [], maxLen = DEFAULT_APPROVAL_ARGS_MAX_LEN } = {}) {
+  const limit = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : DEFAULT_APPROVAL_ARGS_MAX_LEN;
+  /** @param {string} text */
+  const cap = (text) => {
+    if (text.length <= limit) return text;
+    return limit <= 3 ? text.slice(0, limit) : `${text.slice(0, limit - 3)}...`;
+  };
+
+  if (args === null || args === undefined) return '{}';
+  if (typeof args !== 'object') {
+    return cap(redactInlineCredentials(String(args)));
+  }
+
+  /**
+   * @param {unknown} node
+   * @param {number} depth
+   * @returns {unknown}
+   */
+  const sanitizeApprovalValue = (node, depth) => {
+    if (depth > 4) return '[...]';
+    if (node === null || node === undefined) return node;
+    if (typeof node === 'string') return redactInlineCredentials(node);
+    if (typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((item) => sanitizeApprovalValue(item, depth + 1));
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (node))) {
+      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : sanitizeApprovalValue(v, depth + 1);
+    }
+    return out;
+  };
+
+  try {
+    /** @type {unknown} */
+    let ordered;
+    if (Array.isArray(args)) {
+      ordered = sanitizeApprovalValue(args, 0);
+    } else {
+      const record = /** @type {Record<string, unknown>} */ (args);
+      /** @type {Record<string, unknown>} */
+      const prioritized = {};
+      /** @type {Set<string>} */
+      const added = new Set();
+      for (const pk of priorityKeys) {
+        if (UNSAFE_OBJECT_KEYS.has(pk) || added.has(pk)) continue;
+        if (!Object.prototype.hasOwnProperty.call(record, pk)) continue;
+        added.add(pk);
+        prioritized[pk] = SENSITIVE_KEY_PATTERN.test(pk) ? '[REDACTED]' : sanitizeApprovalValue(record[pk], 1);
+      }
+      for (const [k, v] of Object.entries(record)) {
+        if (UNSAFE_OBJECT_KEYS.has(k) || added.has(k)) continue;
+        prioritized[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : sanitizeApprovalValue(v, 1);
+      }
+      ordered = prioritized;
+    }
+    return cap(JSON.stringify(ordered));
+  } catch {
+    return cap(redactInlineCredentials(String(args)));
+  }
+}
+
 /**
  * Recursively redacts sensitive keys, inline credentials, and active tokens before formatting an argument summary or payload.
  *

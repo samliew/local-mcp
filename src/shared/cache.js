@@ -9,13 +9,17 @@ import { LRUCache } from 'lru-cache';
  *
  * @template {string} K
  * @template {{}} V
- * @param {{ max?: number, ttlMs?: number }} [opts]
+ * @param {{ max?: number, ttlMs?: number, dispose?: (value: V, key: K, reason: string) => void }} [opts]
  */
 export function createTtlCache(opts = {}) {
   const max = Math.max(1, Number(opts.max ?? 128));
   const ttl = Math.max(1, Number(opts.ttlMs ?? 30_000));
   /** @type {LRUCache<K, V>} */
-  const cache = new LRUCache({ max, ttl });
+  const cache = new LRUCache({
+    max,
+    ttl,
+    ...(typeof opts.dispose === 'function' ? { dispose: opts.dispose } : {}),
+  });
   let hits = 0;
   let misses = 0;
   let sets = 0;
@@ -72,6 +76,24 @@ export function createTtlCache(opts = {}) {
         }
       }
       return removed;
+    },
+
+    /**
+     * Iterates over non-expired cache keys.
+     *
+     * @returns {Generator<K, void, unknown>}
+     */
+    keys() {
+      return cache.keys();
+    },
+
+    /**
+     * Iterates over non-expired `[key, value]` cache entries.
+     *
+     * @returns {Generator<[K, V], void, unknown>}
+     */
+    entries() {
+      return cache.entries();
     },
 
     clear() {

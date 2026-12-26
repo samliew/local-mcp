@@ -66,20 +66,23 @@ export function parseJsonFromLlmText(text) {
  * @param {AbortSignal} [callerSignal]
  * @returns {{ signal: AbortSignal, isTimedOut: () => boolean, cleanup: () => void }}
  */
-function createDeadlineController(timeoutMs, callerSignal) {
+export function createDeadlineController(timeoutMs, callerSignal) {
   const ac = new AbortController();
   let timedOut = false;
+  /** @type {() => void} */
+  const onCallerAbort = () => {
+    clearTimeout(timer);
+    ac.abort(callerSignal?.reason ?? new Error('Task aborted by caller.'));
+  };
   const timer = setTimeout(
     () => {
       timedOut = true;
+      callerSignal?.removeEventListener('abort', onCallerAbort);
       ac.abort(new Error(`Task exceeded time budget (${Math.round(timeoutMs / 1000)}s).`));
     },
     Math.max(50, timeoutMs)
   );
 
-  const onCallerAbort = () => {
-    ac.abort(callerSignal?.reason ?? new Error('Task aborted by caller.'));
-  };
   if (callerSignal) {
     if (callerSignal.aborted) onCallerAbort();
     else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
@@ -290,6 +293,379 @@ export async function runLlmToolLoop(opts) {
       throw new Error(`Task exceeded time budget (${Math.round(timeoutMs / 1000)}s).`);
     }
     throw err;
+  } finally {
+    deadline.cleanup();
+  }
+}
+
+/**
+ * Executes an approval-gated operation with optional pre-flight policy check, fail-closed
+ * approval verification, and mandatory post-approval TOCTOU re-check before returning.
+ *
+ * @param {{
+ *   ctx?: { requestApproval?: (toolName: string, summary: string | null, opts?: Record<string, unknown>) => Promise<{ approved?: boolean, reason?: string, grantId?: string }> } | null,
+ *   toolName: string,
+ *   summary: string | null,
+ *   scopeKey?: string,
+ *   grantable?: boolean,
+ *   maxGrantTtlMs?: number,
+ *   preview?: import('./approval-queue.js').ApprovalPreview | null,
+ *   preCheck?: () => Promise<void> | void,
+ *   postCheck?: (decision: { approved: true, reason?: string, grantId?: string }) => Promise<void> | void,
+ *   signal?: AbortSignal,
+ * }} opts
+ * @returns {Promise<{ approved: true, reason?: string, grantId?: string }>}
+ */
+export async function withApprovalGuard(opts) {
+  if (opts.preCheck) {
+    await opts.preCheck();
+  }
+  if (typeof opts.ctx?.requestApproval !== 'function') {
+    throw new Error(`Approval required for "${opts.toolName}", but requestApproval is unavailable (fail closed).`);
+  }
+  if (opts.signal?.aborted) {
+    const reason = opts.signal.reason;
+    throw reason instanceof Error && reason.name !== 'AbortError' ? reason : new Error('Task aborted by caller.');
+  }
+  /** @type {Record<string, unknown>} */
+  const reqOpts = {};
+  if (opts.scopeKey !== undefined) reqOpts.scopeKey = opts.scopeKey;
+  if (opts.grantable !== undefined) reqOpts.grantable = opts.grantable;
+  if (opts.maxGrantTtlMs !== undefined) reqOpts.maxGrantTtlMs = opts.maxGrantTtlMs;
+  if (opts.preview !== undefined) reqOpts.preview = opts.preview;
+  if (opts.signal !== undefined) reqOpts.signal = opts.signal;
+
+  const decision = await opts.ctx.requestApproval(opts.toolName, opts.summary, reqOpts);
+  if (!decision?.approved) {
+    throw new Error(decision?.reason || `Operator denied approval for "${opts.toolName}".`);
+  }
+  const approvedDecision = /** @type {{ approved: true, reason?: string, grantId?: string }} */ (decision);
+  if (opts.postCheck) {
+    await opts.postCheck(approvedDecision);
+  }
+  return approvedDecision;
+}
+
+/**
+ * Normalizes a `checkAbort` hook return value into an optional abort reason string.
+ *
+ * @param {unknown} result
+ * @returns {string | null}
+ */
+function parseAbortResult(result) {
+  if (!result) return null;
+  if (typeof result === 'string') return result;
+  if (typeof result === 'object' && result !== null && /** @type {{ aborted?: unknown }} */ (result).aborted) {
+    const reason = /** @type {{ reason?: unknown }} */ (result).reason;
+    return typeof reason === 'string' && reason.trim() ? reason.trim() : 'Task aborted.';
+  }
+  return 'Task aborted.';
+}
+
+/**
+ * Normalizes a `checkLivePolicy` hook return value into an optional block reason string.
+ *
+ * @param {unknown} result
+ * @returns {string | null}
+ */
+function parsePolicyResult(result) {
+  if (result === false) return 'Blocked by live policy.';
+  if (
+    typeof result === 'object' &&
+    result !== null &&
+    /** @type {{ allowed?: unknown }} */ (result).allowed === false
+  ) {
+    const reason = /** @type {{ reason?: unknown }} */ (result).reason;
+    return typeof reason === 'string' && reason.trim() ? reason.trim() : 'Blocked by live policy.';
+  }
+  return null;
+}
+
+/**
+ * @typedef {Object} VisionActionStepRecord
+ * @property {number} step
+ * @property {boolean} ok
+ * @property {'observe' | 'decide' | 'validate' | 'execute' | 'terminal'} stage
+ * @property {Record<string, unknown> | null} action
+ * @property {unknown} [result]
+ * @property {string} [error]
+ */
+
+/**
+ * @typedef {Object} VisionActionLoopResult
+ * @property {'done' | 'failed' | 'aborted' | 'timed_out' | 'max_steps' | 'max_failures' | 'policy_blocked'} status
+ * @property {boolean} completed
+ * @property {number} steps
+ * @property {string} summary
+ * @property {string | null} reason
+ * @property {VisionActionStepRecord[]} history
+ * @property {number} consecutiveFailures
+ */
+
+/**
+ * Executes a bounded observe -> LLM -> validate -> execute loop under a single shared deadline.
+ * Checks `checkAbort()` and `checkLivePolicy()` before every `observe` AND before every `executeAction`.
+ *
+ * @param {{
+ *   maxSteps: number,
+ *   timeoutMs: number,
+ *   signal?: AbortSignal,
+ *   maxConsecutiveFailures?: number,
+ *   checkLivePolicy?: (stage: 'observe' | 'execute', signal: AbortSignal) => Promise<boolean | { allowed: boolean, reason?: string } | void> | boolean | { allowed: boolean, reason?: string } | void,
+ *   checkAbort?: (signal: AbortSignal) => Promise<boolean | string | { aborted: boolean, reason?: string } | void> | boolean | string | { aborted: boolean, reason?: string } | void,
+ *   observe: (ctx: { step: number, maxSteps: number, signal: AbortSignal, history: VisionActionStepRecord[] }) => Promise<unknown>,
+ *   decideAction: (ctx: { step: number, maxSteps: number, observation: unknown, signal: AbortSignal, history: VisionActionStepRecord[] }) => Promise<unknown>,
+ *   validateAction: (raw: unknown) => Record<string, unknown> | { ok: true, action: Record<string, unknown> } | { ok: false, error?: string } | null | undefined,
+ *   executeAction: (action: Record<string, unknown>, ctx: { step: number, maxSteps: number, observation: unknown, signal: AbortSignal, history: VisionActionStepRecord[] }) => Promise<unknown>,
+ *   onStep?: (record: VisionActionStepRecord) => Promise<void> | void,
+ *   onProgress?: (info: { step: number, maxSteps: number, status: VisionActionLoopResult['status'] | 'running', action?: Record<string, unknown> | null, observation?: unknown }) => Promise<void> | void,
+ * }} opts
+ * @returns {Promise<VisionActionLoopResult>}
+ */
+export async function runVisionActionLoop(opts) {
+  const maxSteps = Math.max(1, Math.floor(opts.maxSteps || 1));
+  const timeoutMs = Math.max(50, opts.timeoutMs || 120_000);
+  const maxConsecutiveFailures = Math.max(1, Math.floor(opts.maxConsecutiveFailures ?? 3));
+  const deadline = createDeadlineController(timeoutMs, opts.signal);
+  /** @type {VisionActionStepRecord[]} */
+  const history = [];
+  let consecutiveFailures = 0;
+  let lastStep = 0;
+
+  /**
+   * @param {VisionActionLoopResult['status']} status
+   * @param {number} steps
+   * @param {string} summary
+   * @param {string | null} reason
+   * @returns {VisionActionLoopResult}
+   */
+  const buildResult = (status, steps, summary, reason) => ({
+    status,
+    completed: status === 'done',
+    steps,
+    summary,
+    reason,
+    history,
+    consecutiveFailures,
+  });
+
+  /**
+   * Checks shared deadline and caller abort/policy guards before `stage`.
+   *
+   * @param {'observe' | 'execute'} stage
+   * @param {number} steps
+   * @returns {Promise<VisionActionLoopResult | null>}
+   */
+  const runGuards = async (stage, steps) => {
+    if (deadline.signal.aborted) {
+      if (deadline.isTimedOut()) {
+        const msg = `Task exceeded time budget (${Math.round(timeoutMs / 1000)}s).`;
+        return buildResult('timed_out', steps, msg, msg);
+      }
+      const rawReason = deadline.signal.reason;
+      const msg =
+        rawReason instanceof Error && rawReason.name !== 'AbortError' ? rawReason.message : 'Task aborted by caller.';
+      return buildResult('aborted', steps, msg, msg);
+    }
+    if (opts.checkAbort) {
+      try {
+        const abortReason = parseAbortResult(await opts.checkAbort(deadline.signal));
+        if (abortReason) {
+          return buildResult('aborted', steps, abortReason, abortReason);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return buildResult('aborted', steps, msg, msg);
+      }
+    }
+    if (opts.checkLivePolicy) {
+      try {
+        const policyReason = parsePolicyResult(await opts.checkLivePolicy(stage, deadline.signal));
+        if (policyReason) {
+          return buildResult('policy_blocked', steps, policyReason, policyReason);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return buildResult('policy_blocked', steps, msg, msg);
+      }
+    }
+    return null;
+  };
+
+  /**
+   * @param {number} step
+   * @param {VisionActionStepRecord['stage']} stage
+   * @param {Record<string, unknown> | null} action
+   * @param {string} error
+   * @returns {Promise<VisionActionLoopResult | null>}
+   */
+  const recordFailure = async (step, stage, action, error) => {
+    consecutiveFailures += 1;
+    /** @type {VisionActionStepRecord} */
+    const rec = { step, ok: false, stage, action, error };
+    history.push(rec);
+    await opts.onStep?.(rec);
+    if (consecutiveFailures >= maxConsecutiveFailures) {
+      const msg = `Stopped after ${consecutiveFailures} consecutive failure(s): ${error}`;
+      return buildResult('max_failures', step, msg, error);
+    }
+    return null;
+  };
+
+  try {
+    for (let step = 1; step <= maxSteps; step++) {
+      const observeGuard = await runGuards('observe', lastStep);
+      if (observeGuard) return observeGuard;
+      lastStep = step;
+
+      /** @type {unknown} */
+      let observation;
+      try {
+        observation = await opts.observe({ step, maxSteps, signal: deadline.signal, history });
+      } catch (err) {
+        const postErrGuard = await runGuards('observe', step);
+        if (postErrGuard && postErrGuard.status !== 'policy_blocked') return postErrGuard;
+        const msg = err instanceof Error ? err.message : String(err);
+        const failRes = await recordFailure(step, 'observe', null, msg);
+        if (failRes) return failRes;
+        continue;
+      }
+
+      if (deadline.signal.aborted) {
+        const guard = await runGuards('observe', step);
+        if (guard) return guard;
+      }
+
+      /** @type {unknown} */
+      let rawAction;
+      try {
+        rawAction = await opts.decideAction({ step, maxSteps, observation, signal: deadline.signal, history });
+      } catch (err) {
+        const postErrGuard = await runGuards('observe', step);
+        if (postErrGuard && postErrGuard.status !== 'policy_blocked') return postErrGuard;
+        const msg = err instanceof Error ? err.message : String(err);
+        const failRes = await recordFailure(step, 'decide', null, msg);
+        if (failRes) return failRes;
+        continue;
+      }
+
+      if (deadline.signal.aborted) {
+        const guard = await runGuards('execute', step);
+        if (guard) return guard;
+      }
+
+      /** @type {Record<string, unknown> | null} */
+      let validatedAction = null;
+      /** @type {string | null} */
+      let validationError = null;
+      try {
+        const checked = opts.validateAction(rawAction);
+        if (!checked || typeof checked !== 'object' || Array.isArray(checked)) {
+          validationError = 'Invalid action returned by model.';
+        } else if ('ok' in checked && checked.ok === false) {
+          validationError =
+            typeof checked.error === 'string' && checked.error.trim()
+              ? checked.error.trim()
+              : 'Action validation failed.';
+        } else if ('ok' in checked && checked.ok === true && checked.action && typeof checked.action === 'object') {
+          validatedAction = /** @type {Record<string, unknown>} */ (checked.action);
+        } else {
+          validatedAction = /** @type {Record<string, unknown>} */ (checked);
+        }
+      } catch (err) {
+        validationError = err instanceof Error ? err.message : String(err);
+      }
+
+      if (validationError || !validatedAction) {
+        const failRes = await recordFailure(step, 'validate', null, validationError || 'Invalid action.');
+        if (failRes) return failRes;
+        continue;
+      }
+
+      const actionKind =
+        typeof validatedAction.type === 'string'
+          ? validatedAction.type
+          : typeof validatedAction.action === 'string'
+            ? validatedAction.action
+            : '';
+
+      if (actionKind === 'done') {
+        const summary =
+          typeof validatedAction.summary === 'string' && validatedAction.summary.trim()
+            ? validatedAction.summary.trim()
+            : typeof validatedAction.reason === 'string' && validatedAction.reason.trim()
+              ? validatedAction.reason.trim()
+              : 'Task completed.';
+        /** @type {VisionActionStepRecord} */
+        const rec = { step, ok: true, stage: 'terminal', action: validatedAction };
+        history.push(rec);
+        await opts.onStep?.(rec);
+        await opts.onProgress?.({ step, maxSteps, status: 'done', action: validatedAction, observation });
+        return buildResult('done', step, summary, null);
+      }
+
+      if (actionKind === 'fail') {
+        const reason =
+          typeof validatedAction.reason === 'string' && validatedAction.reason.trim()
+            ? validatedAction.reason.trim()
+            : typeof validatedAction.error === 'string' && validatedAction.error.trim()
+              ? validatedAction.error.trim()
+              : typeof validatedAction.summary === 'string' && validatedAction.summary.trim()
+                ? validatedAction.summary.trim()
+                : 'Task failed.';
+        /** @type {VisionActionStepRecord} */
+        const rec = { step, ok: false, stage: 'terminal', action: validatedAction, error: reason };
+        history.push(rec);
+        await opts.onStep?.(rec);
+        await opts.onProgress?.({ step, maxSteps, status: 'failed', action: validatedAction, observation });
+        return buildResult('failed', step, reason, reason);
+      }
+
+      const executeGuard = await runGuards('execute', step);
+      if (executeGuard) return executeGuard;
+
+      try {
+        const execResult = await opts.executeAction(validatedAction, {
+          step,
+          maxSteps,
+          observation,
+          signal: deadline.signal,
+          history,
+        });
+        if (
+          execResult &&
+          typeof execResult === 'object' &&
+          !Array.isArray(execResult) &&
+          /** @type {{ ok?: unknown }} */ (execResult).ok === false
+        ) {
+          const errMsg = String(
+            /** @type {{ error?: unknown }} */ (execResult).error || 'Action execution returned ok: false.'
+          );
+          const failRes = await recordFailure(step, 'execute', validatedAction, errMsg);
+          if (failRes) return failRes;
+          continue;
+        }
+        consecutiveFailures = 0;
+        /** @type {VisionActionStepRecord} */
+        const rec = { step, ok: true, stage: 'execute', action: validatedAction, result: execResult };
+        history.push(rec);
+        await opts.onStep?.(rec);
+        await opts.onProgress?.({ step, maxSteps, status: 'running', action: validatedAction, observation });
+      } catch (err) {
+        const postErrGuard = await runGuards('execute', step);
+        if (postErrGuard && postErrGuard.status !== 'policy_blocked') return postErrGuard;
+        const msg = err instanceof Error ? err.message : String(err);
+        const failRes = await recordFailure(step, 'execute', validatedAction, msg);
+        if (failRes) return failRes;
+      }
+    }
+
+    return buildResult(
+      'max_steps',
+      lastStep,
+      `Reached maxSteps (${maxSteps}) before completion.`,
+      `Reached maxSteps (${maxSteps}).`
+    );
   } finally {
     deadline.cleanup();
   }

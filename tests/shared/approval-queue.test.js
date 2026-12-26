@@ -212,3 +212,69 @@ it('ApprovalQueue.runWithWorkflowGrant auto-approves non-elevated requests insid
   assert.match(res.reason || '', /Pre-approved by workflow run run-123/);
   assert.equal(q.getPending().length, 0);
 });
+
+it('ApprovalQueue enforces maxGrantTtlMs on snapshots and clamps granted TTLs (including Infinity)', async () => {
+  const now = 1_700_000_000_000;
+  const queue = new ApprovalQueue(() => now);
+
+  // Clamps longer requested duration to maxGrantTtlMs
+  const p1 = queue.requestApproval({
+    toolName: 'terminal_exec',
+    argsSummary: 'echo hi',
+    clientIp: '127.0.0.1',
+    timeoutMs: 5_000,
+    scopeKey: 'cwd:/repo',
+    maxGrantTtlMs: 120_000,
+  });
+  const snap1 = queue.getPending()[0];
+  assert.equal(snap1.maxGrantTtlMs, 120_000);
+  assert.equal(queue.decide(snap1.id, true, 'ok', { durationMs: 900_000 }), true);
+  const r1 = await p1;
+  assert.ok(r1.grantId);
+  assert.equal(queue.listGrants()[0].remainingMs, 120_000);
+
+  // Clamps Infinity to finite non-zero maxGrantTtlMs
+  const p2 = queue.requestApproval({
+    toolName: 'browser_click',
+    argsSummary: 'btn',
+    clientIp: '127.0.0.1',
+    timeoutMs: 5_000,
+    scopeKey: 'domain:example.com',
+    maxGrantTtlMs: 30_000,
+  });
+  const snap2 = queue.getPending()[0];
+  assert.equal(snap2.maxGrantTtlMs, 30_000);
+  assert.equal(queue.decide(snap2.id, true, 'ok', { durationMs: Infinity }), true);
+  await p2;
+  const g2 = queue.listGrants().find((g) => g.toolName === 'browser_click');
+  assert.ok(g2 && g2.remainingMs === 30_000);
+
+  // Preserves shorter requested duration below maxGrantTtlMs
+  const p3 = queue.requestApproval({
+    toolName: 'folder_write',
+    argsSummary: 'a.txt',
+    clientIp: '127.0.0.1',
+    timeoutMs: 5_000,
+    scopeKey: 'mount:docs',
+    maxGrantTtlMs: 180_000,
+  });
+  const snap3 = queue.getPending()[0];
+  assert.equal(queue.decide(snap3.id, true, 'ok', { durationMs: 45_000 }), true);
+  await p3;
+  const g3 = queue.listGrants().find((g) => g.toolName === 'folder_write');
+  assert.ok(g3 && g3.remainingMs === 45_000);
+
+  // Ignores non-positive / invalid maxGrantTtlMs and omits from snapshot
+  const p4 = queue.requestApproval({
+    toolName: 'ssh_exec',
+    argsSummary: 'ls',
+    clientIp: '127.0.0.1',
+    timeoutMs: 5_000,
+    scopeKey: 'host:a',
+    maxGrantTtlMs: -100,
+  });
+  const snap4 = queue.getPending()[0];
+  assert.equal(snap4.maxGrantTtlMs, undefined);
+  queue.decide(snap4.id, false, 'cancel');
+  await p4;
+});

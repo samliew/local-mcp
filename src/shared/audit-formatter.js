@@ -3,16 +3,26 @@
 /**
  * Escapes HTML special characters.
  *
- * @param {string} str
+ * @param {unknown} str
  * @returns {string}
  */
 export function escapeHtml(str) {
-  return String(str)
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/**
+ * Escapes XML/SVG special characters.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function escapeXml(value) {
+  return escapeHtml(value);
 }
 
 export const ALLOWED_AUDIT_OUTCOMES = new Set([

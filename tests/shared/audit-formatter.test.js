@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import {
   escapeHtml,
+  escapeXml,
   getAuditClientScript,
   renderAuditRowHtml,
   renderAuditRowsHtml,
@@ -308,8 +309,12 @@ describe('audit-formatter & full payload storage', () => {
       );
       assert.equal(summarizeAuditPayload({ toolName: 'x', argsPayload: '' }).summary, '—');
 
-      // HTML rendering helpers & escapeHtml
+      // HTML/XML rendering helpers & escapeHtml / escapeXml
       assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
+      assert.equal(escapeHtml(null), '');
+      assert.equal(escapeHtml(undefined), '');
+      assert.equal(escapeXml(`<svg data-x="1">'&</svg>`), '&lt;svg data-x=&quot;1&quot;&gt;&#39;&amp;&lt;/svg&gt;');
+      assert.equal(escapeXml(null), '');
       assert.match(renderAuditTableHeadHtml(), /<thead>/);
       assert.match(renderAuditRowsHtml([], 'Nothing yet'), /Nothing yet/);
       const rowHtml = renderAuditRowHtml(

@@ -32,6 +32,19 @@ export function isRemoteCallerContext(ctx) {
 }
 
 /**
+ * Normalizes caller locality flags from an auth or tool context into explicit booleans.
+ *
+ * @param {RemoteExposureContext | null | undefined} auth
+ * @returns {{ isRemoteClient: boolean, isLocalhost: boolean }}
+ */
+export function normalizeCallerFlags(auth) {
+  return {
+    isRemoteClient: Boolean(auth?.isRemoteClient ?? auth?.isLocalhost === false),
+    isLocalhost: auth?.isLocalhost !== false && !auth?.isRemoteClient,
+  };
+}
+
+/**
  * Evaluates whether a target (mount, DB connection, connector, workflow, SSH host)
  * is visible and callable by the current caller under the Local vs Remote AI gate.
  *

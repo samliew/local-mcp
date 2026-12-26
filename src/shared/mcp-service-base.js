@@ -1,5 +1,8 @@
 // @ts-check
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { formatAuditArgs, redactInlineCredentials } from './audit-log.js';
 import { PACKAGE_VERSION } from './config.js';
 import {
@@ -74,6 +77,169 @@ export function raceAbort(promise, signal) {
       }
     );
   });
+}
+
+/** @type {ReadonlySet<string>} */
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Returns `true` when `key` is a prototype-pollution-sensitive object property name.
+ *
+ * @param {unknown} key
+ * @returns {boolean}
+ */
+export function isUnsafeObjectKey(key) {
+  return typeof key === 'string' && UNSAFE_OBJECT_KEYS.has(key);
+}
+
+/**
+ * Safely parses `value` as a base-10 integer, falling back to `fallback` when non-numeric
+ * or non-finite, then clamps the result to `[min, max]`.
+ *
+ * @param {unknown} value
+ * @param {number} min
+ * @param {number} max
+ * @param {number} fallback
+ * @returns {number}
+ */
+export function clampInt(value, min, max, fallback) {
+  const safeFallback = Math.min(max, Math.max(min, Math.trunc(fallback)));
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return safeFallback;
+  }
+  let parsed = Number.NaN;
+  if (typeof value === 'number') {
+    parsed = value;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    parsed = trimmed === '' ? Number.NaN : Number(trimmed);
+  }
+  if (!Number.isFinite(parsed)) {
+    return safeFallback;
+  }
+  return Math.min(max, Math.max(min, Math.trunc(parsed)));
+}
+
+/**
+ * Creates a cached loader for an MCP App HTML panel relative to a module's `import.meta.url`.
+ * Resolves `relPath` via `fileURLToPath`, caches UTF-8 contents after the first read,
+ * and caches `null` when the file is missing or unreadable.
+ *
+ * @param {string} metaUrl
+ * @param {string} relPath
+ * @returns {() => string | null}
+ */
+export function createPanelHtmlLoader(metaUrl, relPath) {
+  const fullPath = path.resolve(path.dirname(fileURLToPath(metaUrl)), relPath);
+  /** @type {string | null | undefined} */
+  let cached;
+  return () => {
+    if (cached !== undefined) return cached;
+    try {
+      cached = fs.readFileSync(fullPath, 'utf8');
+    } catch {
+      cached = null;
+    }
+    return cached;
+  };
+}
+
+/**
+ * Sleeps for `ms` milliseconds, rejecting early if `signal` aborts.
+ * Cleans up both the timer and abort listener in `finally`, and intentionally
+ * never calls `.unref()` on the timer (Node 22 awaited-promise safety).
+ *
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+export async function sleepAbortable(ms, signal) {
+  const abortError = () => {
+    const reason = signal?.reason;
+    if (reason instanceof Error && reason.name !== 'AbortError') return reason;
+    return new Error('Task aborted by caller.');
+  };
+  if (signal?.aborted) throw abortError();
+  const delay = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {(() => void) | undefined} */
+  let onAbort;
+  try {
+    await new Promise((resolve, reject) => {
+      onAbort = () => reject(abortError());
+      timer = setTimeout(resolve, delay);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
+ * Runs `workerFn` over `items` with bounded concurrency, preserving input order in the returned array.
+ * Supports cooperative cancellation via `AbortSignal` and fail-fast scheduling via `stopOnError`.
+ *
+ * @template T
+ * @template R
+ * @param {readonly T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number, signal?: AbortSignal) => Promise<R> | R} workerFn
+ * @param {{ signal?: AbortSignal, stopOnError?: boolean }} [options]
+ * @returns {Promise<R[]>}
+ */
+export async function runWithConcurrency(items, concurrency, workerFn, options = {}) {
+  const { signal, stopOnError = false } = options;
+  const list = Array.from(items);
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Operation aborted.');
+  }
+  if (list.length === 0) return [];
+
+  const limit = Math.max(1, Math.min(list.length, Math.floor(Number.isFinite(concurrency) ? concurrency : 1)));
+  /** @type {R[]} */
+  const results = new Array(list.length);
+  let nextIndex = 0;
+  let hasError = false;
+  /** @type {unknown} */
+  let firstError;
+  let stopped = false;
+
+  const runWorker = async () => {
+    while (true) {
+      if (stopped) return;
+      if (signal?.aborted) {
+        stopped = true;
+        if (!hasError) {
+          hasError = true;
+          firstError = signal.reason instanceof Error ? signal.reason : new Error('Operation aborted.');
+        }
+        return;
+      }
+      const idx = nextIndex++;
+      if (idx >= list.length) return;
+      try {
+        results[idx] = await workerFn(list[idx], idx, signal);
+      } catch (err) {
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        if (stopOnError || signal?.aborted) {
+          stopped = true;
+          return;
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  if (hasError) throw firstError;
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Operation aborted.');
+  }
+  return results;
 }
 
 /**
@@ -575,9 +741,76 @@ export class McpServiceBase {
   }
 
   /**
+   * Builds a reusable fail-closed `requestApproval(toolName, argsSummary, opts)` closure bound to
+   * `this._approvalQueue` and the current request `runtime` (`clientIp`, `signal`).
+   * Always propagates `runtime?.clientIp ?? '127.0.0.1'` rather than hardcoding `'local'`.
+   *
+   * @param {{ signal?: AbortSignal, clientIp?: string } | undefined} runtime
+   * @param {{
+   *   timeoutMs?: number,
+   *   grantable?: boolean,
+   *   scopeKey?: string,
+   *   maxGrantTtlMs?: number,
+   *   elevated?: boolean,
+   *   badge?: string,
+   * }} [defaultOpts]
+   * @returns {(
+   *   toolName: string,
+   *   argsSummary: string | null,
+   *   opts?: {
+   *     signal?: AbortSignal,
+   *     timeoutMs?: number,
+   *     grantable?: boolean,
+   *     scopeKey?: string,
+   *     maxGrantTtlMs?: number,
+   *     elevated?: boolean,
+   *     badge?: string,
+   *     preview?: import('./approval-queue.js').ApprovalPreview | null,
+   *   }
+   * ) => Promise<import('./approval-queue.js').ApprovalResult>}
+   */
+  _createApprovalRequester(runtime, defaultOpts = {}) {
+    const clientIp =
+      typeof runtime?.clientIp === 'string' && runtime.clientIp.trim() ? runtime.clientIp.trim() : '127.0.0.1';
+    const baseTimeoutMs =
+      defaultOpts.timeoutMs ??
+      /** @type {{ approvalTimeoutMs?: number, _approvalTimeoutMs?: number }} */ (this).approvalTimeoutMs ??
+      /** @type {{ approvalTimeoutMs?: number, _approvalTimeoutMs?: number }} */ (this)._approvalTimeoutMs ??
+      60_000;
+    return (toolName, argsSummary, opts = {}) => {
+      const approvalQueue = this._approvalQueue;
+      if (!approvalQueue) {
+        return Promise.resolve({ approved: false, reason: 'Approval queue unavailable (fail closed).' });
+      }
+      const signal = opts.signal ?? runtime?.signal;
+      const grantable = opts.grantable ?? defaultOpts.grantable;
+      const scopeKey = opts.scopeKey ?? defaultOpts.scopeKey;
+      const maxGrantTtlMs = opts.maxGrantTtlMs ?? defaultOpts.maxGrantTtlMs;
+      const elevated = opts.elevated ?? defaultOpts.elevated;
+      const badge = opts.badge ?? defaultOpts.badge;
+      const timeoutMs = opts.timeoutMs ?? baseTimeoutMs;
+      /** @type {Record<string, unknown>} */
+      const request = {
+        toolName,
+        argsSummary: argsSummary ?? null,
+        clientIp,
+        timeoutMs,
+        ...(signal ? { signal } : {}),
+        ...(scopeKey !== undefined ? { scopeKey } : {}),
+        ...(grantable !== undefined ? { grantable } : {}),
+        ...(maxGrantTtlMs !== undefined ? { maxGrantTtlMs } : {}),
+        ...(elevated !== undefined ? { elevated } : {}),
+        ...(badge !== undefined ? { badge } : {}),
+        preview: opts.preview ?? null,
+      };
+      return approvalQueue.requestApproval(/** @type {any} */ (request));
+    };
+  }
+
+  /**
    * Override in subclasses to build the `ctx` argument passed to tool handlers.
    *
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} runtime
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -696,7 +929,7 @@ export class McpServiceBase {
    * @param {string} name
    * @param {Record<string, unknown>} args
    * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void }} [runtime]
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string }} [runtime]
    * @returns {Promise<unknown>}
    */
   async callTool(name, args, authContext, runtime = {}) {
@@ -875,7 +1108,11 @@ export class McpServiceBase {
                 },
               });
       try {
-        const result = await this.callTool(toolName, toolArgs, authContext, { signal: abort.signal, progress });
+        const result = await this.callTool(toolName, toolArgs, authContext, {
+          signal: abort.signal,
+          progress,
+          clientIp,
+        });
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
         const sanitizedArgs = this._sanitizeAuditArgs(toolName, toolArgs);

@@ -57,6 +57,59 @@ export class LruCache {
     }
   }
 
+  /**
+   * Iterates over non-expired `[key, value]` entries, pruning expired ones on the way.
+   *
+   * @returns {Generator<[string, V], void, unknown>}
+   */
+  *entries() {
+    const now = Date.now();
+    for (const [key, hit] of this._map.entries()) {
+      if (this.ttlMs > 0 && now - hit.at > this.ttlMs) {
+        this._map.delete(key);
+        this._onEvict?.(hit.value, key);
+        continue;
+      }
+      yield [key, hit.value];
+    }
+  }
+
+  /**
+   * Iterates over non-expired keys, pruning expired ones on the way.
+   *
+   * @returns {Generator<string, void, unknown>}
+   */
+  *keys() {
+    for (const [key] of this.entries()) {
+      yield key;
+    }
+  }
+
+  /**
+   * Deletes all non-expired entries matching `pred(value, key)`, invoking `onEvict` for each removal.
+   * Also prunes expired entries encountered during the scan.
+   *
+   * @param {(value: V, key: string) => boolean} pred
+   * @returns {number} Count of entries removed because `pred` returned true.
+   */
+  deleteWhere(pred) {
+    const now = Date.now();
+    let removed = 0;
+    for (const [key, hit] of this._map.entries()) {
+      if (this.ttlMs > 0 && now - hit.at > this.ttlMs) {
+        this._map.delete(key);
+        this._onEvict?.(hit.value, key);
+        continue;
+      }
+      if (pred(hit.value, key)) {
+        this._map.delete(key);
+        this._onEvict?.(hit.value, key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   clear() {
     this._map.clear();
   }

@@ -172,6 +172,7 @@ export function sanitizeApprovalPreview(raw) {
  * @property {string} clientIp
  * @property {string} scopeKey
  * @property {boolean} grantable
+ * @property {number} [maxGrantTtlMs]
  * @property {string} requestedAt
  * @property {number} expiresAt
  * @property {number} remainingMs
@@ -213,6 +214,7 @@ export function sanitizeApprovalPreview(raw) {
  * @property {string} clientIp
  * @property {string} scopeKey
  * @property {boolean} grantable
+ * @property {number | undefined} maxGrantTtlMs
  * @property {string} requestedAt
  * @property {number} expiresAt
  * @property {boolean} elevated
@@ -280,6 +282,7 @@ export class ApprovalQueue extends EventEmitter {
    *   signal?: AbortSignal,
    *   scopeKey?: string,
    *   grantable?: boolean,
+   *   maxGrantTtlMs?: number,
    *   elevated?: boolean,
    *   badge?: string,
    *   preview?: ApprovalPreview | null,
@@ -304,6 +307,10 @@ export class ApprovalQueue extends EventEmitter {
         ? request.scopeKey.trim().slice(0, 200)
         : `tool:${request.toolName}`;
     const grantable = request.grantable !== false;
+    const maxGrantTtlMs =
+      typeof request.maxGrantTtlMs === 'number' && Number.isFinite(request.maxGrantTtlMs) && request.maxGrantTtlMs > 0
+        ? Math.min(MAX_GRANT_DURATION_MS, Math.max(1, Math.round(request.maxGrantTtlMs)))
+        : undefined;
 
     if (grantable) {
       const matchedGrant = this._findMatchingGrant(request.toolName, scopeKey);
@@ -359,6 +366,7 @@ export class ApprovalQueue extends EventEmitter {
         clientIp: request.clientIp,
         scopeKey,
         grantable,
+        maxGrantTtlMs,
         requestedAt,
         expiresAt,
         elevated,
@@ -392,11 +400,20 @@ export class ApprovalQueue extends EventEmitter {
 
     /** @type {string | undefined} */
     let mintedGrantId;
-    if (approved && item.grantable && grantOptions && Number.isFinite(grantOptions.durationMs)) {
-      const durationMs = Math.min(
-        MAX_GRANT_DURATION_MS,
-        Math.max(MIN_GRANT_DURATION_MS, Math.round(grantOptions.durationMs))
-      );
+    if (
+      approved &&
+      item.grantable &&
+      grantOptions &&
+      typeof grantOptions.durationMs === 'number' &&
+      !Number.isNaN(grantOptions.durationMs) &&
+      (Number.isFinite(grantOptions.durationMs) || item.maxGrantTtlMs !== undefined)
+    ) {
+      const hasCap = item.maxGrantTtlMs !== undefined;
+      const ceiling = hasCap ? Math.min(MAX_GRANT_DURATION_MS, item.maxGrantTtlMs) : MAX_GRANT_DURATION_MS;
+      const rawDuration = Number.isFinite(grantOptions.durationMs) ? Math.round(grantOptions.durationMs) : ceiling;
+      const durationMs = hasCap
+        ? Math.max(1, Math.min(ceiling, rawDuration))
+        : Math.min(MAX_GRANT_DURATION_MS, Math.max(MIN_GRANT_DURATION_MS, rawDuration));
       const maxUses =
         grantOptions.maxUses !== undefined &&
         grantOptions.maxUses !== null &&
@@ -562,6 +579,7 @@ export class ApprovalQueue extends EventEmitter {
       clientIp: item.clientIp,
       scopeKey: item.scopeKey,
       grantable: item.grantable,
+      ...(item.maxGrantTtlMs !== undefined ? { maxGrantTtlMs: item.maxGrantTtlMs } : {}),
       requestedAt: item.requestedAt,
       expiresAt: item.expiresAt,
       remainingMs: Math.max(0, item.expiresAt - this._now()),
