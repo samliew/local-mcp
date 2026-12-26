@@ -464,6 +464,8 @@ export class ElevatedHelper extends EventEmitter {
       expiresAt: Date.now() + BOOTSTRAP_TTL_MS,
     });
 
+    const requireMutualAuth = mode === 'scheduled-task';
+
     /** @type {net.Server} */
     const server = net.createServer();
     this._server = server;
@@ -594,10 +596,12 @@ export class ElevatedHelper extends EventEmitter {
                     );
                     return Boolean(clientProof) && timingSafeSecretEqual(clientProof, expectedProof);
                   })()
-                : (() => {
-                    const candidateSecret = typeof params.secret === 'string' ? params.secret : '';
-                    return Boolean(candidateSecret) && timingSafeSecretEqual(candidateSecret, secret);
-                  })();
+                : requireMutualAuth
+                  ? false
+                  : (() => {
+                      const candidateSecret = typeof params.secret === 'string' ? params.secret : '';
+                      return Boolean(candidateSecret) && timingSafeSecretEqual(candidateSecret, secret);
+                    })();
 
             if (!authenticated) {
               // Reject unauthenticated client WITHOUT closing the pipe server (prevents local DoS).

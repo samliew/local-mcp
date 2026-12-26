@@ -42,6 +42,7 @@ export function createNdjsonParser(onMessage, opts = {}) {
   const onError = typeof opts.onError === 'function' ? opts.onError : null;
   const decoder = new StringDecoder('utf8');
   let lineBuf = '';
+  let lineBytes = 0;
   let overflowing = false;
 
   /** @param {string} rawLine */
@@ -73,12 +74,15 @@ export function createNdjsonParser(onMessage, opts = {}) {
       const nlIdx = text.indexOf('\n', cursor);
       if (nlIdx === -1) {
         if (!overflowing) {
-          lineBuf += text.slice(cursor);
-          const curBytes = Buffer.byteLength(lineBuf, 'utf8');
-          if (curBytes > maxLineBytes) {
+          const tail = text.slice(cursor);
+          lineBytes += Buffer.byteLength(tail, 'utf8');
+          if (lineBytes > maxLineBytes) {
             lineBuf = '';
+            lineBytes = 0;
             overflowing = true;
             onError?.(new Error(`NDJSON frame exceeded maximum allowed size (> ${maxLineBytes} bytes).`));
+          } else {
+            lineBuf += tail;
           }
         }
         break;
@@ -88,10 +92,12 @@ export function createNdjsonParser(onMessage, opts = {}) {
       if (overflowing) {
         overflowing = false;
         lineBuf = '';
+        lineBytes = 0;
         continue;
       }
       const fullLine = lineBuf + segment;
       lineBuf = '';
+      lineBytes = 0;
       processLine(fullLine);
     }
   };
@@ -124,6 +130,7 @@ export function createNdjsonParser(onMessage, opts = {}) {
     reset() {
       decoder.end();
       lineBuf = '';
+      lineBytes = 0;
       overflowing = false;
     },
   };

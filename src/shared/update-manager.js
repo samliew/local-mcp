@@ -1243,11 +1243,32 @@ export async function acquireUpdateLock(dataDir, opts = {}) {
   }
 
   // Acquire exclusive takeover guard so two contenders cannot both unlink each other's fresh lock.
+  const guardPayload = `${JSON.stringify({ pid, createdAt: nowFn() })}\n`;
   try {
-    const guardPayload = `${JSON.stringify({ pid, createdAt: nowFn() })}\n`;
     await writeFile(takeoverPath, guardPayload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-  } catch {
-    return { acquired: false };
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'EEXIST') {
+      return { acquired: false };
+    }
+    // Recover from a stale/dead-PID takeover guard left behind by a crashed contender.
+    const takeoverStaleMs = Math.min(staleMs, 30_000);
+    /** @type {boolean} */
+    let takeoverStale;
+    try {
+      const rawTakeover = await readFile(takeoverPath, 'utf8');
+      takeoverStale = inspectUpdateLockContent(rawTakeover, nowFn(), takeoverStaleMs).stale;
+    } catch {
+      takeoverStale = true;
+    }
+    if (!takeoverStale) {
+      return { acquired: false };
+    }
+    await unlink(takeoverPath).catch(() => {});
+    try {
+      await writeFile(takeoverPath, guardPayload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    } catch {
+      return { acquired: false };
+    }
   }
 
   try {
@@ -1552,6 +1573,18 @@ export async function executeUpdate(opts) {
     if (!tarballUrl || !isAllowedDownloadUrl(tarballUrl)) {
       throw new Error('No validated release tarball URL available');
     }
+    const relAny = /** @type {Record<string, any>} */ (opts.release);
+    const optsAny = /** @type {Record<string, any>} */ (opts);
+    const hasSriIntegrity = typeof opts.release.integrity === 'string' && opts.release.integrity.trim().length > 0;
+    const hasSignatureUrls = Boolean(relAny.sha256SumsUrl && relAny.signatureUrl);
+    if (
+      !hasSignatureUrls &&
+      (optsAny.requireSignedUpdates === true || (!hasSriIntegrity && optsAny.requireSignedUpdates !== false))
+    ) {
+      throw new Error(
+        'Refusing unsigned tarball update: release has no verified Ed25519 SHA256SUMS signature or SRI integrity hash.'
+      );
+    }
     logLine(`Downloading release tarball from ${tarballUrl}`);
     const gzBuffer = await downloadValidatedTarball(tarballUrl, {
       fetchFn,
@@ -1560,10 +1593,7 @@ export async function executeUpdate(opts) {
     if (opts.release.integrity && !verifySriIntegrity(gzBuffer, opts.release.integrity)) {
       throw new Error('Downloaded tarball failed SRI integrity verification');
     }
-    const relAny = /** @type {Record<string, any>} */ (opts.release);
-    const optsAny = /** @type {Record<string, any>} */ (opts);
-    const hasSriIntegrity = typeof opts.release.integrity === 'string' && opts.release.integrity.trim().length > 0;
-    if (relAny.sha256SumsUrl && relAny.signatureUrl) {
+    if (hasSignatureUrls) {
       const [sumsBuf, sigBuf] = await Promise.all([
         downloadValidatedTarball(String(relAny.sha256SumsUrl), {
           fetchFn,
@@ -1590,10 +1620,6 @@ export async function executeUpdate(opts) {
         requireSignedUpdates: true,
       });
       logLine(`Verified Ed25519 release signature for ${assetName}`);
-    } else if (optsAny.requireSignedUpdates === true || (!hasSriIntegrity && optsAny.requireSignedUpdates !== false)) {
-      throw new Error(
-        'Refusing unsigned tarball update: release has no verified Ed25519 SHA256SUMS signature or SRI integrity hash.'
-      );
     }
 
     const stagingDir = await mkdtemp(path.join(os.tmpdir(), 'local-mcp-update-'));

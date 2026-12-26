@@ -172,9 +172,7 @@ export function resolveSafeDuckDbPath(filePath, opts = {}) {
     if (opts.mustExist) {
       throw new Error(`DuckDB file "${path.basename(trimmed)}" does not exist.`);
     }
-    const parent = path.dirname(path.resolve(trimmed));
-    const canonicalParent = fs.existsSync(parent) ? fs.realpathSync.native(parent) : parent;
-    resolved = path.join(canonicalParent, path.basename(trimmed));
+    resolved = canonicalizePathWithExistingAncestor(trimmed);
   }
   if (checkSecretGuard(resolved).blocked) {
     throw new Error(`Access denied: "${path.basename(resolved)}" is blocked by SecretGuard.`);

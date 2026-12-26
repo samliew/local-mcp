@@ -132,7 +132,7 @@ export function lintYamlText(text) {
   let blockHeaderIndent = 0;
   /** @type {number | null} */
   let blockContentIndent = null;
-  const blockHeaderRe = /^( *)(?:-\s+|[^#\n]+?:\s+)[|>]([+-]?)(\d*)(?:\s+#.*)?$/;
+  const blockHeaderRe = /^( *)(?:-\s+|[^#\n]+?:\s+)[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#.*)?$/;
   const lines = text.split('\n');
   for (const line of lines) {
     if (inBlock) {

@@ -667,14 +667,19 @@ async function runWin32HudWorker() {
             const dirtyRects = renderHudFrameDirtyRects(frameBuf, width, height, prevState, nextState);
             prevState = nextState;
             if (!directView) {
-              const basePtr = BigInt(bitsPtrOut[0]);
-              for (const rect of dirtyRects) {
-                for (let y = rect.top; y < rect.bottom; y += 1) {
-                  const rowStart = (y * width + rect.left) * 4;
-                  const rowEnd = (y * width + rect.right) * 4;
-                  const slice = frameBuf.subarray(rowStart, rowEnd);
-                  koffi.encode(basePtr + BigInt(rowStart), 'uint8', slice, slice.length);
+              const rawPtr = bitsPtrOut[0];
+              if (typeof rawPtr === 'number' || typeof rawPtr === 'bigint') {
+                const basePtr = BigInt(rawPtr);
+                for (const rect of dirtyRects) {
+                  for (let y = rect.top; y < rect.bottom; y += 1) {
+                    const rowStart = (y * width + rect.left) * 4;
+                    const rowEnd = (y * width + rect.right) * 4;
+                    const slice = frameBuf.subarray(rowStart, rowEnd);
+                    koffi.encode(basePtr + BigInt(rowStart), 'uint8', slice, slice.length);
+                  }
                 }
+              } else {
+                koffi.encode(rawPtr, 'uint8', frameBuf, frameBuf.length);
               }
             }
             UpdateLayeredWindow(hwnd, screenDc, dstPt, dstSize, memDc, srcPt, 0, blend, 2);

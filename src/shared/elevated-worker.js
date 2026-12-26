@@ -494,7 +494,7 @@ export async function createElevatedWorkerRuntime(options) {
 
   /** @type {Set<string>} */
   const activeCapabilities = new Set();
-  /** @type {Map<string, AbortController>} */
+  /** @type {Map<string, Set<AbortController>>} */
   const activeInputControllers = new Map();
   /** @type {Promise<ReturnType<typeof import('../local-desktop/input-win32.js').createWin32InputBackend>> | null} */
   let win32InputPromise = null;
@@ -517,16 +517,23 @@ export async function createElevatedWorkerRuntime(options) {
    */
   const cancelActiveInput = (requestId) => {
     if (requestId) {
-      const ctrl = activeInputControllers.get(requestId);
-      if (!ctrl) return 0;
+      const set = activeInputControllers.get(requestId);
+      if (!set || set.size === 0) return 0;
       activeInputControllers.delete(requestId);
-      ctrl.abort(new Error('Keyboard typing aborted.'));
-      return 1;
+      let count = 0;
+      for (const ctrl of set) {
+        ctrl.abort(new Error('Keyboard typing aborted.'));
+        count += 1;
+      }
+      return count;
     }
-    const count = activeInputControllers.size;
-    for (const [key, ctrl] of activeInputControllers.entries()) {
+    let count = 0;
+    for (const [key, set] of activeInputControllers.entries()) {
       activeInputControllers.delete(key);
-      ctrl.abort(new Error('Keyboard typing aborted.'));
+      for (const ctrl of set) {
+        ctrl.abort(new Error('Keyboard typing aborted.'));
+        count += 1;
+      }
     }
     return count;
   };
@@ -1032,7 +1039,12 @@ export async function createElevatedWorkerRuntime(options) {
             : '';
       const controller = new AbortController();
       if (requestId) {
-        activeInputControllers.set(requestId, controller);
+        let set = activeInputControllers.get(requestId);
+        if (!set) {
+          set = new Set();
+          activeInputControllers.set(requestId, set);
+        }
+        set.add(controller);
       }
       try {
         if (controller.signal.aborted) {
@@ -1055,8 +1067,12 @@ export async function createElevatedWorkerRuntime(options) {
         );
         return { ok: true };
       } finally {
-        if (requestId && activeInputControllers.get(requestId) === controller) {
-          activeInputControllers.delete(requestId);
+        if (requestId) {
+          const set = activeInputControllers.get(requestId);
+          if (set) {
+            set.delete(controller);
+            if (set.size === 0) activeInputControllers.delete(requestId);
+          }
         }
       }
     }

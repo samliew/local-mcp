@@ -771,4 +771,48 @@ describe('update-manager — semver, cache, preflight, safe tar.gz, lockfile, an
     const keyPem = await readFile(outKey, 'utf8');
     assert.match(keyPem, /BEGIN PRIVATE KEY/);
   });
+
+  it('recovers from a stale update.lock.takeover and rejects unsigned manual tarballs before downloading', async () => {
+    const staleDir = path.join(tmpRoot, 'stale-takeover');
+    await mkdir(staleDir, { recursive: true });
+    const oldTs = Date.now() - 120_000;
+    await writeFile(path.join(staleDir, 'update.lock'), JSON.stringify({ pid: 999999, createdAt: oldTs }), 'utf8');
+    await writeFile(
+      path.join(staleDir, 'update.lock.takeover'),
+      JSON.stringify({ pid: 999999, createdAt: oldTs }),
+      'utf8'
+    );
+    const acq = await acquireUpdateLock(staleDir, { pid: process.pid, staleMs: 60_000 });
+    assert.equal(acq.acquired, true);
+    await releaseUpdateLock(staleDir, process.pid);
+
+    let fetchCalled = false;
+    await assert.rejects(
+      () =>
+        executeUpdate({
+          installMethod: 'manual',
+          currentVersion: '2.1.0',
+          packageRoot: staleDir,
+          dataDir: staleDir,
+          logsDir: path.join(staleDir, 'logs'),
+          release: {
+            version: '3.0.0',
+            tagName: 'v3.0.0',
+            releaseUrl: 'https://github.com/samliew/local-mcp/releases/tag/v3.0.0',
+            publishedAt: '2026-12-01T00:00:00Z',
+            releaseNotes: '',
+            releaseNotesTruncated: false,
+            tarballUrl: 'https://github.com/samliew/local-mcp/archive/refs/tags/v3.0.0.tar.gz',
+            integrity: null,
+            source: 'github',
+          },
+          fetchFn: async () => {
+            fetchCalled = true;
+            throw new Error('should not download');
+          },
+        }),
+      /Refusing unsigned tarball update/i
+    );
+    assert.equal(fetchCalled, false);
+  });
 });

@@ -1235,10 +1235,6 @@ export class OAuthServer {
     }
     const now = Date.now();
     this._pruneExpired(now);
-    const prevAccessTokens = new Map(this.accessTokens);
-    const prevRefreshTokens = new Map(this.refreshTokens);
-    const prevPendingClients = new Map(this.pendingClients);
-    const prevClients = new Map(this.clients);
     const existingClient = this.clients.get(clientId) ?? this.pendingClients.get(clientId);
     const prevClientLastUsed = existingClient ? existingClient.lastUsedAt : undefined;
     const prevLastUsedPersistAt = this._lastUsedPersistAt;
@@ -1272,10 +1268,11 @@ export class OAuthServer {
       createdAt: new Date(now).toISOString(),
     });
     const pendingClient = this.pendingClients.get(clientId);
+    const hadPermanentClient = this.clients.has(clientId);
     if (pendingClient) {
       this.pendingClients.delete(clientId);
       const { expiresAt: _expiresAt, ...promoted } = pendingClient;
-      if (!this.clients.has(clientId) && this.clients.size >= MAX_CLIENTS) {
+      if (!hadPermanentClient && this.clients.size >= MAX_CLIENTS) {
         capMap(this.clients, MAX_CLIENTS - 1);
       }
       this.clients.set(clientId, promoted);
@@ -1288,18 +1285,24 @@ export class OAuthServer {
       const revokedDuringPersist =
         typeof restrictions.revocationEpochAtStart === 'number' &&
         this._revocationEpoch !== restrictions.revocationEpochAtStart;
-      if (revokedDuringPersist) {
-        this.accessTokens.delete(accessToken);
-        this.refreshTokens.delete(refreshToken);
-      } else {
-        this.accessTokens = prevAccessTokens;
-        this.refreshTokens = prevRefreshTokens;
-        this.pendingClients = prevPendingClients;
-        this.clients = prevClients;
+      // Roll back only this invocation's mutations so concurrent token issuances are never clobbered.
+      this.accessTokens.delete(accessToken);
+      this.refreshTokens.delete(refreshToken);
+      if (!revokedDuringPersist) {
+        if (pendingClient) {
+          if (!hadPermanentClient) {
+            this.clients.delete(clientId);
+          }
+          if (!this.pendingClients.has(clientId)) {
+            this.pendingClients.set(clientId, pendingClient);
+          }
+        }
         if (existingClient) {
           existingClient.lastUsedAt = prevClientLastUsed;
         }
-        this._lastUsedPersistAt = prevLastUsedPersistAt;
+        if (this._lastUsedPersistAt === now) {
+          this._lastUsedPersistAt = prevLastUsedPersistAt;
+        }
       }
       throw err;
     }

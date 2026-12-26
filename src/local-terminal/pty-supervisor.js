@@ -194,6 +194,13 @@ export class PtySupervisorClient extends EventEmitter {
         await new Promise((r) => setTimeout(r, 75));
       }
     }
+    if (typeof child.pid === 'number' && child.pid > 0) {
+      try {
+        process.kill(child.pid, 'SIGTERM');
+      } catch {
+        // Already exited or inaccessible.
+      }
+    }
     await unlink(this.metaPath).catch(() => {});
     return false;
   }

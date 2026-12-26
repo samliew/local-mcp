@@ -44,7 +44,10 @@ export async function getDistinctFreePorts(count) {
       });
       servers.push(srv);
       const addr = srv.address();
-      ports.push(typeof addr === 'object' && addr ? addr.port : 0);
+      if (!addr || typeof addr !== 'object' || addr.port <= 0) {
+        throw new Error('Failed to allocate ephemeral loopback port.');
+      }
+      ports.push(addr.port);
     }
     return ports;
   } finally {

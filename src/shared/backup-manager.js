@@ -511,19 +511,23 @@ export function prepareBackupRestoreSettings(
                 : {};
             const incSvc = cloneSafe(svcVal);
             const mergedSvc = { ...curSvc, ...incSvc };
-            // Additive merge by ID/name for array collections
+            // Additive merge by ID/name for array collections (preserving keyless entries)
             for (const arrField of ['mounts', 'connections', 'hosts', 'workflows', 'presets']) {
               if (Array.isArray(curSvc[arrField]) && Array.isArray(incSvc[arrField])) {
                 const byKey = new Map();
+                /** @type {any[]} */
+                const keyless = [];
                 for (const item of curSvc[arrField]) {
                   const key = item?.id || item?.name;
                   if (key) byKey.set(key, cloneSafe(item));
+                  else keyless.push(cloneSafe(item));
                 }
                 for (const item of incSvc[arrField]) {
                   const key = item?.id || item?.name;
                   if (key) byKey.set(key, cloneSafe(item));
+                  else keyless.push(cloneSafe(item));
                 }
-                mergedSvc[arrField] = Array.from(byKey.values());
+                mergedSvc[arrField] = [...byKey.values(), ...keyless];
               }
             }
             if (
@@ -551,34 +555,69 @@ export function prepareBackupRestoreSettings(
         const mergedWebhooks = { ...curWebhooks, ...incWebhooks };
         if (Array.isArray(curWebhooks.targets) && Array.isArray(incWebhooks.targets)) {
           const byKey = new Map();
+          /** @type {any[]} */
+          const keyless = [];
           for (const item of curWebhooks.targets) {
             if (!item || typeof item !== 'object') continue;
             const key = item.id || item.url;
             if (key) byKey.set(key, cloneSafe(item));
+            else keyless.push(cloneSafe(item));
           }
           for (const item of incWebhooks.targets) {
             if (!item || typeof item !== 'object') continue;
             const key = item.id || item.url;
-            if (!key) continue;
+            if (!key) {
+              keyless.push(cloneSafe(item));
+              continue;
+            }
             const prev = byKey.get(key);
             const nextItem = cloneSafe(item);
-            if (
-              prev &&
-              typeof prev.secret === 'string' &&
-              prev.secret.trim().length > 0 &&
-              nextItem.secret === undefined
-            ) {
+            const incomingSecretEmpty =
+              nextItem.secret === undefined ||
+              nextItem.secret === null ||
+              (typeof nextItem.secret === 'string' && nextItem.secret.trim().length === 0);
+            if (prev && typeof prev.secret === 'string' && prev.secret.trim().length > 0 && incomingSecretEmpty) {
               nextItem.secret = prev.secret;
             }
             byKey.set(key, nextItem);
           }
-          mergedWebhooks.targets = Array.from(byKey.values());
+          mergedWebhooks.targets = [...byKey.values(), ...keyless];
         }
         result.webhooks = mergedWebhooks;
       } else if ((k === 'agentSecrets' || k === 'sshSecrets') && v && typeof v === 'object' && !Array.isArray(v)) {
         const curObj =
           result[k] && typeof result[k] === 'object' && !Array.isArray(result[k]) ? cloneSafe(result[k]) : {};
-        result[k] = { ...curObj, ...cloneSafe(v) };
+        const incObj = cloneSafe(v);
+        /** @type {Record<string, any>} */
+        const mergedSecrets = { ...curObj };
+        for (const [entryKey, entryVal] of Object.entries(incObj)) {
+          if (isUnsafeObjectKey(entryKey)) continue;
+          const prevEntry = mergedSecrets[entryKey];
+          if (
+            prevEntry &&
+            typeof prevEntry === 'object' &&
+            !Array.isArray(prevEntry) &&
+            entryVal &&
+            typeof entryVal === 'object' &&
+            !Array.isArray(entryVal)
+          ) {
+            const nextEntry = { ...prevEntry };
+            for (const [fieldKey, fieldVal] of Object.entries(entryVal)) {
+              if (isUnsafeObjectKey(fieldKey)) continue;
+              const isEmpty =
+                fieldVal === undefined ||
+                fieldVal === null ||
+                (typeof fieldVal === 'string' && fieldVal.trim().length === 0);
+              if (!isEmpty || nextEntry[fieldKey] === undefined) {
+                nextEntry[fieldKey] = fieldVal;
+              }
+            }
+            mergedSecrets[entryKey] = nextEntry;
+          } else {
+            mergedSecrets[entryKey] = entryVal;
+          }
+        }
+        result[k] = mergedSecrets;
       } else {
         result[k] = cloneSafe(v);
       }

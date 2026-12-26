@@ -11,6 +11,7 @@ const MCP_SPEC_URL = 'https://modelcontextprotocol.io';
 /**
  * Shifts HTML heading tags down one level (`h1`->`h2`, ..., `h5`->`h6`) outside `<pre>`/`<code>` blocks
  * so the Developer Hub page keeps a single top-level `<h1>` (`Developer Hub`).
+ * Precondition: `html` must be trusted, well-formed local documentation HTML (not arbitrary user input).
  *
  * @param {string} html
  * @returns {string}

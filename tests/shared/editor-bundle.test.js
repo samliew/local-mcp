@@ -43,4 +43,7 @@ test('lintYamlText flags leading tabs outside blocks and skips literal/folded bl
 
   const foldedBlock = lintYamlText('desc: >\n  line 1\n  \tline 2\n  \n  line 3\n\tbad: 2\n');
   assert.equal(foldedBlock.length, 1);
+
+  const reversedChomp = lintYamlText('script: |2-   \n  \tok\nnext: 1\n\tbad: 3\n');
+  assert.equal(reversedChomp.length, 1);
 });

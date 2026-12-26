@@ -397,4 +397,39 @@ describe('prepareBackupRestoreSettings merge vs replace & crypto edge cases', ()
     assert.equal(Object.hasOwn(replaced, '__proto__'), false);
     assert.equal(Object.hasOwn(replaced.services.ssh.groups, '__proto__'), false);
   });
+
+  it('deep-merges sshSecrets fields, preserves keyless array items, and keeps webhook secrets on empty incoming secret', () => {
+    const current = {
+      services: {
+        folder: { mounts: [{ name: 'keep', rootPath: '/a' }, { rootPath: '/keyless-cur' }] },
+      },
+      webhooks: {
+        targets: [
+          { id: 'wh1', url: 'https://example.com/hook', secret: 'live-secret' },
+          { url: '', name: 'keyless-wh' },
+        ],
+      },
+      sshSecrets: {
+        host1: { privateKey: 'PEM_KEY', passphrase: 'pass' },
+      },
+    };
+    const incoming = {
+      services: {
+        folder: { mounts: [{ rootPath: '/keyless-inc' }] },
+      },
+      webhooks: {
+        targets: [{ id: 'wh1', url: 'https://example.com/hook', secret: '' }],
+      },
+      sshSecrets: {
+        host1: { password: 'new-password' },
+      },
+    };
+    const merged = prepareBackupRestoreSettings(current, incoming, 'merge');
+    assert.equal(merged.services.folder.mounts.length, 3);
+    assert.equal(merged.webhooks.targets[0].secret, 'live-secret');
+    assert.equal(merged.webhooks.targets.length, 2);
+    assert.equal(merged.sshSecrets.host1.privateKey, 'PEM_KEY');
+    assert.equal(merged.sshSecrets.host1.passphrase, 'pass');
+    assert.equal(merged.sshSecrets.host1.password, 'new-password');
+  });
 });

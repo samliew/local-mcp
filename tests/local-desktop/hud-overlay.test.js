@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
-import { DesktopHudController } from '../../src/local-desktop/hud-overlay.js';
+import { DesktopHudController, HUD_STOP_GRACE_MS } from '../../src/local-desktop/hud-overlay.js';
 import { renderHudFrameBgra, renderHudFrameDirtyRects } from '../../src/local-desktop/hud-worker.js';
 
 describe('DesktopHudController hardening', () => {
@@ -124,7 +124,7 @@ describe('DesktopHudController hardening', () => {
     globalThis.setTimeout = /** @type {any} */ (
       (/** @type {(...a: any[]) => void} */ fn, /** @type {number} */ delay, /** @type {any[]} */ ...args) => {
         const timer = origSetTimeout(fn, delay, ...args);
-        if (delay === 750) {
+        if (delay === HUD_STOP_GRACE_MS) {
           capturedDelay = delay;
           const origUnref = timer.unref?.bind(timer);
           timer.unref = () => {
@@ -152,7 +152,7 @@ describe('DesktopHudController hardening', () => {
       });
       assert.equal(hud.start(), true);
       hud.stop();
-      assert.equal(capturedDelay, 750);
+      assert.equal(capturedDelay, HUD_STOP_GRACE_MS);
       assert.equal(graceUnrefCalled, false);
       activeWorker.emit('message', { type: 'stopped' });
     } finally {

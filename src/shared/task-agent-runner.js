@@ -524,7 +524,7 @@ export async function runVisionActionLoop(opts) {
         observation = await opts.observe({ step, maxSteps, signal: deadline.signal, history });
       } catch (err) {
         const postErrGuard = await runGuards('observe', step);
-        if (postErrGuard && postErrGuard.status !== 'policy_blocked') return postErrGuard;
+        if (postErrGuard) return postErrGuard;
         const msg = err instanceof Error ? err.message : String(err);
         const failRes = await recordFailure(step, 'observe', null, msg);
         if (failRes) return failRes;
@@ -542,7 +542,7 @@ export async function runVisionActionLoop(opts) {
         rawAction = await opts.decideAction({ step, maxSteps, observation, signal: deadline.signal, history });
       } catch (err) {
         const postErrGuard = await runGuards('observe', step);
-        if (postErrGuard && postErrGuard.status !== 'policy_blocked') return postErrGuard;
+        if (postErrGuard) return postErrGuard;
         const msg = err instanceof Error ? err.message : String(err);
         const failRes = await recordFailure(step, 'decide', null, msg);
         if (failRes) return failRes;
@@ -653,7 +653,7 @@ export async function runVisionActionLoop(opts) {
         await opts.onProgress?.({ step, maxSteps, status: 'running', action: validatedAction, observation });
       } catch (err) {
         const postErrGuard = await runGuards('execute', step);
-        if (postErrGuard && postErrGuard.status !== 'policy_blocked') return postErrGuard;
+        if (postErrGuard) return postErrGuard;
         const msg = err instanceof Error ? err.message : String(err);
         const failRes = await recordFailure(step, 'execute', validatedAction, msg);
         if (failRes) return failRes;

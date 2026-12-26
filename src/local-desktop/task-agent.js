@@ -17,7 +17,8 @@ import {
 import { redactMeshCentralLog } from './meshcentral-manager.js';
 
 const WATCH_FRAME_DEDUP = new FrameDeduplicator(16);
-const SAFETY_GUARDRAIL_ERR_RE = /kill-switch|ESC|failsafe|takeover|aborted|RATE_LIMIT_EXCEEDED|rate limit/i;
+const SAFETY_GUARDRAIL_ERR_RE =
+  /kill-switch|\bESC\b|USER_ESCAPED|failsafe|takeover|aborted|RATE_LIMIT_EXCEEDED|rate limit/i;
 
 const DesktopMouseActionSchema = z
   .object({
@@ -951,7 +952,7 @@ export function createDesktopTaskAgentTools(deps) {
         /** @type {string | null} */
         let safetyHaltReason = null;
         /** @type {'blocked' | 'failed'} */
-        let terminalFailureStatus = 'blocked';
+        let terminalFailureStatus = 'failed';
 
         try {
           // Clear stale ESC state ONLY once at the start of a newly approved user turn.

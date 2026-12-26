@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 
 const HUD_WORKER_URL = new URL('./hud-worker.js', import.meta.url);
 const DEFAULT_IDLE_HIDE_MS = 6_000;
+export const HUD_STOP_GRACE_MS = 750;
 
 /**
  * @typedef {{ left?: number, top?: number, width?: number, height?: number }} HudBounds
@@ -259,7 +260,7 @@ export class DesktopHudController {
       settled = true;
       clearTimeout(graceTimer);
     };
-    const graceTimer = setTimeout(forceTerminate, 750);
+    const graceTimer = setTimeout(forceTerminate, HUD_STOP_GRACE_MS);
     if (typeof w.on === 'function') {
       w.on('exit', cleanup);
       w.on('message', (/** @type {any} */ msg) => {

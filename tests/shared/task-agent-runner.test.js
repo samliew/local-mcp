@@ -684,4 +684,22 @@ describe('createDeadlineController, withApprovalGuard, and runVisionActionLoop',
     assert.equal(abortRes.status, 'aborted');
     assert.equal(abortRes.reason, 'user stop');
   });
+
+  it('returns policy_blocked immediately when live policy flips during an errored observe/decide/execute step', async () => {
+    let policyOk = true;
+    const res = await runVisionActionLoop({
+      maxSteps: 5,
+      timeoutMs: 5000,
+      checkLivePolicy: () => (policyOk ? { allowed: true } : { allowed: false, reason: 'Policy revoked mid-step' }),
+      observe: async () => {
+        policyOk = false;
+        throw new Error('capture failed because policy flipped');
+      },
+      decideAction: async () => ({ type: 'done' }),
+      validateAction: (raw) => /** @type {Record<string, unknown>} */ (raw),
+      executeAction: async () => ({}),
+    });
+    assert.equal(res.status, 'policy_blocked');
+    assert.equal(res.reason, 'Policy revoked mid-step');
+  });
 });
