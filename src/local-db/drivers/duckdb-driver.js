@@ -183,6 +183,34 @@ export function resolveSafeDuckDbPath(filePath, opts = {}) {
 }
 
 /**
+ * Canonicalizes a path via `realpathSync.native`, walking up to the nearest existing
+ * ancestor when the leaf does not exist yet (ensures Windows 8.3 short paths match
+ * canonical mount roots).
+ *
+ * @param {string} targetPath
+ * @returns {string}
+ */
+function canonicalizePathWithExistingAncestor(targetPath) {
+  const abs = path.resolve(targetPath);
+  if (fs.existsSync(abs)) {
+    return fs.realpathSync.native(abs);
+  }
+  /** @type {string[]} */
+  const suffixParts = [];
+  let cursor = abs;
+  while (true) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    suffixParts.unshift(path.basename(cursor));
+    cursor = parent;
+    if (fs.existsSync(cursor)) {
+      return path.join(fs.realpathSync.native(cursor), ...suffixParts);
+    }
+  }
+  return abs;
+}
+
+/**
  * Checks whether a canonical path sits strictly inside one of the allowed mounted root paths.
  *
  * @param {string} candidatePath
@@ -190,12 +218,10 @@ export function resolveSafeDuckDbPath(filePath, opts = {}) {
  * @returns {boolean}
  */
 function isInsideMountedRoots(candidatePath, mountedRoots) {
-  const canonicalCandidate = fs.existsSync(candidatePath)
-    ? fs.realpathSync.native(candidatePath)
-    : path.resolve(candidatePath);
+  const canonicalCandidate = canonicalizePathWithExistingAncestor(candidatePath);
   for (const root of mountedRoots) {
     if (!root) continue;
-    const canonicalRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : path.resolve(root);
+    const canonicalRoot = canonicalizePathWithExistingAncestor(root);
     const rel = path.relative(canonicalRoot, canonicalCandidate);
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
       return true;
