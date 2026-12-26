@@ -1,6 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { runWithConcurrency } from '../shared/mcp-service-base.js';
 import { resolvePresetArgs, runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 
@@ -533,7 +534,6 @@ export function createTerminalTools(options = {}) {
         let succeeded = 0;
         let failed = 0;
         let stoppedEarly = false;
-        let nextIndex = 0;
         const maxTotalChars = Math.min(200_000, Math.max(2000, Number(args.maxTotalChars) || 48_000));
         let usedChars = 0;
 
@@ -587,18 +587,22 @@ export function createTerminalTools(options = {}) {
             }
           }
         } else {
-          const workers = Array.from({ length: Math.min(concurrency, commands.length) }, async () => {
-            while (nextIndex < commands.length) {
-              if (ctx.signal?.aborted) {
-                stoppedEarly = true;
-                return;
-              }
-              const idx = nextIndex;
-              nextIndex += 1;
-              await runOne(idx);
+          try {
+            await runWithConcurrency(
+              commands,
+              concurrency,
+              async (_item, idx) => {
+                await runOne(idx);
+              },
+              { signal: ctx.signal }
+            );
+          } catch (err) {
+            if (ctx.signal?.aborted) {
+              stoppedEarly = true;
+            } else {
+              throw err;
             }
-          });
-          await Promise.all(workers);
+          }
         }
 
         return {

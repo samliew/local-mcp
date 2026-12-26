@@ -77,4 +77,80 @@ describe('PtyManager edge cases, elevated guards, and cancellation', () => {
     await mgr.stopAll();
     await mgr.stopAll();
   });
+
+  it('marks persistent sessions exited on supervisor disconnect and calls shutdownSupervisor when disconnected', async () => {
+    const { EventEmitter } = await import('node:events');
+    let shutdownCalls = 0;
+    let changeCount = 0;
+    let connected = true;
+    /** @type {any} */
+    const mockSupervisor = Object.assign(new EventEmitter(), {
+      connectExisting: async () => true,
+      subscribe: async () => {},
+      listSessions: async () => [
+        { id: 'pers-1', shell: '/bin/sh', cwd: process.cwd(), backend: 'pipe', alive: true, buffer: 'hi' },
+      ],
+      writeSession: async () => {
+        throw new Error('supervisor write failed');
+      },
+      resizeSession: async () => {},
+      killSession: async () => {},
+      isConnected: () => connected,
+      disconnect: () => {
+        connected = false;
+      },
+      shutdownSupervisor: async () => {
+        shutdownCalls += 1;
+      },
+    });
+
+    const mgr = new PtyManager({
+      supervisor: mockSupervisor,
+      bufferLimitBytes: 256,
+      onChange: () => {
+        changeCount += 1;
+      },
+    });
+
+    const adopted = await mgr.adoptSupervisorSessions();
+    assert.equal(adopted, 1);
+    assert.equal(mgr.getSession('pers-1')?.alive, true);
+
+    // waitMs > 0 propagates RPC error and surfaces it in buffer
+    await assert.rejects(() => mgr.writeSession('pers-1', 'ls\n', { waitMs: 25 }), /supervisor write failed/);
+    assert.match(mgr.readSession('pers-1', { offset: 0 }).output, /terminal write error/i);
+
+    // waitMs === 0 stays non-blocking and surfaces error in buffer without unhandled rejection
+    const fireAndForget = await mgr.writeSession('pers-1', 'pwd\n', { waitMs: 0 });
+    assert.equal(fireAndForget.alive, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(mgr.readSession('pers-1', { offset: 0 }).output, /supervisor write failed/i);
+
+    // Supervisor crash/disconnect marks persistent sessions exited cleanly
+    connected = false;
+    mockSupervisor.emit('disconnected');
+    const afterDisconnect = mgr.getSession('pers-1');
+    assert.equal(afterDisconnect?.alive, false);
+    assert.equal(afterDisconnect?.exitCode, null);
+    assert.ok(changeCount >= 2);
+
+    // stopAll({ keepPersistent: false }) shuts down supervisor even when !isConnected()
+    await mgr.stopAll({ keepPersistent: false });
+    assert.equal(shutdownCalls, 1);
+  });
+
+  it('uses UTF-8-safe bounded ring buffer trimming via _appendSessionOutput', () => {
+    const mgr = new PtyManager({ bufferLimitBytes: 16 });
+    const session = {
+      buffer: '',
+      bufferBytes: 0,
+      baseOffset: 0,
+      nextOffset: 0,
+      lastActivityMs: 0,
+    };
+    mgr._appendSessionOutput(session, 's1', '😀😀😀😀😀');
+    assert.ok(session.bufferBytes <= 16);
+    assert.ok(!session.buffer.includes('\uFFFD'));
+    assert.ok(session.baseOffset > 0);
+  });
 });

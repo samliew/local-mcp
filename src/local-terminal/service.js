@@ -1,34 +1,18 @@
 // @ts-check
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { redactInlineCredentials } from '../shared/audit-log.js';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
+import { formatApprovalArgsSummary } from '../shared/audit-log.js';
+import { McpServiceBase, createPanelHtmlLoader } from '../shared/mcp-service-base.js';
 import { PtyManager, defaultShell } from './pty-manager.js';
 import { PtySupervisorClient } from './pty-supervisor.js';
 import { createTerminalTaskAgentTools } from './task-agent.js';
 import { createTerminalTools } from './tools.js';
 import { DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const TERMINAL_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_TERMINAL_PANEL_URI = 'ui://local-terminal/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedTerminalPanelHtml;
-function loadTerminalPanelHtml() {
-  if (cachedTerminalPanelHtml !== undefined) return cachedTerminalPanelHtml;
-  try {
-    cachedTerminalPanelHtml = fs.readFileSync(TERMINAL_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedTerminalPanelHtml = null;
-  }
-  return cachedTerminalPanelHtml;
-}
+const loadTerminalPanelHtml = createPanelHtmlLoader(import.meta.url, path.join('mcp-app', 'panel.html'));
 
 /**
  * `Local Terminal` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
@@ -328,12 +312,10 @@ export class LocalTerminalService extends McpServiceBase {
         const grantable = !isElevated && !nonGrantableTools.has(toolName);
         const decision = await this._approvalQueue.requestApproval({
           toolName,
-          argsSummary: (() => {
-            const raw = redactInlineCredentials(JSON.stringify(args));
-            return raw.length <= 600
-              ? raw
-              : `${raw.slice(0, 350)} ...[${raw.length - 550} chars omitted]... ${raw.slice(-200)}`;
-          })(),
+          argsSummary: formatApprovalArgsSummary(args, {
+            priorityKeys: ['elevated', 'sessionId', 'shell', 'cwd', 'command', 'name'],
+            maxLen: 200,
+          }),
           clientIp: 'mcp',
           timeoutMs: this.approvalTimeoutMs,
           signal: runtime.signal,

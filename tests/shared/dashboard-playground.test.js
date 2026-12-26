@@ -60,6 +60,12 @@ describe('Wave 3: Tool Playground & Live Terminal Dashboard', () => {
           approvalRequired: false,
           maxSessions: 8,
         }),
+        killTerminalSession: async (sessionId) => {
+          if (sessionId === 'throw-unknown') {
+            throw new Error(`Unknown terminal session "${sessionId}".`);
+          }
+          return { killed: await termSvc.pty.killSession(sessionId) };
+        },
       },
     });
     await dashboard.start();
@@ -141,6 +147,70 @@ describe('Wave 3: Tool Playground & Live Terminal Dashboard', () => {
     } finally {
       unsub();
       await termSvc.pty.killSession(info.id);
+    }
+  });
+
+  it('passes waitMs: 0 on /api/terminal/input and maps unknown/dead session errors to 404/400', async () => {
+    /** @type {unknown} */
+    let capturedOpts = null;
+    const origWrite = termSvc.pty.writeSession.bind(termSvc.pty);
+    termSvc.pty.writeSession = async (id, input, opts) => {
+      capturedOpts = opts;
+      if (id === 'dead-session') {
+        throw new Error(`Terminal session "${id}" has already exited (code 0).`);
+      }
+      return origWrite(id, input, opts);
+    };
+    try {
+      const info = await termSvc.pty.createSession({});
+      try {
+        const okRes = await fetch(`${baseUrl}/api/terminal/input`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: baseUrl },
+          body: JSON.stringify({ id: info.id, data: 'echo fast\r\n' }),
+        });
+        assert.equal(okRes.status, 200);
+        assert.deepEqual(capturedOpts, { waitMs: 0 });
+      } finally {
+        await termSvc.pty.killSession(info.id);
+      }
+
+      const missingInput = await fetch(`${baseUrl}/api/terminal/input`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: baseUrl },
+        body: JSON.stringify({ id: 'missing-session', data: 'x' }),
+      });
+      assert.equal(missingInput.status, 404);
+
+      const exitedInput = await fetch(`${baseUrl}/api/terminal/input`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: baseUrl },
+        body: JSON.stringify({ id: 'dead-session', data: 'x' }),
+      });
+      assert.equal(exitedInput.status, 400);
+
+      const missingResize = await fetch(`${baseUrl}/api/terminal/resize`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: baseUrl },
+        body: JSON.stringify({ id: 'missing-session', cols: 100, rows: 30 }),
+      });
+      assert.equal(missingResize.status, 404);
+
+      const blankKill = await fetch(`${baseUrl}/api/terminal/sessions/kill`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: baseUrl },
+        body: JSON.stringify({ sessionId: '  ' }),
+      });
+      assert.equal(blankKill.status, 400);
+
+      const missingKill = await fetch(`${baseUrl}/api/terminal/sessions/kill`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: baseUrl },
+        body: JSON.stringify({ sessionId: 'throw-unknown' }),
+      });
+      assert.equal(missingKill.status, 404);
+    } finally {
+      termSvc.pty.writeSession = origWrite;
     }
   });
 });

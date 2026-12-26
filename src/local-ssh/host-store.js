@@ -1,6 +1,8 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
+import { applySshSecretsPatch } from '../shared/settings-store.js';
+import { expandHomePath, isUncOrNetworkPath } from '../shared/subprocess-runner.js';
 
 /**
  * @typedef {Object} SshHostProfile
@@ -106,9 +108,21 @@ export function normalizeSshHost(raw) {
   if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
     throw new Error(`Invalid SSH port: ${String(raw.port)}`);
   }
-  const identityFile = typeof raw.identityFile === 'string' && raw.identityFile.trim() ? raw.identityFile.trim() : '';
-  if (identityFile && (/^(\\\\|\/\/)/.test(identityFile) || /[\0\r\n]/.test(identityFile))) {
-    throw new Error('SSH identityFile cannot be a UNC/network path or contain control characters.');
+  const rawIdentityFile =
+    typeof raw.identityFile === 'string' && raw.identityFile.trim() ? raw.identityFile.trim() : '';
+  let identityFile = '';
+  if (rawIdentityFile) {
+    if (/[\0\r\n]/.test(rawIdentityFile) || isUncOrNetworkPath(rawIdentityFile)) {
+      throw new Error('SSH identityFile cannot be a UNC/network path or contain control characters.');
+    }
+    try {
+      identityFile = expandHomePath(rawIdentityFile);
+    } catch {
+      throw new Error('SSH identityFile cannot be a UNC/network path or contain control characters.');
+    }
+    if (identityFile && (/[\0\r\n]/.test(identityFile) || isUncOrNetworkPath(identityFile))) {
+      throw new Error('SSH identityFile cannot be a UNC/network path or contain control characters.');
+    }
   }
   const id =
     typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `ssh_${crypto.randomBytes(6).toString('hex')}`;
@@ -144,6 +158,27 @@ export function normalizeSshHost(raw) {
     allowAiFiles: Boolean(raw.allowAiFiles),
     allowRemoteMcp: Boolean(raw.allowRemoteMcp),
     source,
+  };
+}
+
+/**
+ * Merges inherited group defaults onto a host profile so `listHosts()` and `resolveHost()`
+ * always agree on effective username, port, identityFile, and proxyJump.
+ *
+ * @param {SshHostProfile} host
+ * @param {Record<string, SshGroupDefaults>} [groups]
+ * @returns {SshHostProfile}
+ */
+export function resolveEffectiveHost(host, groups) {
+  const groupDefaults = host.group && groups && Object.hasOwn(groups, host.group) ? groups[host.group] : null;
+  const identityFile = host.identityFile || groupDefaults?.identityFile || undefined;
+  const proxyJump = host.proxyJump || groupDefaults?.proxyJump || undefined;
+  return {
+    ...host,
+    username: host.username || groupDefaults?.username || '',
+    port: host.port || groupDefaults?.port || 22,
+    ...(identityFile ? { identityFile } : { identityFile: undefined }),
+    ...(proxyJump ? { proxyJump } : { proxyJump: undefined }),
   };
 }
 
@@ -206,14 +241,7 @@ export class SshHostStore {
     const lower = key.toLowerCase();
     const host = cfg.hosts.find((h) => h.id === key || h.name.toLowerCase() === lower);
     if (!host) return null;
-    const groupDefaults = host.group && cfg.groups[host.group] ? cfg.groups[host.group] : null;
-    return {
-      ...host,
-      username: host.username || groupDefaults?.username || '',
-      port: host.port || groupDefaults?.port || 22,
-      identityFile: host.identityFile || groupDefaults?.identityFile,
-      proxyJump: host.proxyJump || groupDefaults?.proxyJump,
-    };
+    return resolveEffectiveHost(host, cfg.groups);
   }
 
   /**
@@ -244,16 +272,7 @@ export class SshHostStore {
         return true;
       })
       .map((h) => {
-        const grp = h.group ? cfg.groups?.[h.group] : null;
-        const eff = grp
-          ? {
-              ...h,
-              username: h.username || grp.username || 'root',
-              port: h.port || grp.port || 22,
-              identityFile: h.identityFile ?? grp.identityFile ?? null,
-              proxyJump: h.proxyJump ?? grp.proxyJump ?? null,
-            }
-          : h;
+        const eff = resolveEffectiveHost(h, cfg.groups);
         const pin = known[knownHostKeyId(eff.hostname, eff.port)];
         const sec = secretsMap[h.id] || {};
         const base = {
@@ -292,13 +311,14 @@ export class SshHostStore {
     const normalized = normalizeSshHost(raw);
     const cfg = this.getSettings();
     const idx = cfg.hosts.findIndex((h) => h.id === normalized.id);
+    const lowerName = normalized.name.toLowerCase();
+    if (cfg.hosts.some((h, i) => i !== idx && h.name.toLowerCase() === lowerName)) {
+      throw new Error(`SSH host with name "${normalized.name}" already exists.`);
+    }
     const nextHosts = [...cfg.hosts];
     if (idx >= 0) {
       nextHosts[idx] = normalized;
     } else {
-      if (cfg.hosts.some((h) => h.name.toLowerCase() === normalized.name.toLowerCase())) {
-        throw new Error(`SSH host with name "${normalized.name}" already exists.`);
-      }
       nextHosts.push(normalized);
     }
     await this._updateSshSettings({ hosts: nextHosts });
@@ -427,22 +447,28 @@ export class SshHostStore {
   }
 
   /**
-   * Stores or clears secrets for a host ID via SettingsStore.
+   * Stores, merges, or clears secrets for a host ID via SettingsStore.
+   *
+   * Pass `{ merge: true }` to preserve existing fields not listed in `secrets`.
+   * Set a field to `null` (or `''` when merging) or list it in `opts.clear` to remove it.
+   * When `opts.merge` is omitted or `false`, performs a backward-compatible full replace.
    *
    * @param {string} hostId
-   * @param {SshHostSecrets} secrets
+   * @param {Partial<Record<'password' | 'passphrase' | 'privateKey', string | null | undefined>>} secrets
+   * @param {{ merge?: boolean, clear?: Array<'password' | 'passphrase' | 'privateKey'> }} [opts]
    */
-  async setHostSecrets(hostId, secrets) {
+  async setHostSecrets(hostId, secrets, opts = {}) {
     if (typeof (/** @type {any} */ (this._settingsStore).setSshSecrets) === 'function') {
-      await /** @type {any} */ (this._settingsStore).setSshSecrets(hostId, secrets);
+      await /** @type {any} */ (this._settingsStore).setSshSecrets(hostId, secrets, opts);
       this._onChanged();
       return;
     }
     const existing = { ...this._getAllSecretsMap() };
-    const cleaned = /** @type {SshHostSecrets} */ ({});
-    if (typeof secrets.password === 'string' && secrets.password) cleaned.password = secrets.password;
-    if (typeof secrets.passphrase === 'string' && secrets.passphrase) cleaned.passphrase = secrets.passphrase;
-    if (typeof secrets.privateKey === 'string' && secrets.privateKey) cleaned.privateKey = secrets.privateKey;
+    const cleaned = applySshSecretsPatch(
+      /** @type {Record<string, string> | undefined} */ (existing[hostId]),
+      secrets,
+      opts
+    );
     if (Object.keys(cleaned).length === 0) {
       delete existing[hostId];
     } else {

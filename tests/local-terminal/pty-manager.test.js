@@ -67,7 +67,9 @@ test('PtyManager subscribe, readSession, writeSession, resizeSession, and killSe
     nextOffset: 10 + Buffer.byteLength('\x1b[31mhello\x1b[0m world', 'utf8'),
     createdAt: new Date().toISOString(),
     lastActivityMs: Date.now(),
-    write: (/** @type {string} */ data) => writes.push(data),
+    write: (/** @type {string} */ data) => {
+      writes.push(data);
+    },
     resize: (/** @type {number} */ c, /** @type {number} */ r) => resizes.push([c, r]),
     kill: async () => {
       killed = true;

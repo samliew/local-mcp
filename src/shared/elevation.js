@@ -512,6 +512,58 @@ function unpackExecError(err) {
 }
 
 /**
+ * Reads, BOM-strips, parses, and unlinks a PowerShell RunAs status JSON file,
+ * merging any `exitCode`, `nativeErrorCode`, and `error` text into the exec error.
+ *
+ * @param {string} statusFile
+ * @param {unknown} err
+ * @param {{ includeExitCode?: boolean }} [opts]
+ * @returns {Promise<{
+ *   exitCode: number | null,
+ *   stdout: string,
+ *   stderr: string,
+ *   errorKind: ElevationErrorKind,
+ * }>}
+ */
+async function readPowerShellStatusError(statusFile, err, opts = {}) {
+  const unpacked = unpackExecError(err);
+  let effectiveExitCode = unpacked.exitCode;
+  let effectiveStderr = unpacked.stderr;
+  /** @type {number | undefined} */
+  let nativeErrorCode;
+  try {
+    const rawStatus = (await readFile(statusFile, 'utf8')).replace(/^\uFEFF/, '').trim();
+    if (rawStatus) {
+      const parsed = /** @type {{ exitCode?: unknown, nativeErrorCode?: unknown, error?: unknown }} */ (
+        JSON.parse(rawStatus)
+      );
+      if (opts.includeExitCode !== false && typeof parsed.exitCode === 'number') {
+        effectiveExitCode = parsed.exitCode;
+      }
+      if (typeof parsed.nativeErrorCode === 'number' && parsed.nativeErrorCode !== 0) {
+        nativeErrorCode = parsed.nativeErrorCode;
+        effectiveExitCode = parsed.nativeErrorCode;
+      }
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        effectiveStderr = parsed.error.trim();
+      }
+    }
+  } catch {
+    // Temp status file absent or unreadable; fall back to exec error.
+  } finally {
+    await unlink(statusFile).catch(() => {});
+  }
+  const errForClassify =
+    nativeErrorCode !== undefined ? Object.assign(new Error(effectiveStderr), { nativeErrorCode }) : err;
+  return {
+    exitCode: effectiveExitCode,
+    stdout: unpacked.stdout,
+    stderr: effectiveStderr,
+    errorKind: classifyElevationError(errForClassify, effectiveExitCode, effectiveStderr),
+  };
+}
+
+/**
  * Runs a strictly allowlisted operation (`start_service` or `exec_binary`) with OS elevation
  * when needed, falling back cleanly to manual instructions when non-interactive, cancelled,
  * blocked by policy, or missing sudo credentials.
@@ -634,38 +686,14 @@ export async function runElevated(spec, opts = {}) {
         steps,
       };
     } catch (err) {
-      const unpacked = unpackExecError(err);
-      let effectiveExitCode = unpacked.exitCode;
-      let effectiveStderr = unpacked.stderr;
-      /** @type {number | undefined} */
-      let nativeErrorCode;
-      try {
-        const rawStatus = (await readFile(statusFile, 'utf8')).replace(/^\uFEFF/, '').trim();
-        if (rawStatus) {
-          const parsed = /** @type {{ exitCode?: unknown, nativeErrorCode?: unknown, error?: unknown }} */ (
-            JSON.parse(rawStatus)
-          );
-          if (typeof parsed.exitCode === 'number') effectiveExitCode = parsed.exitCode;
-          if (typeof parsed.nativeErrorCode === 'number' && parsed.nativeErrorCode !== 0) {
-            nativeErrorCode = parsed.nativeErrorCode;
-            effectiveExitCode = parsed.nativeErrorCode;
-          }
-          if (typeof parsed.error === 'string' && parsed.error.trim()) {
-            effectiveStderr = parsed.error.trim();
-          }
-        }
-      } catch {
-        // Temp status file absent or unreadable; fall back to exec error.
-      }
-      const errForClassify =
-        nativeErrorCode !== undefined ? Object.assign(new Error(effectiveStderr), { nativeErrorCode }) : err;
+      const statusErr = await readPowerShellStatusError(statusFile, err, { includeExitCode: true });
       return {
         ok: false,
         method: 'runas',
-        exitCode: effectiveExitCode,
-        stdout: unpacked.stdout,
-        stderr: effectiveStderr,
-        errorKind: classifyElevationError(errForClassify, effectiveExitCode, effectiveStderr),
+        exitCode: statusErr.exitCode,
+        stdout: statusErr.stdout,
+        stderr: statusErr.stderr,
+        errorKind: statusErr.errorKind,
         manualCommand,
         steps,
       };
@@ -1085,34 +1113,13 @@ export async function spawnElevatedDetached(spec, opts = {}) {
       steps,
     };
   } catch (err) {
-    const unpacked = unpackExecError(err);
-    let effectiveExitCode = unpacked.exitCode;
-    let effectiveStderr = unpacked.stderr;
-    /** @type {number | undefined} */
-    let nativeErrorCode;
-    try {
-      const rawStatus = (await readFile(statusFile, 'utf8')).replace(/^\uFEFF/, '').trim();
-      if (rawStatus) {
-        const parsed = /** @type {{ nativeErrorCode?: unknown, error?: unknown }} */ (JSON.parse(rawStatus));
-        if (typeof parsed.nativeErrorCode === 'number' && parsed.nativeErrorCode !== 0) {
-          nativeErrorCode = parsed.nativeErrorCode;
-          effectiveExitCode = parsed.nativeErrorCode;
-        }
-        if (typeof parsed.error === 'string' && parsed.error.trim()) {
-          effectiveStderr = parsed.error.trim();
-        }
-      }
-    } catch {
-      // Temp status file absent or unreadable; fall back to exec error.
-    }
-    const errForClassify =
-      nativeErrorCode !== undefined ? Object.assign(new Error(effectiveStderr), { nativeErrorCode }) : err;
+    const statusErr = await readPowerShellStatusError(statusFile, err, { includeExitCode: false });
     return {
       ok: false,
       method: 'runas',
       pid: null,
-      errorKind: classifyElevationError(errForClassify, effectiveExitCode, effectiveStderr),
-      stderr: effectiveStderr,
+      errorKind: statusErr.errorKind,
+      stderr: statusErr.stderr,
       manualCommand,
       steps,
     };

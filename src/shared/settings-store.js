@@ -1903,6 +1903,46 @@ export function mergeDbSecrets(rawPatch, existing) {
   return out;
 }
 
+const VALID_SSH_SECRET_FIELDS = /** @type {const} */ (['password', 'passphrase', 'privateKey']);
+
+/**
+ * Applies a partial or full-replace SSH secrets update for a single host entry.
+ *
+ * When `opts.merge === true`, preserves existing fields not mentioned in `patch`;
+ * setting a field to `null` (or `''` in merge mode) or listing it in `opts.clear`
+ * deletes that field. When `opts.merge` is falsy, performs a backward-compatible
+ * full replace.
+ *
+ * @param {Record<string, string> | undefined} existing
+ * @param {unknown} patch
+ * @param {{ merge?: boolean, clear?: string[] }} [opts]
+ * @returns {Record<string, string>}
+ */
+export function applySshSecretsPatch(existing, patch, opts = {}) {
+  const merge = opts?.merge === true;
+  /** @type {Record<string, string>} */
+  const out = merge && existing && typeof existing === 'object' ? { ...existing } : {};
+  if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+    const entry = /** @type {Record<string, unknown>} */ (patch);
+    for (const field of VALID_SSH_SECRET_FIELDS) {
+      if (entry[field] === null) {
+        delete out[field];
+      } else if (typeof entry[field] === 'string') {
+        if (entry[field]) out[field] = entry[field];
+        else if (merge) delete out[field];
+      }
+    }
+  }
+  if (Array.isArray(opts?.clear)) {
+    for (const field of opts.clear) {
+      if (VALID_SSH_SECRET_FIELDS.includes(/** @type {any} */ (field))) {
+        delete out[field];
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Merges a partial `DbServiceSettings` patch over a base config.
  *
@@ -2879,15 +2919,20 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     /** @type {Record<string, Record<string, string>>} */
     const nextSshSecrets = {};
     for (const [hostId, rawEntry] of Object.entries(/** @type {Record<string, unknown>} */ (patch.sshSecrets))) {
-      if (!hostId || !rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
-      /** @type {Record<string, string>} */
-      const cleaned = {};
-      const entry = /** @type {Record<string, unknown>} */ (rawEntry);
-      for (const field of ['password', 'passphrase', 'privateKey']) {
-        if (typeof entry[field] === 'string' && entry[field]) {
-          cleaned[field] = entry[field];
-        }
+      if (
+        !hostId ||
+        hostId === '__proto__' ||
+        hostId === 'constructor' ||
+        hostId === 'prototype' ||
+        !rawEntry ||
+        typeof rawEntry !== 'object' ||
+        Array.isArray(rawEntry)
+      ) {
+        continue;
       }
+      const cleaned = applySshSecretsPatch(undefined, /** @type {Record<string, unknown>} */ (rawEntry), {
+        merge: false,
+      });
       if (Object.keys(cleaned).length > 0) {
         nextSshSecrets[hostId] = cleaned;
       }
@@ -3162,6 +3207,41 @@ export class SettingsStore {
     };
     await this.save();
     return structuredClone(updated);
+  }
+
+  /**
+   * Atomically updates SSH secrets for a single host without clobbering other hosts.
+   * Pass `{ merge: true }` to preserve existing fields not listed in `secrets`;
+   * set a field to `null` (or `''` in merge mode) or include it in `opts.clear` to remove it.
+   * When `opts.merge` is omitted or `false`, performs a backward-compatible full replace.
+   *
+   * @param {string} hostId
+   * @param {Partial<Record<'password' | 'passphrase' | 'privateKey', string | null | undefined>>} secrets
+   * @param {{ merge?: boolean, clear?: Array<'password' | 'passphrase' | 'privateKey'> }} [opts]
+   * @returns {Promise<void>}
+   */
+  async setSshSecrets(hostId, secrets, opts = {}) {
+    const id = String(hostId || '').trim();
+    if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') {
+      throw new Error(`Invalid SSH host id "${String(hostId || '')}".`);
+    }
+    const currentMap =
+      this._current.sshSecrets &&
+      typeof this._current.sshSecrets === 'object' &&
+      !Array.isArray(this._current.sshSecrets)
+        ? { ...this._current.sshSecrets }
+        : {};
+    const nextEntry = applySshSecretsPatch(currentMap[id], secrets, opts);
+    if (Object.keys(nextEntry).length === 0) {
+      delete currentMap[id];
+    } else {
+      currentMap[id] = nextEntry;
+    }
+    this._current = {
+      ...this._current,
+      sshSecrets: currentMap,
+    };
+    await this.save();
   }
 
   /**

@@ -1,37 +1,80 @@
 // @ts-check
-import { readFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { expandHomePath, isUncOrNetworkPath } from '../shared/subprocess-runner.js';
+
+export { isUncOrNetworkPath };
+
+const MAX_INCLUDE_FILE_BYTES = 256 * 1024;
+const MAX_INCLUDE_DEPTH = 5;
+const MAX_INCLUDE_COUNT = 20;
 
 /**
- * Checks whether a path is a UNC / network share path (`\\host\share` or `//host/share`).
+ * Strips matching surrounding single or double quotes and trims whitespace.
  *
- * @param {string} p
- * @returns {boolean}
+ * @param {string} raw
+ * @returns {string}
  */
-export function isUncOrNetworkPath(p) {
-  return /^(\\\\|\/\/)/.test(String(p || '').trim());
+function stripQuotes(raw) {
+  let trimmed = String(raw || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
 /**
- * Expands leading `~/` to the user's home directory while rejecting UNC/network paths.
+ * Splits an `Include` directive value into unquoted path tokens, honoring quoted spaces.
  *
- * @param {string} rawPath
- * @returns {string}
+ * @param {string} value
+ * @returns {string[]}
  */
-function expandHome(rawPath) {
-  const trimmed = String(rawPath || '')
-    .trim()
-    .replace(/^["']|["']$/g, '');
-  if (!trimmed) return '';
-  if (isUncOrNetworkPath(trimmed)) {
-    throw new Error(`Rejected UNC/network path in SSH config: ${trimmed}`);
+function splitIncludePatterns(value) {
+  /** @type {string[]} */
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match;
+  while ((match = re.exec(value)) !== null) {
+    const token = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (token) out.push(token);
   }
-  if (trimmed === '~') return os.homedir();
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return path.join(os.homedir(), trimmed.slice(2));
+  return out;
+}
+
+/**
+ * Reads an included OpenSSH config file strictly when it is a regular, non-symlink file
+ * inside `~/.ssh/` and within `MAX_INCLUDE_FILE_BYTES`.
+ *
+ * @param {string} fp
+ * @returns {Promise<string | null>}
+ */
+async function defaultReadInclude(fp) {
+  try {
+    const sshDir = path.join(os.homedir(), '.ssh');
+    let canonicalSshDir;
+    try {
+      canonicalSshDir = realpathSync.native(sshDir);
+    } catch {
+      return null;
+    }
+    const st = await lstat(fp);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    if (st.size > MAX_INCLUDE_FILE_BYTES) return null;
+    const canonicalParent = realpathSync.native(path.dirname(fp));
+    const parentRel = path.relative(canonicalSshDir, canonicalParent);
+    if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) return null;
+    const canonicalFile = realpathSync.native(fp);
+    const fileRel = path.relative(canonicalSshDir, canonicalFile);
+    if (fileRel.startsWith('..') || path.isAbsolute(fileRel)) return null;
+    return await readFile(canonicalFile, 'utf8');
+  } catch {
+    return null;
   }
-  return trimmed;
 }
 
 /**
@@ -40,12 +83,20 @@ function expandHome(rawPath) {
  * Skips wildcard hosts, rejects UNC/network paths, and flags `ProxyCommand` entries for approval.
  *
  * @param {string} content
- * @param {{ baseDir?: string, readInclude?: (filePath: string) => Promise<string | null>, _visited?: Set<string> }} [opts]
+ * @param {{
+ *   baseDir?: string,
+ *   readInclude?: (filePath: string) => Promise<string | null>,
+ *   _visited?: Set<string>,
+ *   _depth?: number,
+ *   _includeState?: { count: number },
+ * }} [opts]
  * @returns {Promise<{ hosts: Array<Partial<import('./host-store.js').SshHostProfile>>, warnings: string[] }>}
  */
 export async function parseSshConfig(content, opts = {}) {
   const baseDir = opts.baseDir || path.join(os.homedir(), '.ssh');
   const visited = opts._visited || new Set();
+  const depth = opts._depth ?? 0;
+  const includeState = opts._includeState || { count: 0 };
   /** @type {Array<Partial<import('./host-store.js').SshHostProfile>>} */
   const hosts = [];
   /** @type {string[]} */
@@ -79,7 +130,7 @@ export async function parseSshConfig(content, opts = {}) {
     const value = m[2].trim();
 
     if (directive === 'include') {
-      const patterns = value.split(/\s+/).filter(Boolean);
+      const patterns = splitIncludePatterns(value);
       for (const pat of patterns) {
         if (isUncOrNetworkPath(pat)) {
           warnings.push(`Skipped UNC Include path: ${pat}`);
@@ -89,24 +140,39 @@ export async function parseSshConfig(content, opts = {}) {
           warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
           continue;
         }
-        const resolved = path.isAbsolute(pat) ? pat : path.resolve(baseDir, expandHome(pat));
+        if (depth >= MAX_INCLUDE_DEPTH) {
+          warnings.push(`Skipped Include path exceeding max depth (${MAX_INCLUDE_DEPTH}): ${pat}`);
+          continue;
+        }
+        if (includeState.count >= MAX_INCLUDE_COUNT) {
+          warnings.push(`Skipped Include path exceeding max include count (${MAX_INCLUDE_COUNT}): ${pat}`);
+          continue;
+        }
+        let expanded;
+        try {
+          expanded = expandHomePath(pat);
+        } catch {
+          warnings.push(`Skipped UNC Include path: ${pat}`);
+          continue;
+        }
+        if (!expanded) continue;
+        const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
         if (visited.has(resolved)) continue;
         visited.add(resolved);
-        const reader =
-          opts.readInclude ??
-          (async (fp) => {
-            try {
-              return await readFile(fp, 'utf8');
-            } catch {
-              return null;
-            }
-          });
+        includeState.count += 1;
+        const reader = opts.readInclude ?? defaultReadInclude;
         const included = await reader(resolved);
         if (included !== null) {
+          if (Buffer.byteLength(included, 'utf8') > MAX_INCLUDE_FILE_BYTES) {
+            warnings.push(`Skipped Include file exceeding max size (${MAX_INCLUDE_FILE_BYTES} bytes): ${pat}`);
+            continue;
+          }
           const sub = await parseSshConfig(included, {
             baseDir: path.dirname(resolved),
             readInclude: opts.readInclude,
             _visited: visited,
+            _depth: depth + 1,
+            _includeState: includeState,
           });
           hosts.push(...sub.hosts);
           warnings.push(...sub.warnings);
@@ -124,27 +190,52 @@ export async function parseSshConfig(content, opts = {}) {
 
     if (!current) continue;
     if (directive === 'hostname') {
-      current.hostname = value;
+      const cleanHost = stripQuotes(value);
+      if (isUncOrNetworkPath(cleanHost)) {
+        warnings.push(`Rejected UNC HostName for Host ${current.aliases.join(' ')}: ${cleanHost}`);
+      } else {
+        current.hostname = cleanHost;
+      }
     } else if (directive === 'user') {
-      current.username = value;
+      const cleanUser = stripQuotes(value);
+      if (isUncOrNetworkPath(cleanUser)) {
+        warnings.push(`Rejected UNC User for Host ${current.aliases.join(' ')}: ${cleanUser}`);
+      } else {
+        current.username = cleanUser;
+      }
     } else if (directive === 'port') {
-      const parsedPort = Number(value);
+      const parsedPort = Number(stripQuotes(value));
       if (Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
         current.port = parsedPort;
       }
     } else if (directive === 'identityfile') {
-      if (isUncOrNetworkPath(value)) {
-        warnings.push(`Rejected UNC IdentityFile for Host ${current.aliases.join(' ')}: ${value}`);
+      const cleanId = stripQuotes(value);
+      if (isUncOrNetworkPath(cleanId)) {
+        warnings.push(`Rejected UNC IdentityFile for Host ${current.aliases.join(' ')}: ${cleanId}`);
       } else if (!current.identityFile) {
-        current.identityFile = expandHome(value);
+        try {
+          current.identityFile = expandHomePath(cleanId);
+        } catch {
+          warnings.push(`Rejected UNC IdentityFile for Host ${current.aliases.join(' ')}: ${cleanId}`);
+        }
       }
     } else if (directive === 'proxyjump') {
-      current.proxyJump = value;
+      const cleanJump = stripQuotes(value);
+      if (isUncOrNetworkPath(cleanJump)) {
+        warnings.push(`Rejected UNC ProxyJump for Host ${current.aliases.join(' ')}: ${cleanJump}`);
+      } else {
+        current.proxyJump = cleanJump;
+      }
     } else if (directive === 'proxycommand') {
-      current.proxyCommand = value;
-      warnings.push(
-        `Host "${current.aliases.join(' ')}" uses ProxyCommand — imported disabled for ProxyCommand until explicitly approved.`
-      );
+      const cleanCmd = stripQuotes(value);
+      if (isUncOrNetworkPath(cleanCmd)) {
+        warnings.push(`Rejected UNC ProxyCommand for Host ${current.aliases.join(' ')}: ${cleanCmd}`);
+      } else {
+        current.proxyCommand = cleanCmd;
+        warnings.push(
+          `Host "${current.aliases.join(' ')}" uses ProxyCommand — imported disabled for ProxyCommand until explicitly approved.`
+        );
+      }
     }
   }
 
@@ -222,10 +313,7 @@ export function parseAnsibleInventory(content) {
       const eq = line.indexOf('=');
       if (eq > 0) {
         const k = line.slice(0, eq).trim();
-        const v = line
-          .slice(eq + 1)
-          .trim()
-          .replace(/^["']|["']$/g, '');
+        const v = stripQuotes(line.slice(eq + 1));
         if (k === 'ansible_user' || k === 'ansible_ssh_user') {
           groups[currentGroup].username = v;
         } else if (k === 'ansible_port' || k === 'ansible_ssh_port') {
@@ -235,7 +323,11 @@ export function parseAnsibleInventory(content) {
           if (isUncOrNetworkPath(v)) {
             warnings.push(`Rejected UNC key path in [${currentGroup}:vars]: ${v}`);
           } else {
-            groups[currentGroup].identityFile = expandHome(v);
+            try {
+              groups[currentGroup].identityFile = expandHomePath(v);
+            } catch {
+              warnings.push(`Rejected UNC key path in [${currentGroup}:vars]: ${v}`);
+            }
           }
         } else if (k === 'ansible_password' || k === 'ansible_ssh_pass') {
           warnings.push(`Ignored plaintext password in [${currentGroup}:vars]; configure secrets in the SSH vault.`);
@@ -254,7 +346,7 @@ export function parseAnsibleInventory(content) {
     for (const tok of tokens.slice(1)) {
       const eq = tok.indexOf('=');
       if (eq > 0) {
-        vars[tok.slice(0, eq)] = tok.slice(eq + 1).replace(/^["']|["']$/g, '');
+        vars[tok.slice(0, eq)] = stripQuotes(tok.slice(eq + 1));
       }
     }
 
@@ -267,7 +359,11 @@ export function parseAnsibleInventory(content) {
       if (isUncOrNetworkPath(vars.ansible_ssh_private_key_file)) {
         warnings.push(`Rejected UNC key path for host "${alias}": ${vars.ansible_ssh_private_key_file}`);
       } else {
-        identityFile = expandHome(vars.ansible_ssh_private_key_file);
+        try {
+          identityFile = expandHomePath(vars.ansible_ssh_private_key_file);
+        } catch {
+          warnings.push(`Rejected UNC key path for host "${alias}": ${vars.ansible_ssh_private_key_file}`);
+        }
       }
     }
 

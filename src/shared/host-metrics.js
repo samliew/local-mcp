@@ -14,11 +14,14 @@ import path from 'node:path';
  * @property {number} sampledAtMs
  */
 
+const MAX_CACHED_DISK_PATHS = 16;
+const FIRST_SAMPLE_DELTA_MS = 50;
+
 /** @type {{ idle: number, total: number } | null} */
 let prevCpuTotals = null;
 
-/** @type {HostMetricsSnapshot | null} */
-let cachedSnapshot = null;
+/** @type {Map<string, HostMetricsSnapshot>} */
+const cachedSnapshots = new Map();
 
 /**
  * Computes aggregate CPU idle and total ticks across all logical cores.
@@ -39,43 +42,55 @@ function readCpuTotals() {
 
 /**
  * Computes CPU usage percentage (`0`–`100`, 1 decimal place) from `os.cpus()`.
+ * When no previous sample exists, takes a short delta sample instead of returning
+ * misleading cumulative since-boot CPU utilization.
  *
- * @returns {number}
+ * @returns {Promise<number>}
  */
-function sampleCpuPct() {
-  const cur = readCpuTotals();
+async function sampleCpuPct() {
+  let base = prevCpuTotals;
+  let cur;
+  if (!base) {
+    base = readCpuTotals();
+    // Do not call `.unref()` here: this timer backs an awaited short-lived Promise.
+    await new Promise((resolve) => setTimeout(resolve, FIRST_SAMPLE_DELTA_MS));
+    cur = readCpuTotals();
+  } else {
+    cur = readCpuTotals();
+  }
+
   let pct = 0;
-  if (prevCpuTotals && cur.total > prevCpuTotals.total) {
-    const deltaTotal = cur.total - prevCpuTotals.total;
-    const deltaIdle = Math.max(0, cur.idle - prevCpuTotals.idle);
+  if (cur.total > base.total) {
+    const deltaTotal = cur.total - base.total;
+    const deltaIdle = Math.max(0, cur.idle - base.idle);
     pct = ((deltaTotal - deltaIdle) / deltaTotal) * 100;
-  } else if (cur.total > 0) {
-    pct = ((cur.total - cur.idle) / cur.total) * 100;
   }
   prevCpuTotals = cur;
   return Math.max(0, Math.min(100, Math.round(pct * 10) / 10));
 }
 
 /**
- * Clears the cached metrics snapshot (intended for unit tests).
+ * Clears the cached metrics snapshots and CPU baseline (intended for unit tests).
  */
 export function resetHostMetricsCache() {
-  cachedSnapshot = null;
+  cachedSnapshots.clear();
   prevCpuTotals = null;
 }
 
 /**
  * Collects strictly numeric host system metrics using `node:os` and `fs.statfs()`
- * with zero subprocess/shell spawning and a 5-second default cache.
+ * with zero subprocess/shell spawning and a 5-second default cache keyed by `diskPath`.
  *
  * @param {{ cacheMs?: number, diskPath?: string, statfsFn?: typeof statfs }} [options]
  * @returns {Promise<HostMetricsSnapshot>}
  */
 export async function collectHostMetrics(options = {}) {
   const cacheMs = options.cacheMs ?? 5_000;
+  const targetDisk = options.diskPath || (process.platform === 'win32' ? path.parse(process.cwd()).root : '/');
   const now = Date.now();
-  if (cachedSnapshot && cacheMs > 0 && now - cachedSnapshot.sampledAtMs < cacheMs) {
-    return cachedSnapshot;
+  const cached = cachedSnapshots.get(targetDisk);
+  if (cached && cacheMs > 0 && now - cached.sampledAtMs < cacheMs) {
+    return cached;
   }
 
   const memTotalBytes = Math.max(0, Number(os.totalmem()) || 0);
@@ -89,9 +104,8 @@ export async function collectHostMetrics(options = {}) {
     Math.round((Number(rawLoad[2]) || 0) * 100) / 100,
   ];
   const uptimeSec = Math.max(0, Math.floor(Number(os.uptime()) || 0));
-  const cpuPct = sampleCpuPct();
+  const cpuPct = await sampleCpuPct();
 
-  const targetDisk = options.diskPath || (process.platform === 'win32' ? path.parse(process.cwd()).root : '/');
   const doStatfs = options.statfsFn ?? statfs;
   /** @type {number | null} */
   let diskUsedPct = null;
@@ -107,14 +121,22 @@ export async function collectHostMetrics(options = {}) {
     diskUsedPct = null;
   }
 
-  cachedSnapshot = {
+  /** @type {HostMetricsSnapshot} */
+  const snapshot = {
     cpuPct,
     memUsedBytes,
     memTotalBytes,
     diskUsedPct,
     loadAvg,
     uptimeSec,
-    sampledAtMs: now,
+    sampledAtMs: Date.now(),
   };
-  return cachedSnapshot;
+  if (cachedSnapshots.has(targetDisk)) {
+    cachedSnapshots.delete(targetDisk);
+  } else if (cachedSnapshots.size >= MAX_CACHED_DISK_PATHS) {
+    const oldestKey = cachedSnapshots.keys().next().value;
+    if (oldestKey !== undefined) cachedSnapshots.delete(oldestKey);
+  }
+  cachedSnapshots.set(targetDisk, snapshot);
+  return snapshot;
 }

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
 import { killProcessTree } from '../shared/force-stop.js';
+import { appendBoundedUtf8Buffer } from '../shared/ndjson-ipc.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import { processRegistry } from '../shared/process-registry.js';
 
@@ -95,7 +96,7 @@ export class PtyManager {
      *   nextOffset: number,
      *   createdAt: string,
      *   lastActivityMs: number,
-     *   write: (data: string) => void,
+     *   write: (data: string) => Promise<void> | void,
      *   resize: (cols: number, rows: number) => void,
      *   kill: () => Promise<void>,
      * }>} */
@@ -135,6 +136,45 @@ export class PtyManager {
         if (!sess || !sess.persistent) return;
         sess.markExited?.(code);
       });
+      this._supervisor.on('disconnected', () => {
+        let changed = false;
+        for (const sess of this._sessions.values()) {
+          if (sess.persistent && sess.alive) {
+            sess.alive = false;
+            sess.exitCode = null;
+            sess.lastActivityMs = Date.now();
+            changed = true;
+          }
+        }
+        if (changed) this._onChange?.();
+      });
+    }
+  }
+
+  /**
+   * Appends output to a session's bounded UTF-8 ring buffer and notifies live subscribers.
+   *
+   * @param {{ buffer: string, bufferBytes?: number, baseOffset: number, nextOffset: number, lastActivityMs: number }} session
+   * @param {string} sid
+   * @param {string} chunk
+   */
+  _appendSessionOutput(session, sid, chunk) {
+    if (!chunk) return;
+    session.lastActivityMs = Date.now();
+    const next = appendBoundedUtf8Buffer(session.buffer, chunk, this.bufferLimitBytes);
+    session.buffer = next.buffer;
+    session.bufferBytes = next.bufferBytes;
+    session.baseOffset += next.droppedChars;
+    session.nextOffset += chunk.length;
+    const subs = this._subscribers.get(sid);
+    if (subs) {
+      for (const fn of subs) {
+        try {
+          fn(chunk);
+        } catch {
+          // Ignore listener errors.
+        }
+      }
     }
   }
 
@@ -174,34 +214,7 @@ export class PtyManager {
         createdAt: typeof rs.createdAt === 'string' ? rs.createdAt : new Date().toISOString(),
         lastActivityMs: Date.now(),
         /** @type {(chunk: string) => void} */
-        appendOutput: (chunk) => {
-          if (!chunk) return;
-          session.lastActivityMs = Date.now();
-          session.buffer += chunk;
-          session.bufferBytes += Buffer.byteLength(chunk, 'utf8');
-          session.nextOffset += chunk.length;
-          if (session.bufferBytes > this.bufferLimitBytes) {
-            const buf = Buffer.from(session.buffer, 'utf8');
-            const targetBytes = Math.max(1024, Math.floor(this.bufferLimitBytes * 0.75));
-            let start = Math.max(0, buf.length - targetBytes);
-            while (start < buf.length && (buf[start] & 0xc0) === 0x80) start += 1;
-            const slicedBuf = buf.subarray(start);
-            const sliced = slicedBuf.toString('utf8');
-            session.baseOffset += Math.max(0, session.buffer.length - sliced.length);
-            session.buffer = sliced;
-            session.bufferBytes = slicedBuf.length;
-          }
-          const subs = this._subscribers.get(sid);
-          if (subs) {
-            for (const fn of subs) {
-              try {
-                fn(chunk);
-              } catch {
-                // Ignore.
-              }
-            }
-          }
-        },
+        appendOutput: (chunk) => this._appendSessionOutput(session, sid, chunk),
         /** @type {(code: number | null) => void} */
         markExited: (code) => {
           session.alive = false;
@@ -211,7 +224,7 @@ export class PtyManager {
         write: (/** @type {string} */ data) => {
           if (!session.alive) return;
           session.lastActivityMs = Date.now();
-          void this._supervisor?.writeSession(sid, data).catch(() => {});
+          return this._supervisor?.writeSession(sid, data);
         },
         resize: (/** @type {number} */ c, /** @type {number} */ r) => {
           session.cols = c;
@@ -311,7 +324,7 @@ export class PtyManager {
     await Promise.all(idsToKill.map((id) => this.killSession(id)));
     if (keepPersistent) {
       this._supervisor?.disconnect();
-    } else if (this._supervisor?.isConnected()) {
+    } else if (this._supervisor) {
       await this._supervisor.shutdownSupervisor().catch(() => {});
     }
     const oneShots = [...this._activeOneShotChildren];
@@ -476,7 +489,7 @@ export class PtyManager {
      *   nextOffset: number,
      *   createdAt: string,
      *   lastActivityMs: number,
-     *   write: (data: string) => void,
+     *   write: (data: string) => Promise<void> | void,
      *   resize: (cols: number, rows: number) => void,
      *   kill: () => Promise<void>,
      * }} */
@@ -501,38 +514,7 @@ export class PtyManager {
       kill: async () => {},
     };
 
-    const appendOutput = (/** @type {string} */ chunk) => {
-      if (!chunk) return;
-      session.lastActivityMs = Date.now();
-      session.buffer += chunk;
-      session.bufferBytes += Buffer.byteLength(chunk, 'utf8');
-      session.nextOffset += chunk.length;
-      if (session.bufferBytes > this.bufferLimitBytes) {
-        const buf = Buffer.from(session.buffer, 'utf8');
-        const targetBytes = Math.max(1024, Math.floor(this.bufferLimitBytes * 0.75));
-        let start = Math.max(0, buf.length - targetBytes);
-        // Advance past any UTF-8 continuation bytes (10xxxxxx) to avoid splitting multi-byte chars.
-        while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
-          start += 1;
-        }
-        const slicedBuf = buf.subarray(start);
-        const sliced = slicedBuf.toString('utf8');
-        const removedChars = session.buffer.length - sliced.length;
-        session.buffer = sliced;
-        session.bufferBytes = slicedBuf.length;
-        session.baseOffset += Math.max(0, removedChars);
-      }
-      const subs = this._subscribers.get(id);
-      if (subs) {
-        for (const fn of subs) {
-          try {
-            fn(chunk);
-          } catch {
-            // Ignore listener errors.
-          }
-        }
-      }
-    };
+    const appendOutput = (/** @type {string} */ chunk) => this._appendSessionOutput(session, id, chunk);
 
     if (opts?.elevated) {
       if (!this._elevatedHelper) {
@@ -616,7 +598,7 @@ export class PtyManager {
             session.write = (data) => {
               if (!session.alive) return;
               session.lastActivityMs = Date.now();
-              void this._supervisor?.writeSession(id, data).catch(() => {});
+              return this._supervisor?.writeSession(id, data);
             };
             session.resize = (c, r) => {
               session.cols = c;
@@ -775,11 +757,30 @@ export class PtyManager {
     if (!s) throw new Error(`Unknown terminal session "${id}".`);
     if (!s.alive) throw new Error(`Terminal session "${id}" has already exited (code ${s.exitCode ?? 0}).`);
     const beforeOffset = s.nextOffset;
-    s.write(input);
+    const handleWriteError = (/** @type {unknown} */ err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (s.alive) {
+        s.appendOutput?.(`\n[terminal write error] ${msg}\n`);
+      }
+      if (s.persistent && this._supervisor && !this._supervisor.isConnected()) {
+        s.markExited?.(null);
+      }
+    };
+    const writeResult = s.write(input);
     const rawWait = opts.waitMs !== undefined ? Number(opts.waitMs) : 150;
     const waitMs = Math.min(10_000, Math.max(0, Number.isFinite(rawWait) ? rawWait : 150));
     if (waitMs > 0) {
+      if (writeResult && typeof writeResult.then === 'function') {
+        try {
+          await writeResult;
+        } catch (err) {
+          handleWriteError(err);
+          throw err;
+        }
+      }
       await new Promise((r) => setTimeout(r, waitMs));
+    } else if (writeResult && typeof writeResult.then === 'function') {
+      void writeResult.catch(handleWriteError);
     }
     const read = this.readSession(id, { offset: beforeOffset, strip: opts.strip !== false });
     return { output: read.output, nextOffset: read.nextOffset, alive: read.alive };

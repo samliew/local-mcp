@@ -206,4 +206,162 @@ ansible_port=2200
       /not enabled for Remote MCP/i
     );
   });
+
+  it('unifies resolveEffectiveHost across listHosts/resolveHost, checks duplicate names on update, and expands ~/ identityFile', async () => {
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const store = new SshHostStore({ settingsStore: createMemorySettingsStore() });
+    await store.importHosts(
+      [
+        { name: 'alpha', hostname: '10.0.0.1', group: 'empty-user-grp', identityFile: '~/.ssh/id_alpha' },
+        { name: 'beta', hostname: '10.0.0.2', group: 'empty-user-grp', username: 'deploy' },
+      ],
+      { 'empty-user-grp': { port: 2222, proxyJump: 'bastion-grp' } }
+    );
+    const resolvedAlpha = store.resolveHost('alpha');
+    const listedAlpha = store.listHosts().find((h) => h.name === 'alpha');
+    assert.ok(resolvedAlpha && listedAlpha);
+    assert.equal(resolvedAlpha.username, '');
+    assert.equal(listedAlpha.username, '', 'listHosts must agree with resolveHost and not invent root');
+    assert.equal(resolvedAlpha.port, listedAlpha.port);
+    assert.equal(resolvedAlpha.proxyJump, 'bastion-grp');
+    assert.equal(listedAlpha.proxyJump, 'bastion-grp');
+    assert.equal(resolvedAlpha.identityFile, path.join(os.homedir(), '.ssh', 'id_alpha'));
+
+    // Updating beta with alpha's name must throw duplicate error; keeping beta's own name succeeds.
+    const beta = store.resolveHost('beta');
+    assert.ok(beta);
+    await assert.rejects(() => store.upsertHost({ ...beta, name: 'ALPHA' }), /already exists/i);
+    await store.upsertHost({ ...beta, username: 'ops' });
+    assert.equal(store.resolveHost('beta')?.username, 'ops');
+
+    // Quoted UNC identityFile is rejected.
+    await assert.rejects(
+      () =>
+        store.upsertHost({
+          name: 'bad-quoted-unc',
+          hostname: '10.0.0.3',
+          identityFile: '"\\\\server\\share\\id_rsa"',
+        }),
+      /UNC\/network/i
+    );
+  });
+
+  it('supports merge/null/clear secret updates and backward-compatible full replace in fallback and SettingsStore', async () => {
+    const { createTempDir } = await import('../helpers/test-utils.js');
+    const { SettingsStore } = await import('../../src/shared/settings-store.js');
+    const path = await import('node:path');
+
+    const testRoundTrip = async (/** @type {SshHostStore} */ store, /** @type {string} */ hostId) => {
+      await store.setHostSecrets(hostId, {
+        password: 'p1',
+        privateKey: 'KEY1',
+        passphrase: 'pp1',
+      });
+      // Merge password update keeps privateKey and passphrase.
+      await store.setHostSecrets(hostId, { password: 'p2' }, { merge: true });
+      assert.deepEqual(store.getHostSecrets(hostId), {
+        password: 'p2',
+        privateKey: 'KEY1',
+        passphrase: 'pp1',
+      });
+      // Explicit null clears passphrase; clear array clears privateKey.
+      await store.setHostSecrets(hostId, { passphrase: null }, { merge: true, clear: ['privateKey'] });
+      assert.deepEqual(store.getHostSecrets(hostId), { password: 'p2' });
+      // Default (no merge option) performs full replace.
+      await store.setHostSecrets(hostId, { privateKey: 'KEY2' });
+      assert.deepEqual(store.getHostSecrets(hostId), { privateKey: 'KEY2' });
+    };
+
+    const memStore = new SshHostStore({ settingsStore: createMemorySettingsStore() });
+    await testRoundTrip(memStore, 'h1');
+
+    const tmpDir = await createTempDir('lmcp-ssh-merge-');
+    const cfgFile = path.join(tmpDir, 'config.json');
+    const settings = new SettingsStore(cfgFile);
+    const diskHostStore = new SshHostStore({ settingsStore: settings });
+    await diskHostStore.setHostSecrets('other', { password: 'keep-me' });
+    await testRoundTrip(diskHostStore, 'h2');
+    assert.equal(diskHostStore.getHostSecrets('other').password, 'keep-me');
+
+    const reloaded = new SettingsStore(cfgFile);
+    await reloaded.load();
+    const reloadedHostStore = new SshHostStore({ settingsStore: reloaded });
+    assert.deepEqual(reloadedHostStore.getHostSecrets('h2'), { privateKey: 'KEY2' });
+    assert.equal(reloadedHostStore.getHostSecrets('other').password, 'keep-me');
+    await assert.rejects(() => settings.setSshSecrets('__proto__', { password: 'bad' }), /Invalid SSH host id/i);
+  });
+
+  it('strips quotes before UNC checks and enforces Include depth, count, size, and containment caps', async () => {
+    const quotedCfg = `
+Include "\\\\fileserver\\share\\extra.conf"
+Host quoted-bad
+  HostName "\\\\fileserver\\share\\host"
+  User "alice"
+  ProxyJump "//evil/jump"
+  ProxyCommand "\\\\evil\\cmd.exe"
+  IdentityFile '"//evil/key"'
+`;
+    const parsed = await parseSshConfig(quotedCfg, {
+      baseDir: '/tmp/ssh-test',
+      readInclude: async () => 'Host should-not-load\n  HostName 1.2.3.4\n',
+    });
+    assert.equal(
+      parsed.hosts.some((h) => h.name === 'should-not-load'),
+      false
+    );
+    const bad = parsed.hosts.find((h) => h.name === 'quoted-bad');
+    assert.ok(bad);
+    assert.equal(bad.hostname, 'quoted-bad');
+    assert.equal(bad.username, 'alice');
+    assert.equal(bad.proxyJump, undefined);
+    assert.equal(bad.proxyCommand, undefined);
+    assert.equal(bad.identityFile, undefined);
+    assert.ok(parsed.warnings.some((w) => w.includes('UNC Include')));
+    assert.ok(parsed.warnings.some((w) => w.includes('UNC HostName')));
+    assert.ok(parsed.warnings.some((w) => w.includes('UNC ProxyJump')));
+    assert.ok(parsed.warnings.some((w) => w.includes('UNC ProxyCommand')));
+
+    // Depth cap (max 5)
+    const deep = await parseSshConfig('Include d1.conf', {
+      baseDir: '/tmp/ssh-deep',
+      readInclude: async (fp) => {
+        const match = /d(\d+)\.conf$/.exec(fp);
+        const n = match ? Number(match[1]) : 99;
+        return `Host h${n}\n  HostName 10.0.0.${n}\nInclude d${n + 1}.conf\n`;
+      },
+    });
+    assert.ok(deep.warnings.some((w) => w.includes('max depth')));
+    assert.equal(
+      deep.hosts.some((h) => h.name === 'h6'),
+      false
+    );
+
+    // Count cap (max 20)
+    const manyIncludes = Array.from({ length: 25 }, (_, i) => `Include f${i}.conf`).join('\n');
+    const many = await parseSshConfig(manyIncludes, {
+      baseDir: '/tmp/ssh-many',
+      readInclude: async () => '',
+    });
+    assert.ok(many.warnings.some((w) => w.includes('max include count')));
+
+    // Size cap (256 KiB)
+    const oversized = await parseSshConfig('Include huge.conf', {
+      baseDir: '/tmp/ssh-size',
+      readInclude: async () => 'x'.repeat(256 * 1024 + 10),
+    });
+    assert.ok(oversized.warnings.some((w) => w.includes('max size')));
+
+    // Default readInclude rejects paths outside ~/.ssh/
+    const { createTempDir } = await import('../helpers/test-utils.js');
+    const { writeFile, symlink } = await import('node:fs/promises');
+    const path = await import('node:path');
+    const outsideDir = await createTempDir('lmcp-ssh-outside-');
+    const outsideFile = path.join(outsideDir, 'outside.conf');
+    await writeFile(outsideFile, 'Host escaped\n  HostName 10.0.0.99\n');
+    const linkFile = path.join(outsideDir, 'link.conf');
+    await symlink(outsideFile, linkFile).catch(() => {});
+    const escaped = await parseSshConfig(`Include "${outsideFile}"\nInclude "${linkFile}"\n`);
+    assert.equal(escaped.hosts.length, 0);
+  });
 });

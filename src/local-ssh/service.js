@@ -1,31 +1,14 @@
 // @ts-check
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { McpServiceBase } from '../shared/mcp-service-base.js';
-import { redactInlineCredentials } from '../shared/audit-log.js';
+import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
+import { formatApprovalArgsSummary } from '../shared/audit-log.js';
 import { DEFAULT_SSH_SETTINGS, SshHostStore } from './host-store.js';
 import { ManagedSshClient } from './ssh-client.js';
 import { createSshTools } from './tools.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const SSH_PANEL_HTML_PATH = path.join(__dirname, 'mcp-app', 'panel.html');
-
 export const MCP_APP_SSH_PANEL_URI = 'ui://local-ssh/panel.html';
 
-/** @type {string | null | undefined} */
-let cachedSshPanelHtml;
-function loadSshPanelHtml() {
-  if (cachedSshPanelHtml !== undefined) return cachedSshPanelHtml;
-  try {
-    cachedSshPanelHtml = fs.readFileSync(SSH_PANEL_HTML_PATH, 'utf8');
-  } catch {
-    cachedSshPanelHtml = null;
-  }
-  return cachedSshPanelHtml;
-}
+const loadSshPanelHtml = createPanelHtmlLoader(import.meta.url, './mcp-app/panel.html');
 
 /**
  * `Local SSH` MCP service (`id: 'ssh'`, `routePrefix: '/ssh'`).
@@ -129,6 +112,7 @@ export class LocalSshService extends McpServiceBase {
       getFolderMounts: this._getFolderMounts,
       getFolderReadOnly: this._getFolderReadOnly,
       onMetric: (kind) => {
+        this._telemetry.totalRequests += 1;
         if (kind === 'exec') this._telemetry.commandsExecuted += 1;
         else if (kind === 'sftpRead') this._telemetry.sftpReads += 1;
         else if (kind === 'sftpWrite') this._telemetry.sftpWrites += 1;
@@ -215,12 +199,10 @@ export class LocalSshService extends McpServiceBase {
               : 'ssh';
         const decision = await this._approvalQueue.requestApproval({
           toolName,
-          argsSummary: (() => {
-            const raw = redactInlineCredentials(JSON.stringify(args));
-            return raw.length <= 600
-              ? raw
-              : `${raw.slice(0, 350)} ...[${raw.length - 550} chars omitted]... ${raw.slice(-200)}`;
-          })(),
+          argsSummary: formatApprovalArgsSummary(args, {
+            priorityKeys: ['host', 'hosts', 'mount', 'localPath', 'remotePath', 'command'],
+            maxLen: 200,
+          }),
           clientIp: 'mcp',
           timeoutMs: this.approvalTimeoutMs,
           signal: runtime.signal,
@@ -255,9 +237,34 @@ export class LocalSshService extends McpServiceBase {
     this.state = 'stopped';
   }
 
+  /**
+   * Combines `TelemetryTracker` latency/outcome metrics with SSH operation counters so
+   * `totalRequests` stays accurate whether invoked via MCP RPC, direct tool call, or batch API.
+   */
+  _getTelemetrySnapshot() {
+    const trackerSnap = this._telemetryTracker.getSnapshot();
+    const opTotal =
+      this._telemetry.commandsExecuted +
+      this._telemetry.sftpReads +
+      this._telemetry.sftpWrites +
+      this._telemetry.blockedRequests;
+    const totalRequests = Math.max(
+      this._totalRequests,
+      trackerSnap.totalRequests,
+      this._telemetry.totalRequests,
+      opTotal
+    );
+    return {
+      ...trackerSnap,
+      ...this._telemetry,
+      totalRequests,
+    };
+  }
+
   /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
   getHealth() {
     const cfg = this._getSshSettings();
+    const telemetry = this._getTelemetrySnapshot();
     return {
       id: this.id,
       name: this.name,
@@ -273,7 +280,26 @@ export class LocalSshService extends McpServiceBase {
         pinnedHostCount: Object.keys(cfg.knownHostKeys || {}).length,
         allowAiCommands: Boolean(cfg.allowAiCommands),
         allowAiFiles: Boolean(cfg.allowAiFiles),
-        telemetry: { ...this._telemetry },
+        telemetry,
+      },
+    };
+  }
+
+  /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */
+  getStatus() {
+    const cfg = this._getSshSettings();
+    const telemetry = this._getTelemetrySnapshot();
+    return {
+      ...super.getStatus(),
+      totalRequests: telemetry.totalRequests,
+      details: {
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        toolsetProfile: this.toolsetProfile,
+        hostCount: cfg.hosts.length,
+        pinnedHostCount: Object.keys(cfg.knownHostKeys || {}).length,
+        allowAiCommands: Boolean(cfg.allowAiCommands),
+        allowAiFiles: Boolean(cfg.allowAiFiles),
+        telemetry,
       },
     };
   }

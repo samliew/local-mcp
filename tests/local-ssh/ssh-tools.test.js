@@ -383,4 +383,234 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('hardens ProxyJump: strips TOFU pin, rejects disabled jump host, times out forwardOut, and destroys sock on pre-ready error', async () => {
+    const { createTempDir } = await import('../helpers/test-utils.js');
+    const tmpDir = await createTempDir('lmcp-ssh-jump-hard-');
+    const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+    const svc = new LocalSshService({ enabled: true, settingsStore: store });
+    const jump = await svc.hostStore.upsertHost({
+      name: 'bastion',
+      hostname: '10.0.0.1',
+      username: 'sam',
+      enabled: false,
+    });
+    const target = await svc.hostStore.upsertHost({
+      name: 'priv',
+      hostname: '10.0.0.2',
+      username: 'sam',
+      proxyJump: 'bastion',
+    });
+    await svc.hostStore.pinHostKey(target.hostname, target.port, 'SHA256:t');
+
+    const client = new ManagedSshClient({
+      hostStore: svc.hostStore,
+      clientFactory: () => makeFakeSshClient(),
+    });
+    // Disabled bastion rejected.
+    await assert.rejects(() => client.execCommand(target, 'id'), /disabled/i);
+
+    // Re-enable bastion without pinning -> testConnection with pinHostKey:true must NOT auto-pin bastion.
+    await svc.hostStore.upsertHost({ ...jump, enabled: true });
+    const unpinnedClient = new ManagedSshClient({
+      hostStore: svc.hostStore,
+      clientFactory: () => {
+        const ee = new EventEmitter();
+        /** @type {any} */ (ee).connect = (/** @type {any} */ cfg) => {
+          setImmediate(() => {
+            const ok = cfg.hostVerifier(Buffer.from('bastion-key'));
+            if (!ok) ee.emit('error', new Error('host key rejected'));
+            else ee.emit('ready');
+          });
+        };
+        /** @type {any} */ (ee).end = () => {};
+        return ee;
+      },
+    });
+    const probe = await unpinnedClient.testConnection(target, { pinHostKey: true });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.code, 'SSH_HOST_KEY_UNPINNED');
+    assert.equal(svc.hostStore.getKnownHostKey(jump.hostname, jump.port), null);
+
+    // Pin bastion, then simulate forwardOut timeout.
+    await svc.hostStore.pinHostKey(jump.hostname, jump.port, 'SHA256:j');
+    const timeoutClient = new ManagedSshClient({
+      hostStore: svc.hostStore,
+      clientFactory: () => {
+        const ee = makeFakeSshClient();
+        /** @type {any} */ (ee).forwardOut = () => {
+          // Hang intentionally.
+        };
+        return ee;
+      },
+    });
+    await assert.rejects(
+      () => timeoutClient.execCommand(target, 'id', { timeoutMs: 1_000 }),
+      /forwardOut .* timed out/i
+    );
+
+    // Verify forwarded sock is destroyed if target fails before ready.
+    let sockDestroyed = false;
+    let calls = 0;
+    const destroyClient = new ManagedSshClient({
+      hostStore: svc.hostStore,
+      clientFactory: () => {
+        calls += 1;
+        if (calls === 1) {
+          const jc = makeFakeSshClient();
+          /** @type {any} */ (jc).forwardOut = (
+            /** @type {any} */ _a,
+            /** @type {any} */ _b,
+            /** @type {any} */ _c,
+            /** @type {any} */ _d,
+            /** @type {any} */ cb
+          ) => {
+            const sock = new EventEmitter();
+            /** @type {any} */ (sock).destroy = () => {
+              sockDestroyed = true;
+            };
+            cb(null, sock);
+          };
+          return jc;
+        }
+        const tc = new EventEmitter();
+        /** @type {any} */ (tc).connect = () => {
+          setImmediate(() => tc.emit('error', new Error('target failed before ready')));
+        };
+        /** @type {any} */ (tc).end = () => {};
+        return tc;
+      },
+    });
+    await assert.rejects(() => destroyClient.execCommand(target, 'id'), /target failed before ready/i);
+    assert.equal(sockDestroyed, true, 'forwarded socket must be destroyed on pre-ready failure');
+  });
+
+  it('decodes split multi-byte UTF-8 chunks via StringDecoder and honors AbortSignal on SFTP ops', async () => {
+    const { createTempDir } = await import('../helpers/test-utils.js');
+    const tmpDir = await createTempDir('lmcp-ssh-utf8-');
+    const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+    const svc = new LocalSshService({ enabled: true, settingsStore: store });
+    const host = await svc.hostStore.upsertHost({ name: 'utf8box', hostname: '10.0.0.5', username: 'u' });
+    await svc.hostStore.pinHostKey(host.hostname, host.port, 'SHA256:u');
+
+    const rocket = Buffer.from('🚀ok', 'utf8'); // 🚀 is 4 bytes: F0 9F 9A 80
+    const errCh = Buffer.from('café', 'utf8'); // é is 2 bytes: C3 A9
+    const client = new ManagedSshClient({
+      hostStore: svc.hostStore,
+      clientFactory: () =>
+        makeFakeSshClient({
+          onExec: (_cmd, stream) => {
+            stream.emit('data', rocket.subarray(0, 2));
+            stream.emit('data', rocket.subarray(2));
+            /** @type {any} */ (stream).stderr.emit('data', errCh.subarray(0, 4));
+            /** @type {any} */ (stream).stderr.emit('data', errCh.subarray(4));
+            stream.emit('close', 0);
+          },
+        }),
+    });
+    const res = await client.execCommand(host, 'echo');
+    assert.equal(res.stdout, '🚀ok');
+    assert.equal(res.stderr, 'café');
+
+    // Pre-aborted SFTP calls reject immediately.
+    const preAborted = AbortSignal.abort(new Error('already aborted'));
+    await assert.rejects(() => client.sftpListDir(host, '/', { signal: preAborted }), /aborted/i);
+    await assert.rejects(() => client.sftpReadBytes(host, '/a', { signal: preAborted }), /aborted/i);
+    await assert.rejects(() => client.sftpWriteFile(host, '/a', Buffer.from('x'), { signal: preAborted }), /aborted/i);
+
+    // Mid-stream SFTP read abort destroys stream.
+    let readDestroyed = false;
+    const ac = new AbortController();
+    const slowClient = new ManagedSshClient({
+      hostStore: svc.hostStore,
+      clientFactory: () => {
+        const c = new EventEmitter();
+        /** @type {any} */ (c).connect = () => setImmediate(() => c.emit('ready'));
+        /** @type {any} */ (c).end = () => {};
+        /** @type {any} */ (c).sftp = (/** @type {any} */ cb) =>
+          cb(null, {
+            createReadStream: () => {
+              const s = new EventEmitter();
+              /** @type {any} */ (s).destroy = () => {
+                readDestroyed = true;
+              };
+              setImmediate(() => ac.abort());
+              return s;
+            },
+          });
+        return c;
+      },
+    });
+    await assert.rejects(() => slowClient.sftpReadBytes(host, '/slow', { signal: ac.signal }), /aborted/i);
+    assert.equal(readDestroyed, true);
+  });
+
+  it('re-validates mount readOnly right before ssh_download_file write and updates getStatus()/telemetry/summary cap', async () => {
+    const { createTempDir } = await import('../helpers/test-utils.js');
+    const { mkdir } = await import('node:fs/promises');
+    const tmpDir = await createTempDir('lmcp-ssh-dl-toctou-');
+    const mountDir = path.join(tmpDir, 'work');
+    await mkdir(mountDir, { recursive: true });
+    const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+    await store.update({
+      services: /** @type {any} */ ({
+        ssh: { allowAiCommands: true, allowAiFiles: true },
+      }),
+    });
+
+    let folderReadOnly = false;
+    /** @type {string | null} */
+    let seenArgsSummary = null;
+    const svc = new LocalSshService({
+      enabled: true,
+      settingsStore: store,
+      approvalQueue: /** @type {any} */ ({
+        requestApproval: async (/** @type {any} */ req) => {
+          seenArgsSummary = req.argsSummary;
+          return { approved: true, reason: 'ok' };
+        },
+      }),
+      getFolderMounts: () =>
+        new MountManager([{ name: 'work', rootPath: mountDir, readOnly: false, addedAt: new Date().toISOString() }]),
+      getFolderReadOnly: () => folderReadOnly,
+    });
+    const host = await svc.hostStore.upsertHost({
+      name: 'dlbox',
+      hostname: '10.0.0.55',
+      username: 'u',
+      allowAiCommands: true,
+      allowAiFiles: true,
+    });
+    await svc.hostStore.pinHostKey(host.hostname, host.port, 'SHA256:d');
+    /** @type {any} */ (svc)._sshClient = {
+      execCommand: async () => ({ exitCode: 0, stdout: 'ok', stderr: '', truncated: false, durationMs: 1 }),
+      sftpReadBytes: async () => {
+        // Flip global folder read-only during SFTP download!
+        folderReadOnly = true;
+        return { path: '/tmp/a', data: Buffer.from('secret'), bytesRead: 6, truncated: false };
+      },
+    };
+
+    const dlTool = /** @type {any} */ (svc)._tools.get('ssh_download_file');
+    const execTool = /** @type {any} */ (svc)._tools.get('ssh_exec');
+    const ctx = svc._buildToolContext({});
+    await assert.rejects(
+      () => dlTool.handler({ host: 'dlbox', remotePath: '/tmp/a', mount: 'work', localPath: 'a.txt' }, ctx),
+      /Read-Only/i
+    );
+
+    // Execute a command with a very long payload and verify 200-char approval summary cap + telemetry.
+    await execTool.handler({ host: 'dlbox', command: 'echo ' + 'a'.repeat(500) }, ctx);
+    assert.ok(seenArgsSummary && String(seenArgsSummary).length <= 200);
+    assert.match(String(seenArgsSummary), /"host":"dlbox"/);
+
+    const status = svc.getStatus();
+    const health = svc.getHealth();
+    assert.equal(status.totalRequests, 1);
+    assert.equal(/** @type {any} */ (status.details?.telemetry)?.commandsExecuted, 1);
+    assert.equal(/** @type {any} */ (status.details?.telemetry)?.totalRequests, 1);
+    assert.equal(/** @type {any} */ (health.details?.telemetry)?.commandsExecuted, 1);
+    assert.equal(/** @type {any} */ (health.details?.telemetry)?.totalRequests, 1);
+    assert.equal(status.details?.hostCount, health.details?.hostCount);
+  });
 });

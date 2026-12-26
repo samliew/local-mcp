@@ -838,4 +838,230 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects a racing pipe squatter during mutual HMAC challenge-response without leaking secret', async () => {
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-squat-')));
+    try {
+      const sockPath =
+        process.platform === 'win32'
+          ? `\\\\.\\pipe\\local-mcp-elevated-${'d'.repeat(32)}`
+          : path.join(tmpDir, `local-mcp-elevated-${'d'.repeat(32)}.sock`);
+      const secret = 'e'.repeat(64);
+      const policyPath = path.join(tmpDir, 'worker-policy.json');
+      await writeFile(
+        policyPath,
+        JSON.stringify({
+          version: 1,
+          nodePath: process.execPath,
+          workerScriptPath: path.join(tmpDir, 'elevated-worker.js'),
+          maxCapabilities: ['desktop.input'],
+          updatedAt: new Date().toISOString(),
+        }),
+        'utf8'
+      );
+      const bootPath = path.join(tmpDir, 'boot.json');
+      await writeFile(
+        bootPath,
+        JSON.stringify({ pipeName: sockPath, secret, parentPid: process.pid, expiresAt: Date.now() + 15_000 }),
+        'utf8'
+      );
+
+      /** @type {string[]} */
+      const receivedFrames = [];
+      /** @type {Record<string, unknown> | null} */
+      let seenVerifyOpts = null;
+
+      const squatter = net.createServer((sock) => {
+        let buf = '';
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          const nl = buf.indexOf('\n');
+          if (nl === -1) return;
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          receivedFrames.push(line);
+          const msg = JSON.parse(line);
+          if (msg.method === 'auth.hello') {
+            sock.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'auth.challenge',
+                params: { serverNonce: '1'.repeat(64), serverProof: '2'.repeat(64) },
+              })}\n`
+            );
+          }
+        });
+      });
+      await new Promise((res) => squatter.listen(sockPath, () => res(undefined)));
+      try {
+        await assert.rejects(
+          () =>
+            createElevatedWorkerRuntime({
+              bootstrapPath: bootPath,
+              scheduledTaskMode: true,
+              policyPath,
+              platform: process.platform,
+              authChallengeTimeoutMs: 2_000,
+              verifyPeerFn: async (opts) => {
+                seenVerifyOpts = opts;
+                return { ok: true };
+              },
+            }),
+          /invalid HMAC proof/i
+        );
+        assert.ok(seenVerifyOpts, 'expected verifyPeerFn to be called');
+        assert.equal(/** @type {{ pipeName?: unknown }} */ (seenVerifyOpts).pipeName, undefined);
+        assert.equal(receivedFrames.length, 1, 'worker must not send secret or clientProof after bad serverProof');
+        assert.equal(JSON.parse(receivedFrames[0]).method, 'auth.hello');
+        assert.equal(receivedFrames[0].includes(secret), false);
+      } finally {
+        squatter.close();
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('emits pty.exit once when setCapabilities revokes terminal.pty and supports keyboardType abort cancellation', async () => {
+    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-cancel-')));
+    /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
+    let workerRuntime = null;
+    /** @type {Array<(ev: { exitCode?: number }) => void>} */
+    const exitListeners = [];
+    let handlerAborted = false;
+    /** @type {() => void} */
+    let markHandlerStarted = () => {};
+    const handlerStarted = new Promise((resolve) => {
+      markHandlerStarted = () => resolve(undefined);
+    });
+
+    const helper = new ElevatedHelper({
+      runtimeDir: tmpDir,
+      handshakeTimeoutMs: 5_000,
+      rpcTimeoutMs: 5_000,
+      isElevatedFn: async () => false,
+      getTaskStatusFn: async () => ({
+        supported: false,
+        installed: false,
+        taskName: 'LocalMCP-ElevatedWorker',
+        policyPath: '',
+        maxCapabilities: [],
+        allowElevatedTerminal: false,
+      }),
+      customLaunchFn: async ({ bootstrapPath }) => {
+        workerRuntime = await createElevatedWorkerRuntime({
+          bootstrapPath,
+          watchdogIntervalMs: 0,
+          loadNodePtyFn: async () => ({
+            spawn: () => ({
+              pid: 0,
+              write: () => {},
+              resize: () => {},
+              kill: () => {},
+              onData: () => {},
+              onExit: (/** @type {(ev: { exitCode?: number }) => void} */ cb) => exitListeners.push(cb),
+            }),
+          }),
+          handlers: {
+            'desktop.input.keyboardType': async (_params, opts) => {
+              markHandlerStarted();
+              await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => resolve(undefined), 5_000);
+                opts?.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    clearTimeout(timer);
+                    handlerAborted = true;
+                    reject(new Error('Keyboard typing aborted.'));
+                  },
+                  { once: true }
+                );
+              });
+              return { ok: true };
+            },
+          },
+        });
+        return { ok: true, pid: process.pid };
+      },
+    });
+
+    try {
+      /** @type {Array<Record<string, unknown>>} */
+      const ptyExits = [];
+      helper.on('pty.exit', (ev) => ptyExits.push(ev));
+
+      await helper.enableForService('terminal');
+      await helper.enableForService('desktop');
+
+      await helper.request('terminal.pty.create', { sessionId: 's-revoke' });
+      // Revoking terminal capability kills the PTY session and emits pty.exit
+      await helper.disableForService('terminal');
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(ptyExits.length, 1);
+      assert.equal(ptyExits[0].sessionId, 's-revoke');
+      assert.equal(ptyExits[0].exitCode, null);
+      assert.equal(ptyExits[0].reason, 'capability_revoked');
+
+      // Late onExit callback from the killed PTY must not emit a duplicate pty.exit
+      for (const cb of exitListeners) cb({ exitCode: -1 });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(ptyExits.length, 1);
+
+      // AbortSignal cancellation propagates from ElevatedHelper.request() to worker keyboardType handler
+      const ac = new AbortController();
+      const typePromise = helper.request(
+        'desktop.input.keyboardType',
+        { text: 'abcdef', delayMs: 20 },
+        { signal: ac.signal }
+      );
+      await handlerStarted;
+      ac.abort();
+      await assert.rejects(() => typePromise, /aborted/i);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(handlerAborted, true);
+
+      // Explicit desktop.input.cancel RPC returns cleanly
+      const cancelRes = await helper.request('desktop.input.cancel', {});
+      assert.deepEqual(cancelRes, { ok: true, cancelled: 0 });
+    } finally {
+      await helper.shutdown();
+      await /** @type {any} */ (workerRuntime)?.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('decodes split multi-byte UTF-8 JSON-RPC frames without corruption on ElevatedHelper', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-utf8-'));
+    try {
+      const helper = new ElevatedHelper({ platform: 'linux', runtimeDir: tmpDir });
+      /** @type {Array<{ method: string, params: Record<string, unknown> }>} */
+      const received = [];
+      helper.on('notification', (n) => received.push(n));
+      const fakeSock = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writable: true,
+        destroy() {
+          fakeSock.destroyed = true;
+          fakeSock.emit('close');
+        },
+        write() {
+          return true;
+        },
+      });
+      /** @type {any} */ (helper)._socket = fakeSock;
+      /** @type {any} */ (helper)._attachSocketListeners(fakeSock);
+
+      const frame = Buffer.from(
+        `${JSON.stringify({ jsonrpc: '2.0', method: 'pty.data', params: { sessionId: 'u1', data: 'hi 🚀✨' } })}\n`,
+        'utf8'
+      );
+      const emojiPos = frame.indexOf(Buffer.from('🚀', 'utf8'));
+      fakeSock.emit('data', frame.subarray(0, emojiPos + 2));
+      fakeSock.emit('data', frame.subarray(emojiPos + 2));
+      assert.equal(received.length, 1);
+      assert.equal(received[0].params.data, 'hi 🚀✨');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

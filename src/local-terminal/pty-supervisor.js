@@ -3,10 +3,11 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createNdjsonParser, hardenPrivateDir, writeNdjson } from '../shared/ndjson-ipc.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,18 +16,21 @@ const WORKER_SCRIPT = path.join(__dirname, 'pty-supervisor-worker.js');
 
 /**
  * Resolves cross-platform supervisor IPC socket and metadata paths for a `dataDir`.
+ * On Windows, appends a CSPRNG entropy suffix so named pipe paths cannot be predicted.
  *
  * @param {string} dataDir
+ * @param {{ platform?: NodeJS.Platform }} [options]
  * @returns {{ runDir: string, socketPath: string, metaPath: string }}
  */
-export function getSupervisorPaths(dataDir) {
+export function getSupervisorPaths(dataDir, options = {}) {
+  const platform = options.platform ?? process.platform;
   const resolved = path.resolve(dataDir);
   const runDir = path.join(resolved, 'run');
   const metaPath = path.join(runDir, 'pty-supervisor.json');
   const uidHash = crypto.createHash('sha256').update(resolved).digest('hex').slice(0, 12);
   const socketPath =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\local-mcp-pty-${uidHash}`
+    platform === 'win32'
+      ? `\\\\.\\pipe\\local-mcp-pty-${uidHash}-${crypto.randomBytes(12).toString('hex')}`
       : path.join(runDir, `pty-sup-${uidHash}.sock`);
   return { runDir, socketPath, metaPath };
 }
@@ -45,19 +49,23 @@ export class PtySupervisorClient extends EventEmitter {
    */
   constructor(options) {
     super();
-    const paths = getSupervisorPaths(options.dataDir);
+    this.dataDir = path.resolve(options.dataDir);
+    const paths = getSupervisorPaths(this.dataDir);
     this.runDir = paths.runDir;
     this.socketPath = paths.socketPath;
     this.metaPath = paths.metaPath;
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 5_000;
     /** @type {net.Socket | null} */
     this._socket = null;
-    this._lineBuf = '';
+    /** @type {import('../shared/ndjson-ipc.js').NdjsonParser | null} */
+    this._parser = null;
     this._reqSeq = 0;
     /** @type {Map<number, { resolve: (val: any) => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> }>} */
     this._pending = new Map();
     this._connected = false;
     this._subscribed = false;
+    /** @type {Promise<boolean> | null} */
+    this._ensureRunningPromise = null;
   }
 
   /** @returns {boolean} */
@@ -85,6 +93,7 @@ export class PtySupervisorClient extends EventEmitter {
     try {
       await this._connectAndAuth(targetSocket, meta.token);
       await this.request('ping', {});
+      this.socketPath = targetSocket;
       return true;
     } catch {
       this.disconnect();
@@ -94,21 +103,36 @@ export class PtySupervisorClient extends EventEmitter {
 
   /**
    * Connects to an existing supervisor or spawns a new detached worker and connects.
+   * Concurrent calls share a single in-flight promise so duplicate workers are never spawned.
    *
    * @returns {Promise<boolean>}
    */
   async ensureRunning() {
+    if (this.isConnected()) return true;
+    if (this._ensureRunningPromise) return this._ensureRunningPromise;
+    this._ensureRunningPromise = this._ensureRunningUnlocked().finally(() => {
+      this._ensureRunningPromise = null;
+    });
+    return this._ensureRunningPromise;
+  }
+
+  /**
+   * @returns {Promise<boolean>}
+   */
+  async _ensureRunningUnlocked() {
     if (await this.connectExisting()) return true;
 
-    await mkdir(this.runDir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32' && fs.existsSync(this.socketPath)) {
-      await unlink(this.socketPath).catch(() => {});
+    await hardenPrivateDir(this.runDir);
+    const spawnSocketPath =
+      process.platform === 'win32' ? getSupervisorPaths(this.dataDir).socketPath : this.socketPath;
+    if (process.platform !== 'win32' && fs.existsSync(spawnSocketPath)) {
+      await unlink(spawnSocketPath).catch(() => {});
     }
 
     const token = crypto.randomBytes(32).toString('hex');
     await writeFile(
       this.metaPath,
-      JSON.stringify({ pid: null, socketPath: this.socketPath, token, startedAt: new Date().toISOString() }),
+      JSON.stringify({ pid: null, socketPath: spawnSocketPath, token, startedAt: new Date().toISOString() }),
       { mode: 0o600 }
     );
 
@@ -146,7 +170,7 @@ export class PtySupervisorClient extends EventEmitter {
         workerEnv[key] = process.env[key];
       }
     }
-    workerEnv.LOCAL_MCP_PTY_SUPERVISOR_SOCKET = this.socketPath;
+    workerEnv.LOCAL_MCP_PTY_SUPERVISOR_SOCKET = spawnSocketPath;
     workerEnv.LOCAL_MCP_PTY_SUPERVISOR_META = this.metaPath;
     workerEnv.LOCAL_MCP_PTY_SUPERVISOR_TOKEN = token;
 
@@ -161,8 +185,9 @@ export class PtySupervisorClient extends EventEmitter {
     const deadline = Date.now() + 4_000;
     while (Date.now() < deadline) {
       try {
-        await this._connectAndAuth(this.socketPath, token);
+        await this._connectAndAuth(spawnSocketPath, token);
         await this.request('ping', {});
+        this.socketPath = spawnSocketPath;
         return true;
       } catch {
         this.disconnect();
@@ -219,35 +244,16 @@ export class PtySupervisorClient extends EventEmitter {
    */
   _attachSocket(sock) {
     this._socket = sock;
-    this._lineBuf = '';
-    sock.setEncoding('utf8');
-    sock.on('data', (chunk) => {
-      this._lineBuf += chunk;
-      if (this._lineBuf.length > MAX_LINE_BYTES) {
-        this._lineBuf = '';
-        sock.destroy(new Error('PTY supervisor frame exceeded maximum allowed size.'));
-        return;
-      }
-      let idx = this._lineBuf.indexOf('\n');
-      while (idx !== -1) {
-        const line = this._lineBuf.slice(0, idx).trim();
-        this._lineBuf = this._lineBuf.slice(idx + 1);
-        idx = this._lineBuf.indexOf('\n');
-        if (!line) continue;
-        /** @type {any} */
-        let msg;
-        try {
-          msg = JSON.parse(line);
-        } catch {
-          continue;
-        }
+    const parser = createNdjsonParser(
+      (msg) => {
+        if (!msg || typeof msg !== 'object') return;
         if (typeof msg.event === 'string') {
           if (msg.event === 'data' && typeof msg.id === 'string') {
             this.emit('data', msg.id, String(msg.data ?? ''), Number(msg.nextOffset ?? 0));
           } else if (msg.event === 'exit' && typeof msg.id === 'string') {
             this.emit('exit', msg.id, typeof msg.exitCode === 'number' ? msg.exitCode : null);
           }
-          continue;
+          return;
         }
         const pending = this._pending.get(msg.id);
         if (pending) {
@@ -259,9 +265,23 @@ export class PtySupervisorClient extends EventEmitter {
             pending.resolve(msg.result);
           }
         }
+      },
+      {
+        maxLineBytes: MAX_LINE_BYTES,
+        onError: (err, rawLine) => {
+          if (rawLine === undefined) {
+            sock.destroy(err);
+          }
+        },
       }
-    });
+    );
+    this._parser = parser;
+
+    sock.on('data', (chunk) => parser.push(chunk));
+    sock.on('end', () => parser.end());
     sock.on('close', () => {
+      parser.reset();
+      if (this._parser === parser) this._parser = null;
       const wasConnected = this._connected;
       this._connected = false;
       this._subscribed = false;
@@ -296,12 +316,10 @@ export class PtySupervisorClient extends EventEmitter {
         reject(new Error(`PTY supervisor RPC timeout: ${method}`));
       }, this.rpcTimeoutMs);
       this._pending.set(id, { resolve, reject, timer });
-      try {
-        this._socket?.write(`${JSON.stringify({ id, method, params })}\n`);
-      } catch (err) {
+      if (!writeNdjson(this._socket, { id, method, params })) {
         clearTimeout(timer);
         this._pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(new Error('Failed to write PTY supervisor IPC frame'));
       }
     });
   }

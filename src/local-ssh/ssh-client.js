@@ -1,9 +1,11 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { StringDecoder } from 'node:string_decoder';
 // @ts-expect-error ssh2 does not ship bundled TypeScript declarations
 import { Client as Ssh2Client } from 'ssh2';
 import { computeCredentialFingerprint } from '../shared/auth-cooldown.js';
+import { expandHomePath } from '../shared/subprocess-runner.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
@@ -68,7 +70,10 @@ export class ManagedSshClient {
     /** @type {string | Buffer | undefined} */
     let privateKey = secrets.privateKey;
     if (!privateKey && host.identityFile) {
-      privateKey = await readFile(host.identityFile);
+      const resolvedIdentityFile = expandHomePath(host.identityFile);
+      if (resolvedIdentityFile) {
+        privateKey = await readFile(resolvedIdentityFile);
+      }
     }
     const credFingerprint = computeCredentialFingerprint([
       host.hostname,
@@ -148,24 +153,74 @@ export class ManagedSshClient {
       if (!jumpHost) {
         throw new Error(`SSH ProxyJump host "${host.proxyJump}" not found in host library.`);
       }
+      if (jumpHost.enabled === false) {
+        throw new Error(`SSH ProxyJump host "${jumpHost.name}" is disabled.`);
+      }
+      const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(opts.timeoutMs) || 15_000));
+      // Strip TOFU auto-pin flags so bastion hosts must be explicitly pinned first.
+      const { allowTofuPin: _ignoredAllowTofu, pinOnConnect: _ignoredPinOnConnect, ...jumpOpts } = opts;
       return this.withConnection(
         jumpHost,
         async (jc) => {
+          /** @type {any} */
           const sock = await new Promise((resFwd, rejFwd) => {
-            jc.forwardOut(
-              '127.0.0.1',
-              0,
-              host.hostname,
-              host.port || 22,
-              (/** @type {Error | null} */ err, /** @type {any} */ stream) => {
-                if (err) rejFwd(err);
-                else resFwd(stream);
-              }
-            );
+            let settled = false;
+            /** @param {Error | null} err @param {any} [stream] */
+            const finishFwd = (err, stream) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(fwdTimer);
+              if (err) rejFwd(err);
+              else resFwd(stream);
+            };
+            const fwdTimer = setTimeout(() => {
+              finishFwd(
+                new Error(
+                  `SSH ProxyJump forwardOut to ${host.hostname}:${host.port || 22} timed out after ${timeoutMs}ms`
+                )
+              );
+            }, timeoutMs);
+            try {
+              jc.forwardOut(
+                '127.0.0.1',
+                0,
+                host.hostname,
+                host.port || 22,
+                (/** @type {Error | null} */ err, /** @type {any} */ stream) => {
+                  if (settled) {
+                    try {
+                      stream?.destroy?.();
+                    } catch {
+                      // Ignore late forwarded stream destroy errors.
+                    }
+                    return;
+                  }
+                  if (err) finishFwd(err);
+                  else finishFwd(null, stream);
+                }
+              );
+            } catch (fwdErr) {
+              finishFwd(fwdErr instanceof Error ? fwdErr : new Error(String(fwdErr)));
+            }
           });
-          return this._connectAndRun(host, { ...config, sock }, credFingerprint, verifierState, fn);
+          let reachedReady = false;
+          try {
+            return await this._connectAndRun(host, { ...config, sock }, credFingerprint, verifierState, fn, {
+              onReady: () => {
+                reachedReady = true;
+              },
+            });
+          } finally {
+            if (!reachedReady) {
+              try {
+                sock?.destroy?.();
+              } catch {
+                // Ignore forwarded socket destroy errors.
+              }
+            }
+          }
         },
-        { ...opts, _depth: depth + 1 }
+        { ...jumpOpts, _depth: depth + 1 }
       );
     }
 
@@ -179,9 +234,10 @@ export class ManagedSshClient {
    * @param {string} credFingerprint
    * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
    * @param {(conn: any) => Promise<T>} fn
+   * @param {{ onReady?: () => void }} [hooks]
    * @returns {Promise<T>}
    */
-  async _connectAndRun(host, config, credFingerprint, verifierState, fn) {
+  async _connectAndRun(host, config, credFingerprint, verifierState, fn, hooks = {}) {
     const conn = this._clientFactory();
     try {
       await new Promise((resolve, reject) => {
@@ -192,7 +248,10 @@ export class ManagedSshClient {
           if (err) reject(err);
           else resolve(undefined);
         };
-        conn.once('ready', () => done(null));
+        conn.once('ready', () => {
+          hooks.onReady?.();
+          done(null);
+        });
         conn.once('error', (/** @type {Error} */ err) => {
           done(verifierState.error || err);
         });
@@ -331,13 +390,17 @@ export class ManagedSshClient {
               return;
             }
             activeStream = stream;
-            const append = (/** @type {'stdout' | 'stderr'} */ target, /** @type {Buffer | string} */ chunk) => {
-              if (settled || truncated) return;
-              const s = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+            const stdoutDecoder = new StringDecoder('utf8');
+            const stderrDecoder = new StringDecoder('utf8');
+            const appendText = (/** @type {'stdout' | 'stderr'} */ target, /** @type {string} */ s) => {
+              if (!s || settled || truncated) return;
               const bytes = Buffer.byteLength(s, 'utf8');
               if (totalBytes + bytes > maxBytes) {
                 const remain = Math.max(0, maxBytes - totalBytes);
-                const slice = Buffer.from(s, 'utf8').subarray(0, remain).toString('utf8');
+                const buf = Buffer.from(s, 'utf8');
+                let cut = remain;
+                while (cut > 0 && (buf[cut] & 0xc0) === 0x80) cut -= 1;
+                const slice = buf.subarray(0, cut).toString('utf8');
                 if (target === 'stdout') stdout += slice;
                 else stderr += slice;
                 totalBytes = maxBytes;
@@ -354,9 +417,17 @@ export class ManagedSshClient {
               if (target === 'stdout') stdout += s;
               else stderr += s;
             };
+            const append = (/** @type {'stdout' | 'stderr'} */ target, /** @type {Buffer | string} */ chunk) => {
+              if (settled || truncated) return;
+              const decoder = target === 'stdout' ? stdoutDecoder : stderrDecoder;
+              const s = Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
+              appendText(target, s);
+            };
             stream.on('data', (/** @type {Buffer} */ d) => append('stdout', d));
             stream.stderr?.on('data', (/** @type {Buffer} */ d) => append('stderr', d));
             stream.on('close', (/** @type {number | null} */ code) => {
+              appendText('stdout', stdoutDecoder.end());
+              appendText('stderr', stderrDecoder.end());
               finish(null, typeof code === 'number' ? code : 0);
             });
             stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
@@ -371,9 +442,12 @@ export class ManagedSshClient {
    *
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
-   * @param {{ timeoutMs?: number }} [opts]
+   * @param {{ timeoutMs?: number, signal?: AbortSignal }} [opts]
    */
   async sftpListDir(host, remotePath, opts = {}) {
+    if (opts.signal?.aborted) {
+      throw new Error('SFTP readdir aborted by caller.');
+    }
     const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
     return this.withConnection(
       host,
@@ -384,12 +458,20 @@ export class ManagedSshClient {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve(result);
           };
+          const onAbort = () => finish(new Error('SFTP readdir aborted by caller.'));
+          if (opts.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          opts.signal?.addEventListener('abort', onAbort, { once: true });
           const timer = setTimeout(() => finish(new Error(`SFTP readdir timed out after ${timeoutMs}ms`)), timeoutMs);
           conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
             if (err) return finish(err);
+            if (settled) return;
             sftp.readdir(remotePath, (/** @type {Error | null} */ rErr, /** @type {any[]} */ list) => {
               if (rErr) return finish(rErr);
               const entries = (list || []).slice(0, 500).map((item) => ({
@@ -411,10 +493,13 @@ export class ManagedSshClient {
    *
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
-   * @param {{ maxBytes?: number, timeoutMs?: number }} [opts]
+   * @param {{ maxBytes?: number, timeoutMs?: number, signal?: AbortSignal }} [opts]
    * @returns {Promise<{ path: string, data: Buffer, bytesRead: number, truncated: boolean }>}
    */
   async sftpReadBytes(host, remotePath, opts = {}) {
+    if (opts.signal?.aborted) {
+      throw new Error('SFTP read aborted by caller.');
+    }
     const maxBytes = Math.min(10 * 1024 * 1024, Math.max(256, Number(opts.maxBytes) || DEFAULT_MAX_BYTES));
     const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
     return this.withConnection(
@@ -428,9 +513,23 @@ export class ManagedSshClient {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve(result);
           };
+          const onAbort = () => {
+            try {
+              activeStream?.destroy?.();
+            } catch {
+              // ignore
+            }
+            finish(new Error('SFTP read aborted by caller.'));
+          };
+          if (opts.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          opts.signal?.addEventListener('abort', onAbort, { once: true });
           const timer = setTimeout(() => {
             try {
               activeStream?.destroy?.();
@@ -442,6 +541,7 @@ export class ManagedSshClient {
 
           conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
             if (err) return finish(err);
+            if (settled) return;
             const stream = sftp.createReadStream(remotePath, { start: 0, end: maxBytes });
             activeStream = stream;
             /** @type {Buffer[]} */
@@ -483,12 +583,16 @@ export class ManagedSshClient {
    *
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
-   * @param {{ maxBytes?: number, timeoutMs?: number }} [opts]
+   * @param {{ maxBytes?: number, timeoutMs?: number, signal?: AbortSignal }} [opts]
    * @returns {Promise<{ path: string, content: string, bytesRead: number, truncated: boolean }>}
    */
   async sftpReadFile(host, remotePath, opts = {}) {
     const maxBytes = Math.min(262_144, Math.max(256, Number(opts.maxBytes) || DEFAULT_MAX_BYTES));
-    const res = await this.sftpReadBytes(host, remotePath, { maxBytes, timeoutMs: opts.timeoutMs });
+    const res = await this.sftpReadBytes(host, remotePath, {
+      maxBytes,
+      timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
+    });
     return {
       path: res.path,
       content: res.data.toString('utf8'),
@@ -503,10 +607,13 @@ export class ManagedSshClient {
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {string} remotePath
    * @param {Buffer} data
-   * @param {{ timeoutMs?: number }} [opts]
+   * @param {{ timeoutMs?: number, signal?: AbortSignal }} [opts]
    * @returns {Promise<{ path: string, bytesWritten: number }>}
    */
   async sftpWriteFile(host, remotePath, data, opts = {}) {
+    if (opts.signal?.aborted) {
+      throw new Error('SFTP write aborted by caller.');
+    }
     const timeoutMs = Math.min(120_000, Math.max(1_000, Number(opts.timeoutMs) || DEFAULT_TIMEOUT_MS));
     return this.withConnection(
       host,
@@ -519,9 +626,23 @@ export class ManagedSshClient {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve(result);
           };
+          const onAbort = () => {
+            try {
+              activeStream?.destroy?.();
+            } catch {
+              // ignore
+            }
+            finish(new Error('SFTP write aborted by caller.'));
+          };
+          if (opts.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          opts.signal?.addEventListener('abort', onAbort, { once: true });
           const timer = setTimeout(() => {
             try {
               activeStream?.destroy?.();
@@ -533,6 +654,7 @@ export class ManagedSshClient {
 
           conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
             if (err) return finish(err);
+            if (settled) return;
             const stream = sftp.createWriteStream(remotePath);
             activeStream = stream;
             stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));

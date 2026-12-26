@@ -13,15 +13,26 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { stat } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from '../shared/force-stop.js';
+import {
+  appendBoundedUtf8Buffer,
+  attachPreAuthGuard,
+  createNdjsonParser,
+  hardenPrivateDir,
+  writeNdjson,
+} from '../shared/ndjson-ipc.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 
 const DEFAULT_BUFFER_LIMIT = 512 * 1024;
 const MAX_LINE_BYTES = 1024 * 1024;
+const PRE_AUTH_TIMEOUT_MS = 5_000;
+const MAX_PRE_AUTH_CONNECTIONS = 16;
+const SHUTDOWN_KILL_WAIT_MS = 3_000;
 
 /**
  * @typedef {Object} SupervisedSession
@@ -67,12 +78,7 @@ function timingSafeEqualStr(a, b) {
  * @param {Record<string, unknown>} payload
  */
 function sendFrame(socket, payload) {
-  if (socket.destroyed || !socket.writable) return;
-  try {
-    socket.write(`${JSON.stringify(payload)}\n`);
-  } catch {
-    // Client disconnected.
-  }
+  writeNdjson(socket, payload);
 }
 
 /**
@@ -133,8 +139,12 @@ function pruneExitedSessions() {
 
 /** @type {Map<string, SupervisedSession>} */
 const sessions = new Map();
+/** @type {Set<string>} */
+const pendingSessionIds = new Set();
 /** @type {Set<net.Socket>} */
 const subscribers = new Set();
+/** @type {Set<net.Socket>} */
+const preAuthSockets = new Set();
 
 /**
  * Serialises a session for IPC responses.
@@ -184,172 +194,187 @@ async function createSupervisedSession(params) {
     throw new Error('Elevated terminal sessions cannot be hosted by the persistent PTY supervisor.');
   }
   const id = typeof params.id === 'string' && params.id.trim() ? params.id.trim() : crypto.randomUUID().slice(0, 8);
-  const shell = typeof params.shell === 'string' && params.shell.trim() ? params.shell.trim() : defaultShell();
-  const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir();
-  const cols = Number.isInteger(params.cols) ? Math.max(20, Math.min(400, Number(params.cols))) : 120;
-  const rows = Number.isInteger(params.rows) ? Math.max(5, Math.min(200, Number(params.rows))) : 36;
-  /** @type {Record<string, string>} */
-  const safeExtraEnv = {};
-  if (params.env && typeof params.env === 'object' && !Array.isArray(params.env)) {
-    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (params.env))) {
-      if (BLOCKED_ENV_KEYS.has(k.toUpperCase())) continue;
-      if (typeof v === 'string') safeExtraEnv[k] = v;
-    }
+  const existing = sessions.get(id);
+  if (existing && existing.alive) {
+    throw new Error(`Session with id "${id}" already exists.`);
   }
-  const env = { ...buildScrubbedEnv(), ...safeExtraEnv };
+  if (pendingSessionIds.has(id)) {
+    throw new Error(`Session with id "${id}" is already being created.`);
+  }
+  pendingSessionIds.add(id);
 
-  /** @type {SupervisedSession} */
-  const session = {
-    id,
-    shell,
-    cwd,
-    pid: null,
-    backend: 'pipe',
-    alive: true,
-    exitCode: null,
-    cols,
-    rows,
-    buffer: '',
-    bufferBytes: 0,
-    baseOffset: 0,
-    nextOffset: 0,
-    createdAt: new Date().toISOString(),
-    lastActivityMs: Date.now(),
-    write: () => {},
-    resize: () => {},
-    kill: async () => {},
-  };
-
-  /** @param {string} chunk */
-  const appendOutput = (chunk) => {
-    if (!chunk) return;
-    session.lastActivityMs = Date.now();
-    const chunkBytes = Buffer.byteLength(chunk, 'utf8');
-    session.buffer += chunk;
-    session.bufferBytes += chunkBytes;
-    session.nextOffset += chunk.length;
-    if (session.bufferBytes > DEFAULT_BUFFER_LIMIT) {
-      const buf = Buffer.from(session.buffer, 'utf8');
-      const targetBytes = Math.floor(DEFAULT_BUFFER_LIMIT * 0.75);
-      let startIdx = Math.max(0, buf.length - targetBytes);
-      // Advance past any UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte char
-      while (startIdx < buf.length && (buf[startIdx] & 0xc0) === 0x80) {
-        startIdx += 1;
-      }
-      const nextText = buf.subarray(startIdx).toString('utf8');
-      const droppedChars = session.buffer.length - nextText.length;
-      session.buffer = nextText;
-      session.baseOffset += Math.max(0, droppedChars);
-      session.bufferBytes = buf.length - startIdx;
+  try {
+    if (existing && !existing.alive) {
+      sessions.delete(id);
     }
-    broadcast({ event: 'data', id: session.id, data: chunk, nextOffset: session.nextOffset });
-  };
+    const shell = typeof params.shell === 'string' && params.shell.trim() ? params.shell.trim() : defaultShell();
+    const cwd = path.resolve(typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : os.homedir());
+    const cwdStat = await stat(cwd);
+    if (!cwdStat.isDirectory()) {
+      throw new Error(`Working directory "${cwd}" is not a directory.`);
+    }
+    const cols = Number.isInteger(params.cols) ? Math.max(20, Math.min(400, Number(params.cols))) : 120;
+    const rows = Number.isInteger(params.rows) ? Math.max(5, Math.min(200, Number(params.rows))) : 36;
+    /** @type {Record<string, string>} */
+    const safeExtraEnv = {};
+    if (params.env && typeof params.env === 'object' && !Array.isArray(params.env)) {
+      for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (params.env))) {
+        if (BLOCKED_ENV_KEYS.has(k.toUpperCase())) continue;
+        if (typeof v === 'string') safeExtraEnv[k] = v;
+      }
+    }
+    const env = { ...buildScrubbedEnv(), ...safeExtraEnv };
 
-  /** @param {number | null} code */
-  const markExited = (code) => {
-    if (!session.alive) return;
-    session.alive = false;
-    session.exitCode = typeof code === 'number' ? code : 0;
-    session.lastActivityMs = Date.now();
-    broadcast({ event: 'exit', id: session.id, exitCode: session.exitCode });
-    pruneExitedSessions();
-  };
+    /** @type {SupervisedSession} */
+    const session = {
+      id,
+      shell,
+      cwd,
+      pid: null,
+      backend: 'pipe',
+      alive: true,
+      exitCode: null,
+      cols,
+      rows,
+      buffer: '',
+      bufferBytes: 0,
+      baseOffset: 0,
+      nextOffset: 0,
+      createdAt: new Date().toISOString(),
+      lastActivityMs: Date.now(),
+      write: () => {},
+      resize: () => {},
+      kill: async () => {},
+    };
 
-  const pty = await loadNodePty();
-  let spawned = false;
-  if (pty && typeof pty.spawn === 'function') {
-    try {
-      const proc = pty.spawn(shell, [], {
-        name: 'xterm-256color',
-        cols,
-        rows,
+    /** @param {string} chunk */
+    const appendOutput = (chunk) => {
+      if (!chunk) return;
+      session.lastActivityMs = Date.now();
+      const next = appendBoundedUtf8Buffer(session.buffer, chunk, DEFAULT_BUFFER_LIMIT);
+      session.buffer = next.buffer;
+      session.bufferBytes = next.bufferBytes;
+      session.baseOffset += next.droppedChars;
+      session.nextOffset += chunk.length;
+      broadcast({ event: 'data', id: session.id, data: chunk, nextOffset: session.nextOffset });
+    };
+
+    /** @param {number | null} code */
+    const markExited = (code) => {
+      if (!session.alive) return;
+      session.alive = false;
+      session.exitCode = typeof code === 'number' ? code : 0;
+      session.lastActivityMs = Date.now();
+      broadcast({ event: 'exit', id: session.id, exitCode: session.exitCode });
+      pruneExitedSessions();
+    };
+
+    const pty = await loadNodePty();
+    let spawned = false;
+    if (pty && typeof pty.spawn === 'function') {
+      try {
+        const proc = pty.spawn(shell, [], {
+          name: 'xterm-256color',
+          cols,
+          rows,
+          cwd,
+          env,
+        });
+        session.backend = 'pty';
+        session.pid = typeof proc.pid === 'number' ? proc.pid : null;
+        proc.onData((/** @type {string} */ data) => appendOutput(data));
+        proc.onExit((/** @type {{ exitCode?: number }} */ ev) => markExited(ev?.exitCode ?? 0));
+        session.write = (data) => {
+          if (!session.alive) return;
+          session.lastActivityMs = Date.now();
+          proc.write(data);
+        };
+        session.resize = (c, r) => {
+          if (!session.alive) return;
+          session.cols = c;
+          session.rows = r;
+          try {
+            proc.resize(c, r);
+          } catch {
+            // Ignore resize errors on exiting PTY.
+          }
+        };
+        session.kill = async () => {
+          if (!session.alive) return;
+          const pid = session.pid;
+          try {
+            proc.kill();
+          } catch {
+            // Ignore.
+          }
+          if (pid) await killProcessTree(pid);
+          if (session.alive) markExited(null);
+        };
+        spawned = true;
+      } catch {
+        spawned = false;
+      }
+    }
+
+    if (!spawned) {
+      const child = spawn(shell, [], {
         cwd,
         env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
       });
-      session.backend = 'pty';
-      session.pid = typeof proc.pid === 'number' ? proc.pid : null;
-      proc.onData((/** @type {string} */ data) => appendOutput(data));
-      proc.onExit((/** @type {{ exitCode?: number }} */ ev) => markExited(ev?.exitCode ?? 0));
+      session.backend = 'pipe';
+      session.pid = typeof child.pid === 'number' ? child.pid : null;
+      const outDec = new StringDecoder('utf8');
+      const errDec = new StringDecoder('utf8');
+      child.stdout?.on('data', (buf) => appendOutput(outDec.write(buf)));
+      child.stderr?.on('data', (buf) => appendOutput(errDec.write(buf)));
+      child.stdout?.on('close', () => {
+        const remOut = outDec.end();
+        if (remOut) appendOutput(remOut);
+      });
+      child.stderr?.on('close', () => {
+        const remErr = errDec.end();
+        if (remErr) appendOutput(remErr);
+      });
+      child.on('close', (code) => {
+        const remOut = outDec.end();
+        const remErr = errDec.end();
+        if (remOut) appendOutput(remOut);
+        if (remErr) appendOutput(remErr);
+        markExited(code ?? 0);
+      });
+      child.on('error', () => markExited(1));
       session.write = (data) => {
-        if (!session.alive) return;
+        if (!session.alive || !child.stdin?.writable) return;
         session.lastActivityMs = Date.now();
-        proc.write(data);
+        child.stdin.write(data);
       };
       session.resize = (c, r) => {
-        if (!session.alive) return;
         session.cols = c;
         session.rows = r;
-        try {
-          proc.resize(c, r);
-        } catch {
-          // Ignore resize errors on exiting PTY.
-        }
       };
       session.kill = async () => {
         if (!session.alive) return;
         const pid = session.pid;
-        try {
-          proc.kill();
-        } catch {
-          // Ignore.
+        if (pid) {
+          await killProcessTree(pid);
+        } else {
+          try {
+            child.kill();
+          } catch {
+            // Ignore.
+          }
         }
-        if (pid) await killProcessTree(pid);
-        if (session.alive) markExited(null);
+        markExited(null);
       };
-      spawned = true;
-    } catch {
-      spawned = false;
     }
-  }
 
-  if (!spawned) {
-    const child = spawn(shell, [], {
-      cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    session.backend = 'pipe';
-    session.pid = typeof child.pid === 'number' ? child.pid : null;
-    const outDec = new StringDecoder('utf8');
-    const errDec = new StringDecoder('utf8');
-    child.stdout?.on('data', (buf) => appendOutput(outDec.write(buf)));
-    child.stderr?.on('data', (buf) => appendOutput(errDec.write(buf)));
-    child.on('exit', (code) => {
-      const remOut = outDec.end();
-      const remErr = errDec.end();
-      if (remOut) appendOutput(remOut);
-      if (remErr) appendOutput(remErr);
-      markExited(code ?? 0);
-    });
-    child.on('error', () => markExited(1));
-    session.write = (data) => {
-      if (!session.alive || !child.stdin?.writable) return;
-      session.lastActivityMs = Date.now();
-      child.stdin.write(data);
-    };
-    session.resize = (c, r) => {
-      session.cols = c;
-      session.rows = r;
-    };
-    session.kill = async () => {
-      if (!session.alive) return;
-      const pid = session.pid;
-      if (pid) {
-        await killProcessTree(pid);
-      } else {
-        try {
-          child.kill();
-        } catch {
-          // Ignore.
-        }
-      }
-      markExited(null);
-    };
+    sessions.set(session.id, session);
+    return serializeSession(session, false);
+  } finally {
+    pendingSessionIds.delete(id);
   }
-
-  sessions.set(session.id, session);
-  return serializeSession(session, false);
 }
 
 /**
@@ -414,7 +439,9 @@ async function handleRpc(socket, method, params) {
       const all = Array.from(sessions.values());
       await Promise.allSettled(all.map((s) => s.kill()));
       sessions.clear();
-      setImmediate(() => cleanupAndExit(0));
+      setImmediate(() => {
+        void cleanupAndExit(0);
+      });
       return { ok: true };
     }
     default:
@@ -422,49 +449,20 @@ async function handleRpc(socket, method, params) {
   }
 }
 
-if (process.platform !== 'win32') {
-  try {
-    fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-    if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
-  } catch {
-    // Ignore stale socket cleanup errors.
-  }
-}
-
 const server = net.createServer((socket) => {
+  const guard = attachPreAuthGuard(socket, {
+    timeoutMs: PRE_AUTH_TIMEOUT_MS,
+    preAuthSet: preAuthSockets,
+    maxPreAuth: MAX_PRE_AUTH_CONNECTIONS,
+  });
+  if (socket.destroyed) return;
+
   let authed = false;
-  let lineBuf = '';
+  let rejected = false;
 
-  socket.setEncoding('utf8');
-  socket.on('close', () => {
-    subscribers.delete(socket);
-  });
-  socket.on('error', () => {
-    subscribers.delete(socket);
-  });
-
-  socket.on('data', (chunk) => {
-    lineBuf += chunk;
-    if (lineBuf.length > MAX_LINE_BYTES) {
-      socket.destroy();
-      return;
-    }
-    let idx = lineBuf.indexOf('\n');
-    while (idx !== -1) {
-      const rawLine = lineBuf.slice(0, idx).trim();
-      lineBuf = lineBuf.slice(idx + 1);
-      idx = lineBuf.indexOf('\n');
-      if (!rawLine) continue;
-
-      /** @type {any} */
-      let msg;
-      try {
-        msg = JSON.parse(rawLine);
-      } catch {
-        sendFrame(socket, { id: null, error: 'Invalid JSON frame' });
-        continue;
-      }
-
+  const parser = createNdjsonParser(
+    (msg) => {
+      if (rejected || socket.destroyed) return;
       const reqId = msg?.id ?? null;
       const method = typeof msg?.method === 'string' ? msg.method : '';
       const params = msg?.params && typeof msg.params === 'object' ? msg.params : {};
@@ -472,28 +470,71 @@ const server = net.createServer((socket) => {
       if (!authed) {
         if (method === 'auth' && timingSafeEqualStr(String(params.token || ''), expectedToken)) {
           authed = true;
+          guard.markAuthenticated();
           sendFrame(socket, { id: reqId, result: { ok: true } });
         } else {
+          rejected = true;
+          guard.markAuthenticated();
           sendFrame(socket, { id: reqId, error: 'Unauthorised IPC client' });
           socket.end();
-          return;
         }
-        continue;
+        return;
       }
 
       void handleRpc(socket, method, params)
         .then((result) => sendFrame(socket, { id: reqId, result }))
         .catch((err) => sendFrame(socket, { id: reqId, error: err instanceof Error ? err.message : String(err) }));
+    },
+    {
+      maxLineBytes: MAX_LINE_BYTES,
+      onError: (_err, rawLine) => {
+        if (rawLine === undefined) {
+          rejected = true;
+          socket.destroy();
+          return;
+        }
+        sendFrame(socket, { id: null, error: 'Invalid JSON frame' });
+      },
     }
+  );
+
+  socket.on('close', () => {
+    parser.reset();
+    subscribers.delete(socket);
   });
+  socket.on('error', () => {
+    subscribers.delete(socket);
+  });
+  socket.on('end', () => parser.end());
+  socket.on('data', (chunk) => parser.push(chunk));
 });
 
+let exiting = false;
 /** @param {number} code */
-function cleanupAndExit(code) {
+async function cleanupAndExit(code) {
+  if (exiting) return;
+  exiting = true;
   try {
     server.close();
   } catch {
     // Ignore.
+  }
+  const activeSessions = Array.from(sessions.values());
+  if (activeSessions.length > 0) {
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    try {
+      // Do not call `.unref()` here: this timer backs an awaited bounded shutdown Promise.
+      await Promise.race([
+        Promise.allSettled(activeSessions.map((s) => s.kill())),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, SHUTDOWN_KILL_WAIT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    sessions.clear();
   }
   if (process.platform !== 'win32') {
     try {
@@ -512,28 +553,56 @@ function cleanupAndExit(code) {
   process.exit(code);
 }
 
-server.listen(socketPath, () => {
+server.on('error', () => {
+  void cleanupAndExit(1);
+});
+process.on('SIGTERM', () => {
+  void cleanupAndExit(0);
+});
+process.on('SIGINT', () => {
+  void cleanupAndExit(0);
+});
+
+async function startServer() {
   if (process.platform !== 'win32') {
     try {
-      fs.chmodSync(socketPath, 0o600);
+      await hardenPrivateDir(path.dirname(socketPath));
+      if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
     } catch {
-      // Ignore.
+      // Ignore stale socket cleanup errors.
     }
   }
   if (metaPath) {
     try {
-      fs.mkdirSync(path.dirname(metaPath), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(
-        metaPath,
-        JSON.stringify({ pid: process.pid, socketPath, token: expectedToken, startedAt: new Date().toISOString() }),
-        { mode: 0o600 }
-      );
+      const metaDir = path.dirname(metaPath);
+      if (process.platform === 'win32' || metaDir !== path.dirname(socketPath)) {
+        await hardenPrivateDir(metaDir);
+      }
     } catch {
-      // Ignore.
+      // Proceed to listen; metadata write failure is non-fatal.
     }
   }
-});
 
-server.on('error', () => cleanupAndExit(1));
-process.on('SIGTERM', () => cleanupAndExit(0));
-process.on('SIGINT', () => cleanupAndExit(0));
+  server.listen(socketPath, () => {
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(socketPath, 0o600);
+      } catch {
+        // Ignore.
+      }
+    }
+    if (metaPath) {
+      try {
+        fs.writeFileSync(
+          metaPath,
+          JSON.stringify({ pid: process.pid, socketPath, token: expectedToken, startedAt: new Date().toISOString() }),
+          { mode: 0o600 }
+        );
+      } catch {
+        // Ignore.
+      }
+    }
+  });
+}
+
+void startServer();

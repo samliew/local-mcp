@@ -5,8 +5,10 @@ import { lstat, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { killProcessTree } from './force-stop.js';
+import { createNdjsonParser, writeNdjson } from './ndjson-ipc.js';
 import { buildScrubbedEnv } from './preset-runner.js';
 import { ALL_WORKER_CAPABILITIES, readWorkerPolicy } from './startup-installer.js';
 
@@ -15,11 +17,142 @@ export const PTY_CHUNK_MAX_BYTES = 16 * 1024;
 export const PTY_COALESCE_MS = 16;
 export const DEFAULT_WATCHDOG_INTERVAL_MS = 2_000;
 const EXEC_OUTPUT_MAX_BYTES = 256 * 1024;
+const AUTH_CHALLENGE_TIMEOUT_MS = 5_000;
 
 export const VALID_WIN32_PIPE_RE = /^\\\\\.\\pipe\\local-mcp-elevated-[0-9a-f]{32}$/;
 export const VALID_POSIX_SOCK_RE = /local-mcp-elevated-[0-9a-f]{32}\.sock$/;
 const SECRET_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_CAPABILITIES = new Set(ALL_WORKER_CAPABILITIES);
+
+/**
+ * Computes a domain-separated HMAC-SHA256 hex digest for mutual elevated-worker pipe auth.
+ *
+ * @param {string} secret
+ * @param {'server' | 'client'} role
+ * @param {string} clientNonce
+ * @param {string} serverNonce
+ * @returns {string}
+ */
+export function computeWorkerAuthHmac(secret, role, clientNonce, serverNonce) {
+  return crypto
+    .createHmac('sha256', String(secret))
+    .update(`local-mcp-elevated-${role}-v1:${clientNonce}:${serverNonce}`, 'utf8')
+    .digest('hex');
+}
+
+/**
+ * Constant-time comparison of two secret/proof strings using equal-length SHA-256 digests.
+ *
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+function timingSafeEqualString(a, b) {
+  const ha = crypto
+    .createHash('sha256')
+    .update(String(a ?? ''), 'utf8')
+    .digest();
+  const hb = crypto
+    .createHash('sha256')
+    .update(String(b ?? ''), 'utf8')
+    .digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+/**
+ * Performs a server-authenticating mutual HMAC challenge-response over an already connected socket.
+ * The worker sends only a random `clientNonce` first and refuses to send any auth proof until
+ * the connected peer proves knowledge of `secret` for that exact `clientNonce`.
+ *
+ * @param {net.Socket} socket
+ * @param {string} secret
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ clientNonce: string, serverNonce: string, clientProof: string, remainder: Buffer | null }>}
+ */
+async function performMutualAuthChallenge(socket, secret, timeoutMs = AUTH_CHALLENGE_TIMEOUT_MS) {
+  const clientNonce = crypto.randomBytes(32).toString('hex');
+  /** @type {Buffer} */
+  let rawBuf = Buffer.alloc(0);
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    /** @type {ReturnType<typeof setTimeout>} */
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('Elevated worker server-auth challenge timed out.')));
+    }, timeoutMs);
+
+    /** @param {() => void} fn */
+    const finish = (fn) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.removeListener('data', onData);
+      socket.removeListener('close', onClose);
+      socket.removeListener('end', onEnd);
+      socket.removeListener('error', onError);
+      fn();
+    };
+
+    const onClose = () => finish(() => reject(new Error('Pipe closed during server-auth challenge.')));
+    const onEnd = () => finish(() => reject(new Error('Pipe ended during server-auth challenge.')));
+    const onError = (/** @type {Error} */ err) =>
+      finish(() => reject(new Error(`Pipe error during server-auth challenge: ${err.message}`)));
+
+    const onData = (/** @type {Buffer | string} */ chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+      rawBuf = rawBuf.length > 0 ? Buffer.concat([rawBuf, buf]) : buf;
+      const nlIdx = rawBuf.indexOf(0x0a);
+      if (nlIdx === -1) {
+        if (rawBuf.length > CONTROL_FRAME_MAX_BYTES) {
+          finish(() => reject(new Error('Server-auth challenge frame exceeds 64 KB limit.')));
+        }
+        return;
+      }
+      if (nlIdx > CONTROL_FRAME_MAX_BYTES) {
+        finish(() => reject(new Error('Server-auth challenge frame exceeds 64 KB limit.')));
+        return;
+      }
+      const rawLine = rawBuf.subarray(0, nlIdx).toString('utf8').trim();
+      const remSlice = rawBuf.subarray(nlIdx + 1);
+      const remainder = remSlice.length > 0 ? Buffer.from(remSlice) : null;
+
+      /** @type {Record<string, unknown> | null} */
+      let msg;
+      try {
+        msg = JSON.parse(rawLine);
+      } catch {
+        finish(() => reject(new Error('Invalid JSON during server-auth challenge.')));
+        return;
+      }
+      const params =
+        msg && msg.method === 'auth.challenge' && msg.params && typeof msg.params === 'object'
+          ? /** @type {Record<string, unknown>} */ (msg.params)
+          : null;
+      const serverNonce = typeof params?.serverNonce === 'string' ? params.serverNonce : '';
+      const serverProof = typeof params?.serverProof === 'string' ? params.serverProof : '';
+      if (!SECRET_HEX_RE.test(serverNonce) || !SECRET_HEX_RE.test(serverProof)) {
+        finish(() => reject(new Error('Server failed mutual auth challenge: missing or malformed challenge proof.')));
+        return;
+      }
+      const expectedProof = computeWorkerAuthHmac(secret, 'server', clientNonce, serverNonce);
+      if (!timingSafeEqualString(serverProof, expectedProof)) {
+        finish(() => reject(new Error('Server failed mutual auth challenge: invalid HMAC proof.')));
+        return;
+      }
+      const clientProof = computeWorkerAuthHmac(secret, 'client', clientNonce, serverNonce);
+      finish(() => resolve({ clientNonce, serverNonce, clientProof, remainder }));
+    };
+
+    socket.on('data', onData);
+    socket.once('close', onClose);
+    socket.once('end', onEnd);
+    socket.once('error', onError);
+
+    if (!writeNdjson(socket, { jsonrpc: '2.0', method: 'auth.hello', params: { clientNonce } })) {
+      finish(() => reject(new Error('Failed to send auth.hello frame on connected pipe.')));
+    }
+  });
+}
 
 /**
  * @typedef {Object} WorkerBootstrapPayload
@@ -317,22 +450,25 @@ export function splitBoundedChunks(text, maxBytes = PTY_CHUNK_MAX_BYTES) {
  * @param {{
  *   bootstrapPath: string,
  *   scheduledTaskMode?: boolean,
+ *   requireServerProof?: boolean,
  *   policyPath?: string,
  *   platform?: NodeJS.Platform,
  *   watchdogIntervalMs?: number,
+ *   authChallengeTimeoutMs?: number,
  *   now?: () => number,
  *   isParentAliveFn?: (pid: number) => boolean,
  *   verifyPeerFn?: (opts: { pipeHandle?: number | null, pipeName?: string, expectedPid: number, expectedNodePath: string }) => Promise<{ ok: boolean, reason?: string }>,
  *   killTreeFn?: (pid: number) => Promise<void>,
  *   loadNodePtyFn?: () => Promise<any>,
  *   loadKoffiFn?: () => Promise<any>,
- *   handlers?: Record<string, (params: Record<string, unknown>) => Promise<unknown>>,
+ *   handlers?: Record<string, (params: Record<string, unknown>, opts?: { signal?: AbortSignal }) => Promise<unknown>>,
  *   onExit?: (reason: string) => void,
  * }} options
  */
 export async function createElevatedWorkerRuntime(options) {
   const platform = options.platform ?? process.platform;
   const scheduledTaskMode = Boolean(options.scheduledTaskMode);
+  const requireServerProof = Boolean(options.requireServerProof || scheduledTaskMode);
   const isParentAliveFn = options.isParentAliveFn ?? defaultIsParentAlive;
   const killTreeFn = options.killTreeFn ?? ((pid) => killProcessTree(pid));
   const watchdogIntervalMs = options.watchdogIntervalMs ?? DEFAULT_WATCHDOG_INTERVAL_MS;
@@ -358,6 +494,8 @@ export async function createElevatedWorkerRuntime(options) {
 
   /** @type {Set<string>} */
   const activeCapabilities = new Set();
+  /** @type {Map<string, AbortController>} */
+  const activeInputControllers = new Map();
   /** @type {Promise<ReturnType<typeof import('../local-desktop/input-win32.js').createWin32InputBackend>> | null} */
   let win32InputPromise = null;
   const getWin32Input = () => {
@@ -366,10 +504,32 @@ export async function createElevatedWorkerRuntime(options) {
     }
     return win32InputPromise;
   };
-  /** @type {Map<string, { id: string, pid: number | null, write: (data: string) => void, resize: (cols: number, rows: number) => void, kill: () => void, pendingOut: string, flushTimer: ReturnType<typeof setTimeout> | null }>} */
+  /** @type {Map<string, { id: string, pid: number | null, write: (data: string) => void, resize: (cols: number, rows: number) => void, kill: () => void, pendingOut: string, flushTimer: ReturnType<typeof setTimeout> | null, exited: boolean }>} */
   const ptySessions = new Map();
   const childJob = await createWin32KillOnCloseJob(options.loadKoffiFn, platform);
   let stopped = false;
+
+  /**
+   * Aborts one active elevated input request by `requestId`, or all active input requests when omitted.
+   *
+   * @param {string} [requestId]
+   * @returns {number}
+   */
+  const cancelActiveInput = (requestId) => {
+    if (requestId) {
+      const ctrl = activeInputControllers.get(requestId);
+      if (!ctrl) return 0;
+      activeInputControllers.delete(requestId);
+      ctrl.abort(new Error('Keyboard typing aborted.'));
+      return 1;
+    }
+    const count = activeInputControllers.size;
+    for (const [key, ctrl] of activeInputControllers.entries()) {
+      activeInputControllers.delete(key);
+      ctrl.abort(new Error('Keyboard typing aborted.'));
+    }
+    return count;
+  };
 
   /** @type {net.Socket} */
   const socket = await new Promise((resolve, reject) => {
@@ -386,27 +546,61 @@ export async function createElevatedWorkerRuntime(options) {
     conn.once('connect', onConnect);
   });
 
-  // Verify the Named Pipe server PID & executable on the live connected socket BEFORE sending any auth frame.
+  // Verify the live Named Pipe handle when exposed by Node/libuv. Never open a separate
+  // CreateFileW(pipeName) connection here (avoids TOCTOU against a racing pipe squatter);
+  // when libuv does not expose a live Win32 HANDLE (fd === -1), mutual HMAC challenge-response
+  // below proves the actual connected peer holds bootstrap.secret before any auth proof is sent.
   if (scheduledTaskMode && expectedNodePath) {
-    const verifyFn = options.verifyPeerFn ?? verifyPipeServerPeer;
     const rawHandle = /** @type {{ _handle?: { fd?: number } }} */ (/** @type {unknown} */ (socket))._handle;
-    const peerRes = await verifyFn({
-      pipeHandle: rawHandle && typeof rawHandle.fd === 'number' && rawHandle.fd > 0 ? rawHandle.fd : null,
-      pipeName: bootstrap.pipeName,
-      expectedPid: bootstrap.parentPid,
-      expectedNodePath,
-    });
-    if (!peerRes.ok) {
+    const liveHandle = rawHandle && typeof rawHandle.fd === 'number' && rawHandle.fd > 0 ? rawHandle.fd : null;
+    if (options.verifyPeerFn) {
+      const peerRes = await options.verifyPeerFn({
+        pipeHandle: liveHandle,
+        expectedPid: bootstrap.parentPid,
+        expectedNodePath,
+      });
+      if (!peerRes.ok) {
+        socket.destroy();
+        childJob.close();
+        throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+      }
+    } else if (liveHandle !== null) {
+      const peerRes = await verifyPipeServerPeer({
+        pipeHandle: liveHandle,
+        expectedPid: bootstrap.parentPid,
+        expectedNodePath,
+        loadKoffiFn: options.loadKoffiFn,
+        platform,
+      });
+      if (!peerRes.ok) {
+        socket.destroy();
+        childJob.close();
+        throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+      }
+    }
+  }
+
+  /** @type {{ clientProof: string, remainder: Buffer | null } | null} */
+  let mutualAuth = null;
+  if (requireServerProof) {
+    try {
+      const challengeRes = await performMutualAuthChallenge(
+        socket,
+        bootstrap.secret,
+        options.authChallengeTimeoutMs ?? AUTH_CHALLENGE_TIMEOUT_MS
+      );
+      mutualAuth = { clientProof: challengeRes.clientProof, remainder: challengeRes.remainder };
+    } catch (err) {
       socket.destroy();
       childJob.close();
-      throw new Error(peerRes.reason || 'Peer verification failed for scheduled task worker.');
+      throw err;
     }
   }
 
   /** @param {Record<string, unknown>} msg */
   const sendFrame = (msg) => {
     if (stopped || socket.destroyed) return;
-    socket.write(`${JSON.stringify(msg)}\n`);
+    writeNdjson(socket, msg);
   };
 
   /** @param {string} id */
@@ -443,8 +637,13 @@ export async function createElevatedWorkerRuntime(options) {
     }
   };
 
-  /** @param {string} id */
-  const killPtySession = async (id) => {
+  /**
+   * Kills a PTY session and emits `pty.exit` at most once so parent `PtyManager` stays in sync.
+   *
+   * @param {string} id
+   * @param {string} [reason]
+   */
+  const killPtySession = async (id, reason) => {
     const sess = ptySessions.get(id);
     if (!sess) return { killed: false };
     flushPtyOutput(id);
@@ -458,12 +657,21 @@ export async function createElevatedWorkerRuntime(options) {
         // Ignore.
       }
     }
+    if (!sess.exited) {
+      sess.exited = true;
+      sendFrame({
+        jsonrpc: '2.0',
+        method: 'pty.exit',
+        params: reason ? { sessionId: id, exitCode: null, reason } : { sessionId: id, exitCode: null },
+      });
+    }
     return { killed: true };
   };
 
-  const killAllPtys = async () => {
+  /** @param {string} [reason] */
+  const killAllPtys = async (reason) => {
     const ids = [...ptySessions.keys()];
-    await Promise.allSettled(ids.map((id) => killPtySession(id)));
+    await Promise.allSettled(ids.map((id) => killPtySession(id, reason)));
   };
 
   /** @type {ReturnType<typeof setInterval> | null} */
@@ -473,11 +681,12 @@ export async function createElevatedWorkerRuntime(options) {
   const cleanupAndStop = async (reason) => {
     if (stopped) return;
     stopped = true;
+    cancelActiveInput();
     if (watchdogTimer) {
       clearInterval(watchdogTimer);
       watchdogTimer = null;
     }
-    await killAllPtys();
+    await killAllPtys(reason);
     childJob.close();
     if (!socket.destroyed) {
       socket.end();
@@ -518,6 +727,7 @@ export async function createElevatedWorkerRuntime(options) {
     if (method === 'setCapabilities') {
       const requested = Array.isArray(params?.capabilities) ? params.capabilities : [];
       const hadPty = activeCapabilities.has('terminal.pty');
+      const hadDesktopInput = activeCapabilities.has('desktop.input');
       activeCapabilities.clear();
       for (const cap of requested) {
         if (typeof cap === 'string' && VALID_CAPABILITIES.has(cap) && maxCapabilities.has(cap)) {
@@ -525,13 +735,27 @@ export async function createElevatedWorkerRuntime(options) {
         }
       }
       if (hadPty && !activeCapabilities.has('terminal.pty')) {
-        await killAllPtys();
+        await killAllPtys('capability_revoked');
+      }
+      if (hadDesktopInput && !activeCapabilities.has('desktop.input')) {
+        cancelActiveInput();
       }
       return {
         ok: true,
         capabilities: [...activeCapabilities],
         maxCapabilities: [...maxCapabilities],
       };
+    }
+
+    if (method === 'desktop.input.cancel') {
+      const requestId =
+        typeof params?.requestId === 'string' && params.requestId.trim()
+          ? params.requestId.trim()
+          : typeof params?.requestId === 'number'
+            ? String(params.requestId)
+            : '';
+      const cancelled = cancelActiveInput(requestId || undefined);
+      return { ok: true, cancelled };
     }
 
     if (method === 'shutdown') {
@@ -586,6 +810,8 @@ export async function createElevatedWorkerRuntime(options) {
           else child.kill();
         }, timeoutMs);
 
+        const stdoutDecoder = new StringDecoder('utf8');
+        const stderrDecoder = new StringDecoder('utf8');
         let stdoutBytes = 0;
         let stderrBytes = 0;
         child.stdout?.on('data', (d) => {
@@ -593,7 +819,7 @@ export async function createElevatedWorkerRuntime(options) {
           const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
           const remain = EXEC_OUTPUT_MAX_BYTES - stdoutBytes;
           const slice = buf.length > remain ? buf.subarray(0, remain) : buf;
-          stdout += slice.toString('utf8');
+          stdout += stdoutDecoder.write(slice);
           stdoutBytes += slice.length;
         });
         child.stderr?.on('data', (d) => {
@@ -601,19 +827,23 @@ export async function createElevatedWorkerRuntime(options) {
           const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
           const remain = EXEC_OUTPUT_MAX_BYTES - stderrBytes;
           const slice = buf.length > remain ? buf.subarray(0, remain) : buf;
-          stderr += slice.toString('utf8');
+          stderr += stderrDecoder.write(slice);
           stderrBytes += slice.length;
         });
         child.once('error', (err) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          stdoutDecoder.end();
+          stderrDecoder.end();
           reject(err);
         });
         child.once('close', (code) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          stdout += stdoutDecoder.end();
+          stderr += stderrDecoder.end();
           resolve({ exitCode: typeof code === 'number' ? code : null, stdout, stderr, timedOut });
         });
       });
@@ -663,17 +893,21 @@ export async function createElevatedWorkerRuntime(options) {
           });
           const pid = typeof ptyProc.pid === 'number' ? ptyProc.pid : null;
           childJob.assignPid(pid);
-          ptySessions.set(id, {
+          const sess = {
             id,
             pid,
-            write: (data) => ptyProc.write(data),
-            resize: (c, r) => ptyProc.resize(c, r),
+            write: (/** @type {string} */ data) => ptyProc.write(data),
+            resize: (/** @type {number} */ c, /** @type {number} */ r) => ptyProc.resize(c, r),
             kill: () => ptyProc.kill(),
             pendingOut: '',
-            flushTimer: null,
-          });
+            flushTimer: /** @type {ReturnType<typeof setTimeout> | null} */ (null),
+            exited: false,
+          };
+          ptySessions.set(id, sess);
           ptyProc.onData((/** @type {string} */ chunk) => enqueuePtyOutput(id, String(chunk)));
           ptyProc.onExit((/** @type {{ exitCode?: number }} */ ev) => {
+            if (ptySessions.get(id) !== sess || sess.exited) return;
+            sess.exited = true;
             flushPtyOutput(id);
             ptySessions.delete(id);
             sendFrame({
@@ -696,10 +930,10 @@ export async function createElevatedWorkerRuntime(options) {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       childJob.assignPid(child.pid);
-      ptySessions.set(id, {
+      const sess = {
         id,
         pid: child.pid ?? null,
-        write: (data) => {
+        write: (/** @type {string} */ data) => {
           child.stdin?.write(data);
         },
         resize: () => {},
@@ -707,16 +941,27 @@ export async function createElevatedWorkerRuntime(options) {
           child.kill();
         },
         pendingOut: '',
-        flushTimer: null,
-      });
+        flushTimer: /** @type {ReturnType<typeof setTimeout> | null} */ (null),
+        exited: false,
+      };
+      ptySessions.set(id, sess);
       child.stdin?.on('error', () => {
         // Ignore EPIPE when writing to an already-exiting child process.
       });
-      child.stdout?.on('data', (chunk) => enqueuePtyOutput(id, String(chunk)));
-      child.stderr?.on('data', (chunk) => enqueuePtyOutput(id, String(chunk)));
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+      child.stdout?.on('data', (chunk) => {
+        enqueuePtyOutput(id, Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk));
+      });
+      child.stderr?.on('data', (chunk) => {
+        enqueuePtyOutput(id, Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk));
+      });
       child.once('error', (err) => {
-        const sess = ptySessions.get(id);
-        if (sess?.flushTimer) {
+        stdoutDecoder.end();
+        stderrDecoder.end();
+        if (ptySessions.get(id) !== sess || sess.exited) return;
+        sess.exited = true;
+        if (sess.flushTimer) {
           clearTimeout(sess.flushTimer);
           sess.flushTimer = null;
         }
@@ -728,6 +973,12 @@ export async function createElevatedWorkerRuntime(options) {
         });
       });
       child.once('close', (code) => {
+        const outTail = stdoutDecoder.end();
+        if (outTail) enqueuePtyOutput(id, outTail);
+        const errTail = stderrDecoder.end();
+        if (errTail) enqueuePtyOutput(id, errTail);
+        if (ptySessions.get(id) !== sess || sess.exited) return;
+        sess.exited = true;
         flushPtyOutput(id);
         ptySessions.delete(id);
         sendFrame({
@@ -769,6 +1020,47 @@ export async function createElevatedWorkerRuntime(options) {
     }
 
     const capPrefix = method.split('.').slice(0, 2).join('.');
+    if (method === 'desktop.input.keyboardType') {
+      if (!activeCapabilities.has('desktop.input')) {
+        throw new Error('CAPABILITY_DISABLED: desktop.input is not enabled on the elevated worker.');
+      }
+      const requestId =
+        typeof params?.requestId === 'string' && params.requestId.trim()
+          ? params.requestId.trim()
+          : typeof params?.requestId === 'number'
+            ? String(params.requestId)
+            : '';
+      const controller = new AbortController();
+      if (requestId) {
+        activeInputControllers.set(requestId, controller);
+      }
+      try {
+        if (controller.signal.aborted) {
+          throw new Error('Keyboard typing aborted.');
+        }
+        if (options.handlers && typeof options.handlers[method] === 'function') {
+          return await options.handlers[method](params, { signal: controller.signal });
+        }
+        if (platform !== 'win32') {
+          throw new Error(`Elevated desktop.input is only supported on win32 (current platform: ${platform}).`);
+        }
+        const backend = await getWin32Input();
+        if (controller.signal.aborted) {
+          throw new Error('Keyboard typing aborted.');
+        }
+        await backend.keyboardType(
+          String(params.text || ''),
+          typeof params.delayMs === 'number' ? params.delayMs : undefined,
+          controller.signal
+        );
+        return { ok: true };
+      } finally {
+        if (requestId && activeInputControllers.get(requestId) === controller) {
+          activeInputControllers.delete(requestId);
+        }
+      }
+    }
+
     if (options.handlers && typeof options.handlers[method] === 'function') {
       if (VALID_CAPABILITIES.has(capPrefix) && !activeCapabilities.has(capPrefix)) {
         throw new Error(`CAPABILITY_DISABLED: ${capPrefix} is not enabled on the elevated worker.`);
@@ -802,13 +1094,6 @@ export async function createElevatedWorkerRuntime(options) {
       }
       if (method === 'desktop.input.keyboardKey') {
         await backend.keyboardKey(String(params.key || ''), /** @type {'down' | 'up'} */ (params.phase || 'down'));
-        return { ok: true };
-      }
-      if (method === 'desktop.input.keyboardType') {
-        await backend.keyboardType(
-          String(params.text || ''),
-          typeof params.delayMs === 'number' ? params.delayMs : undefined
-        );
         return { ok: true };
       }
     }
@@ -918,40 +1203,16 @@ export async function createElevatedWorkerRuntime(options) {
     throw new Error(`Unknown elevated worker RPC method "${method}".`);
   };
 
-  let lineBuf = '';
-  socket.on('data', (chunk) => {
-    const chunkStr = chunk.toString('utf8');
-    if (Buffer.byteLength(lineBuf, 'utf8') + Buffer.byteLength(chunkStr, 'utf8') > CONTROL_FRAME_MAX_BYTES * 2) {
-      lineBuf = '';
-      sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Control frame buffer exceeded limit.' } });
-      return;
-    }
-    lineBuf += chunkStr;
-    let idx = lineBuf.indexOf('\n');
-    while (idx !== -1) {
-      const rawLine = lineBuf.slice(0, idx).trim();
-      lineBuf = lineBuf.slice(idx + 1);
-      idx = lineBuf.indexOf('\n');
-      if (!rawLine) continue;
-      if (Buffer.byteLength(rawLine, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
-        sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Control frame exceeds 64 KB limit.' } });
-        continue;
-      }
-      /** @type {Record<string, unknown>} */
-      let msg;
-      try {
-        msg = JSON.parse(rawLine);
-      } catch {
-        sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON frame.' } });
-        continue;
-      }
+  const parser = createNdjsonParser(
+    (msg) => {
+      if (stopped || !msg || typeof msg !== 'object') return;
       const id = msg.id ?? null;
       const method = typeof msg.method === 'string' ? msg.method : '';
       const params =
         msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
           ? /** @type {Record<string, unknown>} */ (msg.params)
           : {};
-      if (!method) continue;
+      if (!method) return;
       void dispatchMethod(method, params)
         .then((result) => {
           if (id !== null) {
@@ -967,33 +1228,65 @@ export async function createElevatedWorkerRuntime(options) {
             });
           }
         });
+    },
+    {
+      maxLineBytes: CONTROL_FRAME_MAX_BYTES,
+      onError: (err) => {
+        if (err.message.includes('exceeded maximum')) {
+          sendFrame({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: 'Control frame exceeds 64 KB limit.' },
+          });
+          if (err.message.includes('(> ')) {
+            void cleanupAndStop('frame_overflow');
+          }
+          return;
+        }
+        sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON frame.' } });
+      },
     }
-    if (Buffer.byteLength(lineBuf, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
-      lineBuf = '';
-      void cleanupAndStop('frame_overflow');
-    }
+  );
+
+  if (mutualAuth?.remainder) {
+    parser.push(mutualAuth.remainder);
+  }
+
+  socket.on('data', (chunk) => {
+    parser.push(chunk);
   });
 
   socket.once('close', () => {
+    parser.end();
     void cleanupAndStop('pipe_closed');
   });
   socket.once('end', () => {
+    parser.end();
     void cleanupAndStop('pipe_ended');
   });
   socket.once('error', () => {
+    parser.reset();
     void cleanupAndStop('pipe_error');
   });
 
-  // Authenticate as the very first frame
+  // Authenticate as the very first frame (sending only HMAC clientProof in mutual-auth mode;
+  // raw bootstrap.secret never crosses the wire when requireServerProof / scheduledTaskMode is active).
   sendFrame({
     jsonrpc: '2.0',
     method: 'auth',
-    params: {
-      secret: bootstrap.secret,
-      pid: process.pid,
-      mode: scheduledTaskMode ? 'scheduled-task' : 'runas',
-      maxCapabilities: [...maxCapabilities],
-    },
+    params: mutualAuth
+      ? {
+          clientProof: mutualAuth.clientProof,
+          pid: process.pid,
+          mode: scheduledTaskMode ? 'scheduled-task' : 'runas',
+          maxCapabilities: [...maxCapabilities],
+        }
+      : {
+          secret: bootstrap.secret,
+          pid: process.pid,
+          mode: scheduledTaskMode ? 'scheduled-task' : 'runas',
+          maxCapabilities: [...maxCapabilities],
+        },
   });
 
   if (watchdogIntervalMs > 0) {

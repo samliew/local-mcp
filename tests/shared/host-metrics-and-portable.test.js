@@ -31,6 +31,40 @@ describe('Phase 7 — Host Metrics & Portable Data Mode', () => {
     assert.equal(fallbackSnap.diskUsedPct, null);
   });
 
+  it('keys metrics cache by diskPath and bounds cache size to 16 paths', async () => {
+    resetHostMetricsCache();
+    /** @type {string[]} */
+    const seenPaths = [];
+    const statfsFn = /** @type {any} */ (
+      async (/** @type {string} */ p) => {
+        seenPaths.push(p);
+        const idx = Number(p.replace(/\D/g, '')) || 0;
+        return { blocks: 100, bfree: Math.max(0, 100 - idx) };
+      }
+    );
+
+    const a1 = await collectHostMetrics({ cacheMs: 60_000, diskPath: '/disk-10', statfsFn });
+    const b1 = await collectHostMetrics({ cacheMs: 60_000, diskPath: '/disk-40', statfsFn });
+    assert.equal(a1.diskUsedPct, 10);
+    assert.equal(b1.diskUsedPct, 40);
+    assert.deepEqual(seenPaths, ['/disk-10', '/disk-40']);
+
+    // Cache hits return path-specific values without calling statfsFn again
+    const a2 = await collectHostMetrics({ cacheMs: 60_000, diskPath: '/disk-10', statfsFn });
+    assert.equal(a2.diskUsedPct, 10);
+    assert.equal(seenPaths.length, 2);
+
+    // Fill with 15 distinct new entries (size reaches 16), then 1 more evicts oldest ('/disk-10')
+    for (let i = 1; i <= 15; i += 1) {
+      await collectHostMetrics({ cacheMs: 60_000, diskPath: `/other-${i}`, statfsFn });
+    }
+    const callsBeforeEvict = seenPaths.length;
+    await collectHostMetrics({ cacheMs: 60_000, diskPath: '/disk-10', statfsFn });
+    assert.equal(seenPaths.length, callsBeforeEvict + 1);
+    await collectHostMetrics({ cacheMs: 60_000, diskPath: '/disk-40', statfsFn });
+    assert.equal(seenPaths.length, callsBeforeEvict + 2);
+  });
+
   it('detects portable ./data directory unless overridden by LOCAL_MCP_DATA_DIR or --data-dir', async (t) => {
     const tmpRoot = await createTempDir('lmcp-portable-', t);
     // Without ./data, defaults to ~/.local-mcp (portableMode: false)

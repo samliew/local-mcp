@@ -1,9 +1,11 @@
 // @ts-check
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
+import path from 'node:path';
 import { PtyManager } from '../../src/local-terminal/pty-manager.js';
-import { PtySupervisorClient } from '../../src/local-terminal/pty-supervisor.js';
+import { PtySupervisorClient, getSupervisorPaths } from '../../src/local-terminal/pty-supervisor.js';
 import { createTempDir } from '../helpers/test-utils.js';
 
 /**
@@ -99,5 +101,88 @@ describe('Phase 6 — Detached Local PTY Supervisor', () => {
     // Clean shutdown of persistent shells
     const stopped = await pty2.stopAllPersistentSessions();
     assert.equal(stopped, 1);
+  });
+
+  it('adds CSPRNG entropy suffix to Windows named pipe paths', async (t) => {
+    const tmpDir = await createTempDir('lmcp-pty-win-', t);
+    const p1 = getSupervisorPaths(tmpDir, { platform: 'win32' });
+    const p2 = getSupervisorPaths(tmpDir, { platform: 'win32' });
+    assert.match(p1.socketPath, /^\\\\\.\\pipe\\local-mcp-pty-[0-9a-f]{12}-[0-9a-f]{24}$/);
+    assert.match(p2.socketPath, /^\\\\\.\\pipe\\local-mcp-pty-[0-9a-f]{12}-[0-9a-f]{24}$/);
+    assert.notEqual(p1.socketPath, p2.socketPath);
+  });
+
+  it('deduplicates concurrent ensureRunning calls, hardens runDir, validates cwd and duplicate id, and caps pre-auth sockets', async (t) => {
+    const tmpDir = await createTempDir('lmcp-pty-race-', t);
+    const runDir = path.join(tmpDir, 'run');
+    await mkdir(runDir, { recursive: true, mode: 0o755 });
+    if (process.platform !== 'win32') {
+      await chmod(runDir, 0o755);
+    }
+
+    const filePath = path.join(tmpDir, 'not-a-dir.txt');
+    await writeFile(filePath, 'hello', 'utf8');
+
+    const client = new PtySupervisorClient({ dataDir: tmpDir });
+    t.after(async () => {
+      await client.shutdownSupervisor().catch(() => {});
+      client.disconnect();
+    });
+
+    // Concurrent ensureRunning calls must spawn only one supervisor worker
+    const [r1, r2, r3] = await Promise.all([client.ensureRunning(), client.ensureRunning(), client.ensureRunning()]);
+    assert.equal(r1, true);
+    assert.equal(r2, true);
+    assert.equal(r3, true);
+
+    if (process.platform !== 'win32') {
+      const st = await stat(runDir);
+      assert.equal(st.mode & 0o777, 0o700);
+    }
+
+    // Read metaPath to confirm socketPath is persisted
+    const meta = JSON.parse(await readFile(client.metaPath, 'utf8'));
+    assert.equal(meta.socketPath, client.socketPath);
+    assert.equal(typeof meta.pid, 'number');
+
+    // Invalid cwd (file instead of dir) rejected
+    await assert.rejects(() => client.createSession({ id: 'bad-cwd', cwd: filePath }), /not a directory/i);
+
+    // Duplicate alive session id rejected cleanly without killing original
+    const first = await client.createSession({ id: 'dup-id', cwd: tmpDir });
+    assert.equal(first.id, 'dup-id');
+    assert.equal(first.alive, true);
+    await assert.rejects(() => client.createSession({ id: 'dup-id', cwd: tmpDir }), /already exists/i);
+    const listed = await client.listSessions();
+    assert.equal(listed.filter((s) => s.id === 'dup-id' && s.alive).length, 1);
+
+    // Max pre-auth connection cap (16) drops the 17th idle unauthenticated socket
+    /** @type {net.Socket[]} */
+    const idleSockets = [];
+    t.after(() => {
+      for (const s of idleSockets) s.destroy();
+    });
+    for (let i = 0; i < 16; i += 1) {
+      const sock = net.createConnection(client.socketPath);
+      sock.on('error', () => {});
+      idleSockets.push(sock);
+      await new Promise((resolve) => sock.once('connect', () => resolve(undefined)));
+    }
+    const extraClosed = await new Promise((resolve) => {
+      const extra = net.createConnection(client.socketPath);
+      idleSockets.push(extra);
+      const timer = setTimeout(() => resolve(false), 1_500);
+      extra.once('close', () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+      extra.once('error', () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    assert.equal(extraClosed, true);
+
+    await client.killSession('dup-id');
   });
 });

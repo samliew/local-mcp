@@ -748,6 +748,20 @@ function formatSafeErrorMessage(err) {
 }
 
 /**
+ * Maps `PtyManager` session lookup/lifecycle errors to HTTP `404`/`400` status codes.
+ * Returns `null` for unexpected internal errors.
+ *
+ * @param {unknown} err
+ * @returns {400 | 404 | null}
+ */
+function getTerminalSessionErrorStatus(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/\b(unknown terminal session|not found)\b/i.test(msg)) return 404;
+  if (/\b(closed|exited|not alive|invalid|required)\b/i.test(msg)) return 400;
+  return null;
+}
+
+/**
  * Redacts raw bearer tokens and sensitive grants from status payloads served to
  * non-loopback LAN dashboard clients.
  *
@@ -1796,7 +1810,16 @@ export class DashboardServer {
           sendJson(res, 404, { error: 'Terminal session not found.' });
           return;
         }
-        await termSvc.pty.writeSession(sid, data);
+        try {
+          await termSvc.pty.writeSession(sid, data, { waitMs: 0 });
+        } catch (err) {
+          const status = getTerminalSessionErrorStatus(err);
+          if (status !== null) {
+            sendJson(res, status, { error: formatSafeErrorMessage(err) });
+            return;
+          }
+          throw err;
+        }
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -1813,7 +1836,16 @@ export class DashboardServer {
           sendJson(res, 404, { error: 'Terminal session not found.' });
           return;
         }
-        termSvc.pty.resizeSession(sid, cols, rows);
+        try {
+          termSvc.pty.resizeSession(sid, cols, rows);
+        } catch (err) {
+          const status = getTerminalSessionErrorStatus(err);
+          if (status !== null) {
+            sendJson(res, status, { error: formatSafeErrorMessage(err) });
+            return;
+          }
+          throw err;
+        }
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -3279,7 +3311,23 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
-        const result = await this._controller.killTerminalSession(String(body.sessionId || ''));
+        const sid = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (!sid) {
+          sendJson(res, 400, { error: 'Missing "sessionId".' });
+          return;
+        }
+        /** @type {Record<string, unknown>} */
+        let result;
+        try {
+          result = await this._controller.killTerminalSession(sid);
+        } catch (err) {
+          const status = getTerminalSessionErrorStatus(err);
+          if (status !== null) {
+            sendJson(res, status, { error: formatSafeErrorMessage(err) });
+            return;
+          }
+          throw err;
+        }
         this.broadcastState(await this._controller.getStatusSnapshot());
         sendJson(res, 200, { ok: true, result });
         return;

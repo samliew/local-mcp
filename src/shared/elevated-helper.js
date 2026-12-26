@@ -2,12 +2,14 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmod, rename, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isElevated, isInteractiveSession, spawnElevatedDetached } from './elevation.js';
+import { computeWorkerAuthHmac } from './elevated-worker.js';
+import { createNdjsonParser, hardenPrivateDir, writeNdjson } from './ndjson-ipc.js';
 import { processRegistry } from './process-registry.js';
 import {
   ALL_WORKER_CAPABILITIES,
@@ -24,6 +26,7 @@ export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 30_000;
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const BOOTSTRAP_TTL_MS = 15_000;
 const CONTROL_FRAME_MAX_BYTES = 64 * 1024;
+const SECRET_HEX_RE = /^[0-9a-f]{64}$/;
 
 /** @type {Record<'desktop' | 'terminal', readonly string[]>} */
 export const SERVICE_CAPABILITIES = Object.freeze({
@@ -160,7 +163,10 @@ export class ElevatedHelper extends EventEmitter {
     /** @type {Map<number, { resolve: (val: unknown) => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout>, cleanupAbort: () => void }>} */
     this._pendingRpcs = new Map();
     this._nextRpcId = 1;
-    this._lineBuf = '';
+    /** @type {Buffer | null} */
+    this._pendingRemainderBuf = null;
+    /** @type {import('./ndjson-ipc.js').NdjsonParser | null} */
+    this._parser = null;
     /** @type {Promise<void> | null} */
     this._launchLock = null;
   }
@@ -247,32 +253,16 @@ export class ElevatedHelper extends EventEmitter {
    * @param {{ pipeName: string, secret: string, parentPid: number, expiresAt: number }} payload
    */
   async _writeAtomicBootstrap(targetPath, payload) {
-    await mkdir(this._runtimeDir, { recursive: true, mode: 0o700 });
-    if (this._platform === 'win32') {
-      let user;
-      try {
-        user = os.userInfo().username || '';
-      } catch {
-        user = '';
-      }
-      if (!user) user = String(process.env.USERNAME || '').trim();
-      if (!user) {
-        throw new Error('Failed to resolve current Windows username for elevated bootstrap directory ACL hardening.');
-      }
-      try {
-        await this._execFileFn('icacls.exe', [
-          this._runtimeDir,
-          '/inheritance:r',
-          '/grant:r',
-          `${user}:(OI)(CI)F`,
-          '*S-1-5-32-544:(OI)(CI)F',
-          '*S-1-5-18:(OI)(CI)F',
-        ]);
-      } catch (err) {
-        throw new Error(
-          `Failed to harden elevated bootstrap directory ACLs: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
+    try {
+      await hardenPrivateDir(this._runtimeDir, {
+        platform: this._platform,
+        execFileAsync: (file, args) => this._execFileFn(file, args),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        msg.replace('Failed to harden private directory ACLs:', 'Failed to harden elevated bootstrap directory ACLs:')
+      );
     }
     const tmpPath = `${targetPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     await writeFile(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
@@ -467,7 +457,6 @@ export class ElevatedHelper extends EventEmitter {
     this._pipeName = pipeName;
     this._bootstrapPath = bootstrapPath;
 
-    await mkdir(this._runtimeDir, { recursive: true, mode: 0o700 });
     await this._writeAtomicBootstrap(bootstrapPath, {
       pipeName,
       secret,
@@ -526,53 +515,117 @@ export class ElevatedHelper extends EventEmitter {
           if (!sock.destroyed) sock.destroy();
         });
 
-        let authBuf = '';
-        const onData = (/** @type {Buffer} */ chunk) => {
-          authBuf += chunk.toString('utf8');
-          if (Buffer.byteLength(authBuf, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
+        /** @type {Buffer} */
+        let rawAuthBuf = Buffer.alloc(0);
+        /** @type {{ clientNonce: string, serverNonce: string } | null} */
+        let challengeState = null;
+
+        const onData = (/** @type {Buffer | string} */ chunk) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+          rawAuthBuf = rawAuthBuf.length > 0 ? Buffer.concat([rawAuthBuf, buf]) : buf;
+          if (rawAuthBuf.length > CONTROL_FRAME_MAX_BYTES && rawAuthBuf.indexOf(0x0a) === -1) {
             sock.destroy();
             return;
           }
-          const nl = authBuf.indexOf('\n');
-          if (nl === -1) return;
-          const rawLine = authBuf.slice(0, nl).trim();
-          const remainder = authBuf.slice(nl + 1);
-          sock.removeListener('data', onData);
-
-          /** @type {Record<string, unknown> | null} */
-          let msg;
-          try {
-            msg = JSON.parse(rawLine);
-          } catch {
-            sock.destroy();
-            return;
-          }
-          const params =
-            msg && msg.method === 'auth' && msg.params && typeof msg.params === 'object'
-              ? /** @type {Record<string, unknown>} */ (msg.params)
-              : null;
-          const candidateSecret = typeof params?.secret === 'string' ? params.secret : '';
-          if (!candidateSecret || !timingSafeSecretEqual(candidateSecret, secret)) {
-            // Reject unauthenticated client WITHOUT closing the pipe server (prevents local DoS).
-            sock.destroy();
-            return;
-          }
-
-          // Authenticated! Clear pre-auth idle timeout and stop accepting further connections.
-          sock.setTimeout(0);
-          server.close();
-          const workerPid =
-            typeof params?.pid === 'number' && Number.isInteger(params.pid) && params.pid > 0 ? params.pid : null;
-          const workerMaxCaps = Array.isArray(params?.maxCapabilities)
-            ? params.maxCapabilities.filter((c) => typeof c === 'string')
-            : [...ALL_WORKER_CAPABILITIES];
-
-          finish(() => {
-            if (remainder) {
-              this._lineBuf += remainder;
+          let nl = rawAuthBuf.indexOf(0x0a);
+          while (nl !== -1) {
+            if (nl > CONTROL_FRAME_MAX_BYTES) {
+              sock.destroy();
+              return;
             }
-            resolve({ socket: sock, pid: workerPid, maxCapabilities: workerMaxCaps });
-          }, sock);
+            const rawLine = rawAuthBuf.subarray(0, nl).toString('utf8').trim();
+            rawAuthBuf = rawAuthBuf.subarray(nl + 1);
+            nl = rawAuthBuf.indexOf(0x0a);
+            if (!rawLine) continue;
+
+            /** @type {Record<string, unknown> | null} */
+            let msg;
+            try {
+              msg = JSON.parse(rawLine);
+            } catch {
+              sock.destroy();
+              return;
+            }
+            if (!msg || typeof msg !== 'object') {
+              sock.destroy();
+              return;
+            }
+            const params =
+              msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+                ? /** @type {Record<string, unknown>} */ (msg.params)
+                : null;
+
+            if (msg.method === 'auth.hello') {
+              if (challengeState !== null) {
+                sock.destroy();
+                return;
+              }
+              const clientNonce = typeof params?.clientNonce === 'string' ? params.clientNonce : '';
+              if (!SECRET_HEX_RE.test(clientNonce)) {
+                sock.destroy();
+                return;
+              }
+              const serverNonce = crypto.randomBytes(32).toString('hex');
+              challengeState = { clientNonce, serverNonce };
+              const serverProof = computeWorkerAuthHmac(secret, 'server', clientNonce, serverNonce);
+              writeNdjson(sock, {
+                jsonrpc: '2.0',
+                method: 'auth.challenge',
+                params: { serverNonce, serverProof },
+              });
+              continue;
+            }
+
+            if (msg.method !== 'auth' || !params) {
+              sock.destroy();
+              return;
+            }
+
+            const authenticated =
+              challengeState !== null
+                ? // Once mutual HMAC handshake begins, never permit downgrade to raw secret.
+                  (() => {
+                    const clientProof = typeof params.clientProof === 'string' ? params.clientProof : '';
+                    const expectedProof = computeWorkerAuthHmac(
+                      secret,
+                      'client',
+                      challengeState.clientNonce,
+                      challengeState.serverNonce
+                    );
+                    return Boolean(clientProof) && timingSafeSecretEqual(clientProof, expectedProof);
+                  })()
+                : (() => {
+                    const candidateSecret = typeof params.secret === 'string' ? params.secret : '';
+                    return Boolean(candidateSecret) && timingSafeSecretEqual(candidateSecret, secret);
+                  })();
+
+            if (!authenticated) {
+              // Reject unauthenticated client WITHOUT closing the pipe server (prevents local DoS).
+              sock.destroy();
+              return;
+            }
+
+            // Authenticated! Clear pre-auth idle timeout and stop accepting further connections.
+            const remainder = rawAuthBuf.length > 0 ? Buffer.from(rawAuthBuf) : null;
+            rawAuthBuf = Buffer.alloc(0);
+            sock.removeListener('data', onData);
+            sock.setTimeout(0);
+            server.close();
+            const workerPid =
+              typeof params.pid === 'number' && Number.isInteger(params.pid) && params.pid > 0 ? params.pid : null;
+            const workerMaxCaps = Array.isArray(params.maxCapabilities)
+              ? params.maxCapabilities.filter((c) => typeof c === 'string')
+              : [...ALL_WORKER_CAPABILITIES];
+
+            finish(() => {
+              this._pendingRemainderBuf = remainder;
+              resolve({ socket: sock, pid: workerPid, maxCapabilities: workerMaxCaps });
+            }, sock);
+            return;
+          }
+          if (rawAuthBuf.length > CONTROL_FRAME_MAX_BYTES) {
+            sock.destroy();
+          }
         };
         sock.on('data', onData);
       });
@@ -661,20 +714,9 @@ export class ElevatedHelper extends EventEmitter {
 
   /** @param {net.Socket} sock */
   _attachSocketListeners(sock) {
-    const processLines = () => {
-      let idx = this._lineBuf.indexOf('\n');
-      while (idx !== -1) {
-        const rawLine = this._lineBuf.slice(0, idx).trim();
-        this._lineBuf = this._lineBuf.slice(idx + 1);
-        idx = this._lineBuf.indexOf('\n');
-        if (!rawLine) continue;
-        /** @type {Record<string, unknown>} */
-        let msg;
-        try {
-          msg = JSON.parse(rawLine);
-        } catch {
-          continue;
-        }
+    const parser = createNdjsonParser(
+      (msg) => {
+        if (!msg || typeof msg !== 'object') return;
         if (typeof msg.id === 'number') {
           const pending = this._pendingRpcs.get(msg.id);
           if (pending) {
@@ -688,7 +730,7 @@ export class ElevatedHelper extends EventEmitter {
               pending.resolve(msg.result);
             }
           }
-          continue;
+          return;
         }
         if (typeof msg.method === 'string') {
           this.emit('notification', { method: msg.method, params: msg.params });
@@ -696,24 +738,38 @@ export class ElevatedHelper extends EventEmitter {
             this.emit(msg.method, msg.params);
           }
         }
+      },
+      {
+        maxLineBytes: CONTROL_FRAME_MAX_BYTES,
+        onError: (err) => {
+          if (err.message.includes('exceeded maximum')) {
+            sock.destroy(new Error('Elevated worker control frame exceeds 64 KB limit.'));
+          }
+        },
       }
-    };
+    );
+    this._parser = parser;
 
-    if (this._lineBuf) {
-      processLines();
+    if (this._pendingRemainderBuf) {
+      const rem = this._pendingRemainderBuf;
+      this._pendingRemainderBuf = null;
+      parser.push(rem);
     }
 
     sock.on('data', (chunk) => {
-      this._lineBuf += chunk.toString('utf8');
-      processLines();
-      if (Buffer.byteLength(this._lineBuf, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
-        this._lineBuf = '';
-        sock.destroy(new Error('Elevated worker control frame exceeds 64 KB limit.'));
-      }
+      parser.push(chunk);
     });
 
-    const onDisconnect = () => {
+    const onDisconnect = (/** @type {boolean} */ flush) => {
+      if (flush) {
+        parser.end();
+      } else {
+        parser.reset();
+      }
       if (this._socket !== sock) return;
+      if (this._parser === parser) {
+        this._parser = null;
+      }
       this._rejectAllPending('Elevated worker disconnected.');
       this._socket = null;
       this._method = 'none';
@@ -726,8 +782,8 @@ export class ElevatedHelper extends EventEmitter {
       this.emit('changed', this.getStatus());
     };
 
-    sock.once('close', onDisconnect);
-    sock.once('error', onDisconnect);
+    sock.once('close', () => onDisconnect(true));
+    sock.once('error', () => onDisconnect(false));
   }
 
   /** @param {string} reason */
@@ -742,6 +798,11 @@ export class ElevatedHelper extends EventEmitter {
 
   async _cleanupTransport() {
     this._rejectAllPending('Elevated helper closed.');
+    if (this._parser) {
+      this._parser.reset();
+      this._parser = null;
+    }
+    this._pendingRemainderBuf = null;
     if (this._socket) {
       try {
         this._socket.destroy();
@@ -766,13 +827,14 @@ export class ElevatedHelper extends EventEmitter {
       await unlink(this._pipeName).catch(() => {});
     }
     this._pipeName = null;
-    this._lineBuf = '';
     this._unregisterPid?.();
     this._unregisterPid = null;
   }
 
   /**
    * Sends a JSON-RPC request to the elevated worker with bounded timeout and AbortSignal support.
+   * For `desktop.input.keyboardType`, automatically attaches a `requestId` (preserving any caller-supplied
+   * `params.requestId`) and emits a fire-and-forget `desktop.input.cancel` notification if `opts.signal` aborts.
    *
    * @param {string} method
    * @param {Record<string, unknown>} [params]
@@ -788,8 +850,18 @@ export class ElevatedHelper extends EventEmitter {
     }
     const id = this._nextRpcId;
     this._nextRpcId += 1;
-    const payload = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
-    if (Buffer.byteLength(payload, 'utf8') > CONTROL_FRAME_MAX_BYTES) {
+    const isKeyboardType = method === 'desktop.input.keyboardType';
+    const requestId = isKeyboardType
+      ? typeof params.requestId === 'string' && params.requestId.trim()
+        ? params.requestId.trim()
+        : typeof params.requestId === 'number'
+          ? String(params.requestId)
+          : String(id)
+      : '';
+    const effectiveParams = isKeyboardType && opts.signal ? { ...params, requestId } : params;
+    const frameObj = { jsonrpc: '2.0', id, method, params: effectiveParams };
+    const payload = JSON.stringify(frameObj);
+    if (Buffer.byteLength(payload, 'utf8') + 1 > CONTROL_FRAME_MAX_BYTES) {
       return Promise.reject(new Error('Elevated worker RPC payload exceeds 64 KB limit.'));
     }
     const timeoutMs = Math.max(50, opts.timeoutMs ?? this._rpcTimeoutMs);
@@ -808,6 +880,13 @@ export class ElevatedHelper extends EventEmitter {
         if (!entry) return;
         this._pendingRpcs.delete(id);
         clearTimeout(entry.timer);
+        if (isKeyboardType && requestId) {
+          writeNdjson(this._socket, {
+            jsonrpc: '2.0',
+            method: 'desktop.input.cancel',
+            params: { requestId },
+          });
+        }
         reject(new Error(`Elevated worker RPC "${method}" aborted.`));
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
@@ -826,16 +905,14 @@ export class ElevatedHelper extends EventEmitter {
           opts.signal?.removeEventListener('abort', onAbort);
         },
       });
-      try {
-        this._socket.write(payload);
-      } catch (writeErr) {
+      if (!writeNdjson(this._socket, frameObj)) {
         const entry = this._pendingRpcs.get(id);
         if (entry) {
           this._pendingRpcs.delete(id);
           clearTimeout(entry.timer);
           entry.cleanupAbort();
         }
-        reject(writeErr instanceof Error ? writeErr : new Error(String(writeErr)));
+        reject(new Error(`Elevated worker socket failed to write "${method}".`));
       }
     });
   }

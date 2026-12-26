@@ -1,8 +1,10 @@
 // @ts-check
-import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, realpath, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { runWithConcurrency } from '../shared/mcp-service-base.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 
@@ -227,37 +229,32 @@ export function createSshTools(options) {
         });
         const freshResolved = hostRefs.map((ref) => resolveAuthorisedHost(ref, ctx, 'commands'));
 
-        /** @type {Array<Record<string, unknown>>} */
-        const results = new Array(freshResolved.length);
-        let nextIdx = 0;
-        const workers = Math.min(concurrency, freshResolved.length);
-        await Promise.all(
-          Array.from({ length: workers }, async () => {
-            while (nextIdx < freshResolved.length) {
-              const i = nextIdx++;
-              const { host, cfg } = freshResolved[i];
-              try {
-                const r = await options.getClient().execCommand(host, command, {
-                  timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
-                  maxBytes: cfg.maxOutputBytes,
-                  signal: ctx.signal,
-                });
-                onMetric('exec');
-                results[i] = { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
-              } catch (err) {
-                results[i] = {
-                  ok: false,
-                  hostId: host.id,
-                  host: host.name,
-                  exitCode: -1,
-                  stdout: '',
-                  stderr: err instanceof Error ? err.message : String(err),
-                  truncated: false,
-                  durationMs: 0,
-                };
-              }
+        const results = await runWithConcurrency(
+          freshResolved,
+          concurrency,
+          async ({ host, cfg }, _i, signal) => {
+            try {
+              const r = await options.getClient().execCommand(host, command, {
+                timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
+                maxBytes: cfg.maxOutputBytes,
+                signal: signal ?? ctx.signal,
+              });
+              onMetric('exec');
+              return { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
+            } catch (err) {
+              return {
+                ok: false,
+                hostId: host.id,
+                host: host.name,
+                exitCode: -1,
+                stdout: '',
+                stderr: err instanceof Error ? err.message : String(err),
+                truncated: false,
+                durationMs: 0,
+              };
             }
-          })
+          },
+          { signal: ctx.signal }
         );
         const failedHostIds = results.filter((r) => !r.ok).map((r) => String(r.hostId));
         return {
@@ -283,6 +280,7 @@ export function createSshTools(options) {
         const { host, cfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
         const result = await options.getClient().sftpReadFile(host, String(args.remotePath || ''), {
           maxBytes: args.maxBytes !== undefined ? Number(args.maxBytes) : cfg.maxOutputBytes,
+          signal: ctx.signal,
         });
         onMetric('sftpRead');
         return { hostId: host.id, host: host.name, ...result };
@@ -299,7 +297,9 @@ export function createSshTools(options) {
       inputSchema: zodToToolInputSchema(sshListDirSchema),
       handler: async (args, ctx) => {
         const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
-        const result = await options.getClient().sftpListDir(host, String(args.remotePath || ''));
+        const result = await options.getClient().sftpListDir(host, String(args.remotePath || ''), {
+          signal: ctx.signal,
+        });
         onMetric('sftpRead');
         return { hostId: host.id, host: host.name, ...result };
       },
@@ -340,18 +340,39 @@ export function createSshTools(options) {
           path: String(args.localPath || ''),
         });
         await assertNotInsideLocalMcpDataDir(freshAbsPath);
-        const fileStat = await stat(freshAbsPath);
-        if (!fileStat.isFile()) {
-          throw new Error('ssh_upload_file target must be a regular file.');
+        const fh = await open(freshAbsPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        /** @type {Buffer} */
+        let data;
+        try {
+          const fileStat = await fh.stat();
+          if (!fileStat.isFile()) {
+            throw new Error('ssh_upload_file target must be a regular file.');
+          }
+          if (fileStat.size > MAX_TRANSFER_BYTES) {
+            throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
+          }
+          const maxRead = MAX_TRANSFER_BYTES + 1;
+          /** @type {Buffer[]} */
+          const chunks = [];
+          let total = 0;
+          while (total < maxRead) {
+            const toRead = Math.min(64 * 1024, maxRead - total);
+            const buf = Buffer.allocUnsafe(toRead);
+            const { bytesRead } = await fh.read(buf, 0, toRead, null);
+            if (bytesRead === 0) break;
+            chunks.push(buf.subarray(0, bytesRead));
+            total += bytesRead;
+          }
+          if (total > MAX_TRANSFER_BYTES) {
+            throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
+          }
+          data = Buffer.concat(chunks, total);
+        } finally {
+          await fh.close().catch(() => {});
         }
-        if (fileStat.size > MAX_TRANSFER_BYTES) {
-          throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
-        }
-        const data = await readFile(freshAbsPath);
-        if (data.length > MAX_TRANSFER_BYTES) {
-          throw new Error(`File exceeds maximum SFTP transfer size (${MAX_TRANSFER_BYTES} bytes).`);
-        }
-        const res = await options.getClient().sftpWriteFile(freshHost, String(args.remotePath || ''), data);
+        const res = await options.getClient().sftpWriteFile(freshHost, String(args.remotePath || ''), data, {
+          signal: ctx.signal,
+        });
         onMetric('sftpWrite');
         return { ok: true, hostId: freshHost.id, host: freshHost.name, ...res };
       },
@@ -406,24 +427,49 @@ export function createSshTools(options) {
         const client = options.getClient();
         const fetched =
           typeof client.sftpReadBytes === 'function'
-            ? await client.sftpReadBytes(freshHost, String(args.remotePath || ''), { maxBytes: MAX_TRANSFER_BYTES })
-            : await client.sftpReadFile(freshHost, String(args.remotePath || ''), { maxBytes: 262_144 }).then((r) => ({
-                path: r.path,
-                data: Buffer.from(r.content, 'utf8'),
-                bytesRead: r.bytesRead,
-                truncated: r.truncated,
-              }));
+            ? await client.sftpReadBytes(freshHost, String(args.remotePath || ''), {
+                maxBytes: MAX_TRANSFER_BYTES,
+                signal: ctx.signal,
+              })
+            : await client
+                .sftpReadFile(freshHost, String(args.remotePath || ''), {
+                  maxBytes: 262_144,
+                  signal: ctx.signal,
+                })
+                .then((r) => ({
+                  path: r.path,
+                  data: Buffer.from(r.content, 'utf8'),
+                  bytesRead: r.bytesRead,
+                  truncated: r.truncated,
+                }));
         if (fetched.truncated) {
           throw new Error(`Remote file exceeds maximum SFTP download size (${MAX_TRANSFER_BYTES} bytes).`);
         }
-        await writeFile(freshAbsPath, fetched.data);
+        // Re-validate mount, read-only state, and data-dir boundary immediately before writing.
+        const { host: writeHost } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
+        if (options.getFolderReadOnly?.()) {
+          throw new Error('Local Folder is in Read-Only mode; cannot write downloaded file.');
+        }
+        const writeMounts = options.getFolderMounts?.();
+        if (!writeMounts) {
+          throw new Error('Local Folder mounts are required for ssh_download_file.');
+        }
+        const { absPath: writeAbsPath, mount: writeMount } = await writeMounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.localPath || ''),
+        });
+        if (writeMount.readOnly) {
+          throw new Error(`Mount "${writeMount.name}" is read-only.`);
+        }
+        await assertNotInsideLocalMcpDataDir(writeAbsPath);
+        await writeFile(writeAbsPath, fetched.data);
         onMetric('sftpWrite');
         return {
           ok: true,
-          hostId: freshHost.id,
-          host: freshHost.name,
+          hostId: writeHost.id,
+          host: writeHost.name,
           remotePath: fetched.path,
-          mount: freshMount.name,
+          mount: writeMount.name,
           localPath: args.localPath,
           bytesWritten: fetched.bytesRead,
           truncated: false,

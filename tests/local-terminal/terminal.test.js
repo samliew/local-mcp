@@ -585,3 +585,23 @@ test('createTerminalTaskAgentTools covers error, read-only, disabled, watch time
   assert.ok(typeof taskRes.summary === 'string');
   assert.equal(taskRes.sessionId, 's1');
 });
+
+test('LocalTerminalService caps approval argsSummary at 200 chars with priority keys first', async (t) => {
+  const queue = new ApprovalQueue(() => 2000);
+  /** @type {string} */
+  let capturedSummary = '';
+  queue.once('requested', (item) => {
+    capturedSummary = String(item.argsSummary || '');
+    queue.decide(item.id, false, 'inspect only');
+  });
+
+  const { client } = await connectTerminal(t, { approvalRequired: true, approvalQueue: queue });
+  const longCmd = `echo ${'x'.repeat(400)}`;
+  const res = await client.callTool({
+    name: 'terminal_exec',
+    arguments: { command: longCmd, cwd: '/tmp' },
+  });
+  assert.equal(res.isError, true);
+  assert.ok(capturedSummary.length > 0 && capturedSummary.length <= 200);
+  assert.ok(capturedSummary.startsWith('{"cwd":"/tmp","command":'));
+});
