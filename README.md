@@ -1,4 +1,4 @@
-# Local MCP (`local-mcp`)
+# Local MCP
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENCE)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://samliew.github.io/local-mcp/)
@@ -6,9 +6,9 @@
 [![npm version](https://img.shields.io/npm/v/%40samliew%2Flocal-mcp)](https://www.npmjs.com/package/@samliew/local-mcp)
 
 [![Glama](https://glama.ai/mcp/servers/@samliew/local-mcp/badge)](https://glama.ai/mcp/servers/@samliew/local-mcp)
-[![Local MCP](https://mcprush.com/badge/samliew-local-mcp/card.svg)](https://mcprush.com/to/samliew-local-mcp)
+[![MCP Rush](https://mcprush.com/badge/samliew-local-mcp/card.svg)](https://mcprush.com/to/samliew-local-mcp)
 
-Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, **authenticated API/webhook & external MCP connectors**, **local databases**, **scheduled DAG automations**, and **managed SSH/SFTP** — to cloud and local AI clients (Claude Web, ChatGPT, Antigravity, Cursor) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and watch everything from a live local dashboard.
+Expose private local capabilities — **browser**, **files**, **terminal**, **desktop**, **downloads**, **authenticated API/webhook & external MCP connectors**, **databases**, **scheduled DAG automations**, and **managed SSH/SFTP** — to cloud and local AI clients (Claude, ChatGPT, Gemini, Antigravity, etc.) through one authenticated [MCP](https://modelcontextprotocol.io) gateway. Publish it over **Tailscale Funnel** or **Cloudflare Tunnel**, or keep it loopback-only, and manage and approve everything from a live dashboard.
 
 ## Contents
 
