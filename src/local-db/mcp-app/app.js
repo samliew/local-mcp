@@ -170,7 +170,7 @@ $('btn-refresh')?.addEventListener('click', () => {
 
 connectApp({
   name: 'Local DB',
-  version: '1.4.0',
+  version: '3.1.0',
   onToolResult: (result) => {
     if (result && typeof result === 'object') {
       render(/** @type {DbPanelState} */ (result));

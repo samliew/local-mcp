@@ -238,7 +238,7 @@ $('btn-write-clip')?.addEventListener('click', async () => {
 
 connectApp({
   name: 'Local Desktop & Remote Access',
-  version: '0.10.0',
+  version: '3.1.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {DesktopState} */ (data);
