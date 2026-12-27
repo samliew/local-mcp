@@ -66,7 +66,7 @@ function renderSshHostRowsHtml(hosts) {
         <td class="mono nowrap">${escapeHtml(String(h.source || 'manual'))}</td>
         <td class="text-right nowrap">
           <div class="row-actions">
-            <button type="button" class="btn btn-icon" data-action="ssh-test" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Test &amp; Pin ${escapeHtml(name)}" data-tooltip="Test connection &amp; pin SSH host key (TOFU).">${ICONS.zap}</button>
+            <button type="button" class="btn btn-icon" data-action="ssh-test" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Test &amp; Pin ${escapeHtml(name)}" data-tooltip="Test connection &amp; verify and pin host key (trust on first connect).">${ICONS.zap}</button>
             <button type="button" class="btn btn-icon" data-action="ssh-secret" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Set Secret for ${escapeHtml(name)}" data-tooltip="Set write-only password, private key, or passphrase.">${ICONS.key}</button>
             <button type="button" class="btn btn-icon btn-danger-hover" data-action="ssh-delete" data-host-id="${escapeHtml(id)}" data-host-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete SSH host">${ICONS.trash}</button>
           </div>
@@ -93,6 +93,7 @@ export function renderSshDashboardHtml(state) {
   const auditEntries = Array.isArray(state.auditEntries) ? state.auditEntries : [];
   const collapsed = state.dashboardSections || {};
   const setupDismissed = resolvePageSetupDismissed(state.sharedSettings, 'ssh');
+  const setupStepStates = state.sharedSettings?.dashboardSetupSteps ?? {};
   const globalReadOnly = Boolean(state.globalReadOnly ?? state.sharedSettings?.readOnlyMode);
   const serviceReadOnly = Boolean(sshCfg.readOnly);
   const effectiveReadOnly = globalReadOnly || serviceReadOnly || Boolean(state.readOnly);
@@ -120,6 +121,7 @@ export function renderSshDashboardHtml(state) {
       subtitle:
         'Import hosts from ~/.ssh/config or Ansible, pin each host key via Test &amp; Pin, then opt in AI Commands or SFTP per host.',
       setupDismissed,
+      setupSteps: setupStepStates,
       steps: [
         {
           id: 'ssh-hosts',
@@ -130,7 +132,7 @@ export function renderSshDashboardHtml(state) {
         },
         {
           id: 'ssh-pin',
-          title: 'Test & pin host keys (TOFU)',
+          title: 'Test & pin host keys (trust on first connect)',
           descriptionHtml: 'AI calls refuse unknown or changed SSH host keys until verified.',
           autoDone: hosts.some((h) => h.knownHostPinned),
           links: [{ href: '#sec-ssh-hosts', label: 'Test & Pin' }],
@@ -158,7 +160,7 @@ export function renderSshDashboardHtml(state) {
               globalReadOnly,
               statusLabel: effectiveReadOnly ? 'READ-ONLY' : 'PROTECTED',
               statusClass: effectiveReadOnly ? 'status-warn' : 'status-ok',
-              detailText: `Host keys pinned • Tools: ${availableToolCount} • AI Commands: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}`,
+              detailText: `${pinnedCount}/${hosts.length} host keys pinned • Tools: ${availableToolCount} • AI Commands: ${sshCfg.allowAiCommands ? 'ON' : 'OFF'} • SFTP: ${sshCfg.allowAiFiles ? 'ON' : 'OFF'}`,
               toggleTooltip: 'Toggle Read-Only mode for Local SSH (blocks remote commands and SFTP writes).',
             })}
             ${renderServiceStatusCardHtml({
@@ -213,7 +215,7 @@ export function renderSshDashboardHtml(state) {
             <button type="button" class="btn primary btn-sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap" tabindex="0" role="region" aria-label="SSH Host Library">
             <table>
               <thead>
                 <tr>
@@ -234,32 +236,32 @@ export function renderSshDashboardHtml(state) {
             subtitle: 'Add an SSH or SFTP host to your local library.',
             size: 'lg',
             bodyHtml: `<div class="grid-2">
-              <label>Name <input type="text" id="ssh-host-name" placeholder="pq-vps" /></label>
-              <label>Hostname / IP * <input type="text" id="ssh-host-hostname" required placeholder="203.0.113.10" /></label>
-              <label>Port <input type="number" id="ssh-host-port" value="22" min="1" max="65535" /></label>
-              <label>Username <input type="text" id="ssh-host-username" placeholder="sam" /></label>
-              <label>Group (optional) <input type="text" id="ssh-host-group" placeholder="prod" /></label>
-              <label>Identity File (optional) <input type="text" id="ssh-host-identity" placeholder="~/.ssh/id_ed25519" /></label>
-              <label>ProxyJump (optional) <input type="text" id="ssh-host-jump" placeholder="bastion" /></label>
-              <label>Notes (operator-only) <input type="text" id="ssh-host-notes" placeholder="Never sent to AI" /></label>
+              <div class="field"><label for="ssh-host-name">Name</label><input type="text" id="ssh-host-name" placeholder="pq-vps" /></div>
+              <div class="field"><label for="ssh-host-hostname">Hostname / IP *</label><input type="text" id="ssh-host-hostname" required placeholder="203.0.113.10" /></div>
+              <div class="field"><label for="ssh-host-port">Port</label><input type="number" id="ssh-host-port" value="22" min="1" max="65535" /></div>
+              <div class="field"><label for="ssh-host-username">Username</label><input type="text" id="ssh-host-username" placeholder="sam" /></div>
+              <div class="field"><label for="ssh-host-group">Group (optional)</label><input type="text" id="ssh-host-group" placeholder="prod" /></div>
+              <div class="field"><label for="ssh-host-identity">Identity File (optional)</label><input type="text" id="ssh-host-identity" placeholder="~/.ssh/id_ed25519" /></div>
+              <div class="field"><label for="ssh-host-jump">ProxyJump (optional)</label><input type="text" id="ssh-host-jump" placeholder="bastion" /></div>
+              <div class="field"><label for="ssh-host-notes">Notes (operator-only)</label><input type="text" id="ssh-host-notes" placeholder="Never sent to AI" /></div>
             </div>
             <div class="toggle-list mt-10">
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-host-allow-cmd">
                   <span class="toggle-title">Allow AI Commands</span>
-                  <span class="switch"><input type="checkbox" id="ssh-host-allow-cmd" data-no-autosave="true" /><span class="slider"></span></span>
+                  <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-cmd" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-host-allow-files">
                   <span class="toggle-title">Allow AI SFTP</span>
-                  <span class="switch"><input type="checkbox" id="ssh-host-allow-files" data-no-autosave="true" /><span class="slider"></span></span>
+                  <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-files" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-host-allow-remote">
                   <span class="toggle-title">Allow Remote MCP (Tailscale / Cloudflare Tunnel)</span>
-                  <span class="switch"><input type="checkbox" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
+                  <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
             </div>
@@ -274,8 +276,8 @@ export function renderSshDashboardHtml(state) {
             subtitle: 'Import from OpenSSH Config (~/.ssh/config) or Ansible INI Inventory.',
             size: 'md',
             bodyHtml: `<div class="field">
-              <label for="ssh-import-format">Import Format</label>
-              <select id="ssh-import-format" aria-label="Import format">
+              <label for="ssh-import-format">Import Format *</label>
+              <select id="ssh-import-format" required aria-label="Import format">
                 <option value="ssh-config">OpenSSH Config (~/.ssh/config)</option>
                 <option value="ansible">Ansible INI Inventory</option>
               </select>
@@ -283,7 +285,8 @@ export function renderSshDashboardHtml(state) {
             <div class="field mt-8">
               <label for="ssh-import-content">Config / Inventory Content</label>
               <textarea id="ssh-import-content" rows="6" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>
-            </div>`,
+            </div>
+            <div id="ssh-import-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="ssh-import-run">Import</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
@@ -293,7 +296,7 @@ export function renderSshDashboardHtml(state) {
             title: 'SSH Credentials',
             subtitle: 'Write-only secrets. Leave any field blank to keep its existing stored value.',
             size: 'md',
-            bodyHtml: `<input type="hidden" id="ssh-secret-host-id" value="" />
+            bodyHtml: `<input type="hidden" id="ssh-secret-host-id" value="" required />
             <div class="field-desc mb-8">Host: <strong id="ssh-secret-host-name"></strong></div>
             <div class="field">
               <label for="ssh-secret-password">Password</label>
@@ -303,19 +306,19 @@ export function renderSshDashboardHtml(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-secret-clear-password">
                   <span class="toggle-title">Clear stored password</span>
-                  <span class="switch switch-sm"><input type="checkbox" id="ssh-secret-clear-password" data-no-autosave="true" /><span class="slider"></span></span>
+                  <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-password" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
             </div>
             <div class="field mt-10">
               <label for="ssh-secret-privatekey">Private Key (PEM / OpenSSH)</label>
-              <textarea id="ssh-secret-privatekey" class="mono" rows="4" data-no-autosave="true" placeholder="Leave blank to keep existing"></textarea>
+              <textarea id="ssh-secret-privatekey" class="mono" rows="4" spellcheck="false" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing"></textarea>
             </div>
             <div class="toggle-list mt-4">
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-secret-clear-privatekey">
                   <span class="toggle-title">Clear stored private key</span>
-                  <span class="switch switch-sm"><input type="checkbox" id="ssh-secret-clear-privatekey" data-no-autosave="true" /><span class="slider"></span></span>
+                  <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-privatekey" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
             </div>
@@ -327,10 +330,11 @@ export function renderSshDashboardHtml(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-secret-clear-passphrase">
                   <span class="toggle-title">Clear stored passphrase</span>
-                  <span class="switch switch-sm"><input type="checkbox" id="ssh-secret-clear-passphrase" data-no-autosave="true" /><span class="slider"></span></span>
+                  <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-passphrase" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
-            </div>`,
+            </div>
+            <div id="ssh-secret-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="ssh-secret-save">Save Credentials</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
@@ -346,7 +350,7 @@ export function renderSshDashboardHtml(state) {
             <span>Target Hosts</span>
             ${
               hosts.some((h) => h && h.enabled !== false)
-                ? `<label class="tool-group-toggle field-desc" for="ssh-batch-toggle-all"><span>Select All</span><span class="switch switch-sm"><input id="ssh-batch-toggle-all" type="checkbox" aria-label="Toggle all SSH hosts" /><span class="slider"></span></span></label>`
+                ? `<label class="tool-group-toggle field-desc" for="ssh-batch-toggle-all"><span>Select All</span><span class="switch switch-sm"><input id="ssh-batch-toggle-all" type="checkbox" role="switch" aria-label="Toggle all SSH hosts" /><span class="slider"></span></span></label>`
                 : ''
             }
           </div>
@@ -371,7 +375,7 @@ export function renderSshDashboardHtml(state) {
             <button type="button" class="btn primary" data-action="ssh-batch-run">Run Batch</button>
             <button type="button" class="btn hidden" id="btn-ssh-retry-failed" data-action="ssh-batch-retry" data-idiomorph-ignore>Retry Failed</button>
           </div>
-          <pre id="ssh-batch-output" class="mono mt-8 hidden" data-idiomorph-ignore></pre>
+          <pre id="ssh-batch-output" class="mono mt-8 hidden" tabindex="0" role="region" aria-label="Batch Command Output" data-idiomorph-ignore></pre>
         </div>
       </details>
     </div>
@@ -384,21 +388,21 @@ export function renderSshDashboardHtml(state) {
             <div class="toggle-field">
               <label class="toggle-row" for="set-ssh-readonly">
                 <span class="toggle-title">Read-Only Mode${globalReadOnly ? ' <span class="lock-hint" data-tooltip="Locked ON by Global Read-Only on the Shared Dashboard.">RO</span>' : ''}</span>
-                <span class="switch"><input id="set-ssh-readonly" type="checkbox" data-autosave-key="readOnly"${effectiveReadOnly ? ' checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                <span class="switch"><input id="set-ssh-readonly" type="checkbox" role="switch" data-autosave-key="readOnly"${effectiveReadOnly ? ' checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
               </label>
               <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks remote SSH command execution and SFTP uploads while keeping host listing and read-only inspection available.</div>
             </div>
             <div class="toggle-field${sshCfg.allowAiCommands ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-cmd">
                 <span class="toggle-title">Global Allow AI Commands${effectiveReadOnly ? ` <span class="lock-hint" data-tooltip="${escapeHtml(roLockTitle)}">RO</span>` : ''}</span>
-                <span class="switch"><input type="checkbox" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
+                <span class="switch"><input type="checkbox" role="switch" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
               </label>
               <div class="field-desc">Allows AI clients to run SSH commands on hosts that also have per-host AI Commands enabled.</div>
             </div>
             <div class="toggle-field${sshCfg.allowAiFiles ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-files">
                 <span class="toggle-title">Global Allow AI SFTP File Transfers${effectiveReadOnly ? ` <span class="lock-hint" data-tooltip="${escapeHtml(roLockTitle)}">RO</span>` : ''}</span>
-                <span class="switch"><input type="checkbox" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
+                <span class="switch"><input type="checkbox" role="switch" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
               </label>
               <div class="field-desc">Allows AI clients to read, download, or upload files over SFTP on hosts that also have per-host AI SFTP enabled.</div>
             </div>
@@ -454,6 +458,22 @@ export function renderSshDashboardHtml(state) {
     (function () {
       let lastFailedHosts = [];
       let lastBatchCmd = '';
+      const sshTestInFlight = new Set();
+      let sshBatchInFlight = false;
+      const MAX_BATCH_OUTPUT_CHARS = 100000;
+
+      function setSshModalError(errorId, msg) {
+        const errEl = document.getElementById(errorId);
+        if (!errEl) return;
+        if (msg) {
+          errEl.textContent = msg;
+          errEl.classList.remove('hidden');
+        } else {
+          errEl.textContent = '';
+          errEl.classList.add('hidden');
+        }
+      }
+
       function syncSshBatchToggleAll() {
         const master = document.getElementById('ssh-batch-toggle-all');
         if (!(master instanceof HTMLInputElement)) return;
@@ -468,6 +488,84 @@ export function renderSshDashboardHtml(state) {
         const checkedCount = boxes.filter((el) => el.checked).length;
         master.checked = checkedCount === boxes.length;
         master.indeterminate = checkedCount > 0 && checkedCount < boxes.length;
+      }
+
+      async function refreshSshView() {
+        if (typeof window.lmcpRefreshView === 'function') {
+          await window.lmcpRefreshView();
+        }
+      }
+
+      function resetSecretModalFields() {
+        const pw = document.getElementById('ssh-secret-password');
+        const pk = document.getElementById('ssh-secret-privatekey');
+        const pp = document.getElementById('ssh-secret-passphrase');
+        const cpw = document.getElementById('ssh-secret-clear-password');
+        const cpk = document.getElementById('ssh-secret-clear-privatekey');
+        const cpp = document.getElementById('ssh-secret-clear-passphrase');
+        if (pw instanceof HTMLInputElement) pw.value = '';
+        if (pk instanceof HTMLTextAreaElement) pk.value = '';
+        if (pp instanceof HTMLInputElement) pp.value = '';
+        if (cpw instanceof HTMLInputElement) cpw.checked = false;
+        if (cpk instanceof HTMLInputElement) cpk.checked = false;
+        if (cpp instanceof HTMLInputElement) cpp.checked = false;
+        setSshModalError('ssh-secret-error', '');
+      }
+
+      function resetAddHostModalFields() {
+        [
+          'ssh-host-name',
+          'ssh-host-hostname',
+          'ssh-host-username',
+          'ssh-host-group',
+          'ssh-host-identity',
+          'ssh-host-jump',
+          'ssh-host-notes',
+        ].forEach((fid) => {
+          const el = document.getElementById(fid);
+          if (el && 'value' in el) el.value = '';
+        });
+        const portEl = document.getElementById('ssh-host-port');
+        if (portEl instanceof HTMLInputElement) portEl.value = '22';
+        ['ssh-host-allow-cmd', 'ssh-host-allow-files', 'ssh-host-allow-remote'].forEach((cid) => {
+          const el = document.getElementById(cid);
+          if (el instanceof HTMLInputElement) el.checked = false;
+        });
+        setSshModalError('ssh-add-host-error', '');
+      }
+
+      function resetImportModalFields() {
+        const contentEl = document.getElementById('ssh-import-content');
+        if (contentEl instanceof HTMLTextAreaElement) contentEl.value = '';
+        setSshModalError('ssh-import-error', '');
+      }
+
+      function bindSshModalListeners() {
+        const secretModal = document.getElementById('ssh-secret-modal');
+        if (secretModal && !secretModal.dataset.lmcpCloseBound) {
+          secretModal.dataset.lmcpCloseBound = '1';
+          secretModal.addEventListener('close', () => {
+            resetSecretModalFields();
+            const idEl = document.getElementById('ssh-secret-host-id');
+            const nameEl = document.getElementById('ssh-secret-host-name');
+            if (idEl instanceof HTMLInputElement) idEl.value = '';
+            if (nameEl) nameEl.textContent = '';
+          });
+        }
+        const addModal = document.getElementById('ssh-add-host-modal');
+        if (addModal && !addModal.dataset.lmcpCloseBound) {
+          addModal.dataset.lmcpCloseBound = '1';
+          addModal.addEventListener('close', () => {
+            setSshModalError('ssh-add-host-error', '');
+          });
+        }
+        const importModal = document.getElementById('ssh-import-hosts-modal');
+        if (importModal && !importModal.dataset.lmcpCloseBound) {
+          importModal.dataset.lmcpCloseBound = '1';
+          importModal.addEventListener('close', () => {
+            setSshModalError('ssh-import-error', '');
+          });
+        }
       }
 
       document.addEventListener('change', (ev) => {
@@ -486,28 +584,13 @@ export function renderSshDashboardHtml(state) {
         }
       });
 
-      window.addEventListener('lmcp:view-refreshed', syncSshBatchToggleAll);
+      window.addEventListener('lmcp:view-refreshed', () => {
+        syncSshBatchToggleAll();
+        bindSshModalListeners();
+      });
       syncSshBatchToggleAll();
+      bindSshModalListeners();
 
-      async function refreshSshView() {
-        if (typeof window.lmcpRefreshView === 'function') {
-          await window.lmcpRefreshView();
-        }
-      }
-      function resetSecretModalFields() {
-        const pw = document.getElementById('ssh-secret-password');
-        const pk = document.getElementById('ssh-secret-privatekey');
-        const pp = document.getElementById('ssh-secret-passphrase');
-        const cpw = document.getElementById('ssh-secret-clear-password');
-        const cpk = document.getElementById('ssh-secret-clear-privatekey');
-        const cpp = document.getElementById('ssh-secret-clear-passphrase');
-        if (pw instanceof HTMLInputElement) pw.value = '';
-        if (pk instanceof HTMLTextAreaElement) pk.value = '';
-        if (pp instanceof HTMLInputElement) pp.value = '';
-        if (cpw instanceof HTMLInputElement) cpw.checked = false;
-        if (cpk instanceof HTMLInputElement) cpk.checked = false;
-        if (cpp instanceof HTMLInputElement) cpp.checked = false;
-      }
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
         if (!(el instanceof HTMLInputElement)) return;
@@ -543,53 +626,60 @@ export function renderSshDashboardHtml(state) {
           el.disabled = false;
         }
       });
-      document.addEventListener('input', (ev) => {
+
+      const handleModalInputClear = (ev) => {
         const target = ev.target;
-        if (target && target.closest && target.closest('#ssh-add-host-modal')) {
-          const errEl = document.getElementById('ssh-add-host-error');
-          if (errEl && !errEl.classList.contains('hidden')) {
-            errEl.textContent = '';
-            errEl.classList.add('hidden');
-          }
+        if (!(target instanceof HTMLElement) || !target.closest) return;
+        if (target.closest('#ssh-add-host-modal')) setSshModalError('ssh-add-host-error', '');
+        if (target.closest('#ssh-import-hosts-modal')) setSshModalError('ssh-import-error', '');
+        if (target.closest('#ssh-secret-modal')) setSshModalError('ssh-secret-error', '');
+      };
+      document.addEventListener('input', handleModalInputClear);
+      document.addEventListener('change', handleModalInputClear);
+
+      async function fetchJsonWithTimeout(url, body, timeoutMs) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), timeoutMs);
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: ac.signal,
+          });
+          const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
+          return { ok: res.ok, status: res.status, data };
+        } finally {
+          clearTimeout(timer);
         }
-      });
+      }
+
       document.addEventListener('click', async (ev) => {
         const btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
         if (!btn) return;
         const action = btn.getAttribute('data-action');
         try {
           if (action === 'ssh-add-host') {
-            const errEl = document.getElementById('ssh-add-host-error');
-            const setAddHostError = (msg) => {
-              if (!errEl) return;
-              if (msg) {
-                errEl.textContent = msg;
-                errEl.classList.remove('hidden');
-              } else {
-                errEl.textContent = '';
-                errEl.classList.add('hidden');
-              }
-            };
-            setAddHostError('');
+            setSshModalError('ssh-add-host-error', '');
             const hostnameEl = document.getElementById('ssh-host-hostname');
             const portEl = document.getElementById('ssh-host-port');
             const rawHostname = (hostnameEl?.value || '').trim();
             const rawPort = portEl?.value === '' ? '22' : String(portEl?.value ?? '22').trim();
             const portNum = Number(rawPort);
             if (!rawHostname) {
-              setAddHostError('Hostname / IP is required.');
+              setSshModalError('ssh-add-host-error', 'Hostname / IP is required.');
               if (hostnameEl instanceof HTMLElement) hostnameEl.focus();
               window.showToast('Hostname / IP is required.', { type: 'error' });
               return;
             }
             if (/[\\0\\r\\n\\s]/.test(rawHostname)) {
-              setAddHostError('Hostname / IP cannot contain spaces or control characters.');
+              setSshModalError('ssh-add-host-error', 'Hostname / IP cannot contain spaces or control characters.');
               if (hostnameEl instanceof HTMLElement) hostnameEl.focus();
               window.showToast('Hostname / IP cannot contain spaces or control characters.', { type: 'error' });
               return;
             }
             if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-              setAddHostError('Port must be a whole number between 1 and 65535.');
+              setSshModalError('ssh-add-host-error', 'Port must be a whole number between 1 and 65535.');
               if (portEl instanceof HTMLElement) portEl.focus();
               window.showToast('Port must be a whole number between 1 and 65535.', { type: 'error' });
               return;
@@ -607,26 +697,33 @@ export function renderSshDashboardHtml(state) {
               allowAiFiles: Boolean(document.getElementById('ssh-host-allow-files')?.checked),
               allowRemoteMcp: Boolean(document.getElementById('ssh-host-allow-remote')?.checked),
             };
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
             try {
               await window.lmcpPostJson('/api/ssh/hosts', payload);
+              resetAddHostModalFields();
+              if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-add-host-modal');
+              window.showToast('SSH host saved', { type: 'success' });
+              await refreshSshView();
             } catch (err) {
               const msg = err && err.message ? err.message : String(err);
-              setAddHostError(msg);
+              setSshModalError('ssh-add-host-error', msg);
               window.showToast('Error: ' + msg, { type: 'error' });
-              return;
+            } finally {
+              if (btn instanceof HTMLButtonElement) btn.disabled = false;
             }
-            setAddHostError('');
-            if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-add-host-modal');
-            window.showToast('SSH host saved', { type: 'success' });
-            await refreshSshView();
           } else if (action === 'ssh-delete') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
             const ok = await window.lmcpConfirm({ title: 'Delete SSH Host', message: 'Delete SSH host "' + name + '"?', danger: true, confirmLabel: 'Delete' });
             if (!ok) return;
-            await window.lmcpPostJson('/api/ssh/hosts/delete', { id });
-            window.showToast('Deleted ' + name, { type: 'success' });
-            await refreshSshView();
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
+            try {
+              await window.lmcpPostJson('/api/ssh/hosts/delete', { id });
+              window.showToast('Deleted ' + name, { type: 'success' });
+              await refreshSshView();
+            } finally {
+              if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            }
           } else if (action === 'ssh-secret') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
@@ -639,14 +736,18 @@ export function renderSshDashboardHtml(state) {
               window.lmcpOpenDialog('ssh-secret-modal');
             } else {
               const dlg = document.getElementById('ssh-secret-modal');
-              if (dlg instanceof HTMLDialogElement) dlg.showModal();
+              if (dlg instanceof HTMLDialogElement && !dlg.open) dlg.showModal();
             }
           } else if (action === 'ssh-secret-save') {
+            setSshModalError('ssh-secret-error', '');
             const idEl = document.getElementById('ssh-secret-host-id');
             const nameEl = document.getElementById('ssh-secret-host-name');
             const id = idEl instanceof HTMLInputElement ? idEl.value : '';
             const name = (nameEl && nameEl.textContent) || id;
-            if (!id) return;
+            if (!id) {
+              setSshModalError('ssh-secret-error', 'No SSH host selected. Close this dialog and click the key icon on a host row.');
+              return;
+            }
             const pw = document.getElementById('ssh-secret-password')?.value || '';
             const pk = document.getElementById('ssh-secret-privatekey')?.value || '';
             const pp = document.getElementById('ssh-secret-passphrase')?.value || '';
@@ -668,49 +769,81 @@ export function renderSshDashboardHtml(state) {
               secrets.passphrase = pp;
             }
             if (Object.keys(secrets).length === 0 && clear.length === 0) {
-              if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-secret-modal');
-              window.showToast('No credential changes to save');
+              setSshModalError('ssh-secret-error', 'Enter a credential or select a field to clear.');
               return;
             }
-            await window.lmcpPostJson('/api/ssh/secrets', { id, secrets, merge: true, clear });
-            resetSecretModalFields();
-            if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-secret-modal');
-            window.showToast('Updated SSH credentials for ' + name, { type: 'success' });
-            await refreshSshView();
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
+            try {
+              await window.lmcpPostJson('/api/ssh/secrets', { id, secrets, merge: true, clear });
+              resetSecretModalFields();
+              if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-secret-modal');
+              window.showToast('Updated SSH credentials for ' + name, { type: 'success' });
+              await refreshSshView();
+            } catch (err) {
+              const msg = err && err.message ? err.message : String(err);
+              setSshModalError('ssh-secret-error', msg);
+              window.showToast('Error: ' + msg, { type: 'error' });
+            } finally {
+              if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            }
           } else if (action === 'ssh-test') {
             const id = btn.getAttribute('data-host-id') || '';
             const name = btn.getAttribute('data-host-name') || id;
-            const res = await fetch('/api/ssh/test', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ id, pinHostKey: false }),
-            });
-            const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
-            if (data.ok) {
-              window.showToast('Connected to ' + name + ' (' + data.latencyMs + 'ms)', { type: 'success' });
-            } else if (data.needsPin && data.fingerprint) {
-              const pin = await window.lmcpConfirm({
-                title: 'Pin SSH Host Key (TOFU)',
-                message: 'Host "' + name + '" presented an unknown host key. Pin and trust it?',
-                details: 'Fingerprint: ' + data.fingerprint,
-                confirmLabel: 'Trust & Pin',
-              });
-              if (pin) {
-                await window.lmcpPostJson('/api/ssh/test', { id, pinHostKey: true });
-                window.showToast('Host key pinned for ' + name, { type: 'success' });
-                await refreshSshView();
+            if (!id || sshTestInFlight.has(id)) return;
+            sshTestInFlight.add(id);
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
+            try {
+              const { data } = await fetchJsonWithTimeout('/api/ssh/test', { id, pinHostKey: false }, 15000);
+              if (data.ok) {
+                window.showToast('Connected to ' + name + ' (' + data.latencyMs + 'ms)', { type: 'success' });
+              } else if (data.needsPin && data.fingerprint) {
+                const pin = await window.lmcpConfirm({
+                  title: 'Verify and Pin SSH Host Key',
+                  message: 'Host "' + name + '" presented an unknown host key. Trust on first connect and pin it?',
+                  details: 'Fingerprint: ' + data.fingerprint,
+                  confirmLabel: 'Trust & Pin',
+                });
+                if (pin) {
+                  await window.lmcpPostJson('/api/ssh/test', { id, pinHostKey: true });
+                  window.showToast('Host key pinned for ' + name, { type: 'success' });
+                  await refreshSshView();
+                }
+              } else {
+                window.showToast('Test failed: ' + (data.error || 'Unknown error'), { type: 'error' });
               }
-            } else {
-              window.showToast('Test failed: ' + (data.error || 'Unknown error'), { type: 'error' });
+            } catch (err) {
+              const msg = err && err.name === 'AbortError' ? 'Connection test timed out after 15s.' : (err && err.message ? err.message : String(err));
+              window.showToast('Test failed: ' + msg, { type: 'error' });
+            } finally {
+              sshTestInFlight.delete(id);
+              if (btn instanceof HTMLButtonElement) btn.disabled = false;
             }
           } else if (action === 'ssh-import-run') {
+            setSshModalError('ssh-import-error', '');
             const format = document.getElementById('ssh-import-format')?.value || 'ssh-config';
             const content = document.getElementById('ssh-import-content')?.value || '';
-            const data = await window.lmcpPostJson('/api/ssh/import', { format, content: content.trim() ? content : undefined });
-            if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-import-hosts-modal');
-            window.showToast('Imported ' + (data.added || 0) + ' new, ' + (data.updated || 0) + ' updated', { type: 'success' });
-            await refreshSshView();
+            if (format === 'ansible' && !content.trim()) {
+              setSshModalError('ssh-import-error', 'Paste Ansible INI inventory content to import.');
+              const ce = document.getElementById('ssh-import-content');
+              if (ce instanceof HTMLElement) ce.focus();
+              return;
+            }
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
+            try {
+              const data = await window.lmcpPostJson('/api/ssh/import', { format, content: content.trim() ? content : undefined });
+              resetImportModalFields();
+              if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('ssh-import-hosts-modal');
+              window.showToast('Imported ' + (data.added || 0) + ' new, ' + (data.updated || 0) + ' updated', { type: 'success' });
+              await refreshSshView();
+            } catch (err) {
+              const msg = err && err.message ? err.message : String(err);
+              setSshModalError('ssh-import-error', msg);
+              window.showToast('Error: ' + msg, { type: 'error' });
+            } finally {
+              if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            }
           } else if (action === 'ssh-batch-run' || action === 'ssh-batch-retry') {
+            if (sshBatchInFlight) return;
             const hosts = action === 'ssh-batch-retry'
               ? lastFailedHosts
               : Array.from(document.querySelectorAll('input[data-ssh-batch-host]:checked'))
@@ -723,15 +856,41 @@ export function renderSshDashboardHtml(state) {
               window.showToast('Select at least one host and enter a command.', { type: 'warn' });
               return;
             }
+            if (hosts.length > 1) {
+              const confirmed = await window.lmcpConfirm({
+                title: 'Run Command on Multiple Hosts?',
+                message: 'Run this command on ' + hosts.length + ' SSH hosts?',
+                details: command,
+                confirmLabel: 'Run on ' + hosts.length + ' Hosts',
+                danger: true,
+              });
+              if (!confirmed) return;
+            }
             lastBatchCmd = command;
-            const data = await window.lmcpPostJson('/api/ssh/exec-batch', { hosts, command });
-            lastFailedHosts = Array.isArray(data.failedHostIds) ? data.failedHostIds : [];
-            const retryBtn = document.getElementById('btn-ssh-retry-failed');
-            if (retryBtn) retryBtn.classList.toggle('hidden', lastFailedHosts.length === 0);
-            const out = document.getElementById('ssh-batch-output');
-            if (out) {
-              out.classList.remove('hidden');
-              out.textContent = JSON.stringify(data.results || [], null, 2);
+            sshBatchInFlight = true;
+            if (btn instanceof HTMLButtonElement) btn.disabled = true;
+            try {
+              const { ok, data } = await fetchJsonWithTimeout('/api/ssh/exec-batch', { hosts, command }, 60000);
+              if (!ok && data && data.error) {
+                throw new Error(String(data.error));
+              }
+              lastFailedHosts = Array.isArray(data.failedHostIds) ? data.failedHostIds : [];
+              const retryBtn = document.getElementById('btn-ssh-retry-failed');
+              if (retryBtn) retryBtn.classList.toggle('hidden', lastFailedHosts.length === 0);
+              const out = document.getElementById('ssh-batch-output');
+              if (out) {
+                out.classList.remove('hidden');
+                const serialized = JSON.stringify(data.results || [], null, 2);
+                out.textContent = serialized.length > MAX_BATCH_OUTPUT_CHARS
+                  ? serialized.slice(0, MAX_BATCH_OUTPUT_CHARS) + '\\n… [output truncated at ' + MAX_BATCH_OUTPUT_CHARS + ' characters]'
+                  : serialized;
+              }
+            } catch (err) {
+              const msg = err && err.name === 'AbortError' ? 'Batch execution timed out after 60s.' : (err && err.message ? err.message : String(err));
+              window.showToast('Error: ' + msg, { type: 'error' });
+            } finally {
+              sshBatchInFlight = false;
+              if (btn instanceof HTMLButtonElement) btn.disabled = false;
             }
           }
         } catch (err) {

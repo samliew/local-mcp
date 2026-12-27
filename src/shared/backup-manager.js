@@ -283,12 +283,17 @@ export function extractBackupSecrets(payload) {
   }
 
   // Cloudflare / Tunnel & Browser extension tokens
-  push('cloudflareToken', 'Cloudflare Tunnel Token', 'Tunnel', settings.cloudflareToken);
   push(
-    'services.browser.extensionToken',
+    'tunnelSecrets.cloudflareToken',
+    'Cloudflare Tunnel Token',
+    'Tunnel',
+    settings.tunnelSecrets?.cloudflareToken ?? settings.cloudflareToken
+  );
+  push(
+    'playwrightExtensionToken',
     'Browser Extension Token',
     'Local Browser',
-    settings.services?.browser?.extensionToken
+    settings.playwrightExtensionToken ?? settings.services?.browser?.extensionToken
   );
 
   // Local DB connection secrets

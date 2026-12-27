@@ -554,7 +554,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
           assert.equal(parsed.ok, false);
         }
 
-        // 2. Dashboard Launch URL rewriting: LAN Host -> LAN IP; Loopback Host -> 127.0.0.1; externalHost overrides both
+        // 2. Dashboard Launch URL rewriting: unallowlisted LAN callers are rejected (403); loopback -> 127.0.0.1
         const lanLaunch = await invokeDashboardRequest(orchestrator.dashboard, {
           remoteAddress: '192.168.1.77',
           method: 'POST',
@@ -562,11 +562,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
           headers: lanHeaders,
           body: '{}',
         });
-        assert.equal(lanLaunch.statusCode, 200);
-        assert.equal(
-          JSON.parse(lanLaunch.body).url,
-          mkUrl('https', '192.168.1.50:4430', `/?c=${shareToken}&share=sh_lan01`)
-        );
+        assert.equal(lanLaunch.statusCode, 403);
 
         const localLaunch = await rawReq(dashPort, 'POST', '/api/desktop/remote/launch', loopbackHeaders, '{}');
         assert.equal(localLaunch.statusCode, 200);
@@ -578,13 +574,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
         await orchestrator.settingsStore.update({
           services: /** @type {any} */ ({ desktop: { meshcentral: { externalHost: 'my-pc.tailnet.ts.net' } } }),
         });
-        const extLaunch = await invokeDashboardRequest(orchestrator.dashboard, {
-          remoteAddress: '192.168.1.77',
-          method: 'POST',
-          url: '/api/desktop/remote/launch',
-          headers: lanHeaders,
-          body: '{}',
-        });
+        const extLaunch = await rawReq(dashPort, 'POST', '/api/desktop/remote/launch', loopbackHeaders, '{}');
         assert.equal(extLaunch.statusCode, 200);
         assert.equal(
           JSON.parse(extLaunch.body).url,
@@ -604,7 +594,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
         assert.match(globalRoPage.body, /4\. Install Remote Agent/);
         assert.match(globalRoPage.body, /<h2>Remote Plugin<\/h2>/);
         assert.match(globalRoPage.body, /id="sec-desktop-meshcentral"/);
-        assert.match(globalRoPage.body, /data-action="launch-remote-desktop"\s+disabled/);
+        assert.match(globalRoPage.body, /data-action="launch-remote-desktop"[^>]*\sdisabled/);
         assert.match(globalRoPage.body, /data-tool="remote_desktop_share_create"\s+disabled/);
         assert.match(globalRoPage.body, /data-tool="remote_desktop_toast"\s+disabled/);
         assert.match(globalRoPage.body, /data-tool="remote_desktop_share_revoke"\s+checked\s*\/>/);

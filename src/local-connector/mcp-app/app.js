@@ -5,6 +5,7 @@ import {
   canMutate,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -50,8 +51,12 @@ import {
  * @property {ConnectorPanelFederatedServer[]} [federatedServers]
  */
 
+/** @type {ConnectorPanelState | null} */
+let currentState = null;
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
 
 const { selectTab } = initTabs(['connections', 'safety']);
 
@@ -70,6 +75,7 @@ function fmtBytes(bytes) {
  * @param {ConnectorPanelState | null} st
  */
 function render(st) {
+  currentState = st;
   if (!st) return;
 
   const svcState = String(st.state || 'running').toLowerCase();
@@ -103,46 +109,66 @@ function render(st) {
           health.lastTestOk === true ? 'badge ok' : health.lastTestOk === false ? 'badge err' : 'badge';
         const authLabel = c.kind === 'webhook' ? 'webhook' : String(c.auth?.type || 'none');
 
-        const actions = [
+        const testBtn = /** @type {HTMLButtonElement} */ (
           el(
             'button',
             {
               type: 'button',
               className: 'sm',
               disabled: !c.enabled,
-              onclick: async () => {
-                if (!callServerTool) return;
-                try {
-                  await callServerTool('connection_test', { id: c.id });
-                  showToast(`Tested ${c.id}`);
-                  await refreshState();
-                } catch (err) {
-                  showToast(`Test failed: ${err instanceof Error ? err.message : String(err)}`);
-                }
-              },
             },
             ['Test']
-          ),
+          )
+        );
+        const toggleBtn = /** @type {HTMLButtonElement} */ (
           el(
             'button',
             {
               type: 'button',
               className: c.enabled ? 'sm' : 'sm primary',
               disabled: !mutable,
-              onclick: async () => {
-                if (!callServerTool) return;
-                try {
-                  await callServerTool('connection_toggle', { id: c.id, enabled: !c.enabled });
-                  showToast(`${c.enabled ? 'Disabled' : 'Enabled'} ${c.id}`);
-                  await refreshState();
-                } catch (err) {
-                  showToast(`Toggle failed: ${err instanceof Error ? err.message : String(err)}`);
-                }
-              },
             },
             [c.enabled ? 'Disable' : 'Enable']
-          ),
-        ];
+          )
+        );
+
+        const restoreRow = () => {
+          if (!callServerTool) return;
+          if (testBtn.isConnected) testBtn.disabled = !c.enabled;
+          if (toggleBtn.isConnected) toggleBtn.disabled = !canMutate(currentState);
+        };
+
+        testBtn.addEventListener('click', async () => {
+          if (!callServerTool) return;
+          testBtn.disabled = true;
+          toggleBtn.disabled = true;
+          try {
+            await callServerTool('connection_test', { id: c.id });
+            showToast(`Tested ${c.id}`);
+            await refreshState();
+          } catch (err) {
+            showToast(`Test failed: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            restoreRow();
+          }
+        });
+
+        toggleBtn.addEventListener('click', async () => {
+          if (!callServerTool || !canMutate(currentState)) return;
+          testBtn.disabled = true;
+          toggleBtn.disabled = true;
+          try {
+            await callServerTool('connection_toggle', { id: c.id, enabled: !c.enabled });
+            showToast(`${c.enabled ? 'Disabled' : 'Enabled'} ${c.id}`);
+            await refreshState();
+          } catch (err) {
+            showToast(`Toggle failed: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            restoreRow();
+          }
+        });
+
+        const actions = [testBtn, toggleBtn];
 
         tbody.appendChild(
           el('tr', {}, [
@@ -158,17 +184,19 @@ function render(st) {
       }
 
       wrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', {}, ['Connection']),
-              el('th', {}, ['Type / Auth']),
-              el('th', {}, ['State']),
-              el('th', {}, ['Health']),
-              el('th', {}, ['Actions']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Connection']),
+                el('th', { scope: 'col' }, ['Type / Auth']),
+                el('th', { scope: 'col' }, ['State']),
+                el('th', { scope: 'col' }, ['Health']),
+                el('th', { scope: 'col' }, ['Actions']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -197,24 +225,31 @@ function render(st) {
                 : 'badge';
         const allowedTools = Number(srv.allowedToolCount ?? srv.toolCount ?? 0);
         const totalTools = Number(srv.toolCount ?? 0);
-        const refreshBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm',
-            disabled: !srv.enabled || !mutable,
-            onclick: async () => {
-              if (!callServerTool) return;
-              try {
-                await callServerTool('connector_mcp_refresh', { connectionId: srv.connectionId });
-                showToast(`Refreshed tools for ${srv.connectionId}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
-              }
+        const refreshBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              disabled: !srv.enabled || !mutable,
+              onclick: async () => {
+                if (!callServerTool || !canMutate(currentState)) return;
+                refreshBtn.disabled = true;
+                try {
+                  await callServerTool('connector_mcp_refresh', { connectionId: srv.connectionId });
+                  showToast(`Refreshed tools for ${srv.connectionId}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (callServerTool !== null && refreshBtn.isConnected) {
+                    refreshBtn.disabled = !srv.enabled || !canMutate(currentState);
+                  }
+                }
+              },
             },
-          },
-          ['Refresh Tools']
+            ['Refresh Tools']
+          )
         );
         fedTbody.appendChild(
           el('tr', {}, [
@@ -230,17 +265,19 @@ function render(st) {
         );
       }
       fedWrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', {}, ['Server']),
-              el('th', {}, ['Transport']),
-              el('th', {}, ['Status']),
-              el('th', {}, ['Tools']),
-              el('th', {}, ['Actions']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Server']),
+                el('th', { scope: 'col' }, ['Transport']),
+                el('th', { scope: 'col' }, ['Status']),
+                el('th', { scope: 'col' }, ['Tools']),
+                el('th', { scope: 'col' }, ['Actions']),
+              ]),
             ]),
+            fedTbody,
           ]),
-          fedTbody,
         ])
       );
     }
@@ -286,10 +323,13 @@ function render(st) {
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const data = await callServerTool('connector_app_get_state', {});
+    if (seq !== refreshSeq) return;
     if (data) render(/** @type {ConnectorPanelState} */ (data));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -307,8 +347,23 @@ connectApp({
       selectTab(st.activeTab);
     }
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-status'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-status'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then((ctx) => {
     callServerTool = ctx.callTool;
+    return refreshState();
   })
-  .catch(() => {});
+  .catch((err) => {
+    setBadge($('badge-status'), 'OFFLINE', 'err');
+    disablePanelActions();
+    showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
+  });

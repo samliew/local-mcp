@@ -639,8 +639,8 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
 
     // 2. Overview compact Remote Plugin card + Open button enabled when running + online + writable
     assert.match(html, /<h2>Remote Plugin<\/h2>/);
-    assert.match(html, /data-action="launch-remote-desktop"[^>]*>Open Desktop<\/button>/);
-    assert.doesNotMatch(html, /data-action="launch-remote-desktop"\s+disabled/);
+    assert.match(html, /data-action="launch-remote-desktop"[^>]*>[\s\S]*?Open Desktop[\s\S]*?<\/button>/);
+    assert.doesNotMatch(html, /data-action="launch-remote-desktop"[^>]*\sdisabled/);
 
     // 3. #sec-desktop-security MUST exclude remote_desktop_* tools, while #sec-desktop-meshcentral MUST include them
     const secSecurityStart = html.indexOf('id="sec-desktop-security"');
@@ -671,7 +671,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.match(mcChunk, /data-action="uninstall-meshagent"/);
     assert.match(mcChunk, /<option value="none" disabled>/);
     assert.match(mcChunk, /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-enabled">/);
-    assert.match(mcChunk, /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/);
+    assert.match(mcChunk, /class="toggle-field">\s*<label class="toggle-row" for="set-mc-lan-only">/);
     assert.match(html, /title: 'Reinstall Remote Agent'/);
     assert.match(html, /title: 'Uninstall Remote Agent'/);
     assert.match(html, /title: 'Revoke All Active Sessions'/);
@@ -702,9 +702,9 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
 
     // 6. Read-Only mode disables Launch buttons and share_create/toast toggles, but keeps Revoke All and share_revoke enabled
     const roHtml = renderDesktopDashboardView({ ...baseState, readOnly: true });
-    assert.match(roHtml, /data-action="launch-remote-desktop"\s+disabled/);
-    assert.match(roHtml, /data-action="revoke-all-remote-shares"[^>]*>Revoke All/);
-    assert.doesNotMatch(roHtml, /data-action="revoke-all-remote-shares"\s+disabled/);
+    assert.match(roHtml, /data-action="launch-remote-desktop"[^>]*\sdisabled/);
+    assert.match(roHtml, /data-action="revoke-all-remote-shares"[^>]*>[\s\S]*?Revoke All[\s\S]*?<\/button>/);
+    assert.doesNotMatch(roHtml, /data-action="revoke-all-remote-shares"[^>]*\sdisabled/);
     assert.match(roHtml, /data-tool="remote_desktop_share_create"\s+disabled/);
     assert.match(roHtml, /data-tool="remote_desktop_toast"\s+disabled/);
     assert.match(roHtml, /data-tool="remote_desktop_share_revoke"\s+checked\s*\/>/);
@@ -714,11 +714,8 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
       ...baseState,
       meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS, enabled: false, lanOnly: false },
     });
-    assert.match(disabledMcHtml, /data-action="restart-meshcentral"\s+disabled/);
-    assert.match(
-      disabledMcHtml,
-      /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-enabled">/
-    );
+    assert.match(disabledMcHtml, /data-action="restart-meshcentral"[^>]*\sdisabled/);
+    assert.match(disabledMcHtml, /class="toggle-field">\s*<label class="toggle-row" for="set-mc-enabled">/);
     assert.match(
       disabledMcHtml,
       /class="toggle-field danger-state">\s*<label class="toggle-row" for="set-mc-lan-only">/
@@ -776,10 +773,10 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         allowDestructivePower: false,
       },
     });
-    assert.match(powerOffHtml, /id="set-mc-allow-power" type="checkbox" data-no-autosave="true"\s*\/>/);
+    assert.match(powerOffHtml, /id="set-mc-allow-power" type="checkbox" role="switch" data-no-autosave="true"\s*\/>/);
     assert.match(
       powerOffHtml,
-      /id="set-mc-allow-destructive-power" type="checkbox" data-no-autosave="true"\s+disabled/
+      /id="set-mc-allow-destructive-power" type="checkbox" role="switch" data-no-autosave="true"\s+disabled/
     );
     assert.match(powerOffHtml, /data-tool="remote_desktop_power"\s+disabled/);
     assert.match(powerOffHtml, /Enable Remote Power Actions \(Sleep\)\?/);
@@ -875,14 +872,14 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         assert.match(deskHtml, /<span class="pill " id="mc-agent-pill">Remote Agent: Not Installed<\/span>/);
         assert.match(deskHtml, /<strong>Remote Plugin Not Installed:<\/strong>/);
         assert.doesNotMatch(deskHtml, /Last Plugin Error:/);
-        assert.match(deskHtml, /data-action="launch-remote-desktop"\s+disabled/);
+        assert.match(deskHtml, /data-action="launch-remote-desktop"[^>]*\sdisabled/);
         assert.match(deskHtml, /data-action="install-meshagent"\s+disabled/);
-        assert.match(deskHtml, /data-action="revoke-all-remote-shares"\s+disabled/);
-        assert.match(deskHtml, /data-action="restart-meshcentral"\s+disabled/);
+        assert.match(deskHtml, /data-action="revoke-all-remote-shares"[^>]*\sdisabled/);
+        assert.match(deskHtml, /data-action="restart-meshcentral"[^>]*\sdisabled/);
         assert.match(deskHtml, /data-action="refresh-remote-shares"\s+disabled/);
         assert.match(
           deskHtml,
-          /<tbody id="mc-shares-tbody">\s*<tr><td colspan="6" class="muted">Remote Plugin is not installed\.<\/td><\/tr>/
+          /<tbody id="mc-shares-tbody"(?:\s+data-idiomorph-ignore="true")?>\s*<tr><td colspan="6" class="muted">Remote Plugin is not installed\.<\/td><\/tr>/
         );
 
         // 3. TUI Overview: Local Desktop row stays RUNNING while MeshCentral row shows NOT INSTALLED
@@ -953,8 +950,8 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.match(nonWinHtml, /Windows only/);
     assert.match(nonWinHtml, /id="set-desk-hud"[^>]*disabled/);
     assert.doesNotMatch(nonWinHtml, /id="set-desk-esc"[^>]*disabled/);
-    assert.match(nonWinHtml, /CGEventSourceKeyState/);
-    assert.match(nonWinHtml, /XQueryKeymap/);
+    assert.match(nonWinHtml, /Halts automation immediately when Escape is pressed \(Windows, macOS, and Linux X11\)\./);
+    assert.doesNotMatch(nonWinHtml, /CGEventSourceKeyState|XQueryKeymap|Win32/);
     assert.match(
       nonWinHtml,
       /Blocked because Allow Screen Capture is OFF\.">[\s\S]*?data-tool="desktop_run_task"[^>]*disabled/

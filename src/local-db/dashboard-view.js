@@ -90,7 +90,7 @@ function renderDbConnectionRowsHtml(connections) {
           <div class="row-actions">
             <button type="button" class="btn btn-icon" data-action="db-test" data-conn-id="${escapeHtml(id)}" aria-label="Test ${escapeHtml(name)}" data-tooltip="Run a read-only connectivity check.">${ICONS.zap}</button>
             <button type="button" class="btn btn-icon" data-action="db-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Load this connection into the editor.">${ICONS.pencil}</button>
-            <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
+            <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="db-toggle" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" data-enabled="${enabled ? 'false' : 'true'}" aria-pressed="${enabled ? 'true' : 'false'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
             ${!isFileDriver ? `<button type="button" class="btn btn-icon" data-action="db-secret" data-conn-id="${escapeHtml(id)}" aria-label="Set Secret for ${escapeHtml(name)}" data-tooltip="Set Secret — Update write-only password or connection string.">${ICONS.key}</button>` : ''}
             <button type="button" class="btn btn-icon btn-danger-hover" data-action="db-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete connection">${ICONS.trash}</button>
           </div>
@@ -133,6 +133,30 @@ function renderDbWidgetsScript(defaults) {
         if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = Boolean(checked);
       }
 
+      function setModalError(errorElId, msg) {
+        const el = document.getElementById(errorElId);
+        if (!el) return;
+        if (msg) {
+          el.textContent = msg;
+          el.classList.remove('hidden');
+        } else {
+          el.textContent = '';
+          el.classList.add('hidden');
+        }
+      }
+
+      function clearSecretFields(includeId = true) {
+        if (includeId) setVal('db-secret-id', '');
+        setVal('db-secret-password', '');
+        setVal('db-secret-dsn', '');
+        setModalError('db-secrets-error', '');
+      }
+
+      function clearEditorSecrets() {
+        setVal('db-password', '');
+        setVal('db-dsn', '');
+      }
+
       function toggleDriverFields() {
         const drvEl = document.getElementById('db-driver');
         if (!(drvEl instanceof HTMLSelectElement)) return;
@@ -153,6 +177,11 @@ function renderDbWidgetsScript(defaults) {
       }
 
       function resetForm() {
+        const idEl = document.getElementById('db-id');
+        if (idEl instanceof HTMLInputElement) {
+          idEl.disabled = false;
+          idEl.removeAttribute('title');
+        }
         setVal('db-id', '');
         setVal('db-name', '');
         setVal('db-driver', 'sqlite');
@@ -161,8 +190,8 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-port', '5432');
         setVal('db-database', '');
         setVal('db-username', '');
-        setVal('db-password', '');
-        setVal('db-dsn', '');
+        clearEditorSecrets();
+        clearSecretFields(true);
         setChecked('db-ssl', false);
         setVal('db-max-rows', DB_DEFAULTS.defaultMaxRows);
         setVal('db-timeout-ms', DB_DEFAULTS.defaultTimeoutMs);
@@ -172,14 +201,23 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-redacted-columns', '');
         setChecked('db-allow-writes', false);
         setChecked('db-allow-remote', false);
+        setModalError('db-editor-error', '');
         toggleDriverFields();
       }
 
       function populateById(connId) {
         const meta = readPageMeta();
         const c = (Array.isArray(meta.connections) ? meta.connections : []).find((item) => item && item.id === connId);
-        if (!c) return;
+        if (!c) {
+          resetForm();
+          return;
+        }
         const drv = c.driver || 'sqlite';
+        const idEl = document.getElementById('db-id');
+        if (idEl instanceof HTMLInputElement) {
+          idEl.disabled = true;
+          idEl.setAttribute('title', 'Connection ID cannot be changed after creation.');
+        }
         setVal('db-id', c.id || '');
         setVal('db-name', c.name || '');
         setVal('db-driver', drv);
@@ -188,8 +226,7 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-port', c.port || (drv === 'mysql' ? 3306 : drv === 'redis' ? 6379 : 5432));
         setVal('db-database', c.database || '');
         setVal('db-username', c.username || '');
-        setVal('db-password', '');
-        setVal('db-dsn', '');
+        clearEditorSecrets();
         setChecked('db-ssl', Boolean(c.ssl));
         setVal('db-max-rows', c.maxRows || DB_DEFAULTS.defaultMaxRows);
         setVal('db-timeout-ms', c.timeoutMs || DB_DEFAULTS.defaultTimeoutMs);
@@ -199,8 +236,11 @@ function renderDbWidgetsScript(defaults) {
         setVal('db-redacted-columns', Array.isArray(c.redactedColumns) ? c.redactedColumns.join(', ') : '');
         setChecked('db-allow-writes', Boolean(c.allowWrites));
         setChecked('db-allow-remote', Boolean(c.allowRemoteMcp));
+        clearSecretFields(true);
         setVal('db-secret-id', c.id || '');
+        setModalError('db-editor-error', '');
         toggleDriverFields();
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-editor-modal');
         const editor = document.getElementById('db-editor-panel');
         if (editor && typeof editor.scrollIntoView === 'function') {
           editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -208,7 +248,9 @@ function renderDbWidgetsScript(defaults) {
       }
 
       function focusSecretEditor(connId) {
+        clearSecretFields(true);
         setVal('db-secret-id', connId || '');
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-secrets-modal');
         const panel = document.getElementById('db-secrets-panel');
         if (panel && typeof panel.scrollIntoView === 'function') {
           panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -223,10 +265,34 @@ function renderDbWidgetsScript(defaults) {
           drvEl.dataset.lmcpBound = '1';
           drvEl.addEventListener('change', toggleDriverFields);
         }
+        const editorModal = document.getElementById('db-editor-modal');
+        if (editorModal && !editorModal.dataset.lmcpCloseBound) {
+          editorModal.dataset.lmcpCloseBound = '1';
+          editorModal.addEventListener('close', () => {
+            clearEditorSecrets();
+            setModalError('db-editor-error', '');
+          });
+        }
+        const secretsModal = document.getElementById('db-secrets-modal');
+        if (secretsModal && !secretsModal.dataset.lmcpCloseBound) {
+          secretsModal.dataset.lmcpCloseBound = '1';
+          secretsModal.addEventListener('close', () => {
+            clearSecretFields(true);
+          });
+        }
         toggleDriverFields();
       }
 
-      window.lmcpDbHelpers = { toggleDriverFields, resetForm, populateById, focusSecretEditor };
+      const handleDbModalInputClear = (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLElement) || !target.closest) return;
+        if (target.closest('#db-editor-modal')) setModalError('db-editor-error', '');
+        if (target.closest('#db-secrets-modal')) setModalError('db-secrets-error', '');
+      };
+      document.addEventListener('input', handleDbModalInputClear);
+      document.addEventListener('change', handleDbModalInputClear);
+
+      window.lmcpDbHelpers = { toggleDriverFields, resetForm, populateById, focusSecretEditor, clearSecretFields, setModalError };
       window.addEventListener('lmcp:view-refreshed', bindFormListeners);
       window.addEventListener('lmcp:db-status', () => {
         window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
@@ -324,7 +390,7 @@ export function renderDbDashboardView(data) {
       setupDismissed,
       setupSteps: setupStepStates,
       subtitle:
-        'Inspect SQLite, DuckDB, PostgreSQL, MySQL, and Redis schemas, run bounded read-only queries, and gate writes via ApprovalQueue.',
+        'Inspect SQLite, DuckDB, PostgreSQL, MySQL, and Redis schemas, run bounded read-only queries, and require approval for writes.',
       steps: [
         {
           id: 'db-enable',
@@ -444,21 +510,21 @@ export function renderDbDashboardView(data) {
             </div>
             <div class="row mt-10">
               <div class="field">
-                <label for="db-id">Connection ID (slug)</label>
-                <input id="db-id" type="text" data-no-autosave="true" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="analytics-sqlite" />
+                <label for="db-id">Connection ID (slug) *</label>
+                <input id="db-id" type="text" required data-no-autosave="true" pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="analytics-sqlite" />
               </div>
               <div class="field">
-                <label for="db-name">Display Name</label>
-                <input id="db-name" type="text" data-no-autosave="true" placeholder="Local Analytics DB" />
+                <label for="db-name">Display Name *</label>
+                <input id="db-name" type="text" required data-no-autosave="true" placeholder="Local Analytics DB" />
               </div>
               <div class="field">
                 <label for="db-driver">Driver</label>
                 <select id="db-driver" data-no-autosave="true">
-                  <option value="sqlite">SQLite (built-in node:sqlite)</option>
-                  <option value="duckdb">DuckDB (local analytics .duckdb)</option>
-                  <option value="postgres">PostgreSQL (pg)</option>
-                  <option value="mysql">MySQL / MariaDB (mysql2)</option>
-                  <option value="redis">Redis (ioredis)</option>
+                  <option value="sqlite">SQLite (local file, built-in)</option>
+                  <option value="duckdb">DuckDB (local analytics file)</option>
+                  <option value="postgres">PostgreSQL</option>
+                  <option value="mysql">MySQL / MariaDB</option>
+                  <option value="redis">Redis</option>
                 </select>
               </div>
             </div>
@@ -476,7 +542,7 @@ export function renderDbDashboardView(data) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="db-allow-mounted-files">
                       <span class="toggle-title">Allow Mounted Parquet / CSV / JSON Files</span>
-                      <span class="switch"><input id="db-allow-mounted-files" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                      <span class="switch"><input id="db-allow-mounted-files" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Permits static single-quoted read_parquet / read_csv_auto / read_json_auto paths inside Local Folder mounts.</div>
                   </div>
@@ -524,7 +590,7 @@ export function renderDbDashboardView(data) {
                     <div class="toggle-field">
                       <label class="toggle-row" for="db-ssl">
                         <span class="toggle-title">Require TLS / SSL</span>
-                        <span class="switch"><input id="db-ssl" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                        <span class="switch"><input id="db-ssl" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
                       </label>
                     </div>
                   </div>
@@ -556,19 +622,20 @@ export function renderDbDashboardView(data) {
                 <div class="toggle-list">
                   <div class="toggle-field">
                     <label class="toggle-row" for="db-allow-writes">
-                      <span class="toggle-title">Allow Approval-Gated Writes (db_execute)</span>
-                      <span class="switch"><input id="db-allow-writes" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                      <span class="toggle-title">Allow Approval-Gated Writes</span>
+                      <span class="switch"><input id="db-allow-writes" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
                     </label>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="db-allow-remote">
                       <span class="toggle-title">Allow Remote AI clients (Tailscale / Cloudflare Tunnel)</span>
-                      <span class="switch"><input id="db-allow-remote" type="checkbox" data-no-autosave="true" aria-label="Allow remote AI clients for this database" /><span class="slider"></span></span>
+                      <span class="switch"><input id="db-allow-remote" type="checkbox" role="switch" data-no-autosave="true" aria-label="Allow remote AI clients for this database" /><span class="slider"></span></span>
                     </label>
                   </div>
                 </div>
               </div>
             </div>
+            <div id="db-editor-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="db-save">Save Connection</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
@@ -583,8 +650,8 @@ export function renderDbDashboardView(data) {
             bodyHtml: `<div id="db-secrets-panel">
             <div class="row">
               <div class="field">
-                <label for="db-secret-id">Connection ID</label>
-                <input id="db-secret-id" type="text" data-no-autosave="true" placeholder="e.g. prod-replica" />
+                <label for="db-secret-id">Connection ID *</label>
+                <input id="db-secret-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" autocomplete="off" data-no-autosave="true" placeholder="e.g. prod-replica" />
               </div>
               <div class="field">
                 <label for="db-secret-password">Password (write-only)</label>
@@ -595,6 +662,7 @@ export function renderDbDashboardView(data) {
                 <input id="db-secret-dsn" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
             </div>
+            <div id="db-secrets-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
@@ -615,7 +683,7 @@ export function renderDbDashboardView(data) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-db-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-db-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-db-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks SQL write tools across all database connections while keeping schema inspection and bounded SELECT queries available.</div>
                 </div>
@@ -680,14 +748,20 @@ export function renderDbDashboardView(data) {
       }
       if (action === 'db-edit') {
         const cid = btn.getAttribute('data-conn-id') || '';
-        if (window.lmcpDbHelpers) window.lmcpDbHelpers.populateById(cid);
-        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-editor-modal');
+        if (window.lmcpDbHelpers) {
+          window.lmcpDbHelpers.populateById(cid);
+        } else if (typeof window.lmcpOpenDialog === 'function') {
+          window.lmcpOpenDialog('db-editor-modal');
+        }
         return;
       }
       if (action === 'db-secret') {
         const cid = btn.getAttribute('data-conn-id') || '';
-        if (window.lmcpDbHelpers) window.lmcpDbHelpers.focusSecretEditor(cid);
-        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('db-secrets-modal');
+        if (window.lmcpDbHelpers) {
+          window.lmcpDbHelpers.focusSecretEditor(cid);
+        } else if (typeof window.lmcpOpenDialog === 'function') {
+          window.lmcpOpenDialog('db-secrets-modal');
+        }
         return;
       }
       if (action === 'db-save') {
@@ -699,24 +773,69 @@ export function renderDbDashboardView(data) {
           const el = document.getElementById(id);
           return Boolean(el && 'checked' in el && el.checked);
         };
+        const setErr = (msg, focusId) => {
+          if (window.lmcpDbHelpers && window.lmcpDbHelpers.setModalError) {
+            window.lmcpDbHelpers.setModalError('db-editor-error', msg);
+          }
+          if (focusId) {
+            const fel = document.getElementById(focusId);
+            if (fel instanceof HTMLElement) fel.focus();
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        setErr('');
+        const slugRe = /^[a-z0-9][a-z0-9-]{0,47}$/;
+        const connId = val('db-id').toLowerCase();
+        const connName = val('db-name');
+        if (!connId || !slugRe.test(connId)) {
+          setErr('Connection ID must start with a letter or digit and use only lowercase letters, digits, or hyphens (max 48 chars).', 'db-id');
+          return;
+        }
+        if (!connName) {
+          setErr('Display Name is required.', 'db-name');
+          return;
+        }
         const drv = val('db-driver') || 'sqlite';
+        const maxRowsRaw = val('db-max-rows');
+        const maxRows = maxRowsRaw === '' ? ${dbCfg.defaultMaxRows} : Number(maxRowsRaw);
+        if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1000) {
+          setErr('Max Rows must be a whole number between 1 and 1000.', 'db-max-rows');
+          return;
+        }
+        const timeoutRaw = val('db-timeout-ms');
+        const timeoutMs = timeoutRaw === '' ? ${dbCfg.defaultTimeoutMs} : Number(timeoutRaw);
+        if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 30000) {
+          setErr('Timeout (ms) must be a whole number between 1000 and 30000.', 'db-timeout-ms');
+          return;
+        }
         const payload = {
-          id: val('db-id'),
-          name: val('db-name'),
+          id: connId,
+          name: connName,
           driver: drv,
           allowWrites: chk('db-allow-writes'),
           allowRemoteMcp: chk('db-allow-remote'),
-          maxRows: Number(val('db-max-rows') || ${dbCfg.defaultMaxRows}),
-          timeoutMs: Number(val('db-timeout-ms') || ${dbCfg.defaultTimeoutMs}),
+          maxRows,
+          timeoutMs,
           blockedTables: val('db-blocked-tables'),
           redactedColumns: val('db-redacted-columns'),
         };
         if (drv === 'sqlite' || drv === 'duckdb') {
           payload.filePath = val('db-filepath');
+          if (!payload.filePath) {
+            setErr('Database File Path is required for SQLite and DuckDB connections.', 'db-filepath');
+            return;
+          }
           if (drv === 'duckdb') payload.allowMountedFiles = chk('db-allow-mounted-files');
         } else {
+          const defaultPort = drv === 'mysql' ? 3306 : drv === 'redis' ? 6379 : 5432;
+          const portRaw = val('db-port');
+          const portNum = portRaw === '' ? defaultPort : Number(portRaw);
+          if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+            setErr('Port must be a whole number between 1 and 65535.', 'db-port');
+            return;
+          }
           payload.host = val('db-host');
-          payload.port = Number(val('db-port') || (drv === 'mysql' ? 3306 : drv === 'redis' ? 6379 : 5432));
+          payload.port = portNum;
           if (drv === 'redis') payload.blockedKeyPrefixes = val('db-blocked-key-prefixes');
           payload.database = val('db-database');
           payload.username = val('db-username');
@@ -735,11 +854,12 @@ export function renderDbDashboardView(data) {
           await window.lmcpPostJson('/api/db/connections', payload);
           if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('db-editor-modal');
-          window.showToast('Saved database connection "' + payload.id + '"', { type: 'success' });
+          window.showToast('Saved database connection "' + payload.name + '"', { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          const msg = err && err.message ? err.message : String(err);
+          setErr('Save failed: ' + msg);
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
@@ -750,9 +870,20 @@ export function renderDbDashboardView(data) {
           const el = document.getElementById(id);
           return el && 'value' in el ? String(el.value).trim() : '';
         };
-        const id = val('db-secret-id');
-        if (!id) {
-          window.showToast('Enter a Connection ID first.', { type: 'error' });
+        const setErr = (msg, focusId) => {
+          if (window.lmcpDbHelpers && window.lmcpDbHelpers.setModalError) {
+            window.lmcpDbHelpers.setModalError('db-secrets-error', msg);
+          }
+          if (focusId) {
+            const fel = document.getElementById(focusId);
+            if (fel instanceof HTMLElement) fel.focus();
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        setErr('');
+        const id = val('db-secret-id').toLowerCase();
+        if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) {
+          setErr('Enter a valid Connection ID first.', 'db-secret-id');
           return;
         }
         const pwEl = document.getElementById('db-secret-password');
@@ -762,22 +893,27 @@ export function renderDbDashboardView(data) {
         if (pw) secrets.password = pw;
         if (dsn) secrets.connectionString = dsn;
         if (Object.keys(secrets).length === 0) {
-          window.showToast('Enter a password or connection string to update.', { type: 'error' });
+          setErr('Enter a password or connection string to update.');
           return;
         }
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/db/secrets', { id, secrets });
-          ['db-secret-password', 'db-secret-dsn'].forEach((fid) => {
-            const el = document.getElementById(fid);
-            if (el && 'value' in el) el.value = '';
-          });
+          if (window.lmcpDbHelpers && window.lmcpDbHelpers.clearSecretFields) {
+            window.lmcpDbHelpers.clearSecretFields(true);
+          } else {
+            ['db-secret-id', 'db-secret-password', 'db-secret-dsn'].forEach((fid) => {
+              const el = document.getElementById(fid);
+              if (el && 'value' in el) el.value = '';
+            });
+          }
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('db-secrets-modal');
           window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Secret update failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          const msg = err && err.message ? err.message : String(err);
+          setErr('Secret update failed: ' + msg);
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
@@ -801,12 +937,18 @@ export function renderDbDashboardView(data) {
       }
       if (action === 'db-toggle') {
         const id = btn.getAttribute('data-conn-id') || '';
+        const name = btn.getAttribute('data-conn-name') || id;
         const nextEnabled = btn.getAttribute('data-enabled') === 'true';
         if (!id) return;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/db/toggle', { id, enabled: nextEnabled });
-          window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + id, { type: 'success' });
+          btn.setAttribute('data-enabled', nextEnabled ? 'false' : 'true');
+          btn.setAttribute('aria-pressed', nextEnabled ? 'true' : 'false');
+          btn.setAttribute('aria-label', (nextEnabled ? 'Disable ' : 'Enable ') + name);
+          btn.setAttribute('data-tooltip', nextEnabled ? 'Disable connection' : 'Enable connection');
+          btn.classList.toggle('btn-danger-hover', nextEnabled);
+          window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + name, { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {

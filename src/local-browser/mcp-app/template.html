@@ -107,15 +107,15 @@
           <div id="trace-summary" class="card"></div>
           <div id="trace-steps-card" class="card hidden">
             <h2>Execution Steps</h2>
-            <div style="overflow-x: auto">
+            <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>#</th>
-                    <th>Tool</th>
-                    <th>Outcome</th>
-                    <th>Latency</th>
-                    <th>Summary</th>
+                    <th scope="col">#</th>
+                    <th scope="col">Tool</th>
+                    <th scope="col">Outcome</th>
+                    <th scope="col">Latency</th>
+                    <th scope="col">Summary</th>
                   </tr>
                 </thead>
                 <tbody id="trace-steps-body"></tbody>
@@ -145,7 +145,7 @@
             <span id="dashboard-url" class="mono">http://127.0.0.1:8933/</span>
           </p>
           <div id="operator-controls-actions" class="row hidden" style="margin-top: 10px">
-            <button id="btn-toggle-readonly" type="button">Toggle Read-Only Mode</button>
+            <button id="btn-toggle-readonly" type="button" aria-pressed="false">Toggle Read-Only Mode</button>
           </div>
         </div>
         <div id="approvals-card" class="card hidden">

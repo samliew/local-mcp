@@ -4,6 +4,7 @@ import {
   appendKv,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -29,6 +30,9 @@ let activeMount = '';
 let activeRelPath = '';
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
+let dirReqSeq = 0;
 
 const { selectTab } = initTabs(['mounts', 'browse', 'safety'], (tab) => {
   if (tab === 'browse' && activeMount) {
@@ -65,6 +69,7 @@ function render(st) {
     clearEl(sel);
     if (mounts.length === 0) {
       activeMount = '';
+      activeRelPath = '';
       sel.appendChild(el('option', { value: '' }, ['No mounted folders']));
     } else {
       if (!mounts.some((m) => m.name === activeMount)) {
@@ -117,16 +122,18 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', {}, ['Alias']),
-              el('th', {}, ['Path']),
-              el('th', {}, ['Mode']),
-              el('th', {}, ['Action']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Alias']),
+                el('th', { scope: 'col' }, ['Path']),
+                el('th', { scope: 'col' }, ['Mode']),
+                el('th', { scope: 'col' }, ['Action']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -165,11 +172,17 @@ async function loadDirectory(mount, relPath) {
   const wrap = $('dir-wrap');
   const pathEl = $('current-path');
   const upBtn = /** @type {HTMLButtonElement | null} */ ($('btn-dir-up'));
+  const sel = /** @type {HTMLSelectElement | null} */ ($('mount-select'));
   if (!wrap || !callServerTool || !mount) return;
-  if (pathEl) pathEl.textContent = relPath ? `/${relPath}` : '/';
-  if (upBtn) upBtn.disabled = !relPath;
+  const seq = ++dirReqSeq;
   try {
     const res = await callServerTool('folder_app_list_dir', { mount, path: relPath || undefined });
+    if (seq !== dirReqSeq) return;
+    activeMount = mount;
+    activeRelPath = relPath;
+    if (sel) sel.value = mount;
+    if (pathEl) pathEl.textContent = relPath ? `/${relPath}` : '/';
+    if (upBtn) upBtn.disabled = !relPath;
     const entries = Array.isArray(res?.items) ? res.items : Array.isArray(res?.entries) ? res.entries : [];
     clearEl(wrap);
     wrap.className = '';
@@ -189,8 +202,8 @@ async function loadDirectory(mount, relPath) {
               type: 'button',
               className: 'sm',
               onclick: () => {
-                activeRelPath = relPath ? `${relPath}/${name}` : name;
-                void loadDirectory(mount, activeRelPath);
+                const nextRelPath = relPath ? `${relPath}/${name}` : name;
+                void loadDirectory(mount, nextRelPath);
               },
             },
             [`${name}/`]
@@ -201,36 +214,44 @@ async function loadDirectory(mount, relPath) {
       );
     }
     wrap.appendChild(
-      el('table', {}, [el('thead', {}, [el('tr', {}, [el('th', {}, ['Name']), el('th', {}, ['Type'])])]), tbody])
+      el('div', { className: 'table-wrap' }, [
+        el('table', {}, [
+          el('thead', {}, [el('tr', {}, [el('th', { scope: 'col' }, ['Name']), el('th', { scope: 'col' }, ['Type'])])]),
+          tbody,
+        ]),
+      ])
     );
   } catch (err) {
-    wrap.className = 'empty';
-    wrap.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`;
+    if (seq !== dirReqSeq) return;
+    if (sel) sel.value = activeMount;
+    showToast(`Failed to open folder: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const data = await callServerTool('folder_app_get_state', {});
+    if (seq !== refreshSeq) return;
     if (data) render(/** @type {FolderState} */ (data));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
 $('btn-refresh')?.addEventListener('click', () => void refreshState());
 $('mount-select')?.addEventListener('change', (ev) => {
-  activeMount = /** @type {HTMLSelectElement} */ (ev.target).value;
-  activeRelPath = '';
-  if (activeMount) void loadDirectory(activeMount, '');
+  const nextMount = /** @type {HTMLSelectElement} */ (ev.target).value;
+  if (nextMount) void loadDirectory(nextMount, '');
 });
 $('btn-dir-up')?.addEventListener('click', () => {
-  if (!activeRelPath) return;
+  if (!activeRelPath || !activeMount) return;
   const parts = activeRelPath.split('/').filter(Boolean);
   parts.pop();
-  activeRelPath = parts.join('/');
-  if (activeMount) void loadDirectory(activeMount, activeRelPath);
+  const nextRelPath = parts.join('/');
+  void loadDirectory(activeMount, nextRelPath);
 });
 
 connectApp({
@@ -242,6 +263,16 @@ connectApp({
     if (st.activeTab) selectTab(st.activeTab);
     render(st);
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-mode'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-mode'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
@@ -249,5 +280,6 @@ connectApp({
   })
   .catch((err) => {
     setBadge($('badge-mode'), 'OFFLINE', 'err');
+    disablePanelActions();
     showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
   });

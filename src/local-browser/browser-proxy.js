@@ -2877,6 +2877,7 @@ export class AuthProxyServer {
 
     const statePayload = {
       isLocalhost: Boolean(isLocalhost),
+      ...(callerReadOnly ? { toolProfile: 'readonly' } : {}),
       readOnlyMode: Boolean(policy.readOnlyMode),
       globalReadOnly: Boolean(this._isGlobalReadOnly()),
       dashboardUrl: `http://127.0.0.1:${this._getDashboardPort()}/`,

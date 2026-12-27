@@ -1,6 +1,14 @@
 // @ts-check
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
-import { $, appendKv, canMutate, setBadge } from '../../shared/mcp-app-shell.js';
+import {
+  $,
+  appendKv,
+  canMutate,
+  disablePanelActions,
+  extractStructured,
+  extractToolError,
+  setBadge,
+} from '../../shared/mcp-app-shell.js';
 
 /**
  * @typedef {Object} StepTraceItem
@@ -29,6 +37,7 @@ import { $, appendKv, canMutate, setBadge } from '../../shared/mcp-app-shell.js'
 /**
  * @typedef {Object} AppStatePayload
  * @property {boolean} [isLocalhost]
+ * @property {string} [toolProfile]
  * @property {boolean} [readOnlyMode]
  * @property {boolean} [globalReadOnly]
  * @property {string} [dashboardUrl]
@@ -47,6 +56,8 @@ let currentResultData = null;
 let currentServerState = null;
 /** @type {Map<string, string>} */
 const screenshotDataUrlCache = new Map();
+let refreshSeq = 0;
+let disconnected = false;
 
 /**
  * @param {'trace' | 'shots' | 'status'} tab
@@ -217,6 +228,7 @@ function renderServerState(state) {
   if (toggleBtn) {
     const lockedByGlobal = Boolean(state.globalReadOnly && state.readOnlyMode);
     toggleBtn.textContent = state.readOnlyMode ? 'Disable Read-Only Mode' : 'Enable Read-Only Mode';
+    toggleBtn.setAttribute('aria-pressed', state.readOnlyMode ? 'true' : 'false');
     toggleBtn.disabled = !canToggleReadOnly;
     toggleBtn.title = lockedByGlobal
       ? 'Locked ON by Global Read-Only on the Shared Dashboard.'
@@ -267,18 +279,26 @@ function renderServerState(state) {
           denyBtn.type = 'button';
           denyBtn.textContent = 'Deny';
           const handleDecision = async (/** @type {boolean} */ approved) => {
+            if (!canMutate(currentServerState)) return;
             approveBtn.disabled = true;
             denyBtn.disabled = true;
             try {
-              await app.callServerTool({
+              const res = await app.callServerTool({
                 name: 'browser_app_decide_approval',
                 arguments: { id: String(item.id || ''), approved },
               });
+              if (res?.isError) {
+                throw new Error(extractToolError(res));
+              }
               setStatusBadge(approved ? 'Approved' : 'Denied', approved ? 'ok' : 'warn');
-            } catch {
-              setStatusBadge('Decision failed', 'err');
+            } catch (err) {
+              setStatusBadge(err instanceof Error ? err.message : 'Decision failed', 'err');
+            } finally {
+              await refreshServerState();
+              const allow = !disconnected && canMutate(currentServerState);
+              if (approveBtn.isConnected) approveBtn.disabled = !allow;
+              if (denyBtn.isConnected) denyBtn.disabled = !allow;
             }
-            await refreshServerState();
           };
           approveBtn.addEventListener('click', () => {
             void handleDecision(true);
@@ -364,7 +384,10 @@ async function fetchAndShowScreenshot(id, card, btn) {
       name: 'browser_app_get_screenshot',
       arguments: { id },
     });
-    const sc = /** @type {{ dataUrl?: string } | undefined} */ (result?.structuredContent);
+    if (result?.isError) {
+      throw new Error(extractToolError(result));
+    }
+    const sc = /** @type {{ dataUrl?: string } | null} */ (extractStructured(result));
     if (typeof sc?.dataUrl === 'string' && ALLOWED_SCREENSHOT_DATA_URL_RE.test(sc.dataUrl)) {
       if (screenshotDataUrlCache.has(id)) {
         screenshotDataUrlCache.delete(id);
@@ -399,16 +422,32 @@ async function loadLatestScreenshots() {
 
 async function refreshServerState() {
   if (!app.getHostCapabilities()?.serverTools) return;
+  const seq = ++refreshSeq;
   try {
     const result = await app.callServerTool({
       name: 'browser_app_get_state',
       arguments: {},
     });
-    if (result?.structuredContent && typeof result.structuredContent === 'object') {
-      renderServerState(/** @type {AppStatePayload} */ (result.structuredContent));
+    if (seq !== refreshSeq) return;
+    if (result?.isError) {
+      throw new Error(extractToolError(result));
     }
-  } catch {
-    setStatusBadge('State fetch failed', 'warn');
+    const structured = extractStructured(result);
+    if (structured) {
+      renderServerState(/** @type {AppStatePayload} */ (structured));
+    }
+  } catch (err) {
+    if (seq !== refreshSeq) return;
+    setStatusBadge(err instanceof Error ? err.message : 'State fetch failed', 'warn');
+  }
+}
+
+/**
+ * @param {unknown} theme
+ */
+function applySafeTheme(theme) {
+  if (theme === 'dark' || theme === 'light') {
+    applyDocumentTheme(theme);
   }
 }
 
@@ -430,8 +469,8 @@ app.ontoolresult = (/** @type {Record<string, unknown>} */ result) => {
   const isError = Boolean(result?.isError);
   setStatusBadge(isError ? 'Error' : 'Ready', isError ? 'err' : 'ok');
 
-  if (result?.structuredContent && typeof result.structuredContent === 'object') {
-    const sc = /** @type {StructuredToolData} */ (result.structuredContent);
+  const sc = /** @type {(StructuredToolData & { text?: string }) | null} */ (extractStructured(result));
+  if (sc) {
     if (sc.kind === 'monitor_state') {
       renderServerState(/** @type {AppStatePayload} */ (sc));
       renderTrace({
@@ -439,21 +478,18 @@ app.ontoolresult = (/** @type {Record<string, unknown>} */ result) => {
         summary: 'Live Browser Inspector connected.',
         activeTab: sc.activeTab,
       });
-    } else {
+    } else if (typeof sc.summary === 'string' || Array.isArray(sc.steps) || sc.extractedData !== undefined) {
       renderTrace(sc);
-    }
-  } else if (Array.isArray(result?.content)) {
-    const firstText = result.content.find(
-      (/** @type {unknown} */ b) =>
-        Boolean(b) &&
-        typeof b === 'object' &&
-        /** @type {Record<string, unknown>} */ (b).type === 'text' &&
-        typeof (/** @type {Record<string, unknown>} */ (b).text) === 'string'
-    );
-    if (firstText && typeof firstText === 'object' && 'text' in firstText) {
+    } else if (typeof sc.text === 'string') {
       renderTrace({
         status: isError ? 'error' : 'ok',
-        summary: String(firstText.text),
+        summary: sc.text,
+      });
+    } else {
+      renderTrace({
+        ...sc,
+        status: sc.status ?? (isError ? 'error' : 'ok'),
+        summary: isError ? extractToolError(result) : 'Completed.',
       });
     }
   }
@@ -464,8 +500,18 @@ app.ontoolcancelled = () => {
   setStatusBadge('Cancelled', 'warn');
 };
 
+app.onclose = () => {
+  disconnected = true;
+  setStatusBadge('Disconnected', 'err');
+  disablePanelActions();
+};
+
+app.onerror = (/** @type {Error} */ err) => {
+  setStatusBadge(`Error: ${err?.message || 'Host error'}`, 'err');
+};
+
 app.onhostcontextchanged = (/** @type {import('@modelcontextprotocol/ext-apps').McpUiHostContext} */ ctx) => {
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  applySafeTheme(ctx?.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 };
 
@@ -478,6 +524,7 @@ $('btn-refresh')?.addEventListener('click', () => {
 
 $('btn-toggle-readonly')?.addEventListener('click', async () => {
   if (
+    disconnected ||
     !app.getHostCapabilities()?.serverTools ||
     !currentServerState ||
     !canMutate({ ...currentServerState, readOnlyMode: false, readOnly: false })
@@ -485,18 +532,30 @@ $('btn-toggle-readonly')?.addEventListener('click', async () => {
     return;
   }
   const btn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-readonly'));
+  const nextReadOnly = !currentServerState.readOnlyMode;
   if (btn) btn.disabled = true;
   try {
-    const nextReadOnly = !currentServerState.readOnlyMode;
-    await app.callServerTool({
+    const res = await app.callServerTool({
       name: 'browser_app_set_read_only',
       arguments: { readOnly: nextReadOnly, scope: 'browser' },
     });
+    if (res?.isError) {
+      throw new Error(extractToolError(res));
+    }
     setStatusBadge(nextReadOnly ? 'Read-Only ON' : 'Read-Only OFF', nextReadOnly ? 'warn' : 'ok');
-  } catch {
-    setStatusBadge('Toggle failed', 'err');
+  } catch (err) {
+    setStatusBadge(err instanceof Error ? err.message : 'Toggle failed', 'err');
+  } finally {
+    await refreshServerState();
+    if (btn && btn.isConnected) {
+      const canToggle = Boolean(
+        !disconnected &&
+        currentServerState &&
+        canMutate({ ...currentServerState, readOnlyMode: false, readOnly: false })
+      );
+      btn.disabled = !canToggle;
+    }
   }
-  await refreshServerState();
 });
 
 $('btn-attach-ctx')?.addEventListener('click', async () => {
@@ -520,7 +579,7 @@ async function main() {
   try {
     await app.connect();
     const ctx = app.getHostContext();
-    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    applySafeTheme(ctx?.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
     const caps = app.getHostCapabilities();
@@ -535,6 +594,7 @@ async function main() {
     await refreshServerState();
   } catch {
     setStatusBadge('Offline', 'err');
+    disablePanelActions();
   }
 }
 

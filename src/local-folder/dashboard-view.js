@@ -15,6 +15,7 @@ import {
   renderSetupSection,
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
+  renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
@@ -143,10 +144,10 @@ export function renderFolderDashboardView(state) {
   const semRowsHtml =
     semMounts.length > 0
       ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table><thead><tr><th scope="col">Mount</th><th scope="col">Files</th><th scope="col">Chunks</th><th scope="col">Vectors</th><th scope="col">Updated</th></tr></thead><tbody>${semMounts
-          .map(
-            (m) =>
-              `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td>${m.lastUpdatedAt ? escapeHtml(m.lastUpdatedAt) : 'Not indexed'}</td></tr>`
-          )
+          .map((m) => {
+            const semTs = renderLocalTimestampAttrs(m.lastUpdatedAt, { mode: 'datetime', emptyText: 'Not indexed' });
+            return `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td${semTs.attrs ? ` ${semTs.attrs}` : ''}>${escapeHtml(semTs.text)}</td></tr>`;
+          })
           .join('')}</tbody></table></div>`
       : '<p class="muted">No mounts indexed yet. Mount a folder and run a search or click Rebuild Index.</p>';
   const showProviderPrivacyNotice = semSettings.embeddingsMode === 'provider';
@@ -164,12 +165,8 @@ export function renderFolderDashboardView(state) {
     p95Ms: Number(state.telemetry?.p95Ms ?? 0),
     topTools: Array.isArray(state.telemetry?.topTools) ? state.telemetry.topTools : [],
   };
-  const topTools = tel.topTools.slice(0, 3);
-  const topToolsHtml = topTools.length
-    ? escapeHtml(topTools.map((t) => t.tool).join(', '))
-    : '<span class="meta">No tool calls yet</span>';
 
-  const mountsHtml = `<div class="table-wrap"><table>
+  const mountsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Mounted Folders"><table>
           <thead><tr><th scope="col" class="col-name">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="nowrap">Remote AI</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -185,7 +182,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono mono-path">${escapeHtml(m.rootPath)}</td>
                   <td class="nowrap">${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
                   <td class="nowrap">
-                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp !== true ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
+                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp !== true ? 'true' : 'false'}" aria-pressed="${m.allowRemoteMcp === true ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
                       ${m.allowRemoteMcp !== true ? '<span class="pill warn">Local-only</span>' : '<span class="pill ok">Allowed</span>'}
                     </button>
                   </td>
@@ -197,7 +194,7 @@ export function renderFolderDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const presetsHtml = `<div class="table-wrap"><table>
+  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table>
           <thead><tr><th scope="col" class="col-name">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="col-md">CWD</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -220,7 +217,7 @@ export function renderFolderDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const jobsHtml = `<div class="table-wrap"><table>
+  const jobsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Background Jobs"><table>
           <thead><tr><th scope="col" class="col-id">Job ID</th><th scope="col" class="col-lg">Command</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -244,7 +241,7 @@ export function renderFolderDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const snapshotsHtml = `<div class="table-wrap"><table>
+  const snapshotsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Modified Files"><table>
           <thead><tr><th scope="col" class="nowrap">Time</th><th scope="col" class="col-md">Tool</th><th scope="col" class="col-lg">File</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -259,7 +256,7 @@ export function renderFolderDashboardView(state) {
                   <td class="mono mono-path">${escapeHtml(s.mountName)}/${escapeHtml(s.relPath)}</td>
                   <td class="text-right nowrap"><div class="row-actions">
                     ${s.reverted ? '<span class="pill">Reverted</span>' : ''}
-                    <a href="#" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">View diff</a>
+                    <button type="button" class="btn btn-sm" data-action="view-snapshot-diff" data-snapshot-id="${escapeHtml(s.id)}" data-tooltip="Inspect side-by-side or unified diff for this edit.">View diff</button>
                   </div></td>
                 </tr>`;
                     })
@@ -297,7 +294,7 @@ export function renderFolderDashboardView(state) {
           id: 'folder-mount',
           title: '1. Mount a Local Folder',
           descriptionHtml:
-            'Use <strong>Pick Folder…</strong> or enter a path in <strong>Mounted Folders</strong> to make a folder available to AI services.',
+            'Use <strong>Browse…</strong> or enter a path in <strong>Mounted Folders</strong> to make a folder available to AI services.',
           href: '#sec-folder-mounts',
           linkLabel: 'Mount Folder',
           linkTooltip: 'Jump to Mounted Folders.',
@@ -307,7 +304,7 @@ export function renderFolderDashboardView(state) {
           id: 'folder-security',
           title: '2. Review Security & Presets',
           descriptionHtml:
-            '<strong>Read-Only Mode</strong> starts ON by default; keep <strong>Secret Guard</strong> ON, add <strong>Command Presets</strong> via <strong>Suggest from Mount</strong>, and note 1-Click Undo in <strong>Modified Files</strong>.',
+            '<strong>Read-Only Mode</strong> starts ON by default; keep <strong>Secret Guard</strong> ON, add <strong>Command Presets</strong> via <strong>Suggest</strong>, and note 1-Click Undo in <strong>Modified Files</strong>.',
           links: [
             { href: '#sec-folder-security', label: 'Security Settings', tooltip: 'Jump to Security Settings.' },
             { href: '#sec-folder-presets', label: 'Presets', tooltip: 'Jump to Command Presets.' },
@@ -372,53 +369,27 @@ export function renderFolderDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-telemetry" class="card section">
-      <details class="sec-details" data-section-id="sec-folder-telemetry"${secOpen('sec-folder-telemetry')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
-        </summary>
-        <div class="sec-body">
-          <div class="grid mb-0 stat-grid-compact">
-            <div>
-              <div class="meta">Total Requests</div>
-              <div class="metric" id="tel-total-requests">${tel.totalRequests}</div>
-            </div>
-            <div>
-              <div class="meta">Response Time (Median / p95)</div>
-              <div class="metric" id="tel-folder-latency">${tel.sampleCount ? `${tel.p50Ms}ms / ${tel.p95Ms}ms` : '—'}</div>
-            </div>
-            <div>
-              <div class="meta">Files Read</div>
-              <div class="metric" id="tel-files-read">${tel.filesRead}</div>
-            </div>
-            <div>
-              <div class="meta">Files Written</div>
-              <div class="metric" id="tel-files-written">${tel.filesWritten}</div>
-            </div>
-            <div>
-              <div class="meta">Commands Run</div>
-              <div class="metric" id="tel-commands-run">${tel.commandsRun}</div>
-            </div>
-            <div>
-              <div class="meta">Snapshots Created</div>
-              <div class="metric" id="tel-snapshots-created">${tel.snapshotsCreated}</div>
-            </div>
-            <div>
-              <div class="meta">Snapshots Reverted</div>
-              <div class="metric" id="tel-snapshots-reverted">${tel.snapshotsReverted}</div>
-            </div>
-            <div>
-              <div class="meta">Jobs (Running / Total)</div>
-              <div class="metric" id="tel-jobs">${runningJobsCount} / ${jobs.length}</div>
-            </div>
-            <div>
-              <div class="meta">Most Used Tools</div>
-              <div id="tel-folder-tools" class="tool-chips">${topToolsHtml}</div>
-            </div>
-          </div>
-        </div>
-      </details>
-    </div>
+    ${renderTelemetrySection({
+      containerId: 'sec-telemetry',
+      sectionId: 'sec-folder-telemetry',
+      totalRequestsId: 'tel-total-requests',
+      latencyId: 'tel-folder-latency',
+      topToolsId: 'tel-folder-tools',
+      collapsedMap: collapsedSections,
+      totalRequests: tel.totalRequests,
+      sampleCount: tel.sampleCount,
+      p50Ms: tel.p50Ms,
+      p95Ms: tel.p95Ms,
+      metrics: [
+        { label: 'Files Read', value: tel.filesRead, id: 'tel-files-read' },
+        { label: 'Files Written', value: tel.filesWritten, id: 'tel-files-written' },
+        { label: 'Commands Run', value: tel.commandsRun, id: 'tel-commands-run' },
+        { label: 'Snapshots Created', value: tel.snapshotsCreated, id: 'tel-snapshots-created' },
+        { label: 'Snapshots Reverted', value: tel.snapshotsReverted, id: 'tel-snapshots-reverted' },
+        { label: 'Jobs (Running / Total)', value: `${runningJobsCount} / ${jobs.length}`, id: 'tel-jobs' },
+      ],
+      topTools: tel.topTools,
+    })}
 
     <div id="sec-folder-mounts" class="card section">
       <details class="sec-details" data-section-id="sec-folder-mounts"${secOpen('sec-folder-mounts')}>
@@ -429,7 +400,7 @@ export function renderFolderDashboardView(state) {
           ${mountsHtml}
           <div class="row mt-10">
             <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
-            <label class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
+            <label class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" role="switch" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount</button>
             ${state.isSameMachine === false ? '' : '<button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>'}
           </div>
@@ -483,7 +454,7 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-folder-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-folder-readonly" type="checkbox" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly || state.globalReadOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-folder-readonly" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly || state.globalReadOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks creating, editing, or deleting files and running commands.</div>
                 </div>
@@ -494,14 +465,14 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field${secretGuardEnabled ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-folder-secret-guard">
                     <span class="toggle-title">Secret Guard${secretGuardEnabled ? '' : ' (OFF — Risk)'}</span>
-                    <span class="switch"><input id="set-folder-secret-guard" type="checkbox" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-folder-secret-guard" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks reading .env files, private keys, and other sensitive files.</div>
                 </div>
                 <div class="toggle-field${state.requireWriteApproval ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-folder-write-approval">
                     <span class="toggle-title">Require Approval for File Writes</span>
-                    <span class="switch"><input id="set-folder-write-approval" type="checkbox" data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-folder-write-approval" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Prompts in the dashboard with a side-by-side diff preview before applying write_file, edit_file, or apply_patch.</div>
                 </div>
@@ -512,7 +483,7 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field${state.shellEnabled ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-folder-shell">
                     <span class="toggle-title">Shell Execution${state.shellEnabled ? ' (ON — High Risk)' : ''}</span>
-                    <span class="switch"><input id="set-folder-shell" type="checkbox" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-folder-shell" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Allows running shell commands and background jobs inside allowed folders.</div>
                 </div>
@@ -626,7 +597,7 @@ export function renderFolderDashboardView(state) {
           return window.lmcpConfirm({
             title: 'Disable Secret Guard',
             message: 'Disable Secret Guard protection for Local Folder?',
-            details: 'AI services will be able to read and search sensitive files such as .env, .git, and .ssh.',
+            details: 'AI services will be able to read .env files, private keys, and other sensitive files.',
             confirmLabel: 'Disable Guard',
             cancelLabel: 'Cancel',
             danger: true,
@@ -653,34 +624,47 @@ export function renderFolderDashboardView(state) {
         const key = target.getAttribute('data-key') || '';
         const value = target.checked;
         const fieldEl = target.closest('.toggle-field');
-        const syncDanger = (checked) => {
+        const titleEl = fieldEl ? fieldEl.querySelector('.toggle-title') : null;
+        const syncVisual = (checked) => {
           if (!fieldEl) return;
           if (key === 'secretGuardEnabled' || key === 'requireWriteApproval') {
             fieldEl.classList.toggle('danger-state', !checked);
           } else if (key === 'shellEnabled') {
             fieldEl.classList.toggle('danger-state', checked);
           }
+          if (titleEl) {
+            if (key === 'secretGuardEnabled') {
+              titleEl.textContent = checked ? 'Secret Guard' : 'Secret Guard (OFF — Risk)';
+            } else if (key === 'shellEnabled') {
+              titleEl.textContent = checked ? 'Shell Execution (ON — High Risk)' : 'Shell Execution';
+            }
+          }
         };
         void (async () => {
-          if (!(await confirmFolderSecurityChange(key, value))) {
-            target.checked = !value;
-            syncDanger(!value);
-            return;
-          }
-          syncDanger(value);
-          const rollbackRo =
-            key === 'readOnly' && typeof window.lmcpSyncReadOnlyCard === 'function'
-              ? window.lmcpSyncReadOnlyCard(value)
-              : null;
+          target.disabled = true;
           try {
-            await window.lmcpPostJson('/api/folder/security', { [key]: value });
-            window.showToast('Security settings updated');
-            await refreshView();
-          } catch (err) {
-            target.checked = !value;
-            syncDanger(!value);
-            if (rollbackRo) rollbackRo();
-            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            if (!(await confirmFolderSecurityChange(key, value))) {
+              target.checked = !value;
+              syncVisual(!value);
+              return;
+            }
+            syncVisual(value);
+            const rollbackRo =
+              key === 'readOnly' && typeof window.lmcpSyncReadOnlyCard === 'function'
+                ? window.lmcpSyncReadOnlyCard(value)
+                : null;
+            try {
+              await window.lmcpPostJson('/api/folder/security', { [key]: value });
+              window.showToast('Security settings updated');
+              await refreshView();
+            } catch (err) {
+              target.checked = !value;
+              syncVisual(!value);
+              if (rollbackRo) rollbackRo();
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            }
+          } finally {
+            target.disabled = false;
           }
         })();
         return;
@@ -688,17 +672,44 @@ export function renderFolderDashboardView(state) {
       if (action === 'save-semantic-settings') {
         const modeEl = document.getElementById('folder-embeddings-mode');
         const modelEl = document.getElementById('folder-embedding-model');
+        const prevMode =
+          modeEl instanceof HTMLSelectElement
+            ? modeEl.dataset.prevValue !== undefined
+              ? modeEl.dataset.prevValue
+              : (() => {
+                  const defOpt = Array.from(modeEl.options).find((o) => o.defaultSelected);
+                  return defOpt ? defOpt.value : modeEl.value;
+                })()
+            : 'none';
+        const prevModel =
+          modelEl instanceof HTMLInputElement
+            ? modelEl.dataset.prevValue !== undefined
+              ? modelEl.dataset.prevValue
+              : modelEl.defaultValue
+            : '';
         const embeddingsMode = modeEl && 'value' in modeEl ? String(modeEl.value) : 'none';
         const embeddingModel = modelEl && 'value' in modelEl ? String(modelEl.value).trim() : '';
         void (async () => {
+          if (modeEl instanceof HTMLSelectElement) modeEl.disabled = true;
+          if (modelEl instanceof HTMLInputElement) modelEl.disabled = true;
           try {
             await window.lmcpPostJson('/api/folder/security', {
               semanticSearch: { embeddingsMode, embeddingModel },
             });
+            if (modeEl instanceof HTMLSelectElement) modeEl.dataset.prevValue = embeddingsMode;
+            if (modelEl instanceof HTMLInputElement) {
+              modelEl.dataset.prevValue = embeddingModel;
+              modelEl.defaultValue = embeddingModel;
+            }
             window.showToast('Search index settings updated.', { type: 'success' });
             await refreshView();
           } catch (err) {
+            if (modeEl instanceof HTMLSelectElement) modeEl.value = prevMode;
+            if (modelEl instanceof HTMLInputElement) modelEl.value = prevModel;
             window.showToast('Failed to save search settings: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          } finally {
+            if (modeEl instanceof HTMLSelectElement) modeEl.disabled = false;
+            if (modelEl instanceof HTMLInputElement) modelEl.disabled = false;
           }
         })();
         return;
@@ -706,13 +717,10 @@ export function renderFolderDashboardView(state) {
     `,
     extraActionsJs: `
       if (await handlePresetAction(action, btn)) return;
-      const disableDuring = btn instanceof HTMLButtonElement && ['pick-folder', 'add-mount', 'remove-mount', 'toggle-security', 'suggest-presets', 'stop-job'].includes(action || '');
+      const disableDuring = btn instanceof HTMLButtonElement && ['pick-folder', 'add-mount', 'remove-mount', 'suggest-presets', 'stop-job'].includes(action || '');
       if (disableDuring) btn.disabled = true;
       try {
-        if (action === 'copy-text') {
-          const text = btn.getAttribute('data-copy') || '';
-          if (text) await window.lmcpCopyWithToast(text);
-        } else if (action === 'pick-folder') {
+        if (action === 'pick-folder') {
           const res = await window.lmcpPostJson('/api/folder/mounts/pick', {});
           const cancelled = Boolean(res && (res.result ? res.result.cancelled : res.cancelled));
           if (cancelled) {
@@ -742,6 +750,7 @@ export function renderFolderDashboardView(state) {
           const readOnly = roInput && 'checked' in roInput ? Boolean(roInput.checked) : false;
           if (!folderPath) throw new Error('Enter a folder path');
           await window.lmcpPostJson('/api/folder/mounts/add', { path: folderPath, readOnly });
+          if (pathInput instanceof HTMLInputElement) pathInput.value = '';
           window.showToast('Mounted folder');
           await refreshView();
         } else if (action === 'remove-mount') {
@@ -770,9 +779,11 @@ export function renderFolderDashboardView(state) {
           const allowRemoteMcp = btn.getAttribute('data-allow') === 'true';
           const pill = btn.querySelector('.pill');
           const prevAllow = btn.getAttribute('data-allow') || '';
+          const prevPressed = btn.getAttribute('aria-pressed') || 'false';
           const prevPillClass = pill ? pill.className : null;
           const prevPillText = pill ? pill.textContent : null;
           btn.setAttribute('data-allow', allowRemoteMcp ? 'false' : 'true');
+          btn.setAttribute('aria-pressed', allowRemoteMcp ? 'true' : 'false');
           if (pill) {
             pill.className = allowRemoteMcp ? 'pill ok' : 'pill warn';
             pill.textContent = allowRemoteMcp ? 'Allowed' : 'Local-only';
@@ -781,6 +792,7 @@ export function renderFolderDashboardView(state) {
             await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
           } catch (err) {
             btn.setAttribute('data-allow', prevAllow);
+            btn.setAttribute('aria-pressed', prevPressed);
             if (pill && prevPillClass !== null && prevPillText !== null) {
               pill.className = prevPillClass;
               pill.textContent = prevPillText;
@@ -789,19 +801,17 @@ export function renderFolderDashboardView(state) {
           }
           window.showToast(allowRemoteMcp ? 'Enabled Remote AI for ' + name : 'Set ' + name + ' to Local-only');
           await refreshView();
-        } else if (action === 'toggle-security') {
-          const key = btn.getAttribute('data-key') || '';
-          const value = btn.getAttribute('data-value') === 'true';
-          if (!(await confirmFolderSecurityChange(key, value))) return;
-          await window.lmcpPostJson('/api/folder/security', { [key]: value });
-          window.showToast('Security settings updated');
-          await refreshView();
         } else if (action === 'suggest-presets') {
           const mount = btn.getAttribute('data-mount') || '';
           if (!mount) throw new Error('Mount a folder first');
-          const res = await fetch('/api/folder/presets/suggest?mount=' + encodeURIComponent(mount));
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          const fetchOpts = {};
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOpts.signal = AbortSignal.timeout(10000);
+          }
+          const res = await fetch('/api/folder/presets/suggest?mount=' + encodeURIComponent(mount), fetchOpts);
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+          if (!data || typeof data !== 'object') throw new Error('Invalid response from suggest presets endpoint');
           const suggested = Array.isArray(data.result?.suggestions)
             ? data.result.suggestions
             : Array.isArray(data.presets)
@@ -836,11 +846,15 @@ export function renderFolderDashboardView(state) {
           window.showToast('Stopped job ' + jobId);
           await refreshView();
         } else if (action === 'view-snapshot-diff') {
-          ev.preventDefault();
           const id = btn.getAttribute('data-snapshot-id') || '';
-          const res = await fetch('/api/folder/snapshots/diff?id=' + encodeURIComponent(id), { credentials: 'same-origin' });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data && data.error ? data.error : 'Failed to load snapshot diff');
+          const fetchOpts = { credentials: 'same-origin' };
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOpts.signal = AbortSignal.timeout(10000);
+          }
+          const res = await fetch('/api/folder/snapshots/diff?id=' + encodeURIComponent(id), fetchOpts);
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error((data && data.error) || 'Failed to load snapshot diff');
+          if (!data || typeof data !== 'object') throw new Error('Invalid snapshot diff response');
           if (typeof window.lmcpOpenApprovalPreview === 'function') {
             window.lmcpOpenApprovalPreview({
               id: 'snapshot-' + id,

@@ -8,6 +8,7 @@
       /* <!--BASE_CSS--> */
       .svc-row {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
@@ -19,6 +20,7 @@
       }
       .setting-row {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
@@ -86,7 +88,7 @@
       <div class="card">
         <div class="row-between" style="margin-bottom: 6px">
           <h2>Services</h2>
-          <button id="btn-toggle-global-ro" type="button" disabled>Global Read-Only: OFF</button>
+          <button id="btn-toggle-global-ro" type="button" aria-pressed="false" disabled>Global Read-Only: OFF</button>
         </div>
         <div id="services-list" class="empty">Loading services…</div>
       </div>

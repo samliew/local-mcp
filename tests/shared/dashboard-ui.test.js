@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
+import { renderAutomationDashboardView } from '../../src/local-automation/dashboard-view.js';
 import { renderConnectorDashboardView } from '../../src/local-connector/dashboard-view.js';
 import { renderDbDashboardView } from '../../src/local-db/dashboard-view.js';
 import { renderDesktopDashboardView } from '../../src/local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
+import { renderSshDashboardHtml } from '../../src/local-ssh/dashboard-view.js';
 import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
 import { API_ENDPOINTS } from '../../src/shared/api-docs-catalog.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
@@ -786,7 +788,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     );
   });
 
-  it('renders Self-Repair buttons across all 7 service dashboards and highlights Desktop Remote Plugin errors', () => {
+  it('renders Self-Repair buttons across all 9 service dashboards and highlights Desktop Remote Plugin errors', () => {
     /**
      * @param {string} id
      * @param {string} name
@@ -949,6 +951,20 @@ describe('Dashboard UI markup and inline script contract', () => {
       services: [{ id: 'db', label: 'Local DB', enabled: true, state: 'running' }],
     });
     assert.match(dbHtml, /data-action="self-repair-service"\s+data-service="db"/);
+
+    const sshHtml = renderSshDashboardHtml({
+      settings: {},
+      status: { state: 'running', hosts: [] },
+      services: [mkSvc('ssh', 'Local SSH', 8939)],
+    });
+    assert.match(sshHtml, /data-action="self-repair-service"\s+data-service="ssh"/);
+
+    const automationHtml = renderAutomationDashboardView({
+      settings: {},
+      status: { state: 'running' },
+      services: [mkSvc('automation', 'Local Automation', 8940)],
+    });
+    assert.match(automationHtml, /data-action="self-repair-service"\s+data-service="automation"/);
 
     const svcScript = renderServiceClientScript({
       serviceId: 'folder',

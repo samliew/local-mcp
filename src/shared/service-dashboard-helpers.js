@@ -1,7 +1,7 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { formatIsoFallback, renderLocalTimestampAttrs } from './dashboard-datetime.js';
-import { ICONS } from './dashboard-icons.js';
+import { ICONS, renderSwitchHtml, renderTableWrapHtml } from './dashboard-icons.js';
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
 
 /**
@@ -91,8 +91,12 @@ export function renderLogViewerClientScript(opts) {
       const ERR_LABEL = ${errLabelJson};
       const NO_LOGS_MSG = ${noLogsJson};
       const QUIET_INIT = ${quietJson};
-      let cachedLogs = ${initialLogsJson};
+      const MAX_CACHED_LOGS = 500;
+      const rawInitLogs = ${initialLogsJson};
+      let cachedLogs = Array.isArray(rawInitLogs) && rawInitLogs.length > MAX_CACHED_LOGS ? rawInitLogs.slice(-MAX_CACHED_LOGS) : (Array.isArray(rawInitLogs) ? rawInitLogs : []);
       let selectedLogStream = 'all';
+      let loadSeq = 0;
+      let loadAbort = null;
 
       const esc = (v) =>
         typeof window.escapeHtml === 'function'
@@ -120,6 +124,13 @@ export function renderLogViewerClientScript(opts) {
         return list.filter((e) => e && e.stream === selectedLogStream);
       }
 
+      function isViewerCollapsed() {
+        const box = document.getElementById(BOX_ID);
+        if (!box) return true;
+        const det = box.closest('details');
+        return Boolean(det instanceof HTMLDetailsElement && !det.open);
+      }
+
       function render() {
         const box = document.getElementById(BOX_ID);
         const countEl = document.getElementById(COUNT_ID);
@@ -130,6 +141,8 @@ export function renderLogViewerClientScript(opts) {
         const filtered = getFilteredLogs();
         if (countEl) countEl.textContent = String(filtered.length);
         if (!box) return;
+        const wasEmpty = box.children.length === 0 || Boolean(box.querySelector('.svc-log-empty'));
+        const wasNearBottom = wasEmpty || box.scrollHeight - box.scrollTop - box.clientHeight <= 32;
         if (filtered.length === 0) {
           box.innerHTML =
             '<div class="svc-log-empty">' +
@@ -154,13 +167,30 @@ export function renderLogViewerClientScript(opts) {
             );
           })
           .join('');
-        box.scrollTop = box.scrollHeight;
+        if (wasNearBottom) box.scrollTop = box.scrollHeight;
       }
 
       async function load(quiet = false) {
+        const seq = ++loadSeq;
+        if (loadAbort) {
+          try { loadAbort.abort(); } catch {}
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        loadAbort = controller;
+        let timedOut = false;
+        const timeoutId = controller
+          ? setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, 15000)
+          : null;
         try {
-          const r = await fetch(LOGS_ENDPOINT, { cache: 'no-store' });
+          const r = await fetch(LOGS_ENDPOINT, {
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+          });
           const data = await r.json().catch(() => null);
+          if (seq !== loadSeq) return;
           if (!r.ok) {
             if (!quiet && typeof window.showToast === 'function') {
               window.showToast('Failed to load ' + ERR_LABEL + ': ' + ((data && data.error) || ('HTTP ' + r.status)), {
@@ -170,16 +200,21 @@ export function renderLogViewerClientScript(opts) {
             return;
           }
           if (data && Array.isArray(data.logs)) {
-            cachedLogs = data.logs;
+            cachedLogs = data.logs.length > MAX_CACHED_LOGS ? data.logs.slice(-MAX_CACHED_LOGS) : data.logs;
             render();
           }
         } catch (err) {
+          if (seq !== loadSeq) return;
+          if (err && err.name === 'AbortError' && !timedOut) return;
           if (!quiet && typeof window.showToast === 'function') {
             window.showToast(
-              'Failed to load ' + ERR_LABEL + ': ' + (err instanceof Error ? err.message : String(err)),
+              'Failed to load ' + ERR_LABEL + ': ' + (timedOut ? 'Request timed out' : (err instanceof Error ? err.message : String(err))),
               { type: 'error' }
             );
           }
+        } finally {
+          if (timeoutId !== null) clearTimeout(timeoutId);
+          if (loadAbort === controller) loadAbort = null;
         }
       }
 
@@ -218,7 +253,10 @@ export function renderLogViewerClientScript(opts) {
           const det = ev.target;
           if (det instanceof HTMLDetailsElement && det.open) {
             const box = document.getElementById(BOX_ID);
-            if (box && det.contains(box)) scrollToBottom();
+            if (box && det.contains(box)) {
+              scrollToBottom();
+              if (!document.hidden) void load(QUIET_INIT);
+            }
           }
         },
         true
@@ -226,6 +264,7 @@ export function renderLogViewerClientScript(opts) {
 
       window.addEventListener('lmcp:view-refreshed', () => {
         render();
+        if (document.hidden || isViewerCollapsed()) return;
         void load(QUIET_INIT);
       });
 
@@ -233,7 +272,7 @@ export function renderLogViewerClientScript(opts) {
       window.lmcpLogViewers[VIEWER_ID] = { render, load, copy, getFilteredLogs };
 
       render();
-      void load(QUIET_INIT);
+      if (!document.hidden && !isViewerCollapsed()) void load(QUIET_INIT);
     })();
   </script>`;
 }
@@ -296,8 +335,8 @@ export function renderScreenshotGallerySectionHtml(opts) {
  * @returns {string}
  */
 export function renderScreenshotGalleryClientScript(opts) {
-  const idJson = JSON.stringify(opts.serviceId);
-  const idPrefixJson = JSON.stringify(opts.prefixIds === false ? '' : `${opts.serviceId}-`);
+  const idJson = JSON.stringify(opts.serviceId).replace(/</g, '\\u003c');
+  const idPrefixJson = JSON.stringify(opts.prefixIds === false ? '' : `${opts.serviceId}-`).replace(/</g, '\\u003c');
   const initialJson = JSON.stringify(Array.isArray(opts.screenshots) ? opts.screenshots : []).replace(/</g, '\\u003c');
   return `<script>
     (() => {
@@ -321,6 +360,19 @@ export function renderScreenshotGalleryClientScript(opts) {
         const closeBtn = document.getElementById(ID_PREFIX + 'lightbox-close');
         if (!lb || !img) return;
         lastLightboxTrigger = triggerEl || document.activeElement;
+        const prevErr = lb.querySelector('.lightbox-error');
+        if (prevErr) prevErr.remove();
+        img.classList.remove('hidden');
+        img.onerror = () => {
+          img.onerror = null;
+          img.removeAttribute('src');
+          img.classList.add('hidden');
+          const msg = document.createElement('div');
+          msg.className = 'lightbox-error svc-note svc-note-error';
+          msg.setAttribute('role', 'alert');
+          msg.textContent = 'Screenshot unavailable or expired.';
+          lb.appendChild(msg);
+        };
         img.src = '/api/screenshots/' + encodeURIComponent(shotId);
         lb.classList.add('show');
         if (lb.tagName === 'DIALOG' && !lb.open) {
@@ -336,8 +388,16 @@ export function renderScreenshotGalleryClientScript(opts) {
       function cleanupLightbox() {
         const lb = document.getElementById(ID_PREFIX + 'lightbox');
         const img = document.getElementById(ID_PREFIX + 'lightbox-img');
-        if (lb) lb.classList.remove('show');
-        if (img) img.src = '';
+        if (lb) {
+          lb.classList.remove('show');
+          const prevErr = lb.querySelector('.lightbox-error');
+          if (prevErr) prevErr.remove();
+        }
+        if (img) {
+          img.onerror = null;
+          img.removeAttribute('src');
+          img.classList.remove('hidden');
+        }
         if (lastLightboxTrigger && typeof lastLightboxTrigger.focus === 'function') {
           lastLightboxTrigger.focus();
         }
@@ -534,8 +594,10 @@ export function renderExtraToolsCardHtml(extraTools) {
 
   return `<div class="card overview-card">
               <h2>Extra Tools</h2>
-              <div class="table-wrap synthetic-tools-table-wrap">
-                <table class="synthetic-tools-table">
+              ${renderTableWrapHtml({
+                label: 'Extra Tools',
+                className: 'synthetic-tools-table-wrap',
+                tableHtml: `<table class="synthetic-tools-table">
                   <thead>
                     <tr>
                       <th scope="col">Tool</th>
@@ -543,8 +605,8 @@ export function renderExtraToolsCardHtml(extraTools) {
                     </tr>
                   </thead>
                   <tbody>${rowsHtml}</tbody>
-                </table>
-              </div>
+                </table>`,
+              })}
             </div>`;
 }
 
@@ -658,6 +720,10 @@ export function renderSetupSection(opts) {
  *
  * @param {{
  *   sectionId: string,
+ *   containerId?: string,
+ *   totalRequestsId?: string,
+ *   latencyId?: string,
+ *   topToolsId?: string,
  *   collapsedMap?: Record<string, boolean>,
  *   totalRequests: number,
  *   sampleCount: number,
@@ -678,7 +744,12 @@ export function renderTelemetrySection(opts) {
     )
     .join('\n');
 
-  return `<div id="${escapeHtml(opts.sectionId)}" class="card section">
+  const containerId = escapeHtml(opts.containerId || opts.sectionId);
+  const totalRequestsIdAttr = opts.totalRequestsId ? ` id="${escapeHtml(opts.totalRequestsId)}"` : '';
+  const latencyIdAttr = opts.latencyId ? ` id="${escapeHtml(opts.latencyId)}"` : '';
+  const topToolsIdAttr = opts.topToolsId ? ` id="${escapeHtml(opts.topToolsId)}"` : '';
+
+  return `<div id="${containerId}" class="card section">
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
@@ -687,16 +758,16 @@ export function renderTelemetrySection(opts) {
           <div class="grid mb-0 stat-grid-compact">
             <div>
               <div class="meta">Total Requests</div>
-              <div class="metric">${opts.totalRequests}</div>
+              <div class="metric"${totalRequestsIdAttr}>${opts.totalRequests}</div>
             </div>
             <div>
               <div class="meta">Response Time (Median / p95)</div>
-              <div class="metric">${opts.sampleCount ? `${opts.p50Ms}ms / ${opts.p95Ms}ms` : '—'}</div>
+              <div class="metric"${latencyIdAttr}>${opts.sampleCount ? `${opts.p50Ms}ms / ${opts.p95Ms}ms` : '—'}</div>
             </div>
             ${metricsHtml}
             <div>
               <div class="meta">Most Used Tools</div>
-              <div class="tool-chips">${renderTopToolsHtml(opts.topTools)}</div>
+              <div class="tool-chips"${topToolsIdAttr}>${renderTopToolsHtml(opts.topTools)}</div>
             </div>
           </div>
         </div>
@@ -723,9 +794,18 @@ export function renderTelemetrySection(opts) {
  */
 export function renderConnectionSection(opts) {
   const maskUrl = (/** @type {string | null} */ u) =>
-    u ? u.replace(/(\/(?:mcp|sse|messages)\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••') : '';
+    u ? u.replace(/(\/(?:mcp|sse|messages|openapi\.json|t)\/)([A-Za-z0-9_-]+)/gi, '$1••••••••••••••••') : '';
+  const hasTokenPath = (/** @type {string} */ rawUrl) => {
+    let pathname = String(rawUrl || '');
+    try {
+      pathname = new URL(pathname, 'http://localhost').pathname;
+    } catch {
+      pathname = pathname.split(/[?#]/)[0];
+    }
+    return /\/(?:mcp|sse|messages|openapi\.json|t)\/[A-Za-z0-9_-]+(?:\/|$)/i.test(pathname);
+  };
   const activeUrl = opts.publicUrl || opts.localUrl;
-  const hasTokenInUrl = /\/(?:mcp|sse)\/[A-Za-z0-9_-]+$/.test(activeUrl);
+  const hasTokenInUrl = hasTokenPath(activeUrl);
   const qrTarget = opts.publicUrl ? opts.qrPublicTarget : opts.qrLocalTarget;
   const idPrefix = escapeHtml(opts.serviceId);
 
@@ -761,8 +841,8 @@ export function renderConnectionSection(opts) {
               </div>
             </div>
             <div class="qr-box">
-              <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code" style="${hasTokenInUrl ? 'display:none;' : ''}" />
-              <button type="button" id="${idPrefix}-qr-placeholder" class="qr-placeholder" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds." style="display:${hasTokenInUrl ? 'flex' : 'none'};">
+              <img id="${idPrefix}-qr-img"${hasTokenInUrl ? '' : ` src="/api/qr?target=${encodeURIComponent(qrTarget)}"`} alt="${escapeHtml(opts.serviceLabel)} MCP QR Code"${hasTokenInUrl ? ' class="hidden"' : ''} />
+              <button type="button" id="${idPrefix}-qr-placeholder" class="qr-placeholder${hasTokenInUrl ? '' : ' hidden'}" aria-label="Click to reveal QR code for 30 seconds" data-action="reveal-qr" data-tooltip="Click to reveal the QR code for 30 seconds.">
                 Token hidden<br />Click to show (30s)
               </button>
               <div id="${idPrefix}-qr-caption" class="qr-caption">Scan for ${escapeHtml(opts.serviceLabel)} MCP URL</div>
@@ -807,7 +887,7 @@ export function renderOpenApiToggleHtml(opts) {
       <div class="toggle-field">
         <label class="toggle-row" for="${escapeHtml(inputId)}">
           <span class="toggle-title">Enable OpenAPI / REST Actions</span>
-          <span class="switch"><input id="${escapeHtml(inputId)}" type="checkbox" ${attr} ${enableOpenApi ? 'checked' : ''} /><span class="slider"></span></span>
+          ${renderSwitchHtml({ id: inputId, checked: enableOpenApi, attrs: attr })}
         </label>
         <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
         ${urlRow}
@@ -876,7 +956,7 @@ export function renderToolTogglesHtml(
           const tooltip = desc && reason ? desc + ' ' + reason : reason || desc;
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
           return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input type="checkbox" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
@@ -893,7 +973,7 @@ export function renderToolTogglesHtml(
         <div class="subpanel-title subpanel-title-toggle">
           <span>${escapeHtml(g.label)} (${items.length})</span>
           <label class="tool-group-toggle${allBlocked ? ' disabled' : ' cursor-pointer'}" data-tooltip="${escapeHtml(groupTooltip)}">
-            <span class="switch switch-sm"><input type="checkbox" class="w-auto" aria-label="Toggle all ${escapeHtml(g.label)} tools" data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}" ${allToggleableEnabled ? 'checked' : ''} ${allBlocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Toggle all ${escapeHtml(g.label)} tools" data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}" ${allToggleableEnabled ? 'checked' : ''} ${allBlocked ? 'disabled' : ''} /><span class="slider"></span></span>
           </label>
         </div>
         <div class="tool-toggle-grid">${chips}</div>
@@ -958,12 +1038,13 @@ export function renderAuditSection(opts) {
             <a class="btn btn-sm" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button"${clearBtnIdAttr} class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
-            <table class="audit-table">
+          ${renderTableWrapHtml({
+            label: 'Audit Log',
+            tableHtml: `<table class="audit-table">
               ${renderAuditTableHeadHtml()}
               <tbody id="${tbodyId}">${rowsHtml}</tbody>
-            </table>${dataScriptHtml}
-          </div>
+            </table>${dataScriptHtml}`,
+          })}
         </div>
       </details>
     </div>`;
@@ -1028,7 +1109,7 @@ export function renderServiceStatusCardHtml(opts) {
   const toggleHtml =
     opts.showToggle === false
       ? ''
-      : `\n                <button type="button"${toggleIdAttr} class="btn${isEnabled ? ' danger' : ''}" data-action="toggle-service" data-service="${sid}" data-enabled="${isEnabled ? 'false' : 'true'}" aria-label="${escapeHtml(`${toggleLabel} ${label}`)}" data-tooltip="${escapeHtml(`${toggleLabel} ${label}`)}">${ICONS.power}<span class="btn-label-hide-sm">${toggleLabel}</span></button>`;
+      : `\n                <button type="button"${toggleIdAttr} class="btn${isEnabled ? ' danger btn-danger-hover' : ''}" aria-pressed="${isEnabled ? 'true' : 'false'}" data-action="toggle-service" data-service="${sid}" data-enabled="${isEnabled ? 'false' : 'true'}" aria-label="${escapeHtml(`${toggleLabel} ${label}`)}" data-tooltip="${escapeHtml(`${toggleLabel} ${label}`)}">${ICONS.power}<span class="btn-label-hide-sm">${toggleLabel}</span></button>`;
   const disabledRestartAttr = canRestart ? '' : ' disabled';
   const reloadTip = opts.reloadTooltip || `Reload ${label} settings without restarting the daemon.`;
   const restartTip = opts.restartTooltip || `Fully stop and restart the ${label} service.`;
@@ -1089,7 +1170,7 @@ export function renderSecurityPostureCardHtml(opts) {
   const controlsInner =
     opts.showToggle === false
       ? ''
-      : `<button type="button"${toggleIdAttr} class="btn${effectiveRo ? ' warn' : ''}" data-action="toggle-readonly-btn" data-value="${serviceRo ? 'false' : 'true'}"${toggleDisabled ? ` disabled title="${escapeHtml(lockTitle)}"` : ` data-tooltip="${escapeHtml(toggleTip)}"`}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>${lockHintHtml}`;
+      : `<button type="button"${toggleIdAttr} class="btn${effectiveRo ? ' warn' : ''}" aria-pressed="${effectiveRo ? 'true' : 'false'}" data-action="toggle-readonly-btn" data-value="${serviceRo ? 'false' : 'true'}"${toggleDisabled ? ` disabled title="${escapeHtml(lockTitle)}"` : ` data-tooltip="${escapeHtml(toggleTip)}"`}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>${lockHintHtml}`;
   const hasControls = Boolean(controlsInner || opts.extraHtml);
   const controlsHtml = hasControls
     ? `\n              <div class="controls">${controlsInner ? `\n                ${controlsInner}` : ''}${opts.extraHtml ? `\n                ${opts.extraHtml}` : ''}\n              </div>`
@@ -1143,7 +1224,7 @@ export function renderFormModalHtml(opts) {
           <h3 id="${id}-title" class="lmcp-form-dialog-title">${title}</h3>
           ${subtitleHtml}
         </div>
-        <button type="button" class="btn btn-sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">✕</button>
+        <button type="button" class="btn btn-sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">${ICONS.x}</button>
       </div>
       <div class="lmcp-form-dialog-body">
         ${opts.bodyHtml}
@@ -1280,7 +1361,7 @@ export function renderTaskAgentSectionHtml(opts) {
     ? `<div class="toggle-field">
                   <label class="toggle-row" for="set-${prefix}agent-vision">
                     <span class="toggle-title">Vision Fallback</span>
-                    <span class="switch"><input id="set-${prefix}agent-vision" type="checkbox"${fieldAttrs('visionFallback')}${ta.visionFallback ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: `set-${prefix}agent-vision`, checked: Boolean(ta.visionFallback), attrs: fieldAttrs('visionFallback') })}
                   </label>
                   <div class="field-desc">${escapeHtml(visionDesc)}</div>
                 </div>`
@@ -1299,14 +1380,14 @@ export function renderTaskAgentSectionHtml(opts) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-${prefix}agent-enabled">
                     <span class="toggle-title">${escapeHtml(opts.enabledLabel)}</span>
-                    <span class="switch"><input id="set-${prefix}agent-enabled" type="checkbox"${fieldAttrs('enabled')}${ta.enabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: `set-${prefix}agent-enabled`, checked: Boolean(ta.enabled), attrs: fieldAttrs('enabled') })}
                   </label>
                   <div class="field-desc">${escapeHtml(opts.enabledDesc)}</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-${prefix}agent-fallback">
                     <span class="toggle-title">Fallback to Cloud AI</span>
-                    <span class="switch"><input id="set-${prefix}agent-fallback" type="checkbox"${fieldAttrs('fallbackEnabled')}${ta.fallbackEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: `set-${prefix}agent-fallback`, checked: Boolean(ta.fallbackEnabled), attrs: fieldAttrs('fallbackEnabled') })}
                   </label>
                   <div class="field-desc">Automatically switches to enabled cloud AI providers if local AI is offline or returns an error.</div>
                 </div>
@@ -1352,7 +1433,6 @@ export function renderTaskAgentSectionHtml(opts) {
             bodyHtml: `${renderFallbackOrderListsHtml({ localListId, cloudListId })}
               <div class="field-desc mt-10">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>`,
           })}
-          <div class="field-desc">Manage enabled providers, models, and API keys in <a href="/#sec-shared-providers">Shared → AI Providers</a>.</div>
         </div>
       </details>
     </div>`;
@@ -1365,6 +1445,9 @@ export function renderTaskAgentSectionHtml(opts) {
  * @param {{
  *   serviceId: string,
  *   sectionId?: string,
+ *   idPrefix?: string,
+ *   localListId?: string,
+ *   cloudListId?: string,
  *   taskAgent?: import('./settings-store.js').TaskAgentSettings,
  *   agentProbe?: import('./llm-providers.js').ProviderProbeSummary | null,
  * }} opts
@@ -1373,8 +1456,14 @@ export function renderTaskAgentSectionHtml(opts) {
 export function renderTaskAgentClientScript(opts) {
   const sid = opts.serviceId;
   const secId = opts.sectionId || `sec-${sid}-agent`;
+  const prefix = opts.idPrefix !== undefined ? opts.idPrefix : `${sid}-`;
+  const localListId = opts.localListId || `${sid}-local-fallback-order`;
+  const cloudListId = opts.cloudListId || `${sid}-cloud-fallback-order`;
   const sidJson = JSON.stringify(sid).replace(/</g, '\\u003c');
   const secJson = JSON.stringify(secId).replace(/</g, '\\u003c');
+  const prefixJson = JSON.stringify(prefix).replace(/</g, '\\u003c');
+  const localListJson = JSON.stringify(localListId).replace(/</g, '\\u003c');
+  const cloudListJson = JSON.stringify(cloudListId).replace(/</g, '\\u003c');
   const taJson = JSON.stringify(opts.taskAgent || {}).replace(/</g, '\\u003c');
   const agentJson = JSON.stringify(opts.agentProbe || null).replace(/</g, '\\u003c');
 
@@ -1383,11 +1472,15 @@ export function renderTaskAgentClientScript(opts) {
       ${TASK_AGENT_FALLBACK_CLIENT_JS}
       const TA_SVC = ${sidJson};
       const TA_SEC_ID = ${secJson};
+      const TA_PREFIX = ${prefixJson};
+      const TA_LOCAL_LIST_ID = ${localListJson};
+      const TA_CLOUD_LIST_ID = ${cloudListJson};
       let currentTa = ${taJson};
       let currentAgent = ${agentJson};
-      let taTimer = null;
+      const taTimers = new Map();
+      let taSaveSeq = 0;
 
-      function syncTaskAgentInputs(taObj) {
+      function syncTaskAgentInputs(taObj, force = false) {
         const sec = document.getElementById(TA_SEC_ID);
         if (!sec || !taObj) return;
         sec.querySelectorAll('[data-task-agent-field]').forEach((inp) => {
@@ -1396,51 +1489,86 @@ export function renderTaskAgentClientScript(opts) {
           if (inp instanceof HTMLInputElement && inp.type === 'checkbox') {
             inp.checked = Boolean(taObj[field]);
           } else if (inp instanceof HTMLInputElement) {
+            if (!force && document.activeElement === inp) return;
             const scale = Number(inp.getAttribute('data-task-agent-scale') || '1') || 1;
             inp.value = String(Math.round(Number(taObj[field] || 0) / scale));
           }
         });
       }
 
+      function updateTaskAgentStatus() {
+        const statusEl = document.getElementById(TA_PREFIX + 'agent-status');
+        const metaEl = document.getElementById(TA_PREFIX + 'agent-meta');
+        const enabled = Boolean(currentTa && currentTa.enabled);
+        const probe = currentAgent;
+        const available = Boolean(probe && probe.available && probe.activeProvider);
+        if (statusEl) {
+          statusEl.className = 'pill ' + (!enabled ? '' : available ? 'ok' : 'warn');
+          statusEl.textContent = !enabled
+            ? 'DISABLED'
+            : available
+              ? String(probe.activeProvider).toUpperCase() + ' (' + (probe.activeKind === 'cloud' ? 'CLOUD' : 'LOCAL') + ')'
+              : 'STANDBY';
+        }
+        if (metaEl) {
+          const onlineLocal =
+            probe && Array.isArray(probe.localRunners)
+              ? probe.localRunners.filter((r) => r && r.online && r.enabled).length
+              : 0;
+          metaEl.textContent = !enabled
+            ? 'Task Agent tools are turned off in settings'
+            : available
+              ? 'Model: ' + (probe.activeModel || 'default') + ' • Online local: ' + onlineLocal
+              : 'No enabled local or cloud AI provider found (tools hidden)';
+        }
+      }
+
       async function saveTaskAgentPatch(patch, toastMsg) {
-        const prevTa = currentTa;
+        const seq = ++taSaveSeq;
+        const prevTa = Object.assign({}, currentTa);
         currentTa = Object.assign({}, currentTa, patch);
+        updateTaskAgentStatus();
         try {
-          const res = await fetch('/api/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ services: { [TA_SVC]: { taskAgent: patch } } }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            currentTa = prevTa;
-            syncTaskAgentInputs(prevTa);
-            if (typeof window.showToast === 'function') window.showToast('Error: ' + (data.error || ('HTTP ' + res.status)), { type: 'error' });
-            return;
-          }
-          if (data.status && data.status.agent) currentAgent = data.status.agent;
-          if (data.status && data.status.settings && data.status.settings.services && data.status.settings.services[TA_SVC] && data.status.settings.services[TA_SVC].taskAgent) {
+          const data = await window.lmcpPostJson('/api/settings', { services: { [TA_SVC]: { taskAgent: patch } } });
+          if (seq !== taSaveSeq) return;
+          if (data && data.status && data.status.agent) currentAgent = data.status.agent;
+          if (
+            data &&
+            data.status &&
+            data.status.settings &&
+            data.status.settings.services &&
+            data.status.settings.services[TA_SVC] &&
+            data.status.settings.services[TA_SVC].taskAgent
+          ) {
             currentTa = data.status.settings.services[TA_SVC].taskAgent;
           }
+          syncTaskAgentInputs(currentTa, false);
+          updateTaskAgentStatus();
           renderTaskAgentOrders();
           if (toastMsg && typeof window.showToast === 'function') window.showToast(toastMsg);
         } catch (err) {
-          currentTa = prevTa;
-          syncTaskAgentInputs(prevTa);
-          if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          if (seq === taSaveSeq) {
+            currentTa = prevTa;
+            syncTaskAgentInputs(prevTa, true);
+            updateTaskAgentStatus();
+            renderTaskAgentOrders();
+          }
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
         }
       }
 
       function renderTaskAgentOrders() {
         if (!currentAgent || typeof window.lmcpRenderFallbackOrderList !== 'function') return;
         window.lmcpRenderFallbackOrderList({
-          containerId: TA_SVC + '-local-fallback-order',
+          containerId: TA_LOCAL_LIST_ID,
           items: currentAgent.localRunners || [],
           configuredOrder: currentTa.localFallbackOrder || [],
           onOrderChange: (merged) => saveTaskAgentPatch({ localFallbackOrder: merged }, 'Updated local fallback order'),
         });
         window.lmcpRenderFallbackOrderList({
-          containerId: TA_SVC + '-cloud-fallback-order',
+          containerId: TA_CLOUD_LIST_ID,
           items: currentAgent.cloudProviders || [],
           configuredOrder: currentTa.cloudFallbackOrder || [],
           onOrderChange: (merged) => saveTaskAgentPatch({ cloudFallbackOrder: merged }, 'Updated cloud fallback order'),
@@ -1463,7 +1591,11 @@ export function renderTaskAgentClientScript(opts) {
         if (!(el instanceof HTMLInputElement)) return;
         const sec = document.getElementById(TA_SEC_ID);
         if (!sec || !sec.contains(el) || !el.hasAttribute('data-task-agent-field')) return;
-        clearTimeout(taTimer);
+        const key = el.getAttribute('data-task-agent-field') || '';
+        if (taTimers.has(key)) {
+          clearTimeout(taTimers.get(key));
+          taTimers.delete(key);
+        }
         const patch = readFieldPatch(el);
         if (patch) void saveTaskAgentPatch(patch, 'Task Agent settings saved');
       });
@@ -1473,11 +1605,14 @@ export function renderTaskAgentClientScript(opts) {
         if (!(el instanceof HTMLInputElement) || el.type === 'checkbox') return;
         const sec = document.getElementById(TA_SEC_ID);
         if (!sec || !sec.contains(el) || !el.hasAttribute('data-task-agent-field')) return;
-        clearTimeout(taTimer);
-        taTimer = setTimeout(() => {
+        const key = el.getAttribute('data-task-agent-field') || '';
+        if (taTimers.has(key)) clearTimeout(taTimers.get(key));
+        const timer = setTimeout(() => {
+          taTimers.delete(key);
           const patch = readFieldPatch(el);
           if (patch) void saveTaskAgentPatch(patch, 'Task Agent settings saved');
         }, 700);
+        taTimers.set(key, timer);
       });
 
       window.addEventListener('lmcp:state', (ev) => {
@@ -1487,11 +1622,17 @@ export function renderTaskAgentClientScript(opts) {
         if (st.settings && st.settings.services && st.settings.services[TA_SVC] && st.settings.services[TA_SVC].taskAgent) {
           currentTa = st.settings.services[TA_SVC].taskAgent;
         }
+        syncTaskAgentInputs(currentTa, false);
+        updateTaskAgentStatus();
         renderTaskAgentOrders();
       });
 
-      window.addEventListener('lmcp:view-refreshed', renderTaskAgentOrders);
+      window.addEventListener('lmcp:view-refreshed', () => {
+        updateTaskAgentStatus();
+        renderTaskAgentOrders();
+      });
 
+      updateTaskAgentStatus();
       renderTaskAgentOrders();
     })();
   </script>`;
@@ -1567,8 +1708,8 @@ export const TASK_AGENT_FALLBACK_CLIENT_JS = `
               + '<span class="meta">(' + esc(statusText) + ')</span>'
               + '</div>'
               + '<div class="fallback-arrows">'
-              + '<button type="button" class="btn" data-move="up" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>↑</button>'
-              + '<button type="button" class="btn" data-move="down" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' down"' + (idx === enabledOrdered.length - 1 ? ' disabled' : '') + '>↓</button>'
+              + '<button type="button" class="btn" data-move="up" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>${ICONS.arrowUp}</button>'
+              + '<button type="button" class="btn" data-move="down" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' down"' + (idx === enabledOrdered.length - 1 ? ' disabled' : '') + '>${ICONS.arrowDown}</button>'
               + '</div>'
               + '</div>';
           }).join('');
@@ -1703,6 +1844,10 @@ export function renderServiceClientScript(opts) {
       let saveTimer = null;
       let refreshInFlight = false;
       let refreshPending = false;
+      let pendingSectionIds = null;
+      let lastRefreshErrorAt = 0;
+      let lastQrKey = '';
+      let qrVersion = 0;
       ${opts.helperJs ?? ''}
 
       function syncToolGroupCheckboxes(root) {
@@ -1732,7 +1877,17 @@ export function renderServiceClientScript(opts) {
 
       function maskUrl(u) {
         if (!u) return '';
-        return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages|openapi\\.json)\\/)([A-Za-z0-9_-]+)/, '$1••••••••••••••••');
+        return revealToken ? u : u.replace(/(\\/(?:mcp|sse|messages|openapi\\.json|t)\\/)([A-Za-z0-9_-]+)/gi, '$1••••••••••••••••');
+      }
+
+      function hasTokenPath(rawUrl) {
+        let pathname = String(rawUrl || '');
+        try {
+          pathname = new URL(pathname, window.location.origin).pathname;
+        } catch {
+          pathname = pathname.split(/[?#]/)[0];
+        }
+        return /\\/(?:mcp|sse|messages|openapi\\.json|t)\\/[A-Za-z0-9_-]+(?:\\/|$)/i.test(pathname);
       }
 
       function renderConnector() {
@@ -1747,17 +1902,24 @@ export function renderServiceClientScript(opts) {
         if (locEl) locEl.textContent = maskUrl(connectorUrls.localMcp);
         const qrImg = document.getElementById(SERVICE_ID + '-qr-img');
         const qrPh = document.getElementById(SERVICE_ID + '-qr-placeholder');
-        const hasToken = /\\/(?:mcp|sse)\\/[A-Za-z0-9_-]+$/.test(activeConnectUrl);
+        const hasToken = hasTokenPath(activeConnectUrl);
         const showQr = !hasToken || revealToken || Date.now() < qrRevealUntil;
         if (qrImg && qrPh) {
           if (!showQr) {
-            qrImg.style.display = 'none';
+            qrImg.classList.add('hidden');
             qrImg.removeAttribute('src');
-            qrPh.style.display = 'flex';
+            qrPh.classList.remove('hidden');
+            lastQrKey = '';
           } else {
-            qrImg.src = '/api/qr?target=' + encodeURIComponent(connectorUrls.publicMcp ? QR_PUB : QR_LOC) + '&v=' + Date.now();
-            qrImg.style.display = 'block';
-            qrPh.style.display = 'none';
+            const qrTarget = connectorUrls.publicMcp ? QR_PUB : QR_LOC;
+            const nextQrKey = qrTarget + '|' + activeConnectUrl + '|' + (revealToken ? '1' : '0') + '|' + (qrRevealUntil > 0 ? '1' : '0');
+            if (nextQrKey !== lastQrKey || !qrImg.getAttribute('src')) {
+              qrVersion += 1;
+              qrImg.src = '/api/qr?target=' + encodeURIComponent(qrTarget) + (hasToken ? '&v=' + qrVersion : '');
+              lastQrKey = nextQrKey;
+            }
+            qrImg.classList.remove('hidden');
+            qrPh.classList.add('hidden');
           }
         }
       }
@@ -1808,12 +1970,14 @@ export function renderServiceClientScript(opts) {
         const card = btn ? btn.closest('.overview-card') : null;
         const metricEl = card ? card.querySelector('.metric') : null;
         const prevDataValue = btn ? btn.getAttribute('data-value') || '' : null;
+        const prevAriaPressed = btn ? btn.getAttribute('aria-pressed') : null;
         const prevBtnText = btn ? btn.textContent : null;
         const prevBtnWarn = btn ? btn.classList.contains('warn') : false;
         const prevCardClass = card ? card.className : null;
         const prevMetricText = metricEl ? metricEl.textContent : null;
         if (btn) {
           btn.setAttribute('data-value', val ? 'false' : 'true');
+          btn.setAttribute('aria-pressed', val ? 'true' : 'false');
           btn.textContent = 'Read-Only: ' + (val ? 'ON' : 'OFF');
           btn.classList.toggle('warn', val);
         }
@@ -1825,6 +1989,8 @@ export function renderServiceClientScript(opts) {
         return () => {
           if (btn) {
             if (prevDataValue !== null) btn.setAttribute('data-value', prevDataValue);
+            if (prevAriaPressed === null) btn.removeAttribute('aria-pressed');
+            else btn.setAttribute('aria-pressed', prevAriaPressed);
             if (prevBtnText !== null) btn.textContent = prevBtnText;
             btn.classList.toggle('warn', prevBtnWarn);
           }
@@ -1868,14 +2034,14 @@ export function renderServiceClientScript(opts) {
       function collectAutoSavePatch() {
         const patch = {};
         document.querySelectorAll('[data-autosave-key]').forEach((el) => {
+          if ('disabled' in el && el.disabled) return;
           const key = el.getAttribute('data-autosave-key');
           if (!key) return;
           if (el.type === 'checkbox') {
-            if (!el.disabled) {
-              const invert = el.getAttribute('data-autosave-invert') === 'true';
-              setNestedPatchValue(patch, key, invert ? !Boolean(el.checked) : Boolean(el.checked));
-            }
+            const invert = el.getAttribute('data-autosave-invert') === 'true';
+            setNestedPatchValue(patch, key, invert ? !Boolean(el.checked) : Boolean(el.checked));
           } else if (el.type === 'number') {
+            if (el.value.trim() === '') return;
             const n = Number(el.value);
             if (Number.isFinite(n)) setNestedPatchValue(patch, key, n);
           } else {
@@ -1885,22 +2051,61 @@ export function renderServiceClientScript(opts) {
         return patch;
       }
 
+      function notifyRefreshError(msg) {
+        const now = Date.now();
+        if (now - lastRefreshErrorAt < 10000) return;
+        lastRefreshErrorAt = now;
+        if (typeof window.showToast === 'function') {
+          window.showToast('Refresh failed: ' + msg, { type: 'error' });
+        }
+      }
+
+      function queueRefreshIds(onlySectionIds) {
+        if (!Array.isArray(onlySectionIds) || onlySectionIds.length === 0) {
+          pendingSectionIds = null;
+          return;
+        }
+        if (!refreshPending) {
+          pendingSectionIds = new Set(onlySectionIds);
+        } else if (pendingSectionIds !== null) {
+          for (const sid of onlySectionIds) pendingSectionIds.add(sid);
+        }
+      }
+
       async function refreshView(onlySectionIds) {
         const targetIds = Array.isArray(onlySectionIds) && onlySectionIds.length > 0 ? onlySectionIds : ${sectionsJson};
         if (refreshInFlight) {
+          queueRefreshIds(onlySectionIds);
           refreshPending = true;
           return;
         }
         refreshInFlight = true;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        let timedOut = false;
+        const timeoutId = controller
+          ? setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, 15000)
+          : null;
         try {
-          const res = await fetch(window.location.pathname, { cache: 'no-store' });
-          if (!res.ok) return;
+          const res = await fetch(window.location.pathname, {
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+          });
+          if (!res.ok) {
+            notifyRefreshError('HTTP ' + res.status);
+            return;
+          }
           const html = await res.text();
           const doc = new DOMParser().parseFromString(html, 'text/html');
           for (const id of targetIds) {
             const nextEl = doc.getElementById(id);
             const curEl = document.getElementById(id);
             if (nextEl && curEl) {
+              if (curEl.querySelector('dialog[open]') || curEl.closest('dialog[open]')) {
+                continue;
+              }
               const auditDataEl = nextEl.querySelector('#' + SERVICE_ID + '-audit-data');
               if (auditDataEl && auditDataEl.textContent) {
                 try {
@@ -1910,9 +2115,6 @@ export function renderServiceClientScript(opts) {
                 }
               }
               if (id === 'sec-' + SERVICE_ID + '-audit' || id === 'sec-' + SERVICE_ID + '-agent') {
-                continue;
-              }
-              if (curEl.querySelector('dialog[open]')) {
                 continue;
               }
               const active = document.activeElement;
@@ -1942,16 +2144,22 @@ export function renderServiceClientScript(opts) {
               if (curEl.className !== nextEl.className) {
                 curEl.className = nextEl.className;
               }
-              const curDets = curEl.querySelectorAll('details');
-              const nextDets = nextEl.querySelectorAll('details');
-              for (let di = 0; di < Math.min(curDets.length, nextDets.length); di += 1) {
-                const cd = curDets[di];
-                const nd = nextDets[di];
-                if (cd instanceof HTMLDetailsElement && nd instanceof HTMLDetailsElement) {
-                  if (cd.open) nd.setAttribute('open', '');
-                  else nd.removeAttribute('open');
+              const curDetMap = new Map();
+              curEl.querySelectorAll('details[data-section-id]').forEach((cd) => {
+                if (cd instanceof HTMLDetailsElement) {
+                  const key = cd.getAttribute('data-section-id');
+                  if (key) curDetMap.set(key, cd.open);
                 }
-              }
+              });
+              nextEl.querySelectorAll('details[data-section-id]').forEach((nd) => {
+                if (nd instanceof HTMLDetailsElement) {
+                  const key = nd.getAttribute('data-section-id');
+                  if (key && curDetMap.has(key)) {
+                    if (curDetMap.get(key)) nd.setAttribute('open', '');
+                    else nd.removeAttribute('open');
+                  }
+                }
+              });
               if (curEl.innerHTML !== nextEl.innerHTML) {
                 if (window.Idiomorph && typeof window.Idiomorph.morph === 'function') {
                   window.Idiomorph.morph(curEl, nextEl, {
@@ -1970,8 +2178,12 @@ export function renderServiceClientScript(opts) {
                           return false;
                         }
                         if (oldNode instanceof HTMLDetailsElement && newNode instanceof HTMLDetailsElement) {
-                          if (oldNode.open) newNode.setAttribute('open', '');
-                          else newNode.removeAttribute('open');
+                          const oldKey = oldNode.getAttribute('data-section-id');
+                          const newKey = newNode.getAttribute('data-section-id');
+                          if ((!oldKey && !newKey) || oldKey === newKey) {
+                            if (oldNode.open) newNode.setAttribute('open', '');
+                            else newNode.removeAttribute('open');
+                          }
                         }
                         return true;
                       },
@@ -2019,9 +2231,14 @@ export function renderServiceClientScript(opts) {
           if (toolCbs.length > 0) {
             const nextDisabled = new Set();
             toolCbs.forEach((cb) => {
-              if (cb instanceof HTMLInputElement && !cb.disabled && !cb.checked) {
+              if (cb instanceof HTMLInputElement) {
                 const tn = cb.getAttribute('data-tool');
-                if (tn) nextDisabled.add(tn);
+                if (!tn) return;
+                if (!cb.disabled && !cb.checked) {
+                  nextDisabled.add(tn);
+                } else if (cb.disabled && currentDisabledTools.has(tn)) {
+                  nextDisabled.add(tn);
+                }
               }
             });
             currentDisabledTools = nextDisabled;
@@ -2033,13 +2250,16 @@ export function renderServiceClientScript(opts) {
           renderConnector();
           renderAuditTable();
           window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
-        } catch {
-          // Ignore transient polling errors.
+        } catch (err) {
+          notifyRefreshError(timedOut ? 'Request timed out' : (err && err.message ? err.message : String(err)));
         } finally {
+          if (timeoutId !== null) clearTimeout(timeoutId);
           refreshInFlight = false;
           if (refreshPending) {
+            const nextIds = pendingSectionIds ? Array.from(pendingSectionIds) : undefined;
             refreshPending = false;
-            void refreshView();
+            pendingSectionIds = null;
+            void refreshView(nextIds);
           }
         }
       }
@@ -2109,13 +2329,27 @@ export function renderServiceClientScript(opts) {
         }
         if (target.hasAttribute('data-autosave-key')) {
           clearTimeout(saveTimer);
-          const isRoToggle =
-            target instanceof HTMLInputElement &&
-            target.type === 'checkbox' &&
-            target.getAttribute('data-autosave-key') === 'readOnly';
+          const isCheckbox = target instanceof HTMLInputElement && target.type === 'checkbox';
+          const isRoToggle = isCheckbox && target.getAttribute('data-autosave-key') === 'readOnly';
+          const prevChecked = isCheckbox ? !target.checked : null;
+          const toggleField = isCheckbox ? target.closest('.toggle-field') : null;
+          const prevDangerState = toggleField ? toggleField.classList.contains('danger-state') : null;
+          const titleEl = toggleField ? toggleField.querySelector('.toggle-title') : null;
+          const prevTitleText = titleEl ? titleEl.textContent : null;
           const rollbackRo = isRoToggle ? applyReadOnlyOverviewState(target.checked) : null;
           void saveSettings(collectAutoSavePatch()).then((ok) => {
-            if (!ok && rollbackRo) rollbackRo();
+            if (!ok) {
+              if (rollbackRo) rollbackRo();
+              if (isCheckbox && prevChecked !== null) {
+                target.checked = prevChecked;
+                if (toggleField && prevDangerState !== null) {
+                  toggleField.classList.toggle('danger-state', prevDangerState);
+                }
+                if (titleEl && prevTitleText !== null) {
+                  titleEl.textContent = prevTitleText;
+                }
+              }
+            }
           });
           return;
         }
@@ -2159,7 +2393,8 @@ export function renderServiceClientScript(opts) {
           qrRevealTimer = setTimeout(() => {
             qrRevealUntil = 0;
             renderConnector();
-            if (capEl) capEl.textContent = 'Scan for ' + SERVICE_LABEL + ' MCP URL';
+            const currentCapEl = document.getElementById(SERVICE_ID + '-qr-caption');
+            if (currentCapEl) currentCapEl.textContent = 'Scan for ' + SERVICE_LABEL + ' MCP URL';
           }, 30000);
           return;
         }
@@ -2239,6 +2474,7 @@ export function renderServiceClientScript(opts) {
           const prevBtnText = labelSpan ? labelSpan.textContent : btn.textContent;
           const prevAriaLabel = btn.getAttribute('aria-label');
           const prevTooltip = btn.getAttribute('data-tooltip');
+          const prevAriaPressed = btn.getAttribute('aria-pressed');
           const prevDangerHover = btn.classList.contains('btn-danger-hover');
           const prevDataEnabled = btn.getAttribute('data-enabled') || '';
           const setToggleBtnState = (isOn) => {
@@ -2255,9 +2491,10 @@ export function renderServiceClientScript(opts) {
               btn.textContent = labelText;
             }
             btn.setAttribute('aria-label', labelText + ' ' + sid);
+            btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
             btn.setAttribute('data-tooltip', labelText + ' the ' + sid + ' service.');
             btn.classList.toggle('danger', isOn);
-            btn.classList.remove('btn-danger-hover');
+            btn.classList.toggle('btn-danger-hover', isOn);
             btn.setAttribute('data-enabled', isOn ? 'false' : 'true');
           };
           const statusCard = metricEl ? metricEl.closest('.overview-card') : btn.closest('.overview-card');
@@ -2298,6 +2535,8 @@ export function renderServiceClientScript(opts) {
             else if (!hasSvg) btn.textContent = prevBtnText;
             if (prevAriaLabel === null) btn.removeAttribute('aria-label');
             else btn.setAttribute('aria-label', prevAriaLabel);
+            if (prevAriaPressed === null) btn.removeAttribute('aria-pressed');
+            else btn.setAttribute('aria-pressed', prevAriaPressed);
             if (prevTooltip === null) btn.removeAttribute('data-tooltip');
             else btn.setAttribute('data-tooltip', prevTooltip);
             btn.classList.toggle('btn-danger-hover', prevDangerHover);
@@ -2366,6 +2605,8 @@ export function renderServiceClientScript(opts) {
           const secSetup = document.getElementById('sec-setup');
           const reopenBtn = document.getElementById('btn-reopen-setup');
           const pageId = (secSetup && secSetup.getAttribute('data-setup-page')) || SERVICE_ID;
+          const prevSecHidden = secSetup ? secSetup.classList.contains('hidden') : null;
+          const prevBtnHidden = reopenBtn ? reopenBtn.classList.contains('hidden') : null;
           if (secSetup) secSetup.classList.toggle('hidden', dismissed);
           if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
           try {
@@ -2374,6 +2615,8 @@ export function renderServiceClientScript(opts) {
               window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
             }
           } catch (err) {
+            if (secSetup && prevSecHidden !== null) secSetup.classList.toggle('hidden', prevSecHidden);
+            if (reopenBtn && prevBtnHidden !== null) reopenBtn.classList.toggle('hidden', prevBtnHidden);
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }
@@ -2403,6 +2646,9 @@ export function renderServiceClientScript(opts) {
         void refreshView();
       });
       window.addEventListener('lmcp:request-refresh', () => {
+        void refreshView();
+      });
+      window.addEventListener('lmcp:reconnected', () => {
         void refreshView();
       });
       window.addEventListener('lmcp:entry', (ev) => {
@@ -2513,52 +2759,9 @@ export function renderPresetEditorClientJs(opts) {
     : `${refreshFn}()`;
 
   return `
-      function parsePresetCommandLine(raw) {
-        const input = String(raw || '').trim();
-        if (!input) return [];
-        const tokens = [];
-        let current = '';
-        let quote = '';
-        let inToken = false;
-        for (let i = 0; i < input.length; i += 1) {
-          const ch = input[i];
-          if (quote) {
-            if (ch === '\\\\' && i + 1 < input.length && input[i + 1] === quote) {
-              current += quote;
-              i += 1;
-            } else if (ch === quote) {
-              quote = '';
-            } else {
-              current += ch;
-            }
-          } else if (ch === '"' || ch === "'") {
-            quote = ch;
-            inToken = true;
-          } else if (/\\s/.test(ch)) {
-            if (inToken) {
-              tokens.push(current);
-              current = '';
-              inToken = false;
-            }
-          } else {
-            current += ch;
-            inToken = true;
-          }
-        }
-        if (quote) throw new Error('Unclosed quote in preset command');
-        if (inToken) tokens.push(current);
-        return tokens;
-      }
+      ${parsePresetCommandLine.toString()}
 
-      function formatPresetCommandLine(command, args) {
-        return [command, ...(Array.isArray(args) ? args : [])]
-          .filter((part) => part !== undefined && part !== null && String(part).length > 0)
-          .map((part) => {
-            const s = String(part);
-            return /[\\s"]/.test(s) ? '"' + s.replace(/"/g, '\\\\"') + '"' : s;
-          })
-          .join(' ');
-      }
+      ${formatPresetCommandLine.toString()}
 
       function readCurrentPresets() {
         const dataEl = document.getElementById(${dataElId});
@@ -2709,16 +2912,18 @@ export function renderPresetEditorClientJs(opts) {
           }
           const paramValues = {};
           if (seenParams.size > 0) {
+            let pIdx = 0;
             for (const [pName, pDefault] of seenParams.entries()) {
               const entered = await window.lmcpPrompt({
                 title: 'Preset Parameter: ' + pName,
                 message: 'Enter value for "{{' + pName + '}}" in preset "' + presetName + '":',
                 defaultValue: pDefault !== undefined ? pDefault : '',
                 placeholder: pDefault !== undefined ? 'Default: ' + pDefault : 'Required value',
-                confirmLabel: idx === placeholders.length - 1 ? 'Run' : 'Next',
+                confirmLabel: pIdx === seenParams.size - 1 ? 'Run' : 'Next',
               });
               if (entered === null) return true;
               paramValues[pName] = entered;
+              pIdx += 1;
             }
           } else {
             const confirmed = await window.lmcpConfirm({

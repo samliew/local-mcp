@@ -163,12 +163,14 @@ async function getPackageVersion() {
   try {
     const raw = await readFile(PACKAGE_JSON_PATH, 'utf8');
     const parsed = /** @type {{ version?: unknown }} */ (JSON.parse(raw));
-    cachedPackageVersion =
-      typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0';
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      cachedPackageVersion = parsed.version.trim();
+      return cachedPackageVersion;
+    }
+    return '0.0.0';
   } catch {
-    cachedPackageVersion = '0.0.0';
+    return '0.0.0';
   }
-  return cachedPackageVersion;
 }
 
 const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
@@ -176,11 +178,18 @@ const VALID_PROVIDER_SET = new Set(VALID_TOGGLEABLE_PROVIDER_IDS);
 const VALID_SELF_REPAIR_SERVICES = new Set(SELF_REPAIR_SERVICE_IDS);
 const ALLOWED_SCREENSHOT_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_SSE_CLIENTS = 50;
+const MAX_SSE_CLIENTS_PER_IP = 15;
+const MAX_TERMINAL_REPLAY_BYTES = 256 * 1024;
+const MAX_SNAPSHOT_DIFF_BYTES = 256 * 1024;
+const MAX_SNAPSHOT_DIFF_CACHE_ENTRIES = 200;
+const DEFAULT_MAX_JSON_BODY_BYTES = 64 * 1024;
+const LARGE_MAX_JSON_BODY_BYTES = 5 * 1024 * 1024;
 
 /**
  * @typedef {Object} DashboardController
  * @property {() => Promise<Record<string, unknown>>} getStatusSnapshot
  * @property {() => Record<string, unknown> | Promise<Record<string, unknown>>} [getMetricsSnapshot]
+ * @property {() => string} [getActiveGatewayToken]
  * @property {(paused?: boolean) => Promise<Record<string, unknown>>} setPaused
  * @property {(enabled: boolean) => Promise<Record<string, unknown>>} setFunnelEnabled
  * @property {(enabled: boolean) => Promise<Record<string, unknown>>} [setStartupEnabled]
@@ -597,16 +606,23 @@ export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false
 }
 
 /**
- * Validates `Origin`, `Sec-Fetch-Site`, and (for POST mutations) `Content-Type: application/json`
+ * Validates `Origin`, `Sec-Fetch-Site`, and (for JSON mutations) `Content-Type: application/json`
  * headers to prevent cross-site data leaks and browser CSRF attacks.
  *
  * @param {http.IncomingHttpHeaders} headers
  * @param {number} boundPort
  * @param {boolean} [isMutation]
  * @param {boolean} [lanEnabled]
+ * @param {boolean} [requireJsonContentType]
  * @returns {boolean}
  */
-export function isAllowedMutationOrigin(headers, boundPort, isMutation = true, lanEnabled = false) {
+export function isAllowedMutationOrigin(
+  headers,
+  boundPort,
+  isMutation = true,
+  lanEnabled = false,
+  requireJsonContentType = true
+) {
   const fetchSite = headers['sec-fetch-site'];
   if (typeof fetchSite === 'string') {
     const normalizedFetchSite = fetchSite.trim().toLowerCase();
@@ -628,7 +644,7 @@ export function isAllowedMutationOrigin(headers, boundPort, isMutation = true, l
       return false;
     }
   }
-  if (isMutation) {
+  if (isMutation && requireJsonContentType) {
     const ct = String(headers['content-type'] ?? '').toLowerCase();
     if (!ct.startsWith('application/json')) {
       return false;
@@ -638,12 +654,17 @@ export function isAllowedMutationOrigin(headers, boundPort, isMutation = true, l
 }
 
 /**
- * Reads a small JSON body from a dashboard POST request.
+ * Reads a bounded JSON body from a dashboard request.
  *
  * @param {http.IncomingMessage} req
+ * @param {{ maxBytes?: number }} [opts]
  * @returns {Promise<Record<string, unknown>>}
  */
-async function readJsonBody(req) {
+async function readJsonBody(req, opts = {}) {
+  const maxBytes =
+    typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+      ? opts.maxBytes
+      : DEFAULT_MAX_JSON_BODY_BYTES;
   /** @type {Buffer[]} */
   const chunks = [];
   let total = 0;
@@ -656,7 +677,7 @@ async function readJsonBody(req) {
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
-      if (total > 64 * 1024) {
+      if (total > maxBytes) {
         const err = new Error('Request body too large');
         /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
         throw err;
@@ -782,57 +803,130 @@ function getTerminalSessionErrorStatus(err) {
   return null;
 }
 
+const SENSITIVE_LAN_KEY_RE =
+  /^(?:secret|activeSecret|token|accessToken|refreshToken|authToken|sessionToken|authCode|statusSecret|csrfToken|codeChallenge|apiKey|api_key|password|passwd|passphrase|privateKey|clientSecret|webhookSecret|cloudflareToken|playwrightExtensionToken|extensionToken|cookie|cookies|authorization|secretKey|dsn|connectionString)$/i;
+
 /**
- * Redacts raw bearer tokens and sensitive grants from status payloads served to
- * non-loopback LAN dashboard clients.
+ * Scrubs tokenized MCP/OpenAPI paths, query-string tokens, and path-embedded webhook secrets from a string.
+ *
+ * @param {string} val
+ * @param {boolean} forceFullRedact
+ * @returns {string}
+ */
+function scrubLanString(val, forceFullRedact) {
+  let out = val
+    .replace(/([?&](?:token|api_?key|key|secret|access_token)=)[^&#\s]+/gi, '$1[REDACTED]')
+    .replace(/(\/(?:t|mcp|sse|messages|openapi\.json)\/)[^/?#\s]+/gi, '$1[REDACTED]')
+    .replace(/(\/api\/webhooks\/\d+\/)[^/?#\s]+/gi, '$1[REDACTED]')
+    .replace(/(\/services\/[A-Z0-9]+\/[A-Z0-9]+\/)[^/?#\s]+/gi, '$1[REDACTED]')
+    .replace(/(\/bot)[^/?#\s]+(\/)/gi, '$1[REDACTED]$2')
+    .replace(/((?:^|\/\/)[^/\s]*ntfy\.sh\/)[^/?#\s]+/gi, '$1[REDACTED]');
+  if (forceFullRedact || out !== val) {
+    out = redactInlineCredentials(redactToken(out));
+  }
+  return out;
+}
+
+/**
+ * Redacts raw bearer tokens, webhook secrets, and sensitive grants from status payloads served to
+ * non-loopback LAN dashboard clients without relying on `structuredClone()`.
  *
  * @param {unknown} value
  * @returns {unknown}
  */
 export function redactLanStatusPayload(value) {
-  if (!value || typeof value !== 'object') return value;
-  const clone = structuredClone(value);
-  const scrubObject = (/** @type {Record<string, unknown>} */ obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    if (Array.isArray(obj)) {
-      for (const item of obj) {
-        if (item && typeof item === 'object') scrubObject(/** @type {Record<string, unknown>} */ (item));
+  if (!value || typeof value !== 'object') {
+    return typeof value === 'string' ? scrubLanString(value, false) : value;
+  }
+  /** @type {WeakMap<object, unknown>} */
+  const seen = new WeakMap();
+
+  /**
+   * @param {unknown} node
+   * @returns {unknown}
+   */
+  const cloneAndScrub = (node) => {
+    if (node === null || node === undefined) return node;
+    if (typeof node === 'string') return scrubLanString(node, false);
+    if (typeof node !== 'object') return node;
+    if (node instanceof Date) return new Date(node.getTime());
+    if (node instanceof RegExp) return new RegExp(node.source, node.flags);
+    if (Buffer.isBuffer(node) || ArrayBuffer.isView(node) || node instanceof ArrayBuffer) return node;
+    if (seen.has(node)) return seen.get(node);
+
+    if (Array.isArray(node)) {
+      /** @type {unknown[]} */
+      const arr = [];
+      seen.set(node, arr);
+      for (const item of node) {
+        arr.push(cloneAndScrub(item));
       }
-      return;
+      return arr;
     }
-    for (const [key, val] of Object.entries(obj)) {
-      if (key === 'approvalGrants') {
-        obj[key] = [];
+
+    if (node instanceof Map) {
+      const copy = new Map();
+      seen.set(node, copy);
+      for (const [k, v] of node.entries()) {
+        if (typeof k === 'string' && SENSITIVE_LAN_KEY_RE.test(k)) {
+          copy.set(k, typeof v === 'string' && v.length > 0 ? '[REDACTED]' : null);
+        } else {
+          copy.set(k, cloneAndScrub(v));
+        }
+      }
+      return copy;
+    }
+
+    if (node instanceof Set) {
+      const copy = new Set();
+      seen.set(node, copy);
+      for (const item of node.values()) {
+        copy.add(cloneAndScrub(item));
+      }
+      return copy;
+    }
+
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    seen.set(node, out);
+    for (const [key, val] of Object.entries(node)) {
+      if (key === 'approvalGrants' || key === 'pendingApprovals') {
+        out[key] = [];
         continue;
       }
-      if (key === 'secret' || key === 'activeSecret' || key === 'token' || key === 'accessToken') {
+      if (key === 'argsPayload') {
+        out[key] = val !== null && val !== undefined && val !== '' ? '[REDACTED]' : val;
+        continue;
+      }
+      if (SENSITIVE_LAN_KEY_RE.test(key)) {
         if (typeof val === 'string' && val.length > 0) {
-          obj[key] = '[REDACTED]';
+          out[key] = '[REDACTED]';
+        } else if (val && typeof val === 'object') {
+          out[key] = '[REDACTED]';
+        } else {
+          out[key] = val;
         }
         continue;
       }
       if (typeof val === 'string') {
-        if (key.toLowerCase().includes('url') || val.includes('token=') || /\/(?:t|mcp|sse|messages)\//i.test(val)) {
-          obj[key] = redactInlineCredentials(
-            redactToken(
-              val
-                .replace(/([?&]token=)[^&#\s]+/gi, '$1[REDACTED]')
-                .replace(/(\/(?:t|mcp|sse|messages)\/)[^/?#\s]+/gi, '$1[REDACTED]')
-            )
-          );
-        }
+        const lowerKey = key.toLowerCase();
+        const isUrlKey = lowerKey.includes('url') || lowerKey.includes('endpoint') || lowerKey.includes('webhook');
+        out[key] = scrubLanString(val, isUrlKey);
       } else if (val && typeof val === 'object') {
-        scrubObject(/** @type {Record<string, unknown>} */ (val));
+        out[key] = cloneAndScrub(val);
+      } else {
+        out[key] = val;
       }
     }
+    return out;
   };
-  scrubObject(/** @type {Record<string, unknown>} */ (clone));
-  return clone;
+
+  return cloneAndScrub(value);
 }
 
 /**
- * Returns true if a GET `/api/*` endpoint exposes secrets, grants, or live
- * terminal streams and must therefore remain loopback-only.
+ * Returns true if a GET `/api/*` endpoint exposes secrets, grants, sensitive reads, or live
+ * terminal streams and must therefore remain restricted to loopback or explicitly allowlisted LAN.
  *
  * @param {string} pathname
  * @returns {boolean}
@@ -842,6 +936,19 @@ function isLoopbackOnlyGetApiPath(pathname) {
     pathname === '/api/terminal/stream' ||
     pathname === '/api/approvals/grants' ||
     pathname === '/api/settings/export' ||
+    pathname === '/api/update/log' ||
+    pathname === '/api/folder/snapshots' ||
+    pathname.startsWith('/api/folder/snapshots/') ||
+    pathname === '/api/audit' ||
+    pathname.startsWith('/api/audit/') ||
+    pathname.startsWith('/api/screenshots/') ||
+    pathname === '/api/desktop/remote/shares' ||
+    pathname === '/api/desktop/remote/logs' ||
+    pathname === '/api/desktop/remote/devices' ||
+    pathname === '/api/browser/profiles' ||
+    pathname.startsWith('/api/browser/profiles/') ||
+    pathname === '/api/browser/storage-states' ||
+    pathname.startsWith('/api/browser/storage-states/') ||
     pathname.startsWith('/api/keyring') ||
     pathname.startsWith('/api/oauth') ||
     pathname.startsWith('/api/connector/secrets') ||
@@ -874,10 +981,7 @@ function hasProxyForwardingHeaders(req) {
 }
 
 /**
- * Returns true for POST `/api/*` maintenance endpoints (self-repair, sidecar installs/updates,
- * dependency installs, and Local MCP app updates) that are permitted from allowlisted LAN
- * clients when `dashboardLanEnabled` is ON.
- *
+ * Non-destructive UI preference keys editable from non-allowlisted LAN clients.
  */
 const UI_ONLY_SETTING_KEYS = new Set([
   'dashboardCollapsedSections',
@@ -901,8 +1005,9 @@ function isUiOnlySettingsPatch(body) {
 }
 
 /**
- * Returns true for POST `/api/*` maintenance and non-destructive UI routes
- * permitted for direct LAN clients when `dashboardLanEnabled` is ON.
+ * Returns true for non-destructive POST `/api/*` maintenance and UI routes
+ * permitted for unallowlisted private-subnet LAN clients when `dashboardLanEnabled` is ON.
+ * Destructive/install/launch operations require loopback or explicit LAN allowlist.
  *
  * @param {string} pathname
  * @returns {boolean}
@@ -914,18 +1019,10 @@ function isLanMaintenancePostPath(pathname) {
     pathname === '/api/diagnostics/dismiss' ||
     pathname === '/api/update/dismiss' ||
     pathname === '/api/update/check' ||
-    pathname === '/api/update/apply' ||
-    pathname === '/api/update/nightly' ||
     pathname === '/api/agent/probe' ||
-    pathname === '/api/agent/test' ||
-    pathname === '/api/download/install' ||
     pathname === '/api/download/update-helpers' ||
     pathname === '/api/download/self-check' ||
-    pathname === '/api/download/restart' ||
-    pathname === '/api/desktop/remote/launch' ||
-    pathname === '/api/desktop/remote/install-agent' ||
-    pathname === '/api/desktop/remote/uninstall-agent' ||
-    pathname === '/api/maintenance/install'
+    pathname === '/api/download/restart'
   );
 }
 
@@ -949,8 +1046,16 @@ export class DashboardServer {
     this._sseClients = new Set();
     /** @type {WeakSet<http.ServerResponse>} */
     this._lanSseClients = new WeakSet();
+    /** @type {Map<string, number>} */
+    this._sseClientsByIp = new Map();
     /** @type {Set<http.ServerResponse>} */
     this._terminalStreams = new Set();
+    /** @type {Map<string, number>} */
+    this._terminalStreamsByIp = new Map();
+    /** @type {WeakMap<http.ServerResponse, string>} */
+    this._streamClientIps = new WeakMap();
+    /** @type {Map<string, { beforeLen: number, afterLen: number, hash: string, addedLines: number, removedLines: number, diff: string }>} */
+    this._snapshotDiffCache = new Map();
     /** @type {Set<import('node:net').Socket>} */
     this._sockets = new Set();
     /** @type {ReturnType<typeof setInterval> | null} */
@@ -974,6 +1079,33 @@ export class DashboardServer {
     this._onScreenshotsCleared = (/** @type {{ serviceId?: string | null } | undefined} */ payload) => {
       this._broadcast('screenshots_cleared', { serviceId: payload?.serviceId ?? null });
     };
+  }
+
+  /**
+   * Increments the active stream count for `ip`.
+   *
+   * @param {Map<string, number>} map
+   * @param {string} ip
+   * @param {http.ServerResponse} res
+   */
+  _trackStreamClient(map, ip, res) {
+    this._streamClientIps.set(res, ip);
+    map.set(ip, (map.get(ip) ?? 0) + 1);
+  }
+
+  /**
+   * Decrements the active stream count for `res`.
+   *
+   * @param {Map<string, number>} map
+   * @param {http.ServerResponse} res
+   */
+  _releaseStreamClient(map, res) {
+    const ip = this._streamClientIps.get(res);
+    if (ip === undefined) return;
+    this._streamClientIps.delete(res);
+    const next = (map.get(ip) ?? 1) - 1;
+    if (next <= 0) map.delete(ip);
+    else map.set(ip, next);
   }
 
   /**
@@ -1032,6 +1164,7 @@ export class DashboardServer {
       if (client.writableEnded || client.destroyed || client.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
         this._sseClients.delete(client);
         this._lanSseClients.delete(client);
+        this._releaseStreamClient(this._sseClientsByIp, client);
         if (!client.writableEnded && !client.destroyed) {
           try {
             client.end();
@@ -1054,6 +1187,7 @@ export class DashboardServer {
       } catch {
         this._sseClients.delete(client);
         this._lanSseClients.delete(client);
+        this._releaseStreamClient(this._sseClientsByIp, client);
       }
     }
   }
@@ -1095,7 +1229,7 @@ export class DashboardServer {
     const server = http.createServer((req, res) => {
       void this._handleRequest(req, res);
     });
-    server.requestTimeout = 0;
+    server.requestTimeout = 30_000;
     server.headersTimeout = 30_000;
     server.on('connection', (socket) => {
       this._sockets.add(socket);
@@ -1117,6 +1251,7 @@ export class DashboardServer {
         if (client.writableEnded || client.destroyed || client.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
           this._sseClients.delete(client);
           this._lanSseClients.delete(client);
+          this._releaseStreamClient(this._sseClientsByIp, client);
           if (!client.writableEnded && !client.destroyed) {
             try {
               client.end();
@@ -1131,6 +1266,27 @@ export class DashboardServer {
         } catch {
           this._sseClients.delete(client);
           this._lanSseClients.delete(client);
+          this._releaseStreamClient(this._sseClientsByIp, client);
+        }
+      }
+      for (const stream of this._terminalStreams) {
+        if (stream.writableEnded || stream.destroyed || stream.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
+          this._terminalStreams.delete(stream);
+          this._releaseStreamClient(this._terminalStreamsByIp, stream);
+          if (!stream.writableEnded && !stream.destroyed) {
+            try {
+              stream.end();
+            } catch {
+              // Ignore teardown write errors.
+            }
+          }
+          continue;
+        }
+        try {
+          stream.write(': keepalive\n\n');
+        } catch {
+          this._terminalStreams.delete(stream);
+          this._releaseStreamClient(this._terminalStreamsByIp, stream);
         }
       }
     }, 20_000);
@@ -1168,6 +1324,7 @@ export class DashboardServer {
       }
     }
     this._sseClients.clear();
+    this._sseClientsByIp.clear();
     for (const stream of this._terminalStreams) {
       try {
         stream.end();
@@ -1176,6 +1333,7 @@ export class DashboardServer {
       }
     }
     this._terminalStreams.clear();
+    this._terminalStreamsByIp.clear();
 
     const server = this._server;
     this._server = null;
@@ -1216,6 +1374,18 @@ export class DashboardServer {
     await this.stop();
     this.host = nextHost;
     return this.start();
+  }
+
+  /**
+   * Redacts sensitive fields from payloads returned to non-trusted LAN callers.
+   *
+   * @template T
+   * @param {http.IncomingMessage} req
+   * @param {T} payload
+   * @returns {T}
+   */
+  _redactForRequest(req, payload) {
+    return this._isTrustedLocalRequest(req) ? payload : /** @type {T} */ (redactLanStatusPayload(payload));
   }
 
   /**
@@ -1308,7 +1478,12 @@ export class DashboardServer {
 
       if (pathname.startsWith('/api/')) {
         const isMutation = method !== 'GET' && method !== 'HEAD';
-        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation, this.lanEnabled)) {
+        const contentLength = Number(req.headers['content-length'] || 0);
+        const isBodylessDelete =
+          method === 'DELETE' &&
+          !req.headers['transfer-encoding'] &&
+          (!Number.isFinite(contentLength) || contentLength === 0);
+        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation, this.lanEnabled, !isBodylessDelete)) {
           sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
           return;
         }
@@ -1476,7 +1651,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/browser') {
-        const snap = await this._controller.getStatusSnapshot();
+        const snap = maybeRedactSsrState(await this._controller.getStatusSnapshot());
         const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
         const snapSettings = /** @type {Record<string, unknown> | undefined} */ (snap?.settings);
         const services = Array.isArray(snap?.services)
@@ -1495,17 +1670,21 @@ export class DashboardServer {
         const hasIssue = Boolean(
           serviceEnabled && (Boolean(browserSvc?.lastError) || (browserSvc && browserSvc.state !== 'running'))
         );
-        const html = renderDashboardHtml(this._buildNavItems(), {
-          paused: Boolean(proxyInfo?.paused),
-          settings:
-            /** @type {Parameters<typeof renderDashboardHtml>[1] extends { settings?: infer S } ? S : never} */ (
-              snapSettings
-            ),
-          serviceStatus,
-          serviceEnabled,
-          hasIssue,
-          globalReadOnly: Boolean(snapSettings?.readOnlyMode),
-        });
+        const html = renderDashboardHtml(
+          this._buildNavItems(),
+          /** @type {Parameters<typeof renderDashboardHtml>[1]} */ (
+            /** @type {unknown} */ ({
+              paused: Boolean(proxyInfo?.paused),
+              settings: snapSettings,
+              serviceStatus,
+              serviceEnabled,
+              hasIssue,
+              globalReadOnly: Boolean(snapSettings?.readOnlyMode),
+              isSameMachine: sameMachine,
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
+            })
+          )
+        );
         await sendDashboardHtml(req, res, 200, html);
         return;
       }
@@ -1586,6 +1765,7 @@ export class DashboardServer {
           /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ ({
             dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
             ...connectorState,
+            isSameMachine: sameMachine,
           })
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1598,9 +1778,10 @@ export class DashboardServer {
           return;
         }
         const html = renderSshDashboardHtml(
-          /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ (
-            maybeRedactSsrState(await this._controller.getSshDashboardState())
-          )
+          /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ ({
+            ...maybeRedactSsrState(await this._controller.getSshDashboardState()),
+            isSameMachine: sameMachine,
+          })
         );
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -1613,7 +1794,10 @@ export class DashboardServer {
         }
         const html = renderDbDashboardView(
           /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (
-            maybeRedactSsrState(await this._controller.getDbDashboardState())
+            /** @type {unknown} */ ({
+              ...maybeRedactSsrState(await this._controller.getDbDashboardState()),
+              isSameMachine: sameMachine,
+            })
           )
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1626,9 +1810,10 @@ export class DashboardServer {
           return;
         }
         const html = renderAutomationDashboardView(
-          /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ (
-            maybeRedactSsrState(await this._controller.getAutomationDashboardState())
-          )
+          /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ ({
+            ...maybeRedactSsrState(await this._controller.getAutomationDashboardState()),
+            isSameMachine: sameMachine,
+          })
         );
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -1647,8 +1832,15 @@ export class DashboardServer {
         const redirectUri = `http://127.0.0.1:${this.getPort()}/connector/oauth/callback`;
         try {
           const { authorizeUrl } = await this._controller.connectorOauthStart(connId, redirectUri);
+          if (typeof authorizeUrl !== 'string' || /[\r\n]/.test(authorizeUrl)) {
+            throw new Error('Invalid OAuth authorizeUrl.');
+          }
+          const parsedAuthUrl = new URL(authorizeUrl);
+          if (parsedAuthUrl.protocol !== 'https:' && parsedAuthUrl.protocol !== 'http:') {
+            throw new Error('Unsupported OAuth authorizeUrl protocol.');
+          }
           res.writeHead(302, {
-            location: authorizeUrl,
+            location: parsedAuthUrl.toString(),
             'cache-control': 'no-store',
             'referrer-policy': 'no-referrer',
             'x-content-type-options': 'nosniff',
@@ -1700,18 +1892,20 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/hub') {
         const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
-        const [tools, snapshot, readme, version, updateLog] = await Promise.all([
+        const [tools, rawSnapshot, readme, version, updateLog] = await Promise.all([
           this._collectPlaygroundTools(),
           this._controller.getStatusSnapshot(),
           loadReadmeHtml(README_PATH, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }),
           getPackageVersion(),
-          this._controller.getUpdateLogTail
+          sameMachine && this._controller.getUpdateLogTail
             ? this._controller.getUpdateLogTail(150).catch(() => null)
             : Promise.resolve(null),
         ]);
-        const updateStatus = /** @type {Record<string, unknown> | null} */ (
+        const snapshot = maybeRedactSsrState(rawSnapshot);
+        const rawUpdateStatus = /** @type {Record<string, unknown> | null} */ (
           (this._controller.getUpdateStatus ? await this._controller.getUpdateStatus() : snapshot.update) ?? null
         );
+        const updateStatus = rawUpdateStatus ? this._redactForRequest(req, rawUpdateStatus) : null;
         const releaseObj = /** @type {{ releaseNotes?: string } | null | undefined} */ (updateStatus?.release);
         const releaseNotesHtml =
           typeof releaseObj?.releaseNotes === 'string' && releaseObj.releaseNotes.trim()
@@ -1744,7 +1938,7 @@ export class DashboardServer {
           releaseNotesHtml,
           updateLog,
           maintenance: maintenanceStatus,
-          isSameMachine: this._isTrustedLocalRequest(req),
+          isSameMachine: sameMachine,
           canRunMaintenance: this._isMaintenanceAuthorized(req),
         });
         await sendDashboardHtml(req, res, 200, html, { csp: HUB_HTML_CSP });
@@ -1842,7 +2036,11 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/terminal/stream') {
-        if (this._terminalStreams.size >= MAX_SSE_CLIENTS) {
+        const streamIp = normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
+        if (
+          this._terminalStreams.size >= MAX_SSE_CLIENTS ||
+          (this._terminalStreamsByIp.get(streamIp) ?? 0) >= MAX_SSE_CLIENTS_PER_IP
+        ) {
           sendJson(res, 503, { error: 'Too many terminal streams connected.' });
           return;
         }
@@ -1863,6 +2061,7 @@ export class DashboardServer {
           cleaned = true;
           unsub();
           this._terminalStreams.delete(res);
+          this._releaseStreamClient(this._terminalStreamsByIp, res);
           if (!res.writableEnded && !res.destroyed) {
             try {
               res.end();
@@ -1873,6 +2072,10 @@ export class DashboardServer {
         };
         try {
           replay = termSvc.pty.getRawBuffer(sid);
+          if (replay && Buffer.byteLength(replay, 'utf8') > MAX_TERMINAL_REPLAY_BYTES) {
+            replay = replay.slice(-MAX_TERMINAL_REPLAY_BYTES);
+          }
+          req.setTimeout(0);
           res.setTimeout(0);
           res.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
@@ -1881,6 +2084,7 @@ export class DashboardServer {
             'x-content-type-options': 'nosniff',
           });
           this._terminalStreams.add(res);
+          this._trackStreamClient(this._terminalStreamsByIp, streamIp, res);
           if (replay) {
             res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
           }
@@ -1987,7 +2191,7 @@ export class DashboardServer {
         }
         const status = await this._controller.probeAgent();
         this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
+        sendJson(res, 200, { ok: true, status: this._redactForRequest(req, status) });
         return;
       }
 
@@ -2004,6 +2208,10 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/agent/test') {
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: agent testing requires loopback or an allowlisted LAN IP.' });
+          return;
+        }
         if (!this._controller.testAgent) {
           sendJson(res, 501, { error: 'Task agent testing is not enabled.' });
           return;
@@ -2089,7 +2297,7 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Settings import is not enabled.' });
           return;
         }
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
         const status = await handler(body);
         this.broadcastState(status);
         sendJson(res, 200, { ok: true, status });
@@ -2143,7 +2351,7 @@ export class DashboardServer {
           });
           return;
         }
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
         const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
         const decrypted = await decryptBackupBundle(body.backup, passphrase);
         const manifest = buildBackupInspectManifest(decrypted, { includeValues: body.includeValues === true });
@@ -2163,7 +2371,7 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'Settings restore is not enabled.' });
           return;
         }
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
         const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
         const mode = body.mode === 'replace' ? 'replace' : 'merge';
         const decrypted = await decryptBackupBundle(body.backup, passphrase);
@@ -2247,18 +2455,34 @@ export class DashboardServer {
           return;
         }
         const statusSnap = await this._controller.getStatusSnapshot();
+        const proxyObj = /** @type {{ port?: number } | undefined} */ (statusSnap.proxy);
         const gatewayObj = /** @type {{ port?: number, token?: string } | undefined} */ (statusSnap.gateway);
-        const tunnelObj = /** @type {{ publicUrl?: string | null } | undefined} */ (statusSnap.tunnel);
+        const tunnelObj = /** @type {{ publicBaseUrl?: string | null, publicUrl?: string | null } | undefined} */ (
+          statusSnap.tunnel
+        );
+        const gatewayPort =
+          typeof proxyObj?.port === 'number'
+            ? proxyObj.port
+            : typeof gatewayObj?.port === 'number'
+              ? gatewayObj.port
+              : 8932;
+        const publicBaseUrl = tunnelObj?.publicBaseUrl ?? tunnelObj?.publicUrl ?? null;
+        const activeToken =
+          isSameMachineRequest(req) && typeof this._controller.getActiveGatewayToken === 'function'
+            ? this._controller.getActiveGatewayToken()
+            : typeof gatewayObj?.token === 'string'
+              ? gatewayObj.token
+              : undefined;
         try {
           const generated = buildClientConfigPayload({
             client,
             service,
-            gatewayPort: gatewayObj?.port ?? 8932,
-            token: typeof gatewayObj?.token === 'string' ? gatewayObj.token : undefined,
-            reveal,
-            publicBaseUrl: tunnelObj?.publicUrl ?? null,
+            gatewayPort,
+            token: activeToken || undefined,
+            reveal: reveal && isSameMachineRequest(req),
+            publicBaseUrl,
           });
-          const targetPath = getDefaultClientConfigPath(client);
+          const targetPath = getDefaultClientConfigPath(client, client === 'cursor' ? { global: true } : undefined);
           if (dryRun || !targetPath) {
             sendJson(res, 200, {
               ok: true,
@@ -2349,16 +2573,33 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/api/events') {
-        if (this._sseClients.size >= MAX_SSE_CLIENTS) {
+        const sseIp = normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
+        if (
+          this._sseClients.size >= MAX_SSE_CLIENTS ||
+          (this._sseClientsByIp.get(sseIp) ?? 0) >= MAX_SSE_CLIENTS_PER_IP
+        ) {
           sendJson(res, 503, { error: 'Too many SSE clients connected.' });
           return;
         }
+        let cleaned = false;
         const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
           this._sseClients.delete(res);
+          this._lanSseClients.delete(res);
+          this._releaseStreamClient(this._sseClientsByIp, res);
+          if (!res.writableEnded && !res.destroyed) {
+            try {
+              res.end();
+            } catch {
+              // Ignore teardown write errors.
+            }
+          }
         };
         req.once('close', cleanup);
         res.once('close', cleanup);
         res.once('error', cleanup);
+        req.setTimeout(0);
         res.setTimeout(0);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -2373,6 +2614,7 @@ export class DashboardServer {
             this._lanSseClients.add(res);
           }
           this._sseClients.add(res);
+          this._trackStreamClient(this._sseClientsByIp, sseIp, res);
         }
         return;
       }
@@ -2429,13 +2671,14 @@ export class DashboardServer {
         }
         const status = await this._controller.updateSettings(body);
         this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
+        sendJson(res, 200, { ok: true, status: this._redactForRequest(req, status) });
         return;
       }
 
       if (method === 'GET' && pathname === '/api/approvals') {
         const status = await this._controller.getStatusSnapshot();
-        const pending = Array.isArray(status.approvals) ? status.approvals : [];
+        const rawPending = Array.isArray(status.approvals) ? status.approvals : [];
+        const pending = this._redactForRequest(req, rawPending);
         const grants = !this._isTrustedLocalRequest(req)
           ? []
           : Array.isArray(status.approvalGrants)
@@ -2635,7 +2878,14 @@ export class DashboardServer {
           return;
         }
         const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
-        const port = typeof body.port === 'number' && Number.isInteger(body.port) ? body.port : 9222;
+        let port = 9222;
+        if (body.port !== undefined) {
+          if (typeof body.port !== 'number' || !Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
+            sendJson(res, 400, { error: 'Field "port" must be an integer between 1 and 65535.' });
+            return;
+          }
+          port = body.port;
+        }
         try {
           const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
           sendJson(res, 200, result);
@@ -2691,7 +2941,7 @@ export class DashboardServer {
           sendJson(res, 403, { error: 'Importing browser storage state is restricted to loopback requests.' });
           return;
         }
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
         const engine = typeof body.engine === 'string' ? body.engine : undefined;
         const name = typeof body.name === 'string' ? body.name : '';
         try {
@@ -2840,11 +3090,19 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
+        const forceKillPortConflict = body.forceKillPortConflict === true;
+        if (forceKillPortConflict && !this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: force-killing port conflicts requires loopback or an allowlisted LAN IP.',
+          });
+          return;
+        }
         const clientIp = normalizeIp(req.socket.remoteAddress || '');
         const result = await this._controller.runServiceSelfRepair(serviceId, {
-          isLoopback: true,
+          isLoopback: isSameMachineRequest(req),
           clientIp,
-          forceKillPortConflict: body.forceKillPortConflict === true,
+          forceKillPortConflict,
           switchPort: body.switchPort === true,
         });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
@@ -3273,17 +3531,53 @@ export class DashboardServer {
         }
         const rawSnaps = await this._controller.listFolderSnapshots();
         const snapshots = rawSnaps.map((snap) => {
+          const snapId = String(snap.id ?? '');
           const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
           const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
-          let addedLines = 0;
-          let removedLines = 0;
-          for (const part of diffLines(before, after)) {
-            const count = part.count ?? 0;
-            if (part.added) addedLines += count;
-            else if (part.removed) removedLines += count;
+          const hash = crypto.createHash('sha1').update(before).update('\0').update(after).digest('hex').slice(0, 12);
+          let cached = snapId ? this._snapshotDiffCache.get(snapId) : undefined;
+          if (
+            !cached ||
+            cached.beforeLen !== before.length ||
+            cached.afterLen !== after.length ||
+            cached.hash !== hash
+          ) {
+            let addedLines = typeof snap.addedLines === 'number' ? snap.addedLines : 0;
+            let removedLines = typeof snap.removedLines === 'number' ? snap.removedLines : 0;
+            /** @type {string} */
+            let diffText;
+            const totalBytes = Buffer.byteLength(before, 'utf8') + Buffer.byteLength(after, 'utf8');
+            if (totalBytes <= MAX_SNAPSHOT_DIFF_BYTES) {
+              if (typeof snap.addedLines !== 'number' || typeof snap.removedLines !== 'number') {
+                addedLines = 0;
+                removedLines = 0;
+                for (const part of diffLines(before, after)) {
+                  const count = part.count ?? 0;
+                  if (part.added) addedLines += count;
+                  else if (part.removed) removedLines += count;
+                }
+              }
+              const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '');
+              diffText = createTwoFilesPatch(label || 'before', label || 'after', before, after);
+            } else {
+              diffText = '(diff omitted: snapshot exceeds 256 KB)';
+            }
+            cached = {
+              beforeLen: before.length,
+              afterLen: after.length,
+              hash,
+              addedLines,
+              removedLines,
+              diff: diffText,
+            };
+            if (snapId) {
+              if (this._snapshotDiffCache.size >= MAX_SNAPSHOT_DIFF_CACHE_ENTRIES) {
+                const oldestKey = this._snapshotDiffCache.keys().next().value;
+                if (oldestKey !== undefined) this._snapshotDiffCache.delete(oldestKey);
+              }
+              this._snapshotDiffCache.set(snapId, cached);
+            }
           }
-          const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '');
-          const diffText = createTwoFilesPatch(label || 'before', label || 'after', before, after);
           return {
             id: snap.id,
             timestamp: snap.timestamp,
@@ -3291,9 +3585,9 @@ export class DashboardServer {
             mountName: snap.mountName,
             relPath: snap.relPath,
             reverted: Boolean(snap.reverted),
-            addedLines,
-            removedLines,
-            diff: diffText,
+            addedLines: cached.addedLines,
+            removedLines: cached.removedLines,
+            diff: cached.diff,
           };
         });
         sendJson(res, 200, { snapshots });
@@ -3516,6 +3810,13 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/desktop/remote/launch') {
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: launching Remote Desktop requires loopback or an allowlisted LAN IP.',
+          });
+          return;
+        }
         if (!this._controller.launchRemoteDesktop) {
           sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
           return;
@@ -3534,12 +3835,19 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/desktop/remote/install-agent') {
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: installing Remote Desktop agent requires loopback or an allowlisted LAN IP.',
+          });
+          return;
+        }
         if (!this._controller.installRemoteDesktopAgent) {
           sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
           return;
         }
         await readJsonBody(req);
-        const isLoopback = this._isMaintenanceAuthorized(req);
+        const isLoopback = isSameMachineRequest(req);
         const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const { statusCode: _statusCode, ...payload } = result;
@@ -3551,12 +3859,19 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/desktop/remote/uninstall-agent') {
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: uninstalling Remote Desktop agent requires loopback or an allowlisted LAN IP.',
+          });
+          return;
+        }
         if (!this._controller.uninstallRemoteDesktopAgent) {
           sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
           return;
         }
         await readJsonBody(req);
-        const isLoopback = this._isMaintenanceAuthorized(req);
+        const isLoopback = isSameMachineRequest(req);
         const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -3621,6 +3936,7 @@ export class DashboardServer {
         formatSafeErrorMessage,
         isSameMachineRequest: (r) => this._isTrustedLocalRequest(r),
         isMaintenanceAuthorized: (r) => this._isMaintenanceAuthorized(r),
+        redactForRequest: (r, p) => this._redactForRequest(r, p),
         normalizeIp,
       };
       if (await handleConnectorRoutes(routeCtx)) return;
@@ -3639,13 +3955,21 @@ export class DashboardServer {
           return;
         }
         const body = await readJsonBody(req);
+        const forceKillPortConflict = body.forceKillPortConflict === true;
+        if (forceKillPortConflict && !this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'Forbidden: force-killing port conflicts requires loopback or an allowlisted LAN IP.',
+          });
+          return;
+        }
         const clientIp = normalizeIp(req.socket.remoteAddress || '');
         const serviceId =
           typeof body.serviceId === 'string' && body.serviceId.trim() ? body.serviceId.trim() : undefined;
         const result = await this._controller.runSelfRepair({
-          isLoopback: true,
+          isLoopback: isSameMachineRequest(req),
           clientIp,
-          forceKillPortConflict: body.forceKillPortConflict === true,
+          forceKillPortConflict,
           switchPort: body.switchPort === true,
           ...(serviceId ? { serviceId } : {}),
         });
@@ -3750,10 +4074,10 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/maintenance/install') {
-        if (!this._isMaintenanceAuthorized(req)) {
+        if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             ok: false,
-            error: 'Forbidden: maintenance operations require loopback or enabled LAN access.',
+            error: 'Forbidden: maintenance operations require loopback or an allowlisted LAN IP.',
           });
           return;
         }
@@ -3780,8 +4104,8 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/update/apply') {
-        if (!this._isMaintenanceAuthorized(req)) {
-          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or enabled LAN access.' });
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or an allowlisted LAN IP.' });
           return;
         }
         if (!this._controller.requestUpdate) {
@@ -3807,8 +4131,8 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/update/nightly') {
-        if (!this._isMaintenanceAuthorized(req)) {
-          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or enabled LAN access.' });
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or an allowlisted LAN IP.' });
           return;
         }
         if (!this._controller.requestNightlyUpdate) {
@@ -3864,7 +4188,11 @@ export class DashboardServer {
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : String(err);
       const message = redactInlineCredentials(redactToken(rawMessage));
-      const status = /** @type {Error & { statusCode?: number }} */ (err).statusCode ?? 500;
+      const rawStatus = /** @type {Error & { statusCode?: unknown }} */ (err).statusCode;
+      const status =
+        typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599
+          ? rawStatus
+          : 500;
       if (!res.writableEnded && !res.destroyed) {
         sendJson(res, status, { error: message });
       }

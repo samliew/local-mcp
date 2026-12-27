@@ -509,6 +509,183 @@ export async function checkInvariants() {
     }
   }
 
+  // 9-service dashboard parity check: title, overview, sec-details/section-summary, role="switch", no raw checkboxes
+  const { renderDashboardHtml } = await import('../src/shared/dashboard-ui.js');
+  const { renderFolderDashboardView } = await import('../src/local-folder/dashboard-view.js');
+  const { renderTerminalDashboardView } = await import('../src/local-terminal/dashboard-view.js');
+  const { renderDesktopDashboardView } = await import('../src/local-desktop/dashboard-view.js');
+  const { renderDownloadDashboardView } = await import('../src/local-download/dashboard-view.js');
+  const { renderConnectorDashboardView } = await import('../src/local-connector/dashboard-view.js');
+  const { renderSshDashboardHtml } = await import('../src/local-ssh/dashboard-view.js');
+  const { renderDbDashboardView } = await import('../src/local-db/dashboard-view.js');
+  const { renderAutomationDashboardView } = await import('../src/local-automation/dashboard-view.js');
+
+  /** @type {Array<[string, string, string, string]>} */
+  const serviceParityViews = [
+    ['browser', 'Local Browser', 'src/shared/dashboard-ui.js', renderDashboardHtml()],
+    [
+      'folder',
+      'Local Folder',
+      'src/local-folder/dashboard-view.js',
+      renderFolderDashboardView({
+        services: [],
+        mounts: [],
+        presets: [],
+        snapshots: [],
+        audit: [],
+        readOnly: false,
+        shellEnabled: false,
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'terminal',
+      'Local Terminal',
+      'src/local-terminal/dashboard-view.js',
+      renderTerminalDashboardView({
+        services: [],
+        sessions: [],
+        readOnly: false,
+        approvalRequired: false,
+        maxSessions: 5,
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'desktop',
+      'Local Desktop',
+      'src/local-desktop/dashboard-view.js',
+      renderDesktopDashboardView({
+        services: [],
+        readOnly: false,
+        allowScreenCapture: true,
+        allowClipboardWrite: false,
+        maxImageWidth: 1280,
+        imageQuality: 80,
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'download',
+      'Local Download',
+      'src/local-download/dashboard-view.js',
+      renderDownloadDashboardView({ services: [], readOnly: false, downloads: [], globalReadOnly: true }),
+    ],
+    [
+      'connector',
+      'Local Connector',
+      'src/local-connector/dashboard-view.js',
+      renderConnectorDashboardView({
+        enabled: true,
+        state: 'running',
+        readOnly: false,
+        connections: [],
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'ssh',
+      'Local SSH',
+      'src/local-ssh/dashboard-view.js',
+      renderSshDashboardHtml({
+        settings: {},
+        status: { state: 'running', hosts: [] },
+        services: [],
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'db',
+      'Local DB',
+      'src/local-db/dashboard-view.js',
+      renderDbDashboardView({
+        settings: {},
+        status: { state: 'running', connections: [] },
+        services: [],
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'automation',
+      'Local Automation',
+      'src/local-automation/dashboard-view.js',
+      renderAutomationDashboardView({
+        settings: {},
+        status: { state: 'running' },
+        services: [],
+        globalReadOnly: true,
+      }),
+    ],
+  ];
+
+  for (const [svcId, expectedTitle, viewRel, html] of serviceParityViews) {
+    const viewSrc = await readFile(path.join(ROOT, viewRel), 'utf8');
+    if (!new RegExp(`title:\\s*['"]${expectedTitle}['"]`).test(viewSrc)) {
+      issues.push({
+        file: viewRel,
+        line: 1,
+        rule: 'dashboard-parity-title',
+        message: `Service \`${svcId}\` view must pass \`title: '${expectedTitle}'\` (without appending \`— local-mcp\`).`,
+        fix: `Set \`title: '${expectedTitle}'\` in \`renderDashboardShell({...})\` inside ${viewRel}.`,
+      });
+    }
+    if (!/\bglobalReadOnly\b/.test(viewSrc)) {
+      issues.push({
+        file: viewRel,
+        line: 1,
+        rule: 'dashboard-parity-global-readonly',
+        message: `Service \`${svcId}\` view does not reference \`globalReadOnly\`.`,
+        fix: `Pass \`globalReadOnly: s.readOnlyMode\` into the overview card / view state in ${viewRel}.`,
+      });
+    }
+    if (!/id="sec-[a-z-]*overview"/.test(html)) {
+      issues.push({
+        file: viewRel,
+        line: 1,
+        rule: 'dashboard-parity-overview',
+        message: `Service \`${svcId}\` rendered HTML is missing \`#sec-overview\` / \`#sec-${svcId}-overview\`.`,
+        fix: `Add an overview section with \`id="sec-${svcId}-overview"\` (or \`id="sec-overview"\`).`,
+      });
+    }
+    if (!/class="[^"]*\bsec-details\b/.test(html) || !/class="[^"]*\bsection-summary\b/.test(html)) {
+      issues.push({
+        file: viewRel,
+        line: 1,
+        rule: 'dashboard-parity-details',
+        message: `Service \`${svcId}\` rendered HTML is missing \`sec-details\` / \`section-summary\` classes.`,
+        fix: 'Use `class="sec-details"` and `class="section-summary"` for collapsible sections.',
+      });
+    }
+    // Check checkboxes outside inline <script> blocks
+    const htmlNoScripts = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    const cbRegex = /<input\b[^>]*\btype=["']checkbox["'][^>]*>/gi;
+    let cbMatch;
+    while ((cbMatch = cbRegex.exec(htmlNoScripts)) !== null) {
+      const tag = cbMatch[0];
+      const before = htmlNoScripts.slice(Math.max(0, cbMatch.index - 120), cbMatch.index);
+      const inSwitch = /class="[^"]*\bswitch\b[^"]*"\s*>\s*$/.test(before);
+      const inAllowedWrapper = /class="[^"]*\b(?:switch|chip-check|row-select-check)\b[^"]*"[^>]*>\s*$/.test(before);
+      if (inSwitch && !/\brole=["']switch["']/i.test(tag)) {
+        issues.push({
+          file: viewRel,
+          line: 1,
+          rule: 'dashboard-parity-switch-role',
+          message: `Checkbox inside \`.switch\` is missing \`role="switch"\` in ${svcId}: ${tag.slice(0, 80)}`,
+          fix: 'Use `renderSwitchHtml()` or add `role="switch"` to the `<input type="checkbox">`.',
+        });
+      }
+      if (!inAllowedWrapper && !/\b(?:chip-check|row-select-check)\b/.test(tag)) {
+        issues.push({
+          file: viewRel,
+          line: 1,
+          rule: 'dashboard-parity-raw-checkbox',
+          message: `Raw checkbox outside \`.switch\`/\`.chip-check\`/\`.row-select-check\` in ${svcId}: ${tag.slice(0, 80)}`,
+          fix: 'Wrap the checkbox in `.switch` (with `role="switch"`), `.chip-check`, or `.row-select-check`.',
+        });
+      }
+    }
+  }
+
   return issues;
 }
 

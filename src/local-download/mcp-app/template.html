@@ -62,7 +62,13 @@
     <section id="panel-queue" role="tabpanel" aria-labelledby="tab-btn-queue">
       <div class="card">
         <div class="add-bar">
-          <input id="input-dl-url" type="text" placeholder="https://example.com/file.zip" disabled />
+          <input
+            id="input-dl-url"
+            type="text"
+            aria-label="Download URL"
+            placeholder="https://example.com/file.zip"
+            disabled
+          />
           <button id="btn-add-dl" class="primary" type="button" disabled>Add</button>
         </div>
         <div id="queue-wrap" class="empty">Loading downloads…</div>

@@ -39,9 +39,10 @@ import { listConnectorPresets } from './presets.js';
  * Renders SSR rows for the Connections table.
  *
  * @param {Array<Record<string, unknown>>} connections
+ * @param {boolean} [isSameMachine]
  * @returns {string}
  */
-function renderConnectionRowsHtml(connections) {
+function renderConnectionRowsHtml(connections, isSameMachine = true) {
   const list = Array.isArray(connections) ? connections : [];
   if (list.length === 0) {
     return renderEmptyTableRowHtml(
@@ -107,11 +108,13 @@ function renderConnectionRowsHtml(connections) {
               authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials'
                 ? oauthConnected
                   ? `<button type="button" class="btn btn-sm warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
-                  : `<button type="button" class="btn btn-sm primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
+                  : isSameMachine
+                    ? `<button type="button" class="btn btn-sm primary" data-action="conn-oauth-connect" data-conn-id="${escapeHtml(id)}">Connect</button>`
+                    : `<button type="button" class="btn btn-sm" disabled aria-disabled="true" data-loopback-locked="true" data-tooltip="OAuth connection must be started from the same machine.">Connect</button>`
                 : ''
             }
             <button type="button" class="btn btn-icon" data-action="conn-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit connection">${ICONS.pencil}</button>
-            <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-enabled="${enabled ? 'false' : 'true'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
+            <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" data-enabled="${enabled ? 'false' : 'true'}" aria-pressed="${enabled ? 'true' : 'false'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
             <button type="button" class="btn btn-icon btn-danger-hover" data-action="conn-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete connection">${ICONS.trash}</button>
           </div>
         </td>
@@ -154,6 +157,53 @@ function renderConnectorWidgetsScript(opts) {
         }
       }
 
+      function setModalError(errorElId, msg) {
+        const el = document.getElementById(errorElId);
+        if (!el) return;
+        if (msg) {
+          el.textContent = msg;
+          el.classList.remove('hidden');
+        } else {
+          el.textContent = '';
+          el.classList.add('hidden');
+        }
+      }
+
+      function clearSecretFields() {
+        [
+          'conn-secret-id',
+          'conn-secret-token',
+          'conn-secret-webhook-url',
+          'conn-secret-username',
+          'conn-secret-password',
+          'conn-secret-client-secret',
+        ].forEach((fid) => {
+          const el = document.getElementById(fid);
+          if (el && 'value' in el) el.value = '';
+        });
+        const secretHint = document.getElementById('conn-secret-hint');
+        if (secretHint) {
+          secretHint.textContent = 'Select a connection ID to set or replace credentials. Stored values are never displayed.';
+        }
+        setModalError('conn-secrets-error', '');
+      }
+
+      function clearActionFields() {
+        [
+          'conn-action-conn-id',
+          'conn-action-id',
+          'conn-action-name',
+          'conn-action-path',
+          'conn-action-desc',
+        ].forEach((fid) => {
+          const el = document.getElementById(fid);
+          if (el && 'value' in el) el.value = '';
+        });
+        const methodEl = document.getElementById('conn-action-method');
+        if (methodEl && 'value' in methodEl) methodEl.value = 'GET';
+        setModalError('conn-actions-error', '');
+      }
+
       function populateConnectionForm(conn) {
         const setVal = (id, val) => {
           const el = document.getElementById(id);
@@ -163,7 +213,13 @@ function renderConnectorWidgetsScript(opts) {
           const el = document.getElementById(id);
           if (el && 'checked' in el) el.checked = Boolean(val);
         };
+        const idEl = document.getElementById('conn-id');
+        setModalError('conn-editor-error', '');
         if (!conn) {
+          if (idEl instanceof HTMLInputElement) {
+            idEl.disabled = false;
+            idEl.removeAttribute('title');
+          }
           setVal('conn-id', '');
           setVal('conn-name', '');
           setVal('conn-preset', 'custom');
@@ -194,14 +250,18 @@ function renderConnectorWidgetsScript(opts) {
           setVal('conn-mcp-timeout', '30000');
           setChk('conn-readonly', false);
           setChk('conn-enabled', true);
-          setVal('conn-secret-id', '');
-          setVal('conn-action-conn-id', '');
+          clearSecretFields();
+          clearActionFields();
           updateAuthVisibility();
           return;
         }
         const auth = conn.auth || { type: 'none' };
         const apiKeyCfg = auth.apiKey || {};
         const oauth2Cfg = auth.oauth2 || {};
+        if (idEl instanceof HTMLInputElement) {
+          idEl.disabled = true;
+          idEl.setAttribute('title', 'Connection ID cannot be changed after creation.');
+        }
         setVal('conn-id', conn.id || '');
         setVal('conn-name', conn.name || '');
         setVal('conn-preset', conn.presetId || 'custom');
@@ -232,6 +292,8 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-mcp-timeout', String(conn.requestTimeoutMs || 30000));
         setChk('conn-readonly', Boolean(conn.readOnly));
         setChk('conn-enabled', conn.enabled !== false);
+        clearSecretFields();
+        clearActionFields();
         setVal('conn-secret-id', conn.id || '');
         setVal('conn-action-conn-id', conn.id || '');
         const secretHint = document.getElementById('conn-secret-hint');
@@ -303,8 +365,39 @@ function renderConnectorWidgetsScript(opts) {
         const authEl = document.getElementById('conn-auth-type');
         if (kindEl) kindEl.onchange = updateAuthVisibility;
         if (authEl) authEl.onchange = updateAuthVisibility;
+        const editorModal = document.getElementById('conn-editor-modal');
+        if (editorModal && !editorModal.dataset.lmcpCloseBound) {
+          editorModal.dataset.lmcpCloseBound = '1';
+          editorModal.addEventListener('close', () => {
+            setModalError('conn-editor-error', '');
+          });
+        }
+        const secretsModal = document.getElementById('conn-secrets-modal');
+        if (secretsModal && !secretsModal.dataset.lmcpCloseBound) {
+          secretsModal.dataset.lmcpCloseBound = '1';
+          secretsModal.addEventListener('close', () => {
+            clearSecretFields();
+          });
+        }
+        const actionsModal = document.getElementById('conn-actions-modal');
+        if (actionsModal && !actionsModal.dataset.lmcpCloseBound) {
+          actionsModal.dataset.lmcpCloseBound = '1';
+          actionsModal.addEventListener('close', () => {
+            setModalError('conn-actions-error', '');
+          });
+        }
         updateAuthVisibility();
       }
+
+      const handleModalInputClear = (ev) => {
+        const target = ev.target;
+        if (!(target instanceof HTMLElement) || !target.closest) return;
+        if (target.closest('#conn-editor-modal')) setModalError('conn-editor-error', '');
+        if (target.closest('#conn-secrets-modal')) setModalError('conn-secrets-error', '');
+        if (target.closest('#conn-actions-modal')) setModalError('conn-actions-error', '');
+      };
+      document.addEventListener('input', handleModalInputClear);
+      document.addEventListener('change', handleModalInputClear);
 
       window.lmcpConnectorHelpers = {
         populateById: (id) => {
@@ -312,10 +405,15 @@ function renderConnectorWidgetsScript(opts) {
           const conn = (connState.connections || []).find((c) => c.id === id);
           if (conn) {
             populateConnectionForm(conn);
+          } else {
+            populateConnectionForm(null);
           }
         },
         resetForm: () => populateConnectionForm(null),
         applyPreset: applyPresetToForm,
+        clearSecretFields,
+        clearActionFields,
+        setModalError,
       };
 
       window.addEventListener('lmcp:view-refreshed', bindFormListeners);
@@ -335,6 +433,14 @@ function renderConnectorWidgetsScript(opts) {
           toast('OAuth connected for "' + oauthId + '"', 'success');
         } else if (oauthStatus === 'error') {
           toast('OAuth failed: ' + (params.get('reason') || 'unknown error'), 'error');
+        }
+        if (oauthStatus || params.has('reason')) {
+          params.delete('oauth');
+          params.delete('reason');
+          params.delete('id');
+          const nextQs = params.toString();
+          const nextUrl = window.location.pathname + (nextQs ? '?' + nextQs : '') + window.location.hash;
+          window.history.replaceState({}, '', nextUrl);
         }
       } catch {}
     })();
@@ -417,6 +523,7 @@ export function renderConnectorDashboardView(state) {
       ? /** @type {any} */ (state.urls).openApiUrl
       : null;
   const availableCount = tools.filter((t) => t.active !== false).length;
+  const isSameMachine = state.isSameMachine !== false;
 
   const pageMetaJson = JSON.stringify({
     connections,
@@ -487,7 +594,7 @@ export function renderConnectorDashboardView(state) {
             <div class="card overview-card">
               <h2>Connections</h2>
               <div class="metric">${enabledCount} / ${connections.length}</div>
-              <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount} • OAuth Redirect: <span class="mono">${escapeHtml(redirectUri)}</span></div>
+              <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount} • OAuth Redirect: <span class="mono mono-url">${escapeHtml(redirectUri)}</span></div>
               <div class="controls">
                 <a class="btn" href="#sec-connector-connections">Connections</a>
               </div>
@@ -539,7 +646,7 @@ export function renderConnectorDashboardView(state) {
                 </tr>
               </thead>
               <tbody id="conn-table-tbody">
-                ${renderConnectionRowsHtml(connections)}
+                ${renderConnectionRowsHtml(connections, isSameMachine)}
               </tbody>
             </table>
           </div>
@@ -555,12 +662,12 @@ export function renderConnectorDashboardView(state) {
             </div>
             <div class="row mt-10">
               <div class="field">
-                <label for="conn-id">Connection ID (slug)</label>
-                <input id="conn-id" type="text" data-no-autosave="true" placeholder="e.g. github-personal" />
+                <label for="conn-id">Connection ID (slug) *</label>
+                <input id="conn-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" data-no-autosave="true" placeholder="e.g. github-personal" />
               </div>
               <div class="field">
-                <label for="conn-name">Display Name</label>
-                <input id="conn-name" type="text" data-no-autosave="true" placeholder="e.g. GitHub" />
+                <label for="conn-name">Display Name *</label>
+                <input id="conn-name" type="text" required data-no-autosave="true" placeholder="e.g. GitHub" />
               </div>
               <div class="field">
                 <label for="conn-kind">Kind</label>
@@ -619,7 +726,7 @@ export function renderConnectorDashboardView(state) {
               </div>
 
               <div id="conn-oauth-fields" class="mt-10">
-                <div class="field-desc">Register this exact Redirect URI in your OAuth app: <code class="mono">${escapeHtml(redirectUri)}</code></div>
+                <div class="field-desc">Register this exact Redirect URI in your OAuth app: <code class="mono mono-url">${escapeHtml(redirectUri)}</code></div>
                 <div class="row mt-10">
                   <div class="field">
                     <label for="conn-oauth-grant">Grant Type</label>
@@ -733,18 +840,19 @@ export function renderConnectorDashboardView(state) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="conn-readonly">
                       <span class="toggle-title">Connection Read-Only</span>
-                      <span class="switch"><input id="conn-readonly" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                      <span class="switch"><input id="conn-readonly" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
                     </label>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="conn-enabled">
                       <span class="toggle-title">Connection Enabled</span>
-                      <span class="switch"><input id="conn-enabled" type="checkbox" data-no-autosave="true" checked /><span class="slider"></span></span>
+                      <span class="switch"><input id="conn-enabled" type="checkbox" role="switch" data-no-autosave="true" checked /><span class="slider"></span></span>
                     </label>
                   </div>
                 </div>
               </div>
             </div>
+            <div id="conn-editor-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="conn-save">Save Connection</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
@@ -759,8 +867,8 @@ export function renderConnectorDashboardView(state) {
             <div id="conn-secret-hint" class="field-desc">Select a connection ID to set or replace credentials. Stored values are never displayed.</div>
             <div class="row mt-10">
               <div class="field">
-                <label for="conn-secret-id">Connection ID</label>
-                <input id="conn-secret-id" type="text" data-no-autosave="true" placeholder="e.g. github-personal" />
+                <label for="conn-secret-id">Connection ID *</label>
+                <input id="conn-secret-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" autocomplete="off" data-no-autosave="true" placeholder="e.g. github-personal" />
               </div>
               <div class="field">
                 <label for="conn-secret-token">Bearer Token / API Key</label>
@@ -773,14 +881,19 @@ export function renderConnectorDashboardView(state) {
             </div>
             <div class="row mt-10">
               <div class="field">
-                <label for="conn-secret-username">Basic Auth Username / OAuth Client ID</label>
-                <input id="conn-secret-username" type="text" autocomplete="off" data-no-autosave="true" placeholder="Username or Client ID" />
+                <label for="conn-secret-username">Basic Auth Username</label>
+                <input id="conn-secret-username" type="text" autocomplete="off" data-no-autosave="true" placeholder="Username" />
               </div>
               <div class="field">
-                <label for="conn-secret-password">Basic Auth Password / OAuth Client Secret</label>
+                <label for="conn-secret-password">Basic Auth Password</label>
                 <input id="conn-secret-password" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
+              <div class="field">
+                <label for="conn-secret-client-secret">OAuth Client Secret</label>
+                <input id="conn-secret-client-secret" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
             </div>
+            <div id="conn-secrets-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="conn-save-secrets">Save Credentials</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
@@ -795,12 +908,12 @@ export function renderConnectorDashboardView(state) {
             <div class="field-desc">Example: <code>list-issues</code> → <code>GET /repos/{owner}/{repo}/issues</code></div>
             <div class="row mt-10">
               <div class="field">
-                <label for="conn-action-conn-id">Connection ID</label>
-                <input id="conn-action-conn-id" type="text" data-no-autosave="true" placeholder="e.g. github-personal" />
+                <label for="conn-action-conn-id">Connection ID *</label>
+                <input id="conn-action-conn-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" data-no-autosave="true" placeholder="e.g. github-personal" />
               </div>
               <div class="field">
-                <label for="conn-action-id">Action ID (slug)</label>
-                <input id="conn-action-id" type="text" data-no-autosave="true" placeholder="e.g. list-issues" />
+                <label for="conn-action-id">Action ID (slug) *</label>
+                <input id="conn-action-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" data-no-autosave="true" placeholder="e.g. list-issues" />
               </div>
               <div class="field">
                 <label for="conn-action-name">Action Name</label>
@@ -819,14 +932,15 @@ export function renderConnectorDashboardView(state) {
                 </select>
               </div>
               <div class="field">
-                <label for="conn-action-path">Path Template</label>
-                <input id="conn-action-path" type="text" data-no-autosave="true" placeholder="/repos/{owner}/{repo}/issues" />
+                <label for="conn-action-path">Path Template *</label>
+                <input id="conn-action-path" type="text" required data-no-autosave="true" placeholder="/repos/{owner}/{repo}/issues" />
               </div>
               <div class="field">
                 <label for="conn-action-desc">Description (optional)</label>
                 <input id="conn-action-desc" type="text" data-no-autosave="true" placeholder="Returns open issues for a repository" />
               </div>
             </div>
+            <div id="conn-actions-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn danger" data-action="conn-action-delete">Delete</button>
               <button type="button" class="btn primary" data-action="conn-action-save">Save Action</button>
@@ -946,7 +1060,7 @@ export function renderConnectorDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-conn-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-conn-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-conn-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks POST/PUT/PATCH/DELETE, GraphQL mutations, and webhooks while allowing GET and GraphQL queries.</div>
                 </div>
@@ -1047,10 +1161,49 @@ export function renderConnectorDashboardView(state) {
           const el = document.getElementById(id);
           return Boolean(el && 'checked' in el && el.checked);
         };
+        const setErr = (msg, focusId) => {
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+            window.lmcpConnectorHelpers.setModalError('conn-editor-error', msg);
+          }
+          if (focusId) {
+            const fel = document.getElementById(focusId);
+            if (fel instanceof HTMLElement) fel.focus();
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        const isHttpUrl = (u) => {
+          try {
+            const parsed = new URL(u);
+            return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+          } catch {
+            return false;
+          }
+        };
+        const slugRe = /^[a-z0-9][a-z0-9-]{0,47}$/;
+        setErr('');
+        const connId = val('conn-id').toLowerCase();
+        const connName = val('conn-name');
+        if (!connId || !slugRe.test(connId)) {
+          setErr('Connection ID must start with a letter or digit and use only lowercase letters, digits, or hyphens (max 48 chars).', 'conn-id');
+          return;
+        }
+        if (!connName) {
+          setErr('Display Name is required.', 'conn-name');
+          return;
+        }
         const kind = val('conn-kind') || 'rest';
         const isMcpStdio = kind === 'mcp-stdio';
         const isMcp = isMcpStdio || kind === 'mcp-http';
         const isApi = kind !== 'webhook' && !isMcpStdio;
+        const baseUrl = isApi ? val('conn-base-url') : '';
+        if (isApi && (!baseUrl || !isHttpUrl(baseUrl))) {
+          setErr('Base URL must be a valid http:// or https:// URL.', 'conn-base-url');
+          return;
+        }
+        if (isMcpStdio && !val('conn-mcp-command')) {
+          setErr('Command is required for stdio MCP servers.', 'conn-mcp-command');
+          return;
+        }
         const authType = kind === 'webhook' || isMcpStdio ? 'none' : (val('conn-auth-type') || 'none');
         let auth = { type: authType };
         if (authType === 'apiKey') {
@@ -1063,33 +1216,62 @@ export function renderConnectorDashboardView(state) {
             },
           };
         } else if (authType === 'oauth2') {
+          const oauthGrant = val('conn-oauth-grant') || 'authorization_code';
+          const authUrl = val('conn-oauth-auth-url');
+          const tokenUrl = val('conn-oauth-token-url');
+          if (oauthGrant !== 'client_credentials' && (!authUrl || !isHttpUrl(authUrl))) {
+            setErr('Authorization URL must be a valid http:// or https:// URL.', 'conn-oauth-auth-url');
+            return;
+          }
+          if (!tokenUrl || !isHttpUrl(tokenUrl)) {
+            setErr('Token URL must be a valid http:// or https:// URL.', 'conn-oauth-token-url');
+            return;
+          }
           auth = {
             type: 'oauth2',
             oauth2: {
-              grant: val('conn-oauth-grant') || 'authorization_code',
+              grant: oauthGrant,
               clientId: val('conn-oauth-client-id'),
-              authorizeUrl: val('conn-oauth-auth-url'),
-              tokenUrl: val('conn-oauth-token-url'),
+              authorizeUrl: authUrl,
+              tokenUrl,
               scopes: val('conn-oauth-scopes').split(',').map((s) => s.trim()).filter(Boolean),
-              usePkce: true,
+              usePkce: oauthGrant !== 'client_credentials',
               tokenAuthMethod: val('conn-oauth-token-auth') || 'client_secret_post',
             },
           };
         }
+        const rateRaw = val('conn-rate-limit');
+        const rateNum = rateRaw === '' ? 60 : Number(rateRaw);
+        if (!Number.isInteger(rateNum) || rateNum < 1 || rateNum > 6000) {
+          setErr('Rate Limit must be a whole number between 1 and 6000.', 'conn-rate-limit');
+          return;
+        }
+        const maxToolsRaw = val('conn-mcp-max-tools');
+        const maxToolsNum = maxToolsRaw === '' ? 50 : Number(maxToolsRaw);
+        if (isMcp && (!Number.isInteger(maxToolsNum) || maxToolsNum < 1 || maxToolsNum > 200)) {
+          setErr('Max Tools must be a whole number between 1 and 200.', 'conn-mcp-max-tools');
+          return;
+        }
+        const timeoutRaw = val('conn-mcp-timeout');
+        const timeoutNum = timeoutRaw === '' ? 30000 : Number(timeoutRaw);
+        if (isMcp && (!Number.isInteger(timeoutNum) || timeoutNum < 1000 || timeoutNum > 300000)) {
+          setErr('Timeout (ms) must be a whole number between 1000 and 300000.', 'conn-mcp-timeout');
+          return;
+        }
         const pathAllowlist = val('conn-allowlist').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
         const payload = {
-          id: val('conn-id'),
-          name: val('conn-name'),
+          id: connId,
+          name: connName,
           presetId: val('conn-preset') || 'custom',
           kind,
-          baseUrl: isApi ? val('conn-base-url') : '',
+          baseUrl,
           graphqlPath: val('conn-graphql-path') || undefined,
           webhookTemplateType: val('conn-webhook-format') || 'generic',
           auth,
           pathAllowlist,
           readOnly: chk('conn-readonly'),
           requireApproval: val('conn-approval') || 'writes',
-          rateLimitPerMin: Number(val('conn-rate-limit') || 60),
+          rateLimitPerMin: rateNum,
           enabled: chk('conn-enabled'),
           notes: val('conn-notes'),
           ...(isMcpStdio
@@ -1103,8 +1285,8 @@ export function renderConnectorDashboardView(state) {
             ? {
                 allowedTools: val('conn-mcp-allowlist').split(',').map((s) => s.trim()).filter(Boolean),
                 blockedTools: val('conn-mcp-blocklist').split(',').map((s) => s.trim()).filter(Boolean),
-                maxTools: Number(val('conn-mcp-max-tools') || 50),
-                requestTimeoutMs: Number(val('conn-mcp-timeout') || 30000),
+                maxTools: maxToolsNum,
+                requestTimeoutMs: timeoutNum,
               }
             : {}),
         };
@@ -1112,11 +1294,12 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/connections', payload);
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-editor-modal');
-          window.showToast('Connection "' + payload.id + '" saved', { type: 'success' });
+          window.showToast('Connection "' + payload.name + '" saved', { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Save failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          const msg = err && err.message ? err.message : String(err);
+          setErr('Save failed: ' + msg);
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
@@ -1127,40 +1310,61 @@ export function renderConnectorDashboardView(state) {
           const el = document.getElementById(id);
           return el && 'value' in el ? String(el.value).trim() : '';
         };
-        const id = val('conn-secret-id');
-        if (!id) {
-          window.showToast('Enter a Connection ID first.', { type: 'error' });
+        const setErr = (msg, focusId) => {
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+            window.lmcpConnectorHelpers.setModalError('conn-secrets-error', msg);
+          }
+          if (focusId) {
+            const fel = document.getElementById(focusId);
+            if (fel instanceof HTMLElement) fel.focus();
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        setErr('');
+        const id = val('conn-secret-id').toLowerCase();
+        if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) {
+          setErr('Enter a valid Connection ID first.', 'conn-secret-id');
           return;
         }
         const secrets = {};
         const tok = val('conn-secret-token');
         const wh = val('conn-secret-webhook-url');
         const user = val('conn-secret-username');
-        const pass = val('conn-secret-password');
-        if (tok) {
-          secrets.apiKey = tok;
+        const passEl = document.getElementById('conn-secret-password');
+        const pass = passEl && 'value' in passEl ? String(passEl.value) : '';
+        const clientSecretEl = document.getElementById('conn-secret-client-secret');
+        const clientSecret = clientSecretEl && 'value' in clientSecretEl ? String(clientSecretEl.value) : '';
+        if (wh) {
+          try {
+            const parsedWh = new URL(wh);
+            if (parsedWh.protocol !== 'http:' && parsedWh.protocol !== 'https:') throw new Error('scheme');
+          } catch {
+            setErr('Webhook URL must be a valid http:// or https:// URL.', 'conn-secret-webhook-url');
+            return;
+          }
+          secrets.webhookUrl = wh;
         }
-        if (wh) secrets.webhookUrl = wh;
-        if (user) {
-          secrets.username = user;
-        }
-        if (pass) {
-          secrets.password = pass;
-          secrets.clientSecret = pass;
+        if (tok) secrets.apiKey = tok;
+        if (user) secrets.username = user;
+        if (pass) secrets.password = pass;
+        if (clientSecret) secrets.clientSecret = clientSecret;
+        if (Object.keys(secrets).length === 0) {
+          setErr('Enter at least one credential field to update.');
+          return;
         }
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/connector/secrets', { id, secrets });
-          ['conn-secret-token', 'conn-secret-webhook-url', 'conn-secret-password'].forEach((fid) => {
-            const el = document.getElementById(fid);
-            if (el && 'value' in el) el.value = '';
-          });
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.clearSecretFields) {
+            window.lmcpConnectorHelpers.clearSecretFields();
+          }
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-secrets-modal');
           window.showToast('Credentials updated for "' + id + '"', { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Secret update failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          const msg = err && err.message ? err.message : String(err);
+          setErr('Secret update failed: ' + msg);
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
@@ -1183,20 +1387,22 @@ export function renderConnectorDashboardView(state) {
       }
       if (action === 'conn-toggle') {
         const id = btn.getAttribute('data-conn-id') || '';
+        const name = btn.getAttribute('data-conn-name') || id;
         const enabled = btn.getAttribute('data-enabled') === 'true';
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/connector/toggle', { id, enabled });
           btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+          btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
           btn.setAttribute('data-tooltip', enabled ? 'Disable connection' : 'Enable connection');
-          btn.setAttribute('aria-label', (enabled ? 'Disable ' : 'Enable ') + id);
+          btn.setAttribute('aria-label', (enabled ? 'Disable ' : 'Enable ') + name);
           btn.classList.toggle('btn-danger-hover', enabled);
           const statusPill = btn.closest('tr')?.querySelector('[data-conn-status]');
           if (statusPill) {
             statusPill.textContent = enabled ? 'Enabled' : 'Disabled';
             statusPill.classList.toggle('ok', enabled);
           }
-          window.showToast('Connection "' + id + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
+          window.showToast('Connection "' + name + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
@@ -1230,6 +1436,7 @@ export function renderConnectorDashboardView(state) {
         return;
       }
       if (action === 'conn-oauth-connect') {
+        if (btn.getAttribute('data-loopback-locked') === 'true' || btn.disabled) return;
         const id = btn.getAttribute('data-conn-id') || '';
         window.location.href = '/connector/oauth/start?id=' + encodeURIComponent(id);
         return;
@@ -1284,13 +1491,34 @@ export function renderConnectorDashboardView(state) {
           const el = document.getElementById(id);
           return el && 'value' in el ? String(el.value).trim() : '';
         };
-        const connectionId = val('conn-action-conn-id');
-        const actionId = val('conn-action-id');
-        if (!connectionId || !actionId) {
-          window.showToast('Enter both Connection ID and Action ID.', { type: 'error' });
+        const setErr = (msg, focusId) => {
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+            window.lmcpConnectorHelpers.setModalError('conn-actions-error', msg);
+          }
+          if (focusId) {
+            const fel = document.getElementById(focusId);
+            if (fel instanceof HTMLElement) fel.focus();
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        setErr('');
+        const connectionId = val('conn-action-conn-id').toLowerCase();
+        const actionId = val('conn-action-id').toLowerCase();
+        const slugRe = /^[a-z0-9][a-z0-9-]{0,47}$/;
+        if (!connectionId || !slugRe.test(connectionId)) {
+          setErr('Enter a valid Connection ID.', 'conn-action-conn-id');
+          return;
+        }
+        if (!actionId || !slugRe.test(actionId)) {
+          setErr('Enter a valid Action ID (slug).', 'conn-action-id');
           return;
         }
         const op = action === 'conn-action-delete' ? 'delete' : 'upsert';
+        const pathTemplate = val('conn-action-path');
+        if (op === 'upsert' && (!pathTemplate || !pathTemplate.startsWith('/'))) {
+          setErr('Path Template must start with "/".', 'conn-action-path');
+          return;
+        }
         if (op === 'delete') {
           const ok = await window.lmcpConfirm({
             title: 'Delete Saved Action',
@@ -1309,19 +1537,23 @@ export function renderConnectorDashboardView(state) {
                 id: actionId,
                 name: val('conn-action-name') || actionId,
                 method: val('conn-action-method') || 'GET',
-                pathTemplate: val('conn-action-path'),
+                pathTemplate,
                 description: val('conn-action-desc'),
               },
             };
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/connector/actions', body);
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.clearActionFields) {
+            window.lmcpConnectorHelpers.clearActionFields();
+          }
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-actions-modal');
           window.showToast('Saved Action "' + actionId + '" ' + (op === 'delete' ? 'deleted' : 'saved'), { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
           await refreshView();
         } catch (err) {
-          window.showToast('Saved Action error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          const msg = err && err.message ? err.message : String(err);
+          setErr('Saved Action error: ' + msg);
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }

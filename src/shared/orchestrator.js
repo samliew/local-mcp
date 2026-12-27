@@ -967,6 +967,7 @@ export class LocalBrowserMcpOrchestrator {
       controller: {
         getStatusSnapshot: () => this.getStatusSnapshot(true, true),
         getMetricsSnapshot: () => this.getMetricsSnapshot(),
+        getActiveGatewayToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
         setPaused: async (paused) => {
           const next = paused === undefined ? !this.proxy.isPaused() : paused;
           this.proxy.setPaused(next);

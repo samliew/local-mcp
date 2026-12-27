@@ -27,6 +27,7 @@ export function renderPlaygroundParts(tools) {
           <input type="search" id="pg-search" placeholder="Filter tools..." aria-label="Filter tools" />
         </div>
         <div id="pg-tool-list" class="playground-tool-list" role="listbox" aria-label="Available MCP tools"></div>
+        <p id="pg-empty" class="muted hidden">No matching tools.</p>
       </section>
 
       <section class="panel playground-main">
@@ -40,6 +41,10 @@ export function renderPlaygroundParts(tools) {
           <details class="playground-raw-toggle">
             <summary>Raw JSON Arguments</summary>
             <textarea id="pg-raw-json" rows="5" class="mono" spellcheck="false" aria-label="Raw JSON arguments" data-lmcp-editor="json">{}</textarea>
+            <div class="row mt-6">
+              <span id="pg-raw-warning" class="muted playground-hint hidden" role="status" aria-live="polite">Manual JSON edits active — form changes will not overwrite them.</span>
+              <button type="button" id="pg-raw-reset" class="btn btn-sm hidden">Sync from Form</button>
+            </div>
           </details>
           <div class="row-actions">
             <button type="submit" id="pg-run-btn" class="btn primary" disabled>Execute Tool</button>
@@ -49,7 +54,7 @@ export function renderPlaygroundParts(tools) {
         <div class="playground-result-wrap">
           <h3>Result</h3>
           <div id="pg-image-preview" class="playground-image-preview hidden"></div>
-          <pre id="pg-result" class="snippet playground-result">No execution yet.</pre>
+          <pre id="pg-result" class="snippet playground-result" tabindex="0" role="region" aria-label="Tool execution result">No execution yet.</pre>
         </div>
       </section>
     </div>
@@ -61,17 +66,33 @@ export function renderPlaygroundParts(tools) {
   const serviceEl = document.getElementById('pg-service-filter');
   const searchEl = document.getElementById('pg-search');
   const listEl = document.getElementById('pg-tool-list');
+  const emptyEl = document.getElementById('pg-empty');
   const titleEl = document.getElementById('pg-selected-title');
   const svcBadgeEl = document.getElementById('pg-selected-service');
   const descEl = document.getElementById('pg-selected-desc');
   const fieldsEl = document.getElementById('pg-fields');
   const rawEl = document.getElementById('pg-raw-json');
+  const rawWarnEl = document.getElementById('pg-raw-warning');
+  const rawResetBtn = document.getElementById('pg-raw-reset');
   const runBtn = document.getElementById('pg-run-btn');
   const statusEl = document.getElementById('pg-status');
   const resultEl = document.getElementById('pg-result');
   const imgPreviewEl = document.getElementById('pg-image-preview');
   const formEl = document.getElementById('pg-form');
+  const MAX_RESULT_CHARS = 256 * 1024;
+  const INVOKE_TIMEOUT_MS = 60000;
   let selected = null;
+  let rawDirty = false;
+  let isSyncingRaw = false;
+  let invokeSeq = 0;
+  /** @type {AbortController | null} */
+  let activeInvokeCtrl = null;
+
+  function setRawDirty(dirty) {
+    rawDirty = Boolean(dirty);
+    if (rawWarnEl) rawWarnEl.classList.toggle('hidden', !rawDirty);
+    if (rawResetBtn) rawResetBtn.classList.toggle('hidden', !rawDirty);
+  }
 
   function renderList() {
     const svc = serviceEl.value;
@@ -82,12 +103,10 @@ export function renderPlaygroundParts(tools) {
     );
     listEl.replaceChildren();
     if (filtered.length === 0) {
-      const emptyP = document.createElement('p');
-      emptyP.className = 'muted';
-      emptyP.textContent = 'No matching tools.';
-      listEl.replaceChildren(emptyP);
+      if (emptyEl) emptyEl.classList.remove('hidden');
       return;
     }
+    if (emptyEl) emptyEl.classList.add('hidden');
     const hasSelectedInFiltered = filtered.some((t) => selected && selected.service === t.service && selected.name === t.name);
     filtered.forEach((tool, idx) => {
       const btn = document.createElement('button');
@@ -132,6 +151,11 @@ export function renderPlaygroundParts(tools) {
   });
 
   function selectTool(tool) {
+    if (activeInvokeCtrl) {
+      activeInvokeCtrl.abort();
+      activeInvokeCtrl = null;
+    }
+    invokeSeq += 1;
     selected = tool;
     titleEl.textContent = tool.name;
     svcBadgeEl.textContent = tool.service;
@@ -139,8 +163,10 @@ export function renderPlaygroundParts(tools) {
     descEl.textContent = tool.description || '';
     runBtn.disabled = false;
     statusEl.textContent = '';
+    imgPreviewEl.classList.add('hidden');
+    imgPreviewEl.replaceChildren();
     buildForm(tool.inputSchema || {});
-    syncRawFromForm();
+    syncRawFromForm(true);
     renderList();
   }
 
@@ -158,6 +184,8 @@ export function renderPlaygroundParts(tools) {
     }
     for (const key of keys) {
       const prop = props[key] || {};
+      const isReq = required.has(key);
+      const hintId = prop.description ? 'pgf-hint-' + key : '';
       const row = document.createElement('div');
       row.className = 'playground-field';
 
@@ -168,11 +196,12 @@ export function renderPlaygroundParts(tools) {
         toggleRow.setAttribute('for', 'pgf-' + key);
         const titleSpan = document.createElement('span');
         titleSpan.className = 'toggle-title';
-        titleSpan.textContent = key + (required.has(key) ? ' *' : '');
+        titleSpan.textContent = key + (isReq ? ' *' : '');
         const switchSpan = document.createElement('span');
         switchSpan.className = 'switch';
         input = document.createElement('input');
         input.type = 'checkbox';
+        input.setAttribute('role', 'switch');
         const sliderSpan = document.createElement('span');
         sliderSpan.className = 'slider';
         switchSpan.appendChild(input);
@@ -182,13 +211,14 @@ export function renderPlaygroundParts(tools) {
         input.id = 'pgf-' + key;
         input.dataset.key = key;
         input.dataset.ptype = 'boolean';
+        if (hintId) input.setAttribute('aria-describedby', hintId);
         if (prop.description) input.title = prop.description;
-        input.addEventListener('input', syncRawFromForm);
-        input.addEventListener('change', syncRawFromForm);
+        input.addEventListener('input', () => syncRawFromForm(false));
+        input.addEventListener('change', () => syncRawFromForm(false));
         row.appendChild(toggleRow);
       } else {
         const label = document.createElement('label');
-        label.textContent = key + (required.has(key) ? ' *' : '');
+        label.textContent = key + (isReq ? ' *' : '');
         label.setAttribute('for', 'pgf-' + key);
         row.appendChild(label);
 
@@ -196,7 +226,7 @@ export function renderPlaygroundParts(tools) {
           input = document.createElement('select');
           const emptyOpt = document.createElement('option');
           emptyOpt.value = '';
-          emptyOpt.textContent = '-- optional --';
+          emptyOpt.textContent = isReq ? '-- select --' : '-- optional --';
           input.appendChild(emptyOpt);
           for (const v of prop.enum) {
             const opt = document.createElement('option');
@@ -220,13 +250,19 @@ export function renderPlaygroundParts(tools) {
         input.id = 'pgf-' + key;
         input.dataset.key = key;
         input.dataset.ptype = String(prop.type || 'string');
+        if (isReq) {
+          input.required = true;
+          input.setAttribute('aria-required', 'true');
+        }
+        if (hintId) input.setAttribute('aria-describedby', hintId);
         if (prop.description) input.title = prop.description;
-        input.addEventListener('input', syncRawFromForm);
-        input.addEventListener('change', syncRawFromForm);
+        input.addEventListener('input', () => syncRawFromForm(false));
+        input.addEventListener('change', () => syncRawFromForm(false));
         row.appendChild(input);
       }
       if (prop.description) {
         const hint = document.createElement('div');
+        hint.id = hintId;
         hint.className = 'muted playground-hint';
         hint.textContent = prop.description;
         row.appendChild(hint);
@@ -256,20 +292,98 @@ export function renderPlaygroundParts(tools) {
     return out;
   }
 
-  function syncRawFromForm() {
-    rawEl.value = JSON.stringify(collectFormArgs(), null, 2);
+  function validateFormArgs() {
+    const inputs = fieldsEl.querySelectorAll('[data-key]');
+    for (const el of inputs) {
+      const k = el.dataset.key;
+      const t = el.dataset.ptype;
+      if (el.type === 'checkbox' || el.value === '') continue;
+      if (t === 'integer' || t === 'number') {
+        const num = Number(el.value);
+        if (!Number.isFinite(num) || (t === 'integer' && !Number.isInteger(num))) {
+          el.focus();
+          return 'Invalid ' + t + ' value for "' + k + '".';
+        }
+      } else if (t === 'object' || t === 'array') {
+        let parsed;
+        try {
+          parsed = JSON.parse(el.value);
+        } catch {
+          el.focus();
+          return 'Invalid JSON for "' + k + '".';
+        }
+        if (t === 'array' && !Array.isArray(parsed)) {
+          el.focus();
+          return '"' + k + '" must be a JSON array.';
+        }
+        if (t === 'object' && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+          el.focus();
+          return '"' + k + '" must be a JSON object.';
+        }
+      }
+    }
+    return null;
+  }
+
+  function syncRawFromForm(force) {
+    if (rawDirty && !force) return;
+    isSyncingRaw = true;
+    try {
+      rawEl.value = JSON.stringify(collectFormArgs(), null, 2);
+      if (window.LmcpEditor && typeof window.LmcpEditor.syncFromTextarea === 'function') {
+        window.LmcpEditor.syncFromTextarea(rawEl);
+      }
+      if (force) setRawDirty(false);
+    } finally {
+      isSyncingRaw = false;
+    }
+  }
+
+  rawEl.addEventListener('input', () => {
+    if (!isSyncingRaw) setRawDirty(true);
+  });
+  rawEl.addEventListener('change', () => {
+    if (!isSyncingRaw) setRawDirty(true);
+  });
+  if (rawResetBtn) {
+    rawResetBtn.addEventListener('click', () => {
+      syncRawFromForm(true);
+      statusEl.textContent = 'Synced raw JSON from form.';
+    });
   }
 
   formEl.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     if (!selected) return;
+    if (!rawDirty) {
+      const formErr = validateFormArgs();
+      if (formErr) {
+        statusEl.textContent = formErr;
+        return;
+      }
+    }
     let args = {};
     try {
       args = rawEl.value.trim() ? JSON.parse(rawEl.value) : {};
-    } catch (e) {
+    } catch {
       statusEl.textContent = 'Invalid JSON arguments.';
       return;
     }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      statusEl.textContent = 'Arguments must be a JSON object.';
+      return;
+    }
+
+    if (activeInvokeCtrl) {
+      activeInvokeCtrl.abort();
+    }
+    const ctrl = new AbortController();
+    activeInvokeCtrl = ctrl;
+    const mySeq = ++invokeSeq;
+    const timeoutId = setTimeout(() => {
+      ctrl.abort(typeof DOMException === 'function' ? new DOMException('Tool invocation timed out', 'TimeoutError') : undefined);
+    }, INVOKE_TIMEOUT_MS);
+
     runBtn.disabled = true;
     statusEl.textContent = 'Running...';
     imgPreviewEl.classList.add('hidden');
@@ -280,8 +394,10 @@ export function renderPlaygroundParts(tools) {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ service: selected.service, tool: selected.name, arguments: args }),
+        signal: ctrl.signal,
       });
       const rawText = await res.text();
+      if (mySeq !== invokeSeq) return;
       /** @type {any} */
       let data;
       try {
@@ -291,7 +407,16 @@ export function renderPlaygroundParts(tools) {
       }
       const dt = Math.round(performance.now() - t0);
       statusEl.textContent = res.ok ? 'Done (' + dt + ' ms)' : 'HTTP ' + res.status;
-      resultEl.textContent = JSON.stringify(data, null, 2);
+      const formatted = JSON.stringify(data, null, 2);
+      if (formatted.length > MAX_RESULT_CHARS) {
+        resultEl.textContent =
+          formatted.slice(0, MAX_RESULT_CHARS) +
+          '\\n\\n… [output truncated at 256 KB; full length ' +
+          formatted.length.toLocaleString() +
+          ' chars]';
+      } else {
+        resultEl.textContent = formatted;
+      }
       const blocks = data?.result?.content;
       if (Array.isArray(blocks)) {
         let imgIdx = 0;
@@ -309,10 +434,18 @@ export function renderPlaygroundParts(tools) {
         }
       }
     } catch (err) {
-      statusEl.textContent = 'Request failed';
-      resultEl.textContent = String(err);
+      if (mySeq !== invokeSeq) return;
+      const isTimeout =
+        (err && err.name === 'TimeoutError') ||
+        (ctrl.signal.aborted && ctrl.signal.reason && ctrl.signal.reason.name === 'TimeoutError');
+      statusEl.textContent = isTimeout ? 'Timed out' : 'Request failed';
+      resultEl.textContent = isTimeout ? 'Tool invocation timed out after ' + Math.round(INVOKE_TIMEOUT_MS / 1000) + 's.' : String(err);
     } finally {
-      runBtn.disabled = false;
+      clearTimeout(timeoutId);
+      if (mySeq === invokeSeq) {
+        activeInvokeCtrl = null;
+        runBtn.disabled = false;
+      }
     }
   });
 

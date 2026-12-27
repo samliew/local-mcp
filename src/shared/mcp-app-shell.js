@@ -33,9 +33,13 @@ export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [key, val] of Object.entries(attrs)) {
     if (val === undefined || val === null || val === false) continue;
-    if (key.startsWith('on') && typeof val === 'function') {
-      node.addEventListener(key.slice(2).toLowerCase(), val);
-    } else if (key === 'className' && typeof val === 'string') {
+    if (key.toLowerCase().startsWith('on')) {
+      if (typeof val === 'function') {
+        node.addEventListener(key.slice(2).toLowerCase(), val);
+      }
+      continue;
+    }
+    if (key === 'className' && typeof val === 'string') {
       node.className = val;
     } else if (key === 'disabled' && typeof val === 'boolean') {
       /** @type {HTMLButtonElement} */ (node).disabled = val;
@@ -133,6 +137,45 @@ export function extractStructured(result) {
 }
 
 /**
+ * Extracts a human-readable error message from an MCP `CallToolResult` when `isError` is true.
+ *
+ * @param {unknown} result
+ * @returns {string}
+ */
+export function extractToolError(result) {
+  if (result && typeof result === 'object') {
+    const r = /** @type {{ structuredContent?: unknown, content?: Array<{ type?: string, text?: string }> }} */ (
+      result
+    );
+    if (r.structuredContent && typeof r.structuredContent === 'object' && !Array.isArray(r.structuredContent)) {
+      const sc = /** @type {Record<string, unknown>} */ (r.structuredContent);
+      for (const key of ['error', 'message', 'reason']) {
+        if (typeof sc[key] === 'string' && sc[key].trim()) return sc[key].trim();
+      }
+    }
+    const textBlock = Array.isArray(r.content)
+      ? r.content.find((c) => c && c.type === 'text' && typeof c.text === 'string' && c.text.trim())
+      : null;
+    if (textBlock && typeof textBlock.text === 'string') {
+      const raw = textBlock.text.trim();
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const obj = /** @type {Record<string, unknown>} */ (parsed);
+          for (const key of ['error', 'message', 'reason']) {
+            if (typeof obj[key] === 'string' && obj[key].trim()) return obj[key].trim();
+          }
+        }
+      } catch {
+        return raw;
+      }
+      return raw;
+    }
+  }
+  return 'Tool call failed';
+}
+
+/**
  * Determines whether mutating controls are permitted for the current panel state.
  *
  * @param {{ isLocalhost?: boolean, readOnlyMode?: boolean, globalReadOnly?: boolean, readOnly?: boolean, toolProfile?: string } | null | undefined} state
@@ -223,6 +266,20 @@ export function initTabs(tabIds, onSelect) {
 }
 
 /**
+ * Disables interactive action controls inside the panel while leaving navigation tabs usable.
+ *
+ * @param {string[]} [keepEnabledIds]
+ */
+export function disablePanelActions(keepEnabledIds = []) {
+  const keep = new Set(keepEnabledIds);
+  for (const node of Array.from(document.querySelectorAll('button, input, select, textarea'))) {
+    const ctrl = /** @type {HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement} */ (node);
+    if (ctrl.getAttribute('role') === 'tab' || keep.has(ctrl.id)) continue;
+    ctrl.disabled = true;
+  }
+}
+
+/**
  * Connects an `@modelcontextprotocol/ext-apps` App instance, binds host theme & CSS variables,
  * and returns a typed `callTool` helper.
  *
@@ -231,6 +288,8 @@ export function initTabs(tabIds, onSelect) {
  *   version?: string,
  *   onToolResult?: (data: Record<string, unknown> | null, raw: unknown) => void,
  *   onHostContext?: (ctx: Record<string, unknown>) => void,
+ *   onClose?: () => void,
+ *   onError?: (err: Error) => void,
  * }} opts
  * @returns {Promise<{ app: App, callTool: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null> }>}
  */
@@ -256,6 +315,12 @@ export async function connectApp(opts) {
   app.ontoolresult = (result) => {
     if (opts.onToolResult) opts.onToolResult(extractStructured(result), result);
   };
+  app.onclose = () => {
+    if (opts.onClose) opts.onClose();
+  };
+  app.onerror = (err) => {
+    if (opts.onError) opts.onError(err instanceof Error ? err : new Error(String(err)));
+  };
 
   await app.connect();
   applyHostContext(/** @type {Record<string, unknown> | undefined} */ (app.getHostContext?.()));
@@ -266,6 +331,9 @@ export async function connectApp(opts) {
    */
   async function callTool(name, args = {}) {
     const res = await app.callServerTool({ name, arguments: args });
+    if (res?.isError) {
+      throw new Error(extractToolError(res));
+    }
     return extractStructured(res);
   }
 

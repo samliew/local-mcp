@@ -59,6 +59,7 @@ function renderDesktopWidgetsScript(opts) {
       let mcMeta = ${initialJson};
       let lastDevicesSig = '';
       let cachedShares = null;
+      let cachedSharesEmptyMessage = 'No active remote desktop share sessions.';
 
       function esc(v) {
         return typeof window.escapeHtml === 'function'
@@ -89,7 +90,7 @@ function renderDesktopWidgetsScript(opts) {
         if (list.length === 0) {
           tbody.innerHTML =
             '<tr><td colspan="6" class="muted">' +
-            esc(emptyMessage || 'No active remote desktop share sessions.') +
+            esc(emptyMessage || cachedSharesEmptyMessage || 'No active remote desktop share sessions.') +
             '</td></tr>';
           return;
         }
@@ -109,8 +110,6 @@ function renderDesktopWidgetsScript(opts) {
                 '<td class="mono nowrap" data-local-ts="' +
                 esc(s.expiresAt) +
                 '" data-local-ts-mode="datetime" data-tooltip="' +
-                esc(fmt.full) +
-                '" title="' +
                 esc(fmt.full) +
                 '">' +
                 esc(fmt.text) +
@@ -139,8 +138,13 @@ function renderDesktopWidgetsScript(opts) {
       async function loadRemoteShares() {
         if (loadingShares) return;
         loadingShares = true;
+        const ac = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ac ? setTimeout(() => ac.abort(), 10000) : null;
         try {
-          const r = await fetch('/api/desktop/remote/shares', { cache: 'no-store' });
+          const r = await fetch('/api/desktop/remote/shares', {
+            cache: 'no-store',
+            ...(ac ? { signal: ac.signal } : {}),
+          });
           const data = await r.json().catch(() => null);
           if (!r.ok) {
             if (typeof window.showToast === 'function') {
@@ -158,12 +162,14 @@ function renderDesktopWidgetsScript(opts) {
                 : data.meshcentralState && data.meshcentralState !== 'running'
                   ? 'Remote Plugin is not running.'
                   : 'No active remote desktop share sessions.';
+          cachedSharesEmptyMessage = msg;
           renderSharesTable(cachedShares, msg);
         } catch (err) {
           if (typeof window.showToast === 'function') {
             window.showToast('Failed to load remote sessions: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
           }
         } finally {
+          if (timer) clearTimeout(timer);
           loadingShares = false;
         }
       }
@@ -208,8 +214,13 @@ function renderDesktopWidgetsScript(opts) {
         if (loadingDevices) return;
         loadingDevices = true;
         syncMcMetaFromDom();
+        const ac = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ac ? setTimeout(() => ac.abort(), 10000) : null;
         try {
-          const r = await fetch('/api/desktop/remote/devices', { cache: 'no-store' });
+          const r = await fetch('/api/desktop/remote/devices', {
+            cache: 'no-store',
+            ...(ac ? { signal: ac.signal } : {}),
+          });
           const data = await r.json().catch(() => null);
           if (!r.ok) {
             if (typeof window.showToast === 'function') {
@@ -225,6 +236,7 @@ function renderDesktopWidgetsScript(opts) {
             window.showToast('Failed to load remote devices: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
           }
         } finally {
+          if (timer) clearTimeout(timer);
           loadingDevices = false;
         }
       }
@@ -265,6 +277,16 @@ function renderDesktopWidgetsScript(opts) {
       document.addEventListener('change', async (ev) => {
         const el = ev.target;
         if (!(el instanceof HTMLInputElement) || el.type !== 'checkbox') return;
+        if (el.id === 'set-mc-enabled') {
+          const field = el.closest('.toggle-field');
+          if (field) field.classList.toggle('danger-state', el.checked);
+          return;
+        }
+        if (el.id === 'set-mc-lan-only') {
+          const field = el.closest('.toggle-field');
+          if (field) field.classList.toggle('danger-state', !el.checked);
+          return;
+        }
         if (el.id === 'set-mc-allow-power' || el.id === 'set-mc-allow-destructive-power') {
           const isSleepToggle = el.id === 'set-mc-allow-power';
           const enabling = Boolean(el.checked);
@@ -286,7 +308,9 @@ function renderDesktopWidgetsScript(opts) {
               return;
             }
           }
+          const field = el.closest('.toggle-field');
           const destEl = document.getElementById('set-mc-allow-destructive-power');
+          const destField = destEl ? destEl.closest('.toggle-field') : null;
           const prevDestChecked = destEl instanceof HTMLInputElement ? destEl.checked : false;
           const prevDestDisabled = destEl instanceof HTMLInputElement ? destEl.disabled : false;
           const mcPatch = isSleepToggle
@@ -294,19 +318,23 @@ function renderDesktopWidgetsScript(opts) {
               ? { allowPowerActions: true }
               : { allowPowerActions: false, allowDestructivePower: false }
             : { allowDestructivePower: enabling };
+          if (field) field.classList.toggle('danger-state', enabling);
           if (isSleepToggle && destEl instanceof HTMLInputElement) {
             destEl.disabled = !enabling;
             destEl.title = enabling ? '' : 'Enable Allow Remote Power Actions (Sleep) first.';
             if (!enabling) {
               destEl.checked = false;
+              if (destField) destField.classList.remove('danger-state');
             }
           }
           const rollbackPowerToggles = () => {
             el.checked = !enabling;
+            if (field) field.classList.toggle('danger-state', !enabling);
             if (isSleepToggle && destEl instanceof HTMLInputElement) {
               destEl.checked = prevDestChecked;
               destEl.disabled = prevDestDisabled;
               destEl.title = prevDestDisabled ? 'Enable Allow Remote Power Actions (Sleep) first.' : '';
+              if (destField) destField.classList.toggle('danger-state', prevDestChecked);
             }
           };
           el.disabled = true;
@@ -340,7 +368,7 @@ function renderDesktopWidgetsScript(opts) {
         lastDevicesSig = '';
         syncMcMetaFromDom();
         if (Array.isArray(cachedShares)) {
-          renderSharesTable(cachedShares);
+          renderSharesTable(cachedShares, cachedSharesEmptyMessage);
         } else {
           void loadRemoteShares();
         }
@@ -678,7 +706,7 @@ export function renderDesktopDashboardView(state) {
               detailText: `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${state.inputBackend})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Tools: ${availableCount}`,
               toggleTooltip: 'Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input).',
               extraHtml: isWin
-                ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
+                ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>${effectiveRo ? '<span class="lock-hint" data-tooltip="Blocked while Read-Only Mode is ON.">RO</span>' : ''}`
                 : '',
             })}
             ${renderServiceStatusCardHtml({
@@ -695,12 +723,12 @@ export function renderDesktopDashboardView(state) {
               restartTooltip: 'Fully stop and restart the Local Desktop service.',
               repairTooltip: 'Run diagnostics and auto-repair for Local Desktop and Remote Plugin.',
             })}
-            <div class="card overview-card">
+            <div class="card overview-card${mcStatusPillClass ? ` status-${mcStatusPillClass}` : ''}">
               <h2>Remote Plugin</h2>
               <div class="metric">${escapeHtml(mcStatusText)}</div>
               <div class="meta">${mcState === 'not_installed' ? 'Remote Plugin not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="launch-remote-desktop" aria-label="Open Desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">${ICONS.externalLink}<span class="btn-label-hide-sm">Open Desktop</span></button>
+                <button type="button" class="btn" data-action="launch-remote-desktop" aria-label="Open Desktop"${launchDisabled ? ' disabled' : ''} data-tooltip="${escapeHtml(launchTooltip)}">${ICONS.externalLink}<span class="btn-label-hide-sm">Open Desktop</span></button>
                 <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Self-Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
               </div>
             </div>
@@ -748,7 +776,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-desk-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks writing to the system clipboard.</div>
                 </div>
@@ -759,7 +787,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-screen">
                     <span class="toggle-title">Allow Screen Capture</span>
-                    <span class="switch"><input id="set-desk-screen" type="checkbox" data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-screen" type="checkbox" role="switch" data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets AI services take screenshots and read text from your screen.</div>
                 </div>
@@ -770,7 +798,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-clip-write">
                     <span class="toggle-title">Allow Clipboard Write</span>
-                    <span class="switch"><input id="set-desk-clip-write" type="checkbox" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-clip-write" type="checkbox" role="switch" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets AI services update your system clipboard.</div>
                 </div>
@@ -781,7 +809,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-input">
                     <span class="toggle-title">Allow Desktop Input</span>
-                    <span class="switch"><input id="set-desk-input" type="checkbox" data-autosave-key="allowDesktopInput" ${state.allowDesktopInput ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-input" type="checkbox" role="switch" data-autosave-key="allowDesktopInput" ${state.allowDesktopInput ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Enables native mouse, keyboard, and batched input tools${state.inputBackend ? ` via ${escapeHtml(state.inputBackend)}` : ''}.</div>
                 </div>
@@ -794,9 +822,9 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-hud">
                     <span class="toggle-title">Live HUD Overlay${!isWin ? ' <span class="lock-hint">Windows only</span>' : ''}</span>
-                    <span class="switch"><input id="set-desk-hud" type="checkbox" data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''}${!isWin ? ' disabled title="Windows only: native click-through HUD overlay requires Win32."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-hud" type="checkbox" role="switch" data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''}${!isWin ? ' disabled title="Windows only: click-through overlay is only supported on Windows."' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Shows a click-through blue border &amp; "PRESS ESC TO STOP" banner during desktop automation on Windows (Win32).${!isWin ? ' Not supported on this platform.' : ''}</div>
+                  <div class="field-desc">Shows a click-through blue border &amp; "PRESS ESC TO STOP" banner during desktop automation on Windows.${!isWin ? ' Not supported on this platform.' : ''}</div>
                 </div>
               </div>
             </div>
@@ -805,9 +833,9 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-esc">
                     <span class="toggle-title">ESC Kill-Switch</span>
-                    <span class="switch"><input id="set-desk-esc" type="checkbox" data-autosave-key="escapeKillSwitchEnabled" ${state.escapeKillSwitchEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-esc" type="checkbox" role="switch" data-autosave-key="escapeKillSwitchEnabled" ${state.escapeKillSwitchEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Halts automation immediately when Escape is pressed (Win32, macOS CGEventSourceKeyState, and Linux X11 XQueryKeymap).</div>
+                  <div class="field-desc">Halts automation immediately when Escape is pressed (Windows, macOS, and Linux X11).</div>
                 </div>
               </div>
             </div>
@@ -816,7 +844,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-corner">
                     <span class="toggle-title">Top-Left (0, 0) Failsafe</span>
-                    <span class="switch"><input id="set-desk-corner" type="checkbox" data-autosave-key="cornerFailsafeEnabled" ${state.cornerFailsafeEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-corner" type="checkbox" role="switch" data-autosave-key="cornerFailsafeEnabled" ${state.cornerFailsafeEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Aborts mouse injection if the cursor sits in the top-left corner.</div>
                 </div>
@@ -827,7 +855,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-altf4">
                     <span class="toggle-title">Block Alt+F4 Hotkey</span>
-                    <span class="switch"><input id="set-desk-altf4" type="checkbox" data-autosave-key="blockAltF4" ${state.blockAltF4 ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-desk-altf4" type="checkbox" role="switch" data-autosave-key="blockAltF4" ${state.blockAltF4 ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks Alt+F4 in addition to Win+L and Ctrl+Alt+Del.</div>
                 </div>
@@ -916,10 +944,10 @@ export function renderDesktopDashboardView(state) {
           </div>
 
           <div class="svc-action-bar">
-            <button type="button" class="btn" data-action="launch-remote-desktop"${launchDisabled ? ' disabled' : ''} title="${escapeHtml(launchTooltip)}" data-tooltip="${escapeHtml(launchTooltip)}">Open Desktop</button>
-            <button type="button" class="btn danger" data-action="revoke-all-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (allowed even in Read-Only mode)."'}>Revoke All</button>
-            <button type="button" class="btn" data-action="restart-meshcentral"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Enable Remote Plugin first.'}"` : ' data-tooltip="Restart the Remote Plugin background process (revokes active shares first)."'}>Restart</button>
-            <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">Self-Repair</button>
+            <button type="button" class="btn" data-action="launch-remote-desktop" aria-label="Open Desktop"${launchDisabled ? ' disabled' : ''} data-tooltip="${escapeHtml(launchTooltip)}">${ICONS.externalLink}<span class="btn-label-hide-sm">Open Desktop</span></button>
+            <button type="button" class="btn danger" data-action="revoke-all-remote-shares" aria-label="Revoke All"${!mcRunning ? ` disabled data-tooltip="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (allowed even in Read-Only mode)."'}>${ICONS.square}<span class="btn-label-hide-sm">Revoke All</span></button>
+            <button type="button" class="btn" data-action="restart-meshcentral" aria-label="Restart Remote Plugin"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled data-tooltip="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Enable Remote Plugin first.'}"` : ' data-tooltip="Restart the Remote Plugin background process (revokes active shares first)."'}>${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+            <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Self-Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
           </div>
 
           <div id="mc-shares-panel" class="subpanel">
@@ -928,7 +956,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="subpanel-title">Active Remote Sessions</div>
                 <span class="pill" id="mc-shares-count">0</span>
               </div>
-              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ` disabled title="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Refresh active remote desktop share links for this computer."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
+              <button type="button" class="btn" aria-label="Refresh active remote sessions" data-action="refresh-remote-shares"${!mcRunning ? ` disabled data-tooltip="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Refresh active remote desktop share links for this computer."'}>${REFRESH_ICON_SVG}<span class="btn-label-hide-sm">Refresh</span></button>
             </div>
             <div class="field-desc">Active guest sharing links on this computer (share URLs are never shown). You can revoke sessions even in Read-Only mode.</div>
             <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
@@ -943,7 +971,7 @@ export function renderDesktopDashboardView(state) {
                     <th scope="col" class="nowrap">Actions</th>
                   </tr>
                 </thead>
-                <tbody id="mc-shares-tbody">
+                <tbody id="mc-shares-tbody" data-idiomorph-ignore="true">
                   ${renderEmptyTableRowHtml(
                     6,
                     mcRunning
@@ -990,7 +1018,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-mc-interactive">
                       <span class="toggle-title">Interactive Control</span>
-                      <span class="switch"><input id="set-mc-interactive" type="checkbox" data-autosave-key="meshcentral.interactiveControl" ${mcSettings.interactiveControl ? 'checked' : ''} /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-mc-interactive" type="checkbox" role="switch" data-autosave-key="meshcentral.interactiveControl" ${mcSettings.interactiveControl ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Allows mouse and keyboard control by default (turn OFF for view-only sessions).</div>
                   </div>
@@ -1001,7 +1029,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-mc-files">
                       <span class="toggle-title">Enable File Sharing</span>
-                      <span class="switch"><input id="set-mc-files" type="checkbox" data-autosave-key="meshcentral.allowFileSharing" ${mcSettings.allowFileSharing ? 'checked' : ''} /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-mc-files" type="checkbox" role="switch" data-autosave-key="meshcentral.allowFileSharing" ${mcSettings.allowFileSharing ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Allows file transfers alongside remote desktop. Terminal access is always disabled for guest shares.</div>
                   </div>
@@ -1011,10 +1039,10 @@ export function renderDesktopDashboardView(state) {
             <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field danger-state">
+                  <div class="toggle-field${mcSettings.allowPowerActions ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-allow-power">
                       <span class="toggle-title">Allow Remote Power Actions (Sleep)</span>
-                      <span class="switch"><input id="set-mc-allow-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''} /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-mc-allow-power" type="checkbox" role="switch" data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Lets AI services request putting this computer to sleep. Requires your approval before running.</div>
                   </div>
@@ -1022,10 +1050,10 @@ export function renderDesktopDashboardView(state) {
               </div>
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field danger-state">
+                  <div class="toggle-field${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-allow-destructive-power">
                       <span class="toggle-title">Allow Reboot / Shutdown</span>
-                      <span class="switch"><input id="set-mc-allow-destructive-power" type="checkbox" data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''}${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''} /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-mc-allow-destructive-power" type="checkbox" role="switch" data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''}${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''} /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Lets AI services request restarting or shutting down this computer. Requires your approval before running.</div>
                   </div>
@@ -1040,10 +1068,10 @@ export function renderDesktopDashboardView(state) {
             <div class="row mt-10">
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field danger-state">
+                  <div class="toggle-field${mcSettings.enabled ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-enabled">
                       <span class="toggle-title">Enable Remote Plugin</span>
-                      <span class="switch"><input id="set-mc-enabled" type="checkbox" data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''} /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-mc-enabled" type="checkbox" role="switch" data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Starts the Remote Plugin in the background when Local MCP starts.</div>
                   </div>
@@ -1051,10 +1079,10 @@ export function renderDesktopDashboardView(state) {
               </div>
               <div class="field">
                 <div class="toggle-list">
-                  <div class="toggle-field danger-state">
+                  <div class="toggle-field${mcSettings.lanOnly ? '' : ' danger-state'}">
                     <label class="toggle-row" for="set-mc-lan-only">
                       <span class="toggle-title">LAN-Only Mode</span>
-                      <span class="switch"><input id="set-mc-lan-only" type="checkbox" data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''} /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-mc-lan-only" type="checkbox" role="switch" data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''} /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Keeps the Remote Plugin on your local network only.</div>
                   </div>
@@ -1096,7 +1124,7 @@ export function renderDesktopDashboardView(state) {
               </div>
             </div>
             <div class="field-desc">Recent plugin output and lifecycle events. Login keys, tokens, and share links are hidden automatically.</div>
-            <div id="mc-logs-box" class="svc-log-viewer mono" role="log" aria-live="off">${renderLogLinesHtml(state.meshcentralLogs ?? [], 'No Remote Plugin log entries yet.')}</div>
+            <div id="mc-logs-box" class="svc-log-viewer mono" role="log" aria-live="off" data-idiomorph-ignore="true">${renderLogLinesHtml(state.meshcentralLogs ?? [], 'No Remote Plugin log entries yet.')}</div>
           </div>
 
           ${
@@ -1179,10 +1207,24 @@ export function renderDesktopDashboardView(state) {
             }
             return;
           }
+          let launchUrl = null;
+          try {
+            const parsed = new URL(String(data.url));
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+              launchUrl = parsed.href;
+            }
+          } catch {}
+          if (!launchUrl) {
+            if (win && !win.closed) win.close();
+            if (typeof window.showToast === 'function') {
+              window.showToast('Error: Invalid remote desktop launch URL scheme', { type: 'error' });
+            }
+            return;
+          }
           if (win && !win.closed) {
-            win.location.href = String(data.url);
+            win.location.href = launchUrl;
           } else {
-            window.open(String(data.url), '_blank', 'noopener,noreferrer');
+            window.open(launchUrl, '_blank', 'noopener,noreferrer');
           }
           if (typeof window.showToast === 'function') {
             window.showToast('Remote Desktop session opened in a new window', { type: 'success' });
@@ -1270,8 +1312,6 @@ export function renderDesktopDashboardView(state) {
             await window.lmcpPostJson('/api/settings', {
               dashboardSetupSteps: { 'desktop-meshagent': 'done' },
             }).catch(() => {});
-            location.reload();
-            return;
           }
           await refreshView();
           await window.__lmcpDesktop?.loadRemoteDevices();
@@ -1414,18 +1454,37 @@ export function renderDesktopDashboardView(state) {
         const sec = document.getElementById('sec-desktop-meshcentral');
         if (!sec) return;
         const patch = {};
+        let invalidPort = false;
         sec.querySelectorAll('[data-mc-server-field]').forEach((inp) => {
           const field = inp.getAttribute('data-mc-server-field');
           if (!field) return;
           if (inp instanceof HTMLInputElement && inp.type === 'checkbox') {
             patch[field] = Boolean(inp.checked);
           } else if (inp instanceof HTMLInputElement && inp.type === 'number') {
-            const n = Number(inp.value);
-            if (Number.isFinite(n)) patch[field] = Math.round(n);
+            const raw = inp.value.trim();
+            const n = raw === '' ? NaN : Number(raw);
+            if (field === 'port') {
+              if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+                invalidPort = true;
+              } else {
+                patch[field] = n;
+              }
+            } else if (Number.isFinite(n)) {
+              patch[field] = Math.round(n);
+            }
           } else if (inp instanceof HTMLInputElement || inp instanceof HTMLSelectElement) {
             patch[field] = inp.value;
           }
         });
+
+        if (invalidPort) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('HTTPS port must be a whole number between 1024 and 65535.', { type: 'error' });
+          }
+          const portInp = document.getElementById('set-mc-port');
+          if (portInp instanceof HTMLInputElement) portInp.focus();
+          return;
+        }
 
         if (typeof patch.port === 'number' && patch.port !== mcMeta.port && mcMeta.agentEnrolled) {
           const ok = await window.lmcpConfirm({

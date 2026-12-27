@@ -188,21 +188,23 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       'content-type': 'application/json',
     };
 
-    const postEndpoints = [
+    const lanAllowedPosts = [
       ['/api/self-repair', '{}'],
       ['/api/services/desktop/self-repair', '{}'],
       ['/api/download/install', '{}'],
       ['/api/download/update-helpers', '{}'],
       ['/api/download/self-check', '{}'],
       ['/api/download/restart', '{}'],
-      ['/api/desktop/remote/install-agent', '{}'],
-      ['/api/desktop/remote/uninstall-agent', '{}'],
       ['/api/update/check', '{}'],
       ['/api/update/apply', '{}'],
       ['/api/maintenance/install', JSON.stringify({ target: 'cloudflared', force: true })],
     ];
+    const loopbackRequiredPosts = [
+      ['/api/desktop/remote/install-agent', '{}'],
+      ['/api/desktop/remote/uninstall-agent', '{}'],
+    ];
 
-    for (const [url, body] of postEndpoints) {
+    for (const [url, body] of lanAllowedPosts) {
       const res = await invokeDashboard(server, {
         remoteAddress: '192.168.1.77',
         method: 'POST',
@@ -211,6 +213,20 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
         body,
       });
       assert.equal(res.statusCode, 200, `Expected 200 on LAN for ${url}, got ${res.statusCode}: ${res.body}`);
+    }
+    for (const [url, body] of loopbackRequiredPosts) {
+      const res = await invokeDashboard(server, {
+        remoteAddress: '192.168.1.77',
+        method: 'POST',
+        url,
+        headers: lanHeaders,
+        body,
+      });
+      assert.equal(
+        res.statusCode,
+        403,
+        `Expected 403 loopback_required on LAN for ${url}, got ${res.statusCode}: ${res.body}`
+      );
     }
 
     const statusRes = await invokeDashboard(server, {
@@ -235,7 +251,7 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
     assert.match(hubRes.body, /Sidecars &amp; Dependencies/);
     assert.match(hubRes.body, /data-maintenance-install="cloudflared"/);
     assert.doesNotMatch(hubRes.body, /id="btn-hub-apply-update"[^>]*disabled/);
-    assert.ok(calls.length >= postEndpoints.length);
+    assert.ok(calls.length >= lanAllowedPosts.length);
   });
 
   it('treats explicit LAN allowlist as loopback while keeping blank-allowlist, proxied, non-allowlisted, and disabled LAN properly gated', async () => {

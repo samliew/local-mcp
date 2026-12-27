@@ -105,6 +105,7 @@ export function renderCommandPaletteHtml() {
       <button type="button" id="lmcp-cmd-close" class="btn btn-sm" aria-label="Close command palette">Esc</button>
     </div>
     <div id="lmcp-cmd-list" class="cmd-palette-list" role="listbox" aria-label="Available commands"></div>
+    <p id="lmcp-cmd-empty" class="cmd-palette-empty muted hidden">No matching commands.</p>
     <div class="cmd-palette-footer">
       <span class="cmd-hint"><kbd class="cmd-kbd">↑↓</kbd> Navigate</span>
       <span class="cmd-hint"><kbd class="cmd-kbd">Enter</kbd> Run</span>
@@ -124,6 +125,7 @@ export function getCommandPaletteClientScript() {
       const dlg = document.getElementById('lmcp-cmd-palette');
       const input = document.getElementById('lmcp-cmd-input');
       const listEl = document.getElementById('lmcp-cmd-list');
+      const emptyEl = document.getElementById('lmcp-cmd-empty');
       const triggerBtn = document.getElementById('lmcp-cmd-trigger');
       const closeBtn = document.getElementById('lmcp-cmd-close');
       if (!dlg || !input || !listEl) return;
@@ -192,13 +194,14 @@ export function getCommandPaletteClientScript() {
         if (Array.isArray(approvals)) {
           for (const ap of approvals) {
             const id = String(ap.id || '');
-            const summary = String(ap.summary || ap.toolName || id).slice(0, 80);
+            const summary = String(ap.argsSummary || ap.toolName || id).slice(0, 80);
+            const hint = String(ap.scopeKey || 'approval');
             items.push({
               id: 'ap-approve-' + id,
               group: 'Pending Approvals',
               label: 'Approve: ' + summary,
               keywords: 'approval approve allow ' + (ap.toolName || '') + ' ' + id,
-              hint: ap.serviceId || 'approval',
+              hint: hint,
               run: () => handleApprovalAction(id, 'approve'),
             });
             items.push({
@@ -206,7 +209,7 @@ export function getCommandPaletteClientScript() {
               group: 'Pending Approvals',
               label: 'Deny: ' + summary,
               keywords: 'approval deny reject block ' + (ap.toolName || '') + ' ' + id,
-              hint: ap.serviceId || 'approval',
+              hint: hint,
               run: () => handleApprovalAction(id, 'deny'),
             });
           }
@@ -252,7 +255,12 @@ export function getCommandPaletteClientScript() {
           hint: 'POST /api/settings',
           run: async () => {
             try {
-              const res = await fetch('/api/status');
+              const fetchOpts = { cache: 'no-store' };
+              if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+                fetchOpts.signal = AbortSignal.timeout(8000);
+              }
+              const res = await fetch('/api/status', fetchOpts);
+              if (!res.ok) throw new Error('HTTP ' + res.status);
               const st = await res.json();
               const current = Boolean(st && st.settings && st.settings.readOnlyMode);
               const next = !current;
@@ -328,7 +336,12 @@ export function getCommandPaletteClientScript() {
           hint: 'Clipboard',
           run: async () => {
             try {
-              const res = await fetch('/api/status');
+              const fetchOpts = { cache: 'no-store' };
+              if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+                fetchOpts.signal = AbortSignal.timeout(8000);
+              }
+              const res = await fetch('/api/status', fetchOpts);
+              if (!res.ok) throw new Error('HTTP ' + res.status);
               const st = await res.json();
               const url = st && st.urls && (st.urls.sharedLocalMcp || st.urls.sharedPublicMcp);
               if (!url) {
@@ -415,9 +428,25 @@ export function getCommandPaletteClientScript() {
         sections.forEach((sec) => {
           const id = sec.getAttribute('id');
           if (!id) return;
-          const heading = sec.querySelector('h2, h3, summary');
-          const label = heading ? (heading.textContent || '').trim() : id;
-          if (!label) return;
+          const heading =
+            sec.querySelector(':scope > details.sec-details > summary .summary-left') ||
+            sec.querySelector('h2, h3, summary');
+          let label = '';
+          if (heading) {
+            const clone = heading.cloneNode(true);
+            if (clone instanceof Element) {
+              clone.querySelectorAll('.chevron, .pill, .badge, button, svg, .setup-progress-pill').forEach((n) => n.remove());
+              label = (clone.textContent || '').trim();
+            } else {
+              label = (heading.textContent || '').trim();
+            }
+          }
+          label = label
+            .replace(/^[▾▸▼▶•\\s]+/, '')
+            .replace(/\\s*(?:\\([^)]*\\)|\\d+\\s*\\/\\s*\\d+)\\s*$/, '')
+            .replace(/\\s+/g, ' ')
+            .trim();
+          if (!label) label = id;
           items.push({
             id: 'sec-' + id,
             group: 'On This Page',
@@ -425,8 +454,12 @@ export function getCommandPaletteClientScript() {
             keywords: 'section jump scroll ' + id.replace(/[-_]/g, ' '),
             hint: '#' + id,
             run: () => {
-              const target = document.getElementById(id);
-              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              if (typeof window.__lmcpExpandHashTarget === 'function') {
+                window.__lmcpExpandHashTarget(id, true);
+              } else {
+                const target = document.getElementById(id);
+                if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
             },
           });
         });
@@ -478,13 +511,11 @@ export function getCommandPaletteClientScript() {
 
         listEl.replaceChildren();
         if (visibleItems.length === 0) {
-          const empty = document.createElement('div');
-          empty.className = 'cmd-palette-empty muted';
-          empty.textContent = 'No matching commands.';
-          listEl.appendChild(empty);
+          if (emptyEl) emptyEl.classList.remove('hidden');
           input.removeAttribute('aria-activedescendant');
           return;
         }
+        if (emptyEl) emptyEl.classList.add('hidden');
 
         let lastGroup = null;
         visibleItems.forEach((item, idx) => {
@@ -544,17 +575,32 @@ export function getCommandPaletteClientScript() {
         input.value = '';
         activeIndex = 0;
         renderList();
-        if (typeof dlg.showModal === 'function') dlg.showModal();
-        else dlg.setAttribute('open', '');
+        if (typeof dlg.showModal === 'function') {
+          try {
+            dlg.showModal();
+          } catch {
+            dlg.setAttribute('open', '');
+          }
+        } else {
+          dlg.setAttribute('open', '');
+        }
         input.setAttribute('aria-expanded', 'true');
         input.focus();
       }
 
       function closePalette() {
         if (!dlg.open) return;
-        if (typeof dlg.close === 'function') dlg.close();
-        else dlg.removeAttribute('open');
+        if (typeof dlg.close === 'function') {
+          try {
+            dlg.close();
+          } catch {
+            dlg.removeAttribute('open');
+          }
+        } else {
+          dlg.removeAttribute('open');
+        }
         input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
         if (prevFocus && document.contains(prevFocus)) {
           prevFocus.focus();
         } else if (triggerBtn) {

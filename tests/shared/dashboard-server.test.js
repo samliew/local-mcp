@@ -400,7 +400,7 @@ describe('DashboardServer', () => {
       'POST',
       '/api/settings/import',
       { host: `127.0.0.1:${port}`, 'content-type': 'application/json' },
-      JSON.stringify({ pad: 'x'.repeat(70 * 1024) })
+      JSON.stringify({ pad: 'x'.repeat(5 * 1024 * 1024 + 1024) })
     );
     assert.equal(importTooBigRes.statusCode, 413);
 
@@ -676,7 +676,7 @@ describe('DashboardServer', () => {
     assert.match(JSON.parse(svgShotRes.body).error, /Unsupported screenshot media type/);
   });
 
-  it('caps SSE clients at MAX_SSE_CLIENTS (50), cleans up closed clients, and ignores dead clients on broadcast', async () => {
+  it('caps SSE clients per IP at MAX_SSE_CLIENTS_PER_IP (15), cleans up closed clients, and ignores dead clients on broadcast', async () => {
     /** @type {http.ClientRequest[]} */
     const openReqs = [];
     /** @returns {Promise<{ req: http.ClientRequest, statusCode: number, headers: http.IncomingHttpHeaders }>} */
@@ -702,7 +702,7 @@ describe('DashboardServer', () => {
       });
 
     try {
-      for (let i = 0; i < 50; i++) {
+      for (let i = 0; i < 15; i++) {
         const conn = await openSse();
         assert.equal(conn.statusCode, 200);
         openReqs.push(conn.req);
@@ -715,10 +715,10 @@ describe('DashboardServer', () => {
       // Inject an ended fake SSE client into _sseClients after releasing one real client
       const released = openReqs.pop();
       released?.destroy();
-      for (let i = 0; i < 20 && dashboard._sseClients.size >= 50; i++) {
+      for (let i = 0; i < 20 && dashboard._sseClients.size >= 15; i++) {
         await new Promise((r) => setTimeout(r, 15));
       }
-      assert.ok(dashboard._sseClients.size < 50, 'Closed SSE client should be cleaned up');
+      assert.ok(dashboard._sseClients.size < 15, 'Closed SSE client should be cleaned up');
 
       const deadClient = /** @type {http.ServerResponse} */ (
         /** @type {unknown} */ ({

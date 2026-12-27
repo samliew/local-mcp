@@ -104,13 +104,19 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.equal(pendingList.length, 1);
     const pending = pendingList[0];
     assert.match(pending.userCode, /^[A-Z0-9]{3}-[A-Z0-9]{3}$/);
+    assert.equal('statusSecret' in pending, false, 'statusSecret must be stripped from public pending list');
+    assert.equal('csrfToken' in pending, false, 'csrfToken must be stripped from public pending list');
+    assert.equal('authCode' in pending, false, 'authCode must be stripped from public pending list');
+    assert.equal('codeChallenge' in pending, false, 'codeChallenge must be stripped from public pending list');
+    const internalPending = oauth.pendingAuths.get(pending.requestId);
+    assert.ok(internalPending?.statusSecret, 'Internal pending auth must retain statusSecret');
 
     // 4. Approve from dashboard & poll status
     oauth.approvePendingAuthorization(pending.requestId, ['folder:read']);
     const forbiddenStatusRes = await fetch(`${base}/oauth/authorize/status?request_id=${pending.requestId}`);
     assert.equal(forbiddenStatusRes.status, 403);
     const statusRes = await fetch(
-      `${base}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(pending.statusSecret || '')}`
+      `${base}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(internalPending.statusSecret)}`
     );
     const statusData = await statusRes.json();
     assert.equal(statusData.status, 'approved');
@@ -120,7 +126,7 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
     assert.equal(redirect.searchParams.get('state'), 'xyz123');
     // Second poll should return 404 because authCode is consumed once
     const secondStatusRes = await fetch(
-      `${base}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(pending.statusSecret || '')}`
+      `${base}/oauth/authorize/status?request_id=${pending.requestId}&secret=${encodeURIComponent(internalPending.statusSecret)}`
     );
     assert.equal(secondStatusRes.status, 404);
 

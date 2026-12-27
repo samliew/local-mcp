@@ -5,6 +5,7 @@ import {
   canMutate,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -32,6 +33,9 @@ let currentState = null;
 let selectedSessionId = '';
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
+let outputReqSeq = 0;
 
 const { selectTab } = initTabs(['sessions', 'output', 'exec'], (tab) => {
   if (tab === 'output' && selectedSessionId) {
@@ -63,10 +67,10 @@ function render(st) {
 
   const writeInput = /** @type {HTMLInputElement | null} */ ($('input-write'));
   const writeBtn = /** @type {HTMLButtonElement | null} */ ($('btn-send-write'));
+  const readBtn = /** @type {HTMLButtonElement | null} */ ($('btn-read-output'));
   const execInput = /** @type {HTMLInputElement | null} */ ($('input-exec'));
   const execBtn = /** @type {HTMLButtonElement | null} */ ($('btn-run-exec'));
-  if (writeInput) writeInput.disabled = !mutable || !selectedSessionId;
-  if (writeBtn) writeBtn.disabled = !mutable || !selectedSessionId;
+  const outBox = $('terminal-output');
   if (execInput) execInput.disabled = !mutable;
   if (execBtn) execBtn.disabled = !mutable;
 
@@ -85,7 +89,9 @@ function render(st) {
     clearEl(sel);
     if (sessions.length === 0) {
       selectedSessionId = '';
+      outputReqSeq++;
       sel.appendChild(el('option', { value: '' }, ['No active sessions']));
+      if (outBox) outBox.textContent = 'No active terminal sessions.';
     } else {
       if (!sessions.some((s) => s.id === selectedSessionId)) {
         selectedSessionId = sessions[0].id;
@@ -95,9 +101,10 @@ function render(st) {
       }
       sel.value = selectedSessionId;
     }
-    if (writeInput) writeInput.disabled = !mutable || !selectedSessionId;
-    if (writeBtn) writeBtn.disabled = !mutable || !selectedSessionId;
   }
+  if (readBtn) readBtn.disabled = !selectedSessionId || !callServerTool;
+  if (writeInput) writeInput.disabled = !mutable || !selectedSessionId;
+  if (writeBtn) writeBtn.disabled = !mutable || !selectedSessionId;
 
   // Sessions table
   const wrap = $('sessions-wrap');
@@ -110,37 +117,48 @@ function render(st) {
     } else {
       const tbody = el('tbody');
       for (const s of sessions) {
-        const viewBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm',
-            onclick: () => {
-              selectedSessionId = s.id;
-              if (sel) sel.value = s.id;
-              selectTab('output');
+        const viewBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              onclick: () => {
+                selectedSessionId = s.id;
+                if (sel) sel.value = s.id;
+                selectTab('output');
+              },
             },
-          },
-          ['View']
+            ['View']
+          )
         );
-        const killBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm danger',
-            disabled: !mutable,
-            onclick: async () => {
-              if (!callServerTool) return;
-              try {
-                await callServerTool('terminal_kill', { sessionId: s.id });
-                showToast(`Ended session ${s.id}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-              }
+        const killBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm danger',
+              disabled: !mutable,
+              onclick: async () => {
+                if (!callServerTool || !canMutate(currentState)) return;
+                viewBtn.disabled = true;
+                killBtn.disabled = true;
+                try {
+                  await callServerTool('terminal_kill', { sessionId: s.id });
+                  showToast(`Ended session ${s.id}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (callServerTool !== null) {
+                    if (viewBtn.isConnected) viewBtn.disabled = false;
+                    if (killBtn.isConnected) killBtn.disabled = !canMutate(currentState);
+                  }
+                }
+              },
             },
-          },
-          ['End']
+            ['End']
+          )
         );
         tbody.appendChild(
           el('tr', {}, [
@@ -158,17 +176,19 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', {}, ['ID']),
-              el('th', {}, ['Shell']),
-              el('th', {}, ['Directory']),
-              el('th', {}, ['Status']),
-              el('th', {}, ['Actions']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['ID']),
+                el('th', { scope: 'col' }, ['Shell']),
+                el('th', { scope: 'col' }, ['Directory']),
+                el('th', { scope: 'col' }, ['Status']),
+                el('th', { scope: 'col' }, ['Actions']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -181,21 +201,27 @@ function render(st) {
 async function loadSessionOutput(sid) {
   const box = $('terminal-output');
   if (!box || !callServerTool || !sid) return;
+  const seq = ++outputReqSeq;
   try {
     const res = await callServerTool('terminal_read', { sessionId: sid });
+    if (seq !== outputReqSeq || sid !== selectedSessionId) return;
     box.textContent = typeof res?.output === 'string' && res.output ? res.output : '(no output yet)';
     box.scrollTop = box.scrollHeight;
   } catch (err) {
+    if (seq !== outputReqSeq || sid !== selectedSessionId) return;
     box.textContent = `Error reading session: ${err instanceof Error ? err.message : String(err)}`;
   }
 }
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const data = await callServerTool('terminal_app_get_state', {});
+    if (seq !== refreshSeq) return;
     if (data) render(/** @type {TerminalState} */ (data));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -206,11 +232,21 @@ $('btn-read-output')?.addEventListener('click', () => {
 });
 $('session-select')?.addEventListener('change', (ev) => {
   selectedSessionId = /** @type {HTMLSelectElement} */ (ev.target).value;
-  if (selectedSessionId) void loadSessionOutput(selectedSessionId);
+  const readBtn = /** @type {HTMLButtonElement | null} */ ($('btn-read-output'));
+  if (readBtn) readBtn.disabled = !selectedSessionId || !callServerTool;
+  if (selectedSessionId) {
+    void loadSessionOutput(selectedSessionId);
+  } else {
+    outputReqSeq++;
+    const outBox = $('terminal-output');
+    if (outBox) outBox.textContent = 'No active terminal sessions.';
+  }
 });
 
 $('btn-new-session')?.addEventListener('click', async () => {
   if (!callServerTool || !canMutate(currentState)) return;
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-new-session'));
+  if (btn) btn.disabled = true;
   try {
     const res = await callServerTool('terminal_create', {});
     if (typeof res?.id === 'string') selectedSessionId = res.id;
@@ -218,27 +254,39 @@ $('btn-new-session')?.addEventListener('click', async () => {
     await refreshState();
   } catch (err) {
     showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (btn && btn.isConnected && callServerTool !== null) btn.disabled = !canMutate(currentState);
   }
 });
 
 $('btn-send-write')?.addEventListener('click', async () => {
   const inp = /** @type {HTMLInputElement | null} */ ($('input-write'));
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-send-write'));
   const text = inp?.value ?? '';
   if (!callServerTool || !selectedSessionId || !text || !canMutate(currentState)) return;
+  if (btn) btn.disabled = true;
+  if (inp) inp.disabled = true;
   try {
     await callServerTool('terminal_write', { sessionId: selectedSessionId, input: `${text}\n` });
     if (inp) inp.value = '';
     await loadSessionOutput(selectedSessionId);
   } catch (err) {
     showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    const allow = Boolean(callServerTool !== null && canMutate(currentState) && selectedSessionId);
+    if (btn && btn.isConnected) btn.disabled = !allow;
+    if (inp && inp.isConnected) inp.disabled = !allow;
   }
 });
 
 $('btn-run-exec')?.addEventListener('click', async () => {
   const inp = /** @type {HTMLInputElement | null} */ ($('input-exec'));
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-run-exec'));
   const box = $('exec-output');
   const cmd = inp?.value.trim() ?? '';
   if (!callServerTool || !cmd || !canMutate(currentState)) return;
+  if (btn) btn.disabled = true;
+  if (inp) inp.disabled = true;
   if (box) box.textContent = 'Running…';
   try {
     const res = await callServerTool('terminal_exec', { command: cmd });
@@ -248,6 +296,10 @@ $('btn-run-exec')?.addEventListener('click', async () => {
     }
   } catch (err) {
     if (box) box.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    const allow = Boolean(callServerTool !== null && canMutate(currentState));
+    if (btn && btn.isConnected) btn.disabled = !allow;
+    if (inp && inp.isConnected) inp.disabled = !allow;
   }
 });
 
@@ -260,6 +312,16 @@ connectApp({
     if (st.activeTab) selectTab(st.activeTab);
     render(st);
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-status'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-status'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
@@ -267,5 +329,6 @@ connectApp({
   })
   .catch((err) => {
     setBadge($('badge-status'), 'OFFLINE', 'err');
+    disablePanelActions();
     showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
   });

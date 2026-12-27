@@ -3,6 +3,36 @@ import { diffLines, diffWordsWithSpace } from 'diff';
 import { escapeHtml } from './audit-formatter.js';
 
 const MAX_WORD_DIFF_LINE_SUM = 2000;
+const MAX_DIFF_BYTES = 256 * 1024;
+const MAX_DIFF_LINES = 10_000;
+
+/**
+ * Returns the UTF-8 byte length of a string safely across Node.js and browser contexts.
+ *
+ * @param {string} s
+ * @returns {number}
+ */
+function byteLengthUtf8(s) {
+  if (typeof Buffer !== 'undefined') return Buffer.byteLength(s, 'utf8');
+  return new TextEncoder().encode(s).length;
+}
+
+/**
+ * Counts newline-separated lines up to `MAX_DIFF_LINES + 1`.
+ *
+ * @param {string} s
+ * @returns {number}
+ */
+function countLinesCapped(s) {
+  let n = 1;
+  for (let i = 0; i < s.length; i += 1) {
+    if (s.charCodeAt(i) === 10) {
+      n += 1;
+      if (n > MAX_DIFF_LINES) return n;
+    }
+  }
+  return n;
+}
 
 /**
  * Splits a diff chunk value into individual lines without a phantom trailing empty line.
@@ -73,7 +103,20 @@ export function renderStructuredDiffHtml(oldText, newText, options = {}) {
     typeof options.contextLines === 'number' && options.contextLines >= 0 ? Math.floor(options.contextLines) : 3;
   const maxLines = typeof options.maxLines === 'number' && options.maxLines > 0 ? Math.floor(options.maxLines) : 400;
 
-  const chunks = diffLines(oldStr.replace(/\r\n/g, '\n'), newStr.replace(/\r\n/g, '\n'));
+  const normOld = oldStr.replace(/\r\n/g, '\n');
+  const normNew = newStr.replace(/\r\n/g, '\n');
+  const oldTooLarge = normOld.length > MAX_DIFF_BYTES || byteLengthUtf8(normOld) > MAX_DIFF_BYTES;
+  const newTooLarge = normNew.length > MAX_DIFF_BYTES || byteLengthUtf8(normNew) > MAX_DIFF_BYTES;
+  if (
+    oldTooLarge ||
+    newTooLarge ||
+    countLinesCapped(normOld) > MAX_DIFF_LINES ||
+    countLinesCapped(normNew) > MAX_DIFF_LINES
+  ) {
+    return '<div class="lmcp-diff lmcp-diff-empty">Diff too large to render safely (exceeds 256 KB or 10,000 lines).</div>';
+  }
+
+  const chunks = diffLines(normOld, normNew);
 
   /**
    * @typedef {{

@@ -84,7 +84,13 @@
         </div>
         <div id="clip-preview" class="log-box">Click Read Clipboard to inspect current text.</div>
         <div class="clip-bar">
-          <input id="input-clip" type="text" placeholder="Write text to clipboard…" disabled />
+          <input
+            id="input-clip"
+            type="text"
+            aria-label="Text to write to clipboard"
+            placeholder="Write text to clipboard…"
+            disabled
+          />
           <button id="btn-write-clip" class="primary" type="button" disabled>Write</button>
         </div>
       </div>

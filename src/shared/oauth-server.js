@@ -367,19 +367,24 @@ export class OAuthServer {
   }
 
   /**
-   * Lists non-expired pending dashboard consent requests.
+   * Lists non-expired pending dashboard consent requests with internal secrets stripped.
    *
-   * @returns {PendingAuthorization[]}
+   * @returns {Array<Omit<PendingAuthorization, 'statusSecret' | 'csrfToken' | 'authCode' | 'codeChallenge'>>}
    */
   listPendingAuthorizations() {
     const now = Date.now();
-    /** @type {PendingAuthorization[]} */
+    /** @type {Array<Omit<PendingAuthorization, 'statusSecret' | 'csrfToken' | 'authCode' | 'codeChallenge'>>} */
     const list = [];
     for (const [id, p] of this.pendingAuths.entries()) {
       if (p.expiresAt <= now) {
         this.pendingAuths.delete(id);
       } else if (p.status === 'pending') {
-        list.push(p);
+        const { statusSecret: _ss, csrfToken: _ct, authCode: _ac, codeChallenge: _cc, ...publicPending } = p;
+        void _ss;
+        void _ct;
+        void _ac;
+        void _cc;
+        list.push(publicPending);
       }
     }
     return list;
@@ -801,7 +806,7 @@ export class OAuthServer {
         ...DEFAULT_SECURITY_HEADERS,
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy':
-          "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+          "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'",
       });
       res.end(html);
       return true;
@@ -1080,12 +1085,42 @@ export class OAuthServer {
         }
 
         this.rateLimiter?.recordSuccess(clientIp);
-        const issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource, {
-          allowedServices: rec.allowedServices,
-          toolProfile: rec.toolProfile,
-          allowedTools: rec.allowedTools,
-          dynamicTools: rec.dynamicTools,
-        });
+        const revocationEpochAtStart = this._revocationEpoch;
+        let issued;
+        try {
+          issued = await this._issueTokenPair(rec.clientId, rec.scopes, rec.resource, {
+            allowedServices: rec.allowedServices,
+            toolProfile: rec.toolProfile,
+            allowedTools: rec.allowedTools,
+            dynamicTools: rec.dynamicTools,
+            revocationEpochAtStart,
+          });
+        } catch (err) {
+          if (err && /** @type {any} */ (err).code === 'OAUTH_REVOKED') {
+            recordTokenFailure(400, 'OAuth authorization_code failed: Session revoked during exchange');
+            this._sendJson(res, 400, {
+              error: 'invalid_grant',
+              error_description: 'Session was revoked',
+            });
+            return true;
+          }
+          recordTokenFailure(
+            500,
+            `OAuth authorization_code failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+          this._sendJson(res, 500, { error: 'server_error', error_description: 'Token exchange failed' });
+          return true;
+        }
+        if (this._revocationEpoch !== revocationEpochAtStart) {
+          this.accessTokens.delete(issued.access_token);
+          this.refreshTokens.delete(issued.refresh_token);
+          recordTokenFailure(400, 'OAuth authorization_code failed: Session revoked during exchange');
+          this._sendJson(res, 400, {
+            error: 'invalid_grant',
+            error_description: 'Session was revoked',
+          });
+          return true;
+        }
         this._sendJson(res, 200, issued);
         return true;
       }
@@ -1343,15 +1378,16 @@ export class OAuthServer {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Authorize Local MCP</title>
 <style>
-  body { margin: 0; font-family: system-ui, sans-serif; background: #0b0e14; color: #e6ecf5; display: grid; place-items: center; min-height: 100vh; font-size: 15px; }
+  body { margin: 0; padding: 16px; box-sizing: border-box; font-family: system-ui, sans-serif; background: #0b0e14; color: #e6ecf5; display: grid; place-items: center; min-height: 100vh; font-size: 15px; }
   strong, b, th, h1, h2, h3, h4, h5, h6 { font-weight: 500; }
-  .box { background: #131924; border: 1px solid #253045; border-radius: 14px; padding: 28px; max-width: 460px; width: 92%; }
+  .box { box-sizing: border-box; background: #131924; border: 1px solid #253045; border-radius: 14px; padding: 28px; max-width: 460px; width: 100%; }
+  @media (max-width: 480px) { .box { padding: 20px; } .code { font-size: 26px; letter-spacing: 4px; } }
   h1 { margin: 0 0 8px; font-size: 20px; }
   .code { font-family: ui-monospace, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 500; text-align: center; background: #0b0e14; border: 1px solid #38bdf8; border-radius: 10px; padding: 14px; margin: 18px 0; color: #7dd3fc; }
   .scope { display: inline-block; background: #192130; border: 1px solid #253045; border-radius: 999px; padding: 3px 10px; margin: 3px; font-size: 14px; }
   details { margin-top: 18px; border-top: 1px solid #253045; padding-top: 12px; }
   input { width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; background: #0b0e14; color: #e6ecf5; border: 1px solid #253045; border-radius: 8px; font-size: 14px; }
-  button { width: 100%; padding: 10px; background: #0284c7; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 500; cursor: pointer; }
+  button { width: 100%; padding: 10px; background: #0369a1; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 500; cursor: pointer; }
   button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 </style>
 </head>
@@ -1368,7 +1404,7 @@ export class OAuthServer {
       <form method="POST" action="${escapeHtml(oauthBasePath)}/authorize/complete">
         <input type="hidden" name="request_id" value="${escapeHtml(pending.requestId)}" />
         <input type="hidden" name="csrf_token" value="${escapeHtml(pending.csrfToken || '')}" />
-        <input type="password" name="master_token" aria-label="Master Token" placeholder="Paste Master Token" required />
+        <input type="password" name="master_token" autocomplete="off" aria-label="Master Token" placeholder="Paste Master Token" required />
         <button type="submit">Approve with Master Token</button>
       </form>
     </details>
@@ -1378,16 +1414,23 @@ export class OAuthServer {
     const statusSecret = ${JSON.stringify(pending.statusSecret || '').replace(/</g, '\\u003c')};
     let pollCount = 0;
     let errorCount = 0;
+    let polling = false;
     const MAX_POLLS = 120;
     const pollTimer = setInterval(async () => {
+      if (polling) return;
       pollCount += 1;
       if (pollCount > MAX_POLLS) {
         clearInterval(pollTimer);
         document.getElementById('status').textContent = 'Authorization status polling timed out. Refresh to retry.';
         return;
       }
+      polling = true;
       try {
-        const res = await fetch(${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret));
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined;
+        const res = await fetch(
+          ${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret),
+          signal ? { signal } : undefined
+        );
         if (!res.ok) throw new Error('HTTP ' + res.status);
         errorCount = 0;
         const data = await res.json();
@@ -1407,8 +1450,11 @@ export class OAuthServer {
           clearInterval(pollTimer);
           document.getElementById('status').textContent = 'Lost connection while checking authorization status.';
         }
+      } finally {
+        polling = false;
       }
     }, 1500);
+    window.addEventListener('pagehide', () => clearInterval(pollTimer));
   </script>
 </body>
 </html>`;

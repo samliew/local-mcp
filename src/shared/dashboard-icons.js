@@ -52,6 +52,9 @@ export const ICONS = Object.freeze({
     '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>'
   ),
   zap: svg('<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>'),
+  x: svg('<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>'),
+  arrowUp: svg('<line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline>'),
+  arrowDown: svg('<line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline>'),
 });
 
 /**
@@ -87,4 +90,57 @@ export function renderIconButton(opts) {
       ? `<span class="btn-label-hide-sm">${escAttr(opts.label)}</span>`
       : `<span>${escAttr(opts.label)}</span>`;
   return `<button type="button" class="${cls}" aria-label="${escAttr(opts.label)}" data-tooltip="${escAttr(tip)}"${extraAttrs}>${ico}${labelHtml}</button>`;
+}
+
+/**
+ * Renders an accessible toggle switch (`role="switch"`).
+ *
+ * @param {{
+ *   id?: string,
+ *   checked?: boolean,
+ *   disabled?: boolean,
+ *   size?: 'sm' | 'default',
+ *   ariaLabel?: string,
+ *   attrs?: string,
+ *   name?: string,
+ *   className?: string,
+ * }} [opts]
+ * @returns {string}
+ */
+export function renderSwitchHtml(opts = {}) {
+  const wrapCls = opts.size === 'sm' ? 'switch switch-sm' : 'switch';
+  const parts = ['type="checkbox"', 'role="switch"'];
+  if (opts.id) parts.push(`id="${escAttr(opts.id)}"`);
+  if (opts.name) parts.push(`name="${escAttr(opts.name)}"`);
+  if (opts.className) parts.push(`class="${escAttr(opts.className)}"`);
+  if (opts.ariaLabel) parts.push(`aria-label="${escAttr(opts.ariaLabel)}"`);
+  if (opts.attrs && opts.attrs.trim()) parts.push(opts.attrs.trim());
+  if (opts.checked) parts.push('checked');
+  if (opts.disabled) parts.push('disabled');
+  return `<span class="${wrapCls}"><input ${parts.join(' ')} /><span class="slider"></span></span>`;
+}
+
+/**
+ * Renders an accessible scrollable table wrapper region.
+ *
+ * @param {{
+ *   label: string,
+ *   className?: string,
+ *   tableHtml: string,
+ * }} opts
+ * @returns {string}
+ */
+export function renderTableWrapHtml(opts) {
+  const cls = ['table-wrap', opts.className || ''].filter(Boolean).join(' ');
+  return `<div class="${escAttr(cls)}" tabindex="0" role="region" aria-label="${escAttr(opts.label)}">${opts.tableHtml}</div>`;
+}
+
+/**
+ * Renders an accessible inline error banner for form modals.
+ *
+ * @param {string} id
+ * @returns {string}
+ */
+export function renderFormModalErrorHtml(id) {
+  return `<div id="${escAttr(id)}" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`;
 }

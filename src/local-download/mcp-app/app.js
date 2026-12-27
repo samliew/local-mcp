@@ -5,6 +5,7 @@ import {
   canMutate,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -29,7 +30,27 @@ let currentState = null;
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
 
+let refreshSeq = 0;
+
 const { selectTab } = initTabs(['queue', 'plugin']);
+
+/**
+ * @param {DownloadState | null} st
+ * @returns {boolean}
+ */
+function isPluginRunning(st) {
+  const plugin = st?.plugin ?? {};
+  const pluginState = String(plugin.state || (plugin.installed ? 'stopped' : 'not_installed')).toLowerCase();
+  return pluginState === 'running';
+}
+
+/**
+ * @param {DownloadState | null} st
+ * @returns {boolean}
+ */
+function canPauseQueue(st) {
+  return Boolean(st?.isLocalhost && st?.toolProfile !== 'readonly' && isPluginRunning(st));
+}
 
 /**
  * @param {number} bytes
@@ -51,10 +72,10 @@ function render(st) {
 
   const plugin = st.plugin ?? {};
   const pluginState = String(plugin.state || (plugin.installed ? 'stopped' : 'not_installed')).toLowerCase();
-  const pluginRunning = pluginState === 'running';
+  const pluginRunning = isPluginRunning(st);
   const downloads = Array.isArray(st.downloads) ? st.downloads : [];
   const mutable = canMutate(st) && pluginRunning;
-  const canPause = Boolean(st.isLocalhost && st.toolProfile !== 'readonly' && pluginRunning);
+  const canPause = canPauseQueue(st);
 
   setBadge(
     $('badge-plugin'),
@@ -94,61 +115,91 @@ function render(st) {
         const done = Number(d.downloaded || 0);
         const pct = size > 0 ? Math.min(100, Math.round((done / size) * 100)) : stLower === 'complete' ? 100 : 0;
         const isDownloading = stLower === 'downloading';
+        /** @type {HTMLButtonElement[]} */
         const actions = [];
+        /** @type {Array<{ btn: HTMLButtonElement, allow: () => boolean }>} */
+        const actionMeta = [];
+
+        /**
+         * @param {string} toolName
+         * @param {string} toastMsg
+         * @param {() => boolean} guard
+         */
+        const runRowAction = async (toolName, toastMsg, guard) => {
+          if (!callServerTool || !guard()) return;
+          for (const b of actions) b.disabled = true;
+          try {
+            await callServerTool(toolName, { ids: [d.id] });
+            showToast(toastMsg);
+            await refreshState();
+          } catch (err) {
+            showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            if (callServerTool !== null) {
+              for (const entry of actionMeta) {
+                if (entry.btn.isConnected) entry.btn.disabled = !entry.allow();
+              }
+            }
+          }
+        };
+
         if (isDownloading) {
-          actions.push(
+          const pauseBtn = /** @type {HTMLButtonElement} */ (
             el(
               'button',
               {
                 type: 'button',
                 className: 'sm',
                 disabled: !canPause,
-                onclick: async () => {
-                  if (!callServerTool) return;
-                  await callServerTool('download_pause', { ids: [d.id] });
-                  showToast('Paused download');
-                  await refreshState();
-                },
+                onclick: () =>
+                  void runRowAction('download_pause', 'Paused download', () => canPauseQueue(currentState)),
               },
               ['Pause']
             )
           );
+          actions.push(pauseBtn);
+          actionMeta.push({ btn: pauseBtn, allow: () => canPauseQueue(currentState) });
         } else if (stLower !== 'complete') {
-          actions.push(
+          const resumeBtn = /** @type {HTMLButtonElement} */ (
             el(
               'button',
               {
                 type: 'button',
                 className: 'sm primary',
                 disabled: !mutable,
-                onclick: async () => {
-                  if (!callServerTool) return;
-                  await callServerTool('download_resume', { ids: [d.id] });
-                  showToast('Resumed download');
-                  await refreshState();
-                },
+                onclick: () =>
+                  void runRowAction(
+                    'download_resume',
+                    'Resumed download',
+                    () => canMutate(currentState) && isPluginRunning(currentState)
+                  ),
               },
               ['Resume']
             )
           );
+          actions.push(resumeBtn);
+          actionMeta.push({ btn: resumeBtn, allow: () => canMutate(currentState) && isPluginRunning(currentState) });
         }
-        actions.push(
+        const removeBtn = /** @type {HTMLButtonElement} */ (
           el(
             'button',
             {
               type: 'button',
               className: 'sm danger',
               disabled: !mutable,
-              onclick: async () => {
-                if (!callServerTool) return;
-                await callServerTool('download_remove', { ids: [d.id] });
-                showToast('Removed download');
-                await refreshState();
-              },
+              onclick: () =>
+                void runRowAction(
+                  'download_remove',
+                  'Removed download',
+                  () => canMutate(currentState) && isPluginRunning(currentState)
+                ),
             },
             ['Remove']
           )
         );
+        actions.push(removeBtn);
+        actionMeta.push({ btn: removeBtn, allow: () => canMutate(currentState) && isPluginRunning(currentState) });
+
         tbody.appendChild(
           el('tr', {}, [
             el('td', { className: 'mono' }, [String(d.name || d.url || `#${d.id}`)]),
@@ -166,17 +217,19 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', {}, ['File']),
-              el('th', {}, ['Status']),
-              el('th', {}, ['Progress']),
-              el('th', {}, ['Speed']),
-              el('th', {}, ['Actions']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['File']),
+                el('th', { scope: 'col' }, ['Status']),
+                el('th', { scope: 'col' }, ['Progress']),
+                el('th', { scope: 'col' }, ['Speed']),
+                el('th', { scope: 'col' }, ['Actions']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -218,10 +271,13 @@ function render(st) {
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const data = await callServerTool('download_app_get_state', {});
+    if (seq !== refreshSeq) return;
     if (data) render(/** @type {DownloadState} */ (data));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -229,20 +285,27 @@ async function refreshState() {
 $('btn-refresh')?.addEventListener('click', () => void refreshState());
 
 $('btn-pause-all')?.addEventListener('click', async () => {
-  if (!callServerTool || !currentState?.isLocalhost || currentState?.toolProfile === 'readonly') return;
+  if (!callServerTool || !canPauseQueue(currentState)) return;
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-pause-all'));
+  if (btn) btn.disabled = true;
   try {
     await callServerTool('download_queue_control', { action: 'stop' });
     showToast('Paused download queue');
     await refreshState();
   } catch (err) {
     showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (btn && btn.isConnected && callServerTool !== null) btn.disabled = !canPauseQueue(currentState);
   }
 });
 
 $('btn-add-dl')?.addEventListener('click', async () => {
   const inp = /** @type {HTMLInputElement | null} */ ($('input-dl-url'));
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-add-dl'));
   const url = inp?.value.trim() ?? '';
-  if (!callServerTool || !url || !canMutate(currentState)) return;
+  if (!callServerTool || !url || !canMutate(currentState) || !isPluginRunning(currentState)) return;
+  if (btn) btn.disabled = true;
+  if (inp) inp.disabled = true;
   try {
     await callServerTool('download_add', { url });
     if (inp) inp.value = '';
@@ -250,6 +313,10 @@ $('btn-add-dl')?.addEventListener('click', async () => {
     await refreshState();
   } catch (err) {
     showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    const allow = Boolean(callServerTool !== null && canMutate(currentState) && isPluginRunning(currentState));
+    if (btn && btn.isConnected) btn.disabled = !allow;
+    if (inp && inp.isConnected) inp.disabled = !allow;
   }
 });
 
@@ -262,6 +329,16 @@ connectApp({
     if (st.activeTab) selectTab(st.activeTab);
     render(st);
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-plugin'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-plugin'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
@@ -269,5 +346,6 @@ connectApp({
   })
   .catch((err) => {
     setBadge($('badge-plugin'), 'OFFLINE', 'err');
+    disablePanelActions();
     showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
   });

@@ -3,6 +3,7 @@ import {
   $,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -12,6 +13,8 @@ import {
 
 /**
  * @typedef {Object} AutomationPanelState
+ * @property {boolean} [isLocalhost]
+ * @property {string} [toolProfile]
  * @property {boolean} [readOnly]
  * @property {string} [state]
  * @property {Array<{ id: string, name?: string, enabled?: boolean, stepCount?: number, writeStepCount?: number, exposeAsTool?: boolean }>} [workflows]
@@ -21,6 +24,8 @@ import {
 
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
 
 initTabs(['workflows', 'schedules', 'runs']);
 
@@ -52,22 +57,27 @@ function render(st) {
     } else {
       const tbody = el('tbody');
       for (const wf of workflows) {
-        const dryBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm',
-            onclick: async () => {
-              if (!callServerTool) return;
-              try {
-                await callServerTool('automation_workflow_dry_run', { id: wf.id });
-                showToast(`Dry-run OK for ${wf.id}`);
-              } catch (err) {
-                showToast(`Dry-run failed: ${err instanceof Error ? err.message : String(err)}`);
-              }
+        const dryBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              onclick: async () => {
+                if (!callServerTool) return;
+                dryBtn.disabled = true;
+                try {
+                  await callServerTool('automation_workflow_dry_run', { id: wf.id });
+                  showToast(`Dry-run OK for ${wf.id}`);
+                } catch (err) {
+                  showToast(`Dry-run failed: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (callServerTool !== null && dryBtn.isConnected) dryBtn.disabled = false;
+                }
+              },
             },
-          },
-          ['Dry Run']
+            ['Dry Run']
+          )
         );
         tbody.appendChild(
           el('tr', {}, [
@@ -85,11 +95,17 @@ function render(st) {
         );
       }
       wfWrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [el('th', {}, ['Workflow']), el('th', {}, ['Safety']), el('th', {}, ['Actions'])]),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Workflow']),
+                el('th', { scope: 'col' }, ['Safety']),
+                el('th', { scope: 'col' }, ['Actions']),
+              ]),
+            ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -116,11 +132,17 @@ function render(st) {
         );
       }
       schedWrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [el('th', {}, ['Workflow']), el('th', {}, ['Cron']), el('th', {}, ['Status'])]),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Workflow']),
+                el('th', { scope: 'col' }, ['Cron']),
+                el('th', { scope: 'col' }, ['Status']),
+              ]),
+            ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -158,11 +180,17 @@ function render(st) {
         );
       }
       runsWrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [el('th', {}, ['Workflow']), el('th', {}, ['Trigger']), el('th', {}, ['Status'])]),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Workflow']),
+                el('th', { scope: 'col' }, ['Trigger']),
+                el('th', { scope: 'col' }, ['Status']),
+              ]),
+            ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -171,10 +199,13 @@ function render(st) {
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const res = await callServerTool('automation_app_get_state', {});
+    if (seq !== refreshSeq) return;
     render(/** @type {AutomationPanelState | null} */ (res));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -191,9 +222,23 @@ connectApp({
       render(/** @type {AutomationPanelState} */ (data));
     }
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-status'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-status'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then((ctx) => {
     callServerTool = ctx.callTool;
-    void refreshState();
+    return refreshState();
   })
-  .catch(() => {});
+  .catch((err) => {
+    setBadge($('badge-status'), 'OFFLINE', 'err');
+    disablePanelActions();
+    showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
+  });

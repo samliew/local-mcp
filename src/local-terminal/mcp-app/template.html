@@ -84,11 +84,17 @@
             <label for="session-select">Session:</label>
             <select id="session-select"></select>
           </div>
-          <button id="btn-read-output" type="button">Reload Output</button>
+          <button id="btn-read-output" type="button" disabled>Reload Output</button>
         </div>
-        <div id="terminal-output" class="log-box">Select a session to view output.</div>
+        <div id="terminal-output" class="log-box" role="log" aria-live="polite">Select a session to view output.</div>
         <div class="cmd-bar">
-          <input id="input-write" type="text" placeholder="Send command to session…" disabled />
+          <input
+            id="input-write"
+            type="text"
+            aria-label="Command to send to terminal session"
+            placeholder="Send command to session…"
+            disabled
+          />
           <button id="btn-send-write" class="primary" type="button" disabled>Send</button>
         </div>
       </div>
@@ -98,10 +104,16 @@
       <div class="card">
         <h2>Run One-Shot Command</h2>
         <div class="cmd-bar" style="margin-top: 0; margin-bottom: 8px">
-          <input id="input-exec" type="text" placeholder="e.g. git status" disabled />
+          <input
+            id="input-exec"
+            type="text"
+            aria-label="One-shot command to execute"
+            placeholder="e.g. git status"
+            disabled
+          />
           <button id="btn-run-exec" class="primary" type="button" disabled>Run</button>
         </div>
-        <div id="exec-output" class="log-box">Command output will appear here.</div>
+        <div id="exec-output" class="log-box" role="log" aria-live="polite">Command output will appear here.</div>
       </div>
     </section>
 

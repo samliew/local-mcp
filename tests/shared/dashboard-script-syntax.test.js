@@ -8,7 +8,9 @@ import { renderDbDashboardView } from '../../src/local-db/dashboard-view.js';
 import { renderDesktopDashboardView } from '../../src/local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../../src/local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
+import { renderSshDashboardHtml } from '../../src/local-ssh/dashboard-view.js';
 import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
+import { renderDeveloperHubView } from '../../src/shared/dashboard-hub.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 
@@ -39,7 +41,7 @@ function assertAllInlineScriptsCompile(label, html) {
 }
 
 describe('All dashboard views emit syntactically valid inline <script> blocks', () => {
-  it('compiles inline scripts across Shared and all 8 service dashboards', () => {
+  it('compiles inline scripts across Shared, Hub, and all 9 service dashboards', () => {
     const views = [
       [
         'shared',
@@ -50,6 +52,25 @@ describe('All dashboard views emit syntactically valid inline <script> blocks', 
           keys: [],
           pendingOAuth: [],
           oauthClients: [],
+        }),
+      ],
+      [
+        'hub',
+        renderDeveloperHubView({
+          services: [],
+          tools: [],
+          activeTab: 'docs',
+          readme: { html: '<p>Docs</p>', headings: [] },
+          runtime: {
+            version: '1.0.0',
+            nodeVersion: process.version,
+            osPlatform: process.platform,
+            osArch: process.arch,
+            dashboardPort: 8933,
+            gatewayPort: 8931,
+            enabledServices: [],
+            totalServices: 9,
+          },
         }),
       ],
       ['browser', renderDashboardHtml()],
@@ -91,6 +112,7 @@ describe('All dashboard views emit syntactically valid inline <script> blocks', 
         'connector',
         renderConnectorDashboardView({ enabled: true, state: 'running', readOnly: false, connections: [] }),
       ],
+      ['ssh', renderSshDashboardHtml({ settings: {}, status: { state: 'running', hosts: [] }, services: [] })],
       ['db', renderDbDashboardView({ settings: {}, status: { state: 'running', connections: [] }, services: [] })],
       ['automation', renderAutomationDashboardView({ settings: {}, status: { state: 'running' }, services: [] })],
     ];

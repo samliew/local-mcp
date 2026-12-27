@@ -10,8 +10,19 @@
  * @returns {Promise<boolean>}
  */
 export async function handleDbRoutes(ctx) {
-  const { req, res, method, pathname, controller, broadcastState, readJsonBody, sendJson, formatSafeErrorMessage } =
-    ctx;
+  const {
+    req,
+    res,
+    method,
+    pathname,
+    controller,
+    broadcastState,
+    readJsonBody,
+    sendJson,
+    formatSafeErrorMessage,
+    redactForRequest,
+  } = ctx;
+  const redact = redactForRequest ?? ((_r, p) => p);
   if (!pathname.startsWith('/api/db/')) return false;
 
   if (method === 'GET' && pathname === '/api/db/state') {
@@ -19,8 +30,12 @@ export async function handleDbRoutes(ctx) {
       sendJson(res, 501, { ok: false, error: 'Local DB service is not enabled.' });
       return true;
     }
-    const state = await controller.getDbDashboardState();
-    sendJson(res, 200, { ok: true, ...state });
+    try {
+      const state = await controller.getDbDashboardState();
+      sendJson(res, 200, redact(req, { ok: true, ...state }));
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: formatSafeErrorMessage(err) });
+    }
     return true;
   }
 

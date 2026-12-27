@@ -100,7 +100,7 @@ export function renderSharedDashboardView(state) {
   const webhookTargetsHtml =
     webhookTargets.length === 0
       ? '<p class="muted mt-6 mb-0">No webhook targets configured yet.</p>'
-      : `<div class="table-wrap mt-8"><table>
+      : `<div class="table-wrap mt-8" tabindex="0" role="region" aria-label="Webhook targets"><table>
           <thead><tr><th scope="col">Type</th><th scope="col">Endpoint / Chat</th><th scope="col">Secret</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${webhookTargets
@@ -140,7 +140,7 @@ export function renderSharedDashboardView(state) {
     Array.isArray(state.diagnostics) &&
     state.diagnostics.some((d) => d && (d.severity === 'degraded' || d.severity === 'warning'));
   const runRepairWarn = hasServiceIssue || hasDiagnosticsIssue;
-  const tunnelOnline = Boolean(state.tunnel.active || state.tunnel.publicBaseUrl);
+  const tunnelOnline = Boolean(state.tunnel.active && state.tunnel.publicBaseUrl);
   const tunnelStatusLabel = state.tunnel.provider === 'none' ? 'LOCAL-ONLY' : tunnelOnline ? 'ONLINE' : 'OFFLINE';
   const tunnelStatusPillClass =
     state.tunnel.provider === 'none' ? 'info' : tunnelOnline ? 'ok' : state.tunnel.lastError ? 'err' : 'warn';
@@ -165,11 +165,11 @@ export function renderSharedDashboardView(state) {
           <a class="svc-card-link" href="${escapeHtml(s.dashboardPath)}" data-tooltip="Open ${escapeHtml(s.name)} dashboard"><span>${escapeHtml(s.name)}</span>${ICONS.chevronRight}</a>
           <span class="pill ${pillClass}">${escapeHtml(statusText)}</span>
         </h2>
-        <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Requests: ${s.totalRequests ?? 0} • Sessions: ${s.activeSessions ?? 0}</div>
+        <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Total Requests: ${s.totalRequests ?? 0} • Active Sessions: ${s.activeSessions ?? 0}</div>
         <div class="row mt-8">${
           isLoopback
             ? `
-          <button type="button" class="btn btn-sm" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
+          <button type="button" class="btn btn-sm" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" aria-pressed="${s.trayEnabled ? 'true' : 'false'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
           </button>`
             : ''
@@ -188,13 +188,13 @@ export function renderSharedDashboardView(state) {
                     : `Enable or disable Administrator (Elevated) access for ${s.name} (loopback only).`;
                 const elevDisabled = svcRo;
                 return `
-          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button></span>`;
+          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" aria-pressed="${elevOn ? 'true' : 'false'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button></span>`;
               })()
             : ''
         }
         </div>
         <div class="row mt-8">
-          <button type="button" class="btn btn-sm${s.enabled ? ' danger' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
+          <button type="button" class="btn btn-sm${s.enabled ? ' btn-danger-hover' : ''}" data-action="toggle-service" data-service="${escapeHtml(s.id)}" data-enabled="${s.enabled ? 'false' : 'true'}" aria-pressed="${s.enabled ? 'true' : 'false'}" aria-label="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}" data-tooltip="${s.enabled ? 'Disable' : 'Enable'} ${escapeHtml(s.name)}">
             ${ICONS.power}<span class="btn-label-hide-sm">${s.enabled ? 'Disable' : 'Enable'}</span>
           </button>
           <button type="button" class="btn btn-sm" data-action="restart-service" data-service="${escapeHtml(s.id)}" data-mode="quick" aria-label="Quick Restart ${escapeHtml(s.name)}" data-tooltip="Reload this service's handler without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
@@ -231,7 +231,7 @@ export function renderSharedDashboardView(state) {
   const oauthClientsHtml =
     state.oauthClients.length === 0
       ? '<p class="muted">No OAuth 2.1 clients registered yet.</p>'
-      : `<div class="table-wrap"><table>
+      : `<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table>
           <thead><tr><th scope="col" class="col-md">Client</th><th scope="col" class="col-md">Client ID</th><th scope="col" class="nowrap">Active Tokens</th><th scope="col" class="nowrap">Last Used</th><th scope="col" class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
@@ -341,7 +341,7 @@ export function renderSharedDashboardView(state) {
               <h2>Security Posture</h2>
               <div class="metric" id="overview-sec-posture">${readOnlyMode ? 'READ-ONLY' : 'STANDARD'}</div>
               <div class="controls">
-                <button type="button" class="btn ${readOnlyMode ? 'warn' : ''}" id="btn-overview-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
+                <button type="button" class="btn ${readOnlyMode ? 'warn' : ''}" id="btn-overview-global-readonly" data-action="toggle-global-setting" data-key="readOnlyMode" data-value="${readOnlyMode ? 'false' : 'true'}" aria-pressed="${readOnlyMode ? 'true' : 'false'}" data-tooltip="Force Read-Only mode globally across all MCP services.">
                   ${ICONS.shield}<span>Global Read-Only: ${readOnlyMode ? 'ON' : 'OFF'}</span>
                 </button>
               </div>
@@ -353,7 +353,7 @@ export function renderSharedDashboardView(state) {
               </h2>
               <div class="meta" id="overview-proxy-requests">Total requests: ${totalRequests}</div>
               <div class="controls">
-                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" data-tooltip="Immediately pause or resume all incoming requests from AI services.">
+                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" aria-pressed="${isPaused ? 'true' : 'false'}" data-tooltip="Immediately pause or resume all incoming requests from AI services.">
                   ${isPaused ? ICONS.play : ICONS.pause}<span>${isPaused ? 'Resume Access' : 'Pause Access'}</span>
                 </button>
               </div>
@@ -368,7 +368,7 @@ export function renderSharedDashboardView(state) {
                 ${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
               </div>
               <div class="controls">
-                <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" aria-label="${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
+                <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" aria-pressed="${tunnelOnline ? 'true' : 'false'}" aria-label="${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
                   ${ICONS.shield}<span>${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}</span>
                 </button>
                 <button type="button" class="btn" id="btn-regenerate-tunnel" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
@@ -440,7 +440,7 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field" id="startup-toggle-field">
                   <label class="toggle-row" for="set-startup">
                     <span class="toggle-title">Launch at Windows Startup</span>
-                    <span class="switch"><input id="set-startup" type="checkbox"${startupEnabled ? ' checked' : ''}${startupSupported ? '' : ' disabled'} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-startup" type="checkbox" role="switch"${startupEnabled ? ' checked' : ''}${startupSupported ? '' : ' disabled'} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc" id="set-startup-desc">${startupSupported ? 'Runs <code>start --daemon</code> (with Tailscale Funnel ON) hidden on Windows login via Startup folder VBS.' : 'Windows login autostart is only supported on Windows (win32).'}</div>
                 </div>${
@@ -453,13 +453,13 @@ export function renderSharedDashboardView(state) {
                   </div>
                   <label class="toggle-row mt-8" for="set-elevated-task-terminal">
                     <span class="muted">Allow Elevated Terminal in Task Policy</span>
-                    <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" data-no-autosave="true"${elevatedTaskTerminal ? ' checked' : ''}${readOnlyMode ? ' disabled' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" role="switch" data-no-autosave="true" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskTerminal ? ' checked' : ''}${readOnlyMode || !isSameMachine ? ' disabled' : ''}${readOnlyMode ? ' title="Blocked while Global Read-Only Mode is ON."' : !isSameMachine ? ' title="Loopback only: open this dashboard on localhost."' : ''} /><span class="slider"></span></span>
                   </label>
                   ${
                     isSameMachine
                       ? `<div class="row mt-8 row-wrap">
-                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="false"${readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task' : 'Install Task'}</button>
-                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="false"${elevatedTaskInstalled ? '' : ' hidden'} data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file.">Remove</button>
+                    <button type="button" class="btn" id="btn-elevated-task-install" data-action="elevated-task-install" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${readOnlyMode ? ' disabled title="Blocked while Global Read-Only Mode is ON."' : ' data-tooltip="Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC)."'}>${elevatedTaskInstalled ? 'Update Task' : 'Install Task'}</button>
+                    <button type="button" class="btn danger" id="btn-elevated-task-uninstall" data-action="elevated-task-uninstall" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskInstalled ? '' : ' hidden'} data-tooltip="Remove the LocalMCP-ElevatedWorker Scheduled Task and policy file.">Remove</button>
                   </div>`
                       : ''
                   }
@@ -470,7 +470,7 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-notify">
                     <span class="toggle-title">Desktop Toast Notifications</span>
-                    <span class="switch"><input id="set-shared-notify" type="checkbox" data-shared-setting="notifyEnabled"${notifyEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-shared-notify" type="checkbox" role="switch" data-shared-setting="notifyEnabled"${notifyEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Shows OS desktop alerts for pending approvals and rate-limit lockouts.</div>
                 </div>
@@ -481,14 +481,14 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-tray">
                     <span class="toggle-title">System Tray Icon</span>
-                    <span class="switch"><input id="set-shared-tray" type="checkbox" data-shared-setting="trayEnabled"${trayEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-shared-tray" type="checkbox" role="switch" data-shared-setting="trayEnabled"${trayEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Shows system tray icons with quick status and pause/resume controls for active services.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-auto-open">
                     <span class="toggle-title">Auto-Open Dashboard on Start</span>
-                    <span class="switch"><input id="set-shared-auto-open" type="checkbox" data-shared-setting="autoOpenDashboard"${autoOpenDashboard ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-shared-auto-open" type="checkbox" role="switch" data-shared-setting="autoOpenDashboard"${autoOpenDashboard ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Automatically opens the loopback dashboard in your default browser when the daemon starts.</div>
                 </div>
@@ -504,7 +504,7 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-shared-lan">
                     <span class="toggle-title">Allow Local Network (LAN) Access</span>
-                    <span class="switch"><input id="set-shared-lan" type="checkbox" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-shared-lan" type="checkbox" role="switch" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Lets other devices on your local network open this dashboard and run maintenance actions (self-repair, sidecar/dependency installs, and updates) without signing in. Keep OFF on untrusted networks.</div>
                   <div id="shared-lan-urls" class="field-desc mono mt-6${dashboardLanEnabled ? '' : ' hidden'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no local network IP detected).') : ''}</div>
@@ -524,15 +524,15 @@ export function renderSharedDashboardView(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="set-webhooks-enabled">
                   <span class="toggle-title">Enable Outbound Webhook Alerts</span>
-                  <span class="switch"><input id="set-webhooks-enabled" type="checkbox" data-action="toggle-webhooks-enabled"${webhooksEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  <span class="switch"><input id="set-webhooks-enabled" type="checkbox" role="switch" data-action="toggle-webhooks-enabled"${webhooksEnabled ? ' checked' : ''} /><span class="slider"></span></span>
                 </label>
-                <div class="field-desc">Sends SSRF-checked alerts when approvals are pending, tunnels fail, or background jobs finish.</div>
+                <div class="field-desc">Sends safety-checked alerts when approvals are pending, tunnels fail, or background jobs finish.</div>
               </div>
             </div>
             <div class="row mt-8 row-wrap-10">
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested" aria-label="Webhook alert for pending approvals"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed" aria-label="Webhook alert for tunnel failures"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed" aria-label="Webhook alert for background jobs"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested" aria-label="Webhook alert for pending approvals"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed" aria-label="Webhook alert for tunnel failures"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
+              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed" aria-label="Webhook alert for background jobs"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
               <button type="button" class="btn btn-sm" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Test Alert</button>
             </div>
             ${webhookTargetsHtml}
@@ -545,7 +545,7 @@ export function renderSharedDashboardView(state) {
               </select>
               <input id="new-webhook-url" type="url" aria-label="Webhook URL" placeholder="https://ntfy.sh/my-topic (optional for Telegram)" class="flex-1 min-w-160" />
               <input id="new-webhook-chat-id" type="text" aria-label="Telegram Chat ID" placeholder="Chat ID (Telegram only)" class="w-150" />
-              <input id="new-webhook-secret" type="password" aria-label="Webhook token or signing secret" placeholder="Token / Secret (optional)" class="w-150" />
+              <input id="new-webhook-secret" type="password" autocomplete="off" aria-label="Webhook token or signing secret" placeholder="Token / Secret (optional)" class="w-150" />
               <button type="button" class="btn" data-action="add-webhook">Add</button>
             </div>
             <script type="application/json" id="shared-webhooks-data">${JSON.stringify({ enabled: webhooksEnabled, events: [...webhookEvents], targets: webhookTargets }).replace(/</g, '\\u003c')}</script>
@@ -609,7 +609,7 @@ export function renderSharedDashboardView(state) {
             <div id="cf-named-box" class="mt-10"${state.tunnel.provider === 'cloudflare-named' ? '' : ' hidden'}>
               <div class="row mt-8">
                 <input type="text" id="cf-hostname" class="flex-1 min-w-160" aria-label="Cloudflare Tunnel Hostname" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" />
-                <input type="password" id="cf-token" class="flex-1 min-w-160" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" />
+                <input type="password" id="cf-token" autocomplete="off" class="flex-1 min-w-160" aria-label="Cloudflare Tunnel Token" placeholder="Cloudflare Tunnel Token (write-only)" />
               </div>
             </div>
             <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
@@ -635,7 +635,7 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
-          <div class="table-wrap"><table>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Master keyring"><table>
             <thead>
               <tr><th scope="col" class="col-md">Key Name</th><th scope="col" class="col-md">Key</th><th scope="col" class="col-lg">Allowed Services</th><th scope="col" class="nowrap">Actions</th></tr>
             </thead>
@@ -649,7 +649,7 @@ export function renderSharedDashboardView(state) {
                     ${state.services
                       .map(
                         (svc) =>
-                          `<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
+                          `<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
                       )
                       .join('')}
                   </div>
@@ -691,7 +691,7 @@ export function renderSharedDashboardView(state) {
                 <span class="muted">Hourly buckets</span>
               </div>
               <div class="telemetry-canvas-wrap">
-                <canvas id="telemetry-canvas-calls" class="telemetry-canvas" aria-label="Calls and errors chart"></canvas>
+                <canvas id="telemetry-canvas-calls" class="telemetry-canvas" role="img" aria-label="Calls and errors chart"></canvas>
                 <div id="telemetry-tooltip-calls" class="telemetry-tooltip"></div>
               </div>
             </div>
@@ -701,7 +701,7 @@ export function renderSharedDashboardView(state) {
                 <span class="muted">Hourly buckets</span>
               </div>
               <div class="telemetry-canvas-wrap">
-                <canvas id="telemetry-canvas-latency" class="telemetry-canvas" aria-label="Latency chart"></canvas>
+                <canvas id="telemetry-canvas-latency" class="telemetry-canvas" role="img" aria-label="Latency chart"></canvas>
                 <div id="telemetry-tooltip-latency" class="telemetry-tooltip"></div>
               </div>
             </div>
@@ -752,7 +752,7 @@ export function renderSharedDashboardView(state) {
               <option value="paused">Paused (503)</option>
               <option value="error">Errors</option>
             </select>
-            <button type="button" id="btn-toggle-live-audit" class="btn btn-sm audit-live-badge" data-tooltip="Pause or resume live SSE audit updates.">Pause <span id="shared-audit-unread" class="pill hidden">0</span></button>
+            <button type="button" id="btn-toggle-live-audit" class="btn btn-sm audit-live-badge" aria-pressed="false" data-tooltip="Pause or resume live SSE audit updates.">Pause <span id="shared-audit-unread" class="pill hidden">0</span></button>
             <a class="btn btn-sm" href="/api/audit/export?format=jsonl" data-tooltip="Download the audit log as JSON Lines.">Export JSONL</a>
             <a class="btn btn-sm" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-shared-audit" class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
@@ -774,13 +774,13 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <p class="field-desc">
-            Download your current settings as a portable JSON file, or upload a previously exported JSON file (max 64 KB) to validate and apply immediately.
+            Download your current settings as a portable JSON file, or upload a previously exported JSON file (max 5 MB) to validate and apply immediately.
           </p>
           <div class="toggle-list mt-8">
             <div class="toggle-field">
               <label class="toggle-row" for="export-include-secrets">
                 <span class="toggle-title">Include secrets &amp; API keys</span>
-                <span class="switch"><input type="checkbox" id="export-include-secrets" checked /><span class="slider"></span></span>
+                <span class="switch"><input type="checkbox" role="switch" id="export-include-secrets" checked /><span class="slider"></span></span>
               </label>
             </div>
           </div>
@@ -789,7 +789,7 @@ export function renderSharedDashboardView(state) {
             <button type="button" class="btn" id="btn-export-settings" data-action="export-settings" data-tooltip="Export current gateway and service settings to a JSON file.">Export JSON</button>
             <label class="btn cursor-pointer">
               Import Settings JSON…
-              <input type="file" id="import-settings-file" accept=".json,application/json" hidden />
+              <input type="file" id="import-settings-file" accept=".json,application/json" class="visually-hidden" />
             </label>
             <button type="button" class="btn" data-lmcp-modal-open="shared-backup-modal">Encrypted Backup &amp; Restore…</button>
           </div>
@@ -806,11 +806,11 @@ export function renderSharedDashboardView(state) {
               <button type="button" class="btn primary" id="btn-export-encrypted-backup" data-action="export-encrypted-backup">Export Encrypted Backup</button>
               <label class="btn cursor-pointer">
                 Inspect Encrypted Backup…
-                <input type="file" id="inspect-backup-file" accept=".json,application/json" hidden />
+                <input type="file" id="inspect-backup-file" accept=".json,application/json" class="visually-hidden" />
               </label>
               <label class="btn cursor-pointer">
                 Restore Encrypted Backup…
-                <input type="file" id="restore-backup-file" accept=".json,application/json" hidden />
+                <input type="file" id="restore-backup-file" accept=".json,application/json" class="visually-hidden" />
               </label>
             </div>
             <div id="encrypted-backup-inspect-out" class="mt-10"></div>`,
@@ -827,15 +827,48 @@ export function renderSharedDashboardView(state) {
         await window.lmcpCopyWithToast(text);
       }
 
+      let newKeyRevealTimer = null;
+      let newKeyRevealActive = false;
+      function clearNewKeyReveal() {
+        if (newKeyRevealTimer) {
+          clearTimeout(newKeyRevealTimer);
+          newKeyRevealTimer = null;
+        }
+        newKeyRevealActive = false;
+        const revealEl = document.getElementById('new-key-reveal');
+        if (revealEl) {
+          revealEl.classList.remove('show');
+          revealEl.innerHTML = '';
+        }
+      }
+
+      let sharedRefreshSeq = 0;
+      let sharedRefreshAbort = null;
+      let pendingRefreshIds = new Set();
+      let pendingRefreshFull = false;
+
       async function refreshSharedView(onlySectionIds) {
+        if (Array.isArray(onlySectionIds) && onlySectionIds.length > 0) {
+          onlySectionIds.forEach((id) => pendingRefreshIds.add(id));
+        } else {
+          pendingRefreshFull = true;
+        }
+        const seq = ++sharedRefreshSeq;
+        if (sharedRefreshAbort) {
+          try { sharedRefreshAbort.abort(); } catch {}
+        }
+        const ac = new AbortController();
+        sharedRefreshAbort = ac;
+        const timeoutId = setTimeout(() => ac.abort(), 15000);
         try {
-          const res = await fetch(window.location.pathname, { cache: 'no-store' });
+          const res = await fetch(window.location.pathname, { cache: 'no-store', signal: ac.signal });
           if (!res.ok) return;
           const html = await res.text();
+          if (seq !== sharedRefreshSeq) return;
           const doc = new DOMParser().parseFromString(html, 'text/html');
           const revealEl = document.getElementById('new-key-reveal');
           const revealHtml = revealEl ? revealEl.innerHTML : '';
-          const revealShown = revealEl ? revealEl.classList.contains('show') : false;
+          const revealShown = Boolean(newKeyRevealActive && revealEl && revealEl.classList.contains('show') && revealHtml);
           const allIds = [
             'sec-setup',
             'sec-overview',
@@ -846,7 +879,9 @@ export function renderSharedDashboardView(state) {
             'sec-keyring',
             'sec-oauth-clients',
           ];
-          const ids = Array.isArray(onlySectionIds) && onlySectionIds.length > 0 ? onlySectionIds : allIds;
+          const ids = pendingRefreshFull || pendingRefreshIds.size === 0 ? allIds : Array.from(pendingRefreshIds);
+          pendingRefreshFull = false;
+          pendingRefreshIds.clear();
           const urlsDataEl = doc.getElementById('shared-urls-data');
           if (urlsDataEl && urlsDataEl.textContent) {
             try {
@@ -907,7 +942,7 @@ export function renderSharedDashboardView(state) {
               cur.replaceWith(next);
             }
           }
-          if (revealShown) {
+          if (newKeyRevealActive && revealShown) {
             const nextReveal = document.getElementById('new-key-reveal');
             if (nextReveal) {
               nextReveal.innerHTML = revealHtml;
@@ -931,10 +966,15 @@ export function renderSharedDashboardView(state) {
             void loadTelemetry();
           }
         } catch {
-          // Ignore transient refresh errors.
+          // Ignore transient refresh/abort errors.
+        } finally {
+          clearTimeout(timeoutId);
+          if (sharedRefreshAbort === ac) sharedRefreshAbort = null;
         }
       }
 
+      const ICON_PLAY_SVG = ${JSON.stringify(ICONS.play).replace(/</g, '\\u003c')};
+      const ICON_PAUSE_SVG = ${JSON.stringify(ICONS.pause).replace(/</g, '\\u003c')};
       const sharedConnectorUrls = ${JSON.stringify({
         publicMcp: state.urls?.sharedPublicMcp ?? null,
         publicSse: state.urls?.sharedPublicSse ?? null,
@@ -942,6 +982,7 @@ export function renderSharedDashboardView(state) {
       }).replace(/</g, '\\u003c')};
       let sharedQrRevealUntil = 0;
       let sharedQrRevealTimer = null;
+      let lastSharedQrKey = '';
 
       function maskSharedUrl(u) {
         if (!u) return '';
@@ -971,11 +1012,17 @@ export function renderSharedDashboardView(state) {
         const showQr = !hasToken || Date.now() < sharedQrRevealUntil;
         if (qrImg && qrPh) {
           if (!showQr) {
+            lastSharedQrKey = '';
             qrImg.style.display = 'none';
             qrImg.removeAttribute('src');
             qrPh.style.display = 'flex';
           } else {
-            qrImg.src = '/api/qr?target=' + encodeURIComponent(sharedConnectorUrls.publicMcp ? 'sharedPublicMcp' : 'sharedLocalMcp') + '&v=' + Date.now();
+            const target = sharedConnectorUrls.publicMcp ? 'sharedPublicMcp' : 'sharedLocalMcp';
+            const qrKey = target + '|' + activeUrl;
+            if (qrKey !== lastSharedQrKey || !qrImg.getAttribute('src')) {
+              lastSharedQrKey = qrKey;
+              qrImg.src = '/api/qr?target=' + encodeURIComponent(target);
+            }
             qrImg.style.display = 'block';
             qrPh.style.display = 'none';
           }
@@ -1010,7 +1057,7 @@ export function renderSharedDashboardView(state) {
         if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
 
         const stepStates = s.dashboardSetupSteps || {};
-        const tOnline = Boolean(st && st.tunnel && (st.tunnel.active || st.tunnel.publicBaseUrl));
+        const tOnline = Boolean(st && st.tunnel && st.tunnel.active && st.tunnel.publicBaseUrl);
         const tNone = Boolean(st && st.tunnel && st.tunnel.provider === 'none');
         const hasTotalReq = Boolean(
           st && st.proxy && typeof st.proxy.totalRequests === 'number' && st.proxy.totalRequests > 0
@@ -1065,8 +1112,42 @@ export function renderSharedDashboardView(state) {
         }
       }
 
+      function syncElevatedTaskControls(globalRo) {
+        const termEl = document.getElementById('set-elevated-task-terminal');
+        if (termEl instanceof HTMLInputElement) {
+          const locked = termEl.getAttribute('data-loopback-locked') === 'true';
+          termEl.disabled = Boolean(globalRo || locked);
+          if (globalRo) {
+            termEl.title = 'Blocked while Global Read-Only Mode is ON.';
+            termEl.setAttribute('data-tooltip', 'Blocked while Global Read-Only Mode is ON.');
+          } else if (locked) {
+            termEl.title = 'Loopback only: open this dashboard on localhost.';
+            termEl.setAttribute('data-tooltip', 'Loopback only: open this dashboard on localhost.');
+          } else {
+            termEl.removeAttribute('title');
+            termEl.removeAttribute('data-tooltip');
+          }
+        }
+        const installBtn = document.getElementById('btn-elevated-task-install');
+        if (installBtn instanceof HTMLButtonElement) {
+          const locked = installBtn.getAttribute('data-loopback-locked') === 'true';
+          installBtn.disabled = Boolean(globalRo || locked);
+          if (globalRo) {
+            installBtn.title = 'Blocked while Global Read-Only Mode is ON.';
+            installBtn.setAttribute('data-tooltip', 'Blocked while Global Read-Only Mode is ON.');
+          } else if (locked) {
+            installBtn.title = 'Loopback only: open this dashboard on localhost.';
+            installBtn.setAttribute('data-tooltip', 'Loopback only: open this dashboard on localhost.');
+          } else {
+            installBtn.removeAttribute('title');
+            installBtn.setAttribute('data-tooltip', 'Install or update the LocalMCP-ElevatedWorker Windows Scheduled Task (prompts once for UAC).');
+          }
+        }
+      }
+
       function applySharedState(st) {
         if (!st || typeof st !== 'object') return;
+        const escFn = typeof window.escapeHtml === 'function' ? window.escapeHtml : escAttr;
         if (st.urls && typeof st.urls === 'object') {
           if ('sharedPublicMcp' in st.urls) sharedConnectorUrls.publicMcp = st.urls.sharedPublicMcp || null;
           if ('sharedPublicSse' in st.urls) sharedConnectorUrls.publicSse = st.urls.sharedPublicSse || null;
@@ -1092,9 +1173,11 @@ export function renderSharedDashboardView(state) {
           if (roBtn) {
             roBtn.classList.toggle('warn', globalRo);
             roBtn.setAttribute('data-value', globalRo ? 'false' : 'true');
+            roBtn.setAttribute('aria-pressed', globalRo ? 'true' : 'false');
             const roSpan = roBtn.querySelector('span');
             if (roSpan) roSpan.textContent = 'Global Read-Only: ' + (globalRo ? 'ON' : 'OFF');
           }
+          syncElevatedTaskControls(globalRo);
         }
         syncSharedSetupGuide(st);
         renderSharedProviderGrids();
@@ -1109,8 +1192,16 @@ export function renderSharedDashboardView(state) {
         }
         const pauseBtn = document.getElementById('btn-global-pause');
         if (pauseBtn) {
-          pauseBtn.textContent = paused ? 'Resume Access' : 'Pause Access';
+          const prevPaused = pauseBtn.getAttribute('aria-pressed') === 'true';
+          const pauseLabel = paused ? 'Resume Access' : 'Pause Access';
+          if (prevPaused !== paused || !pauseBtn.querySelector('svg')) {
+            pauseBtn.innerHTML = (paused ? ICON_PLAY_SVG : ICON_PAUSE_SVG) + '<span>' + pauseLabel + '</span>';
+          } else {
+            const pSpan = pauseBtn.querySelector('span');
+            if (pSpan) pSpan.textContent = pauseLabel;
+          }
           pauseBtn.setAttribute('data-paused', paused ? 'false' : 'true');
+          pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
           pauseBtn.className = 'btn ' + (paused ? 'primary' : 'danger');
         }
         if (st.tunnel) {
@@ -1132,16 +1223,17 @@ export function renderSharedDashboardView(state) {
             else funnelBtn.textContent = funnelLabel;
             funnelBtn.setAttribute('aria-label', funnelLabel);
             funnelBtn.setAttribute('data-enabled', tOnline ? 'false' : 'true');
-            funnelBtn.className = 'btn ' + (tOnline ? 'danger' : 'primary');
+            funnelBtn.setAttribute('aria-pressed', tOnline ? 'true' : 'false');
+            funnelBtn.className = 'btn ' + (tOnline ? 'btn-danger-hover' : 'primary');
           }
           const tHealthEl = document.getElementById('overview-tunnel-health');
           const tHealth = st.tunnel.details && st.tunnel.details.health ? st.tunnel.details.health : null;
           const isQuick = st.tunnel.provider === 'cloudflare-quick';
           if (tHealthEl) {
-            if (isQuick && tHealth && tHealth.state) {
-              const hCls = tHealth.state === 'HEALTHY' ? 'ok' : tHealth.state === 'FAILED' ? 'err' : 'warn';
+            if (isQuick && tHealth && tHealth.state && tHealth.state !== 'HEALTHY') {
+              const hCls = tHealth.state === 'FAILED' ? 'err' : 'warn';
               tHealthEl.hidden = false;
-              tHealthEl.innerHTML = '<span class="pill ' + hCls + '">HEALTH: ' + window.escapeHtml(String(tHealth.state)) + '</span>';
+              tHealthEl.innerHTML = '<span class="pill ' + hCls + '">HEALTH: ' + escFn(String(tHealth.state)) + '</span>';
             } else {
               tHealthEl.hidden = true;
               tHealthEl.innerHTML = '';
@@ -1195,6 +1287,12 @@ export function renderSharedDashboardView(state) {
             if (telEl) {
               telEl.textContent = 'Total Requests: ' + (s.totalRequests ?? 0) + ' • Active Sessions: ' + (s.activeSessions ?? 0);
             }
+            const trayBtn = card.querySelector('[data-action="toggle-tray"]');
+            if (trayBtn) {
+              trayBtn.textContent = 'Tray: ' + (s.trayEnabled ? 'ON' : 'OFF');
+              trayBtn.setAttribute('data-enabled', s.trayEnabled ? 'false' : 'true');
+              trayBtn.setAttribute('aria-pressed', s.trayEnabled ? 'true' : 'false');
+            }
             const toggleBtn = card.querySelector('[data-action="toggle-service"]');
             if (toggleBtn) {
               const verb = s.enabled ? 'Disable' : 'Enable';
@@ -1207,6 +1305,7 @@ export function renderSharedDashboardView(state) {
               toggleBtn.classList.toggle('btn-danger-hover', Boolean(s.enabled));
               toggleBtn.classList.remove('danger');
               toggleBtn.setAttribute('data-enabled', s.enabled ? 'false' : 'true');
+              toggleBtn.setAttribute('aria-pressed', s.enabled ? 'true' : 'false');
             }
             const elevBtn = card.querySelector('[data-action="toggle-elevated"]');
             if (elevBtn) {
@@ -1216,6 +1315,7 @@ export function renderSharedDashboardView(state) {
               elevBtn.textContent = 'Elevated Access: ' + (elevOn ? 'ON' : 'OFF');
               elevBtn.classList.toggle('warn', elevOn);
               elevBtn.setAttribute('data-enabled', elevOn ? 'false' : 'true');
+              elevBtn.setAttribute('aria-pressed', elevOn ? 'true' : 'false');
               if (elevBtn instanceof HTMLButtonElement) {
                 elevBtn.disabled = svcRo;
               }
@@ -1280,7 +1380,7 @@ export function renderSharedDashboardView(state) {
         if (st.elevatedHelper && typeof st.elevatedHelper === 'object') {
           const eh = st.elevatedHelper;
           const taskInstalled = Boolean(eh.taskInstalled);
-          const globalRo = Boolean(st.settings && st.settings.readOnlyMode);
+          const globalRo = Boolean((st.settings && st.settings.readOnlyMode) || (sharedSettingsState && sharedSettingsState.readOnlyMode));
           const statusEl = document.getElementById('elevated-task-status');
           if (statusEl) {
             statusEl.textContent = taskInstalled ? 'INSTALLED' : 'NOT INSTALLED';
@@ -1289,12 +1389,12 @@ export function renderSharedDashboardView(state) {
           const installBtn = document.getElementById('btn-elevated-task-install');
           if (installBtn instanceof HTMLButtonElement) {
             installBtn.textContent = taskInstalled ? 'Update Task' : 'Install Task';
-            installBtn.disabled = globalRo;
           }
+          syncElevatedTaskControls(globalRo);
           const uninstallBtn = document.getElementById('btn-elevated-task-uninstall');
           if (uninstallBtn instanceof HTMLButtonElement) {
             uninstallBtn.hidden = !taskInstalled;
-            uninstallBtn.disabled = false;
+            uninstallBtn.disabled = uninstallBtn.getAttribute('data-loopback-locked') === 'true';
           }
         }
         if (st.startup && typeof st.startup === 'object') {
@@ -1332,8 +1432,10 @@ export function renderSharedDashboardView(state) {
             if (secSetup) secSetup.classList.toggle('hidden', dismissed);
             if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
             window.showToast(dismissed ? 'Setup Guide hidden (re-open anytime from header)' : 'Setup Guide reopened');
+          } else if (action === 'dismiss-new-key-reveal') {
+            clearNewKeyReveal();
           } else if (action === 'export-encrypted-backup') {
-            const passphrase = await window.lmcpPrompt({ title: 'Encrypt Full Backup', message: 'Enter a passphrase (minimum 10 characters) to encrypt the backup:', placeholder: 'Minimum 10 characters' });
+            const passphrase = await window.lmcpPrompt({ title: 'Encrypt Full Backup', message: 'Enter a passphrase (minimum 10 characters) to encrypt the backup:', placeholder: 'Minimum 10 characters', inputType: 'password' });
             if (!passphrase) return;
             const res = await fetch('/api/backup/export', {
               method: 'POST',
@@ -1347,7 +1449,10 @@ export function renderSharedDashboardView(state) {
             const json = await res.text();
             const blob = new Blob([json], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
-            const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            const nowLocal = new Date();
+            const date = typeof window.lmcpFormatLocalDateTime === 'function'
+              ? window.lmcpFormatLocalDateTime(nowLocal, { mode: 'date' }).date.replace(/-/g, '')
+              : String(nowLocal.getFullYear()) + String(nowLocal.getMonth() + 1).padStart(2, '0') + String(nowLocal.getDate()).padStart(2, '0');
             const a = document.createElement('a');
             a.href = url;
             a.download = 'local-mcp-backup-' + date + '.enc.json';
@@ -1405,11 +1510,19 @@ export function renderSharedDashboardView(state) {
               await window.lmcpToggleElevated(el, () => refreshSharedView());
             }
           } else if (action === 'elevated-task-install' || action === 'elevated-task-uninstall') {
+            if (el.getAttribute('data-loopback-locked') === 'true') {
+              window.showToast('Loopback only: open this dashboard on localhost.', { type: 'error' });
+              return;
+            }
+            const isInstall = action === 'elevated-task-install';
+            if (isInstall && sharedSettingsState && sharedSettingsState.readOnlyMode) {
+              window.showToast('Blocked while Global Read-Only Mode is ON.', { type: 'error' });
+              return;
+            }
             if (el instanceof HTMLButtonElement) el.disabled = true;
             try {
               const termEl = document.getElementById('set-elevated-task-terminal');
               const allowElevatedTerminal = termEl instanceof HTMLInputElement ? termEl.checked : false;
-              const isInstall = action === 'elevated-task-install';
               await window.lmcpPostJson('/api/elevated-worker/task', {
                 action: isInstall ? 'install' : 'uninstall',
                 ...(isInstall ? { allowElevatedTerminal } : {}),
@@ -1429,7 +1542,9 @@ export function renderSharedDashboardView(state) {
               }
             } finally {
               if (el instanceof HTMLButtonElement) {
-                el.disabled = false;
+                const locked = el.getAttribute('data-loopback-locked') === 'true';
+                const globalRo = Boolean(sharedSettingsState && sharedSettingsState.readOnlyMode);
+                el.disabled = locked || (isInstall && globalRo);
               }
             }
           } else if (action === 'toggle-service' || action === 'restart-service' || action === 'restart-all' || action === 'toggle-tray' || action === 'toggle-pause' || action === 'toggle-funnel' || action === 'regenerate-tunnel' || action === 'toggle-global-setting') {
@@ -1447,6 +1562,7 @@ export function renderSharedDashboardView(state) {
                 const prevBtnText = labelSpan ? labelSpan.textContent : el.textContent;
                 const prevAria = el.getAttribute('aria-label') || '';
                 const prevTip = el.getAttribute('data-tooltip') || '';
+                const prevAriaPressed = el.getAttribute('aria-pressed') || '';
                 const prevDanger = el.classList.contains('danger');
                 const prevDangerHover = el.classList.contains('btn-danger-hover');
                 const prevDataEnabled = el.getAttribute('data-enabled') || '';
@@ -1455,8 +1571,9 @@ export function renderSharedDashboardView(state) {
                 else el.textContent = nextVerb;
                 el.setAttribute('aria-label', nextVerb + ' ' + svcName);
                 el.setAttribute('data-tooltip', nextVerb + ' ' + svcName);
-                el.classList.toggle('danger', enabled);
-                el.classList.remove('btn-danger-hover');
+                el.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+                el.classList.toggle('btn-danger-hover', enabled);
+                el.classList.remove('danger');
                 el.setAttribute('data-enabled', enabled ? 'false' : 'true');
                 if (pill && prevPillText !== 'STOPPED') {
                   pill.textContent = enabled ? 'RUNNING' : 'DISABLED';
@@ -1465,11 +1582,13 @@ export function renderSharedDashboardView(state) {
                 try {
                   await window.lmcpPostJson('/api/services/' + encodeURIComponent(id) + '/enable', { enabled });
                   window.showToast((enabled ? 'Enabled ' : 'Disabled ') + id);
+                  await refreshSharedView(['sec-overview', 'sec-services']);
                 } catch (err) {
                   if (labelSpan) labelSpan.textContent = prevBtnText;
                   else el.textContent = prevBtnText;
                   if (prevAria) el.setAttribute('aria-label', prevAria);
                   if (prevTip) el.setAttribute('data-tooltip', prevTip);
+                  if (prevAriaPressed) el.setAttribute('aria-pressed', prevAriaPressed);
                   el.classList.toggle('danger', prevDanger);
                   el.classList.toggle('btn-danger-hover', prevDangerHover);
                   el.setAttribute('data-enabled', prevDataEnabled);
@@ -1479,7 +1598,6 @@ export function renderSharedDashboardView(state) {
                   }
                   throw err;
                 }
-
               } else if (action === 'restart-service') {
                 const id = el.getAttribute('data-service') || '';
                 const mode = el.getAttribute('data-mode') || 'quick';
@@ -1521,7 +1639,9 @@ export function renderSharedDashboardView(state) {
                 const prevCardClass = postureCard ? postureCard.className : null;
                 const prevBtnWarn = el.classList.contains('warn');
                 const prevDataValue = el.getAttribute('data-value') || '';
+                const prevAriaPressed = el.getAttribute('aria-pressed') || '';
                 const prevSpanText = roSpan ? roSpan.textContent : null;
+                const prevGlobalRo = Boolean(sharedSettingsState && sharedSettingsState.readOnlyMode);
                 if (key === 'readOnlyMode') {
                   if (postureEl) postureEl.textContent = value ? 'READ-ONLY' : 'STANDARD';
                   if (postureCard) {
@@ -1530,23 +1650,27 @@ export function renderSharedDashboardView(state) {
                   }
                   el.classList.toggle('warn', value);
                   el.setAttribute('data-value', value ? 'false' : 'true');
+                  el.setAttribute('aria-pressed', value ? 'true' : 'false');
                   if (roSpan) roSpan.textContent = 'Global Read-Only: ' + (value ? 'ON' : 'OFF');
+                  syncElevatedTaskControls(value);
                 }
                 try {
                   await window.lmcpPostJson('/api/shared/settings', { [key]: value });
                   window.showToast('Settings updated');
+                  await refreshSharedView();
                 } catch (err) {
                   if (key === 'readOnlyMode') {
                     if (postureEl && prevPostureText !== null) postureEl.textContent = prevPostureText;
                     if (postureCard && prevCardClass !== null) postureCard.className = prevCardClass;
                     el.classList.toggle('warn', prevBtnWarn);
                     el.setAttribute('data-value', prevDataValue);
+                    if (prevAriaPressed) el.setAttribute('aria-pressed', prevAriaPressed);
                     if (roSpan && prevSpanText !== null) roSpan.textContent = prevSpanText;
+                    syncElevatedTaskControls(prevGlobalRo);
                   }
                   throw err;
                 }
               }
-              await refreshSharedView();
             } finally {
               if (el instanceof HTMLButtonElement) el.disabled = false;
             }
@@ -1564,7 +1688,7 @@ export function renderSharedDashboardView(state) {
           } else if (action === 'self-repair-service') {
             const id = el.getAttribute('data-service') || '';
             if (id && typeof window.lmcpRunSelfRepair === 'function') {
-              const cardTitle = el.closest('[data-service-card]')?.querySelector('h2 > span')?.textContent || id;
+              const cardTitle = el.closest('[data-service-card]')?.querySelector('.svc-card-link span')?.textContent || id;
               await window.lmcpRunSelfRepair({
                 serviceId: id,
                 title: cardTitle + ' Self-Repair',
@@ -1576,7 +1700,9 @@ export function renderSharedDashboardView(state) {
             }
           } else if (action === 'restart-daemon') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
-            el.textContent = 'Restarting...';
+            const restartSpan = el.querySelector('span');
+            if (restartSpan) restartSpan.textContent = 'Restarting...';
+            else el.textContent = 'Restarting...';
             try {
               let previousStartedAt = null;
               try {
@@ -1618,7 +1744,8 @@ export function renderSharedDashboardView(state) {
               window.showToast('Daemon restart timed out; check daemon.log', { type: 'error' });
             } finally {
               if (el instanceof HTMLButtonElement) el.disabled = false;
-              el.textContent = 'Restart Local MCP';
+              if (restartSpan) restartSpan.textContent = 'Restart Local MCP';
+              else el.textContent = 'Restart Local MCP';
             }
           } else if (action === 'add-key' || action === 'activate-key' || action === 'rotate-key' || action === 'delete-key' || action === 'revoke-oauth-client') {
             if (el instanceof HTMLButtonElement) el.disabled = true;
@@ -1630,14 +1757,18 @@ export function renderSharedDashboardView(state) {
                 const reveal = document.getElementById('new-key-reveal');
                 const secret = res.result?.secret ?? res.secret;
                 if (reveal && secret) {
+                  newKeyRevealActive = true;
+                  if (newKeyRevealTimer) clearTimeout(newKeyRevealTimer);
+                  newKeyRevealTimer = setTimeout(clearNewKeyReveal, 60000);
                   reveal.classList.add('show');
                   reveal.innerHTML =
-                    '<strong>New Key Created (copy now — shown once):</strong> ' +
+                    '<strong>New Key Created (copy now — shown once, auto-hides in 60s):</strong> ' +
                     '<span class="mono">' +
                     window.escapeHtml(secret) +
                     '</span> <button type="button" class="btn btn-icon" aria-label="Copy key" data-action="copy-text" data-copy="' +
                     window.escapeHtml(secret) +
-                    '" data-tooltip="Copy the new master key to clipboard.">${COPY_ICON_SVG}</button>';
+                    '" data-tooltip="Copy the new master key to clipboard.">${COPY_ICON_SVG}</button>' +
+                    ' <button type="button" class="btn btn-sm" data-action="dismiss-new-key-reveal" aria-label="Dismiss new key reveal">Dismiss</button>';
                 }
                 await refreshSharedView();
                 window.showToast('Added key: ' + name);
@@ -1743,6 +1874,7 @@ export function renderSharedDashboardView(state) {
                 if (type === 'telegram' && (!chatId || !secret)) throw new Error('Telegram requires Chat ID and Bot Token');
                 const nextTargets = [...(cur.targets || []), { type, url, ...(chatId ? { chatId } : {}), ...(secret ? { secret } : {}), enabled: true }];
                 await window.lmcpPostJson('/api/shared/settings', { webhooks: { targets: nextTargets } });
+                if (secretEl && 'value' in secretEl) secretEl.value = '';
                 window.showToast('Webhook target added', { type: 'success' });
                 await refreshSharedView();
               } else if (action === 'remove-webhook') {
@@ -1783,6 +1915,8 @@ export function renderSharedDashboardView(state) {
             if (!confirmed) return;
             await window.lmcpPostJson('/api/audit/clear', {});
             sharedAuditEntries = [];
+            sharedAuditBuffered = [];
+            updateLiveAuditBtn();
             renderSharedAudit();
             window.showToast('Audit log cleared');
           }
@@ -1885,7 +2019,13 @@ export function renderSharedDashboardView(state) {
           } else if (el.id === 'inspect-backup-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
             const file = el.files[0];
             try {
+              if (file.size > 5 * 1024 * 1024) {
+                throw new Error('Backup file exceeds 5 MB limit.');
+              }
               const backup = JSON.parse(await file.text());
+              if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
+                throw new Error('Backup file must contain a JSON object.');
+              }
               const passphrase = await window.lmcpPrompt({ title: 'Inspect Encrypted Backup', message: 'Enter backup passphrase to inspect (read-only):', placeholder: 'Backup passphrase', inputType: 'password' });
               if (!passphrase) return;
               const res = await fetch('/api/backup/inspect', {
@@ -1919,10 +2059,12 @@ export function renderSharedDashboardView(state) {
                   revBtn.type = 'button';
                   revBtn.className = 'btn btn-sm';
                   revBtn.textContent = 'Reveal';
+                  revBtn.setAttribute('aria-pressed', 'false');
                   revBtn.addEventListener('click', () => {
-                    const showing = codeEl.textContent === sec.value;
+                    const showing = revBtn.getAttribute('aria-pressed') === 'true';
                     codeEl.textContent = showing ? String(sec.masked || '') : String(sec.value || '');
                     revBtn.textContent = showing ? 'Reveal' : 'Hide';
+                    revBtn.setAttribute('aria-pressed', showing ? 'false' : 'true');
                   });
                   row.appendChild(lbl);
                   row.appendChild(document.createTextNode(' '));
@@ -1942,7 +2084,13 @@ export function renderSharedDashboardView(state) {
           } else if (el.id === 'restore-backup-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
             const file = el.files[0];
             try {
+              if (file.size > 5 * 1024 * 1024) {
+                throw new Error('Backup file exceeds 5 MB limit.');
+              }
               const backup = JSON.parse(await file.text());
+              if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
+                throw new Error('Backup file must contain a JSON object.');
+              }
               const passphrase = await window.lmcpPrompt({ title: 'Restore Encrypted Backup', message: 'Enter backup passphrase to restore settings & secrets:', placeholder: 'Backup passphrase', inputType: 'password' });
               if (!passphrase) return;
               const res = await fetch('/api/backup/restore', {
@@ -1962,8 +2110,8 @@ export function renderSharedDashboardView(state) {
             const file = el.files[0];
             const statusEl = document.getElementById('settings-io-status');
             try {
-              if (file.size > 64 * 1024) {
-                throw new Error('Settings file exceeds 64 KB limit.');
+              if (file.size > 5 * 1024 * 1024) {
+                throw new Error('Settings file exceeds 5 MB limit.');
               }
               const text = await file.text();
               const parsed = JSON.parse(text);
@@ -1987,9 +2135,23 @@ export function renderSharedDashboardView(state) {
         }
       });
 
+      document.getElementById('shared-backup-modal')?.addEventListener('close', () => {
+        const out = document.getElementById('encrypted-backup-inspect-out');
+        if (out) out.textContent = '';
+      });
+
       let sharedAuditEntries = ${JSON.stringify(initialAuditEntries).replace(/</g, '\\u003c')};
       let sharedAuditLivePaused = false;
       let sharedAuditBuffered = [];
+      let sharedAuditRafId = 0;
+
+      function scheduleSharedAuditRender() {
+        if (sharedAuditRafId) return;
+        sharedAuditRafId = requestAnimationFrame(() => {
+          sharedAuditRafId = 0;
+          renderSharedAudit();
+        });
+      }
 
       function inferEntryService(e) {
         if (e && e.service) return String(e.service);
@@ -2019,6 +2181,7 @@ export function renderSharedDashboardView(state) {
         const btn = document.getElementById('btn-toggle-live-audit');
         const badge = document.getElementById('shared-audit-unread');
         if (!btn) return;
+        btn.setAttribute('aria-pressed', sharedAuditLivePaused ? 'true' : 'false');
         const label = sharedAuditLivePaused ? 'Resume ' : 'Pause ';
         if (btn.firstChild && btn.firstChild.nodeType === 3) {
           btn.firstChild.textContent = label;
@@ -2125,7 +2288,7 @@ export function renderSharedDashboardView(state) {
         }
         sharedAuditEntries.unshift(e);
         if (sharedAuditEntries.length > 200) sharedAuditEntries.length = 200;
-        renderSharedAudit();
+        scheduleSharedAuditRender();
       });
 
       let cachedTelemetryBuckets = [];
@@ -2375,12 +2538,6 @@ export function renderSharedDashboardView(state) {
         }
       }
 
-      window.addEventListener('lmcp:view-refreshed', () => {
-        if (cachedTelemetryBuckets.length > 0) {
-          renderTelemetryCharts();
-        }
-      });
-
       function renderTelemetryToolsTable() {
         const tbody = document.getElementById('telemetry-tools-tbody');
         const pill = document.getElementById('telemetry-summary-pill');
@@ -2417,28 +2574,44 @@ export function renderSharedDashboardView(state) {
           .join('');
       }
 
+      let telemetrySeq = 0;
+      let telemetryAbort = null;
       async function loadTelemetry() {
         const hoursEl = document.getElementById('telemetry-hours');
         const svcEl = document.getElementById('telemetry-service');
         const hours = hoursEl ? hoursEl.value : '24';
         const svc = svcEl ? svcEl.value : 'all';
         const qs = '?hours=' + encodeURIComponent(hours) + (svc && svc !== 'all' ? '&service=' + encodeURIComponent(svc) : '');
+        const seq = ++telemetrySeq;
+        if (telemetryAbort) {
+          try { telemetryAbort.abort(); } catch {}
+        }
+        const ac = new AbortController();
+        telemetryAbort = ac;
+        const timeoutId = setTimeout(() => ac.abort(), 15000);
         try {
           const [histRes, toolsRes] = await Promise.all([
-            fetch('/api/telemetry/history' + qs, { cache: 'no-store' }),
-            fetch('/api/telemetry/tools' + qs + '&limit=15', { cache: 'no-store' }),
+            fetch('/api/telemetry/history' + qs, { cache: 'no-store', signal: ac.signal }),
+            fetch('/api/telemetry/tools' + qs + '&limit=15', { cache: 'no-store', signal: ac.signal }),
           ]);
+          if (seq !== telemetrySeq) return;
           if (histRes.ok) {
             const hist = await histRes.json();
+            if (seq !== telemetrySeq) return;
             cachedTelemetryBuckets = aggregateBucketsByHour(hist && hist.rows ? hist.rows : []);
             renderTelemetryCharts();
           }
           if (toolsRes.ok) {
-            cachedTelemetryTools = await toolsRes.json();
+            const toolsData = await toolsRes.json();
+            if (seq !== telemetrySeq) return;
+            cachedTelemetryTools = toolsData;
             renderTelemetryToolsTable();
           }
         } catch {
-          // Ignore transient fetch errors while offline/reconnecting.
+          // Ignore transient fetch/abort errors while offline/reconnecting.
+        } finally {
+          clearTimeout(timeoutId);
+          if (telemetryAbort === ac) telemetryAbort = null;
         }
       }
 
@@ -2446,11 +2619,17 @@ export function renderSharedDashboardView(state) {
       document.getElementById('telemetry-service')?.addEventListener('change', () => { void loadTelemetry(); });
       document.getElementById('btn-refresh-telemetry')?.addEventListener('click', () => { void loadTelemetry(); });
       window.addEventListener('lmcp:view-refreshed', () => {
-        renderTelemetryCharts();
+        if (cachedTelemetryBuckets.length > 0) {
+          renderTelemetryCharts();
+        }
         renderTelemetryToolsTable();
         updateLiveAuditBtn();
       });
       void loadTelemetry();
+
+      window.addEventListener('lmcp:reconnected', () => {
+        void refreshSharedView();
+      });
 
       window.addEventListener('lmcp:state', (ev) => {
         applySharedState(ev.detail);
@@ -2462,6 +2641,8 @@ export function renderSharedDashboardView(state) {
 
       window.addEventListener('lmcp:cleared', () => {
         sharedAuditEntries = [];
+        sharedAuditBuffered = [];
+        updateLiveAuditBtn();
         renderSharedAudit();
       });
 
@@ -2514,7 +2695,7 @@ export function renderSharedDashboardView(state) {
           wrap.innerHTML = '<p class="muted">No OAuth 2.1 clients registered yet.</p>';
           return;
         }
-        const esc = window.escapeHtml || ((v) => String(v ?? ''));
+        const esc = typeof window.escapeHtml === 'function' ? window.escapeHtml : escAttr;
         const rows = clients
           .map((c) => {
             const fmt =
@@ -2544,7 +2725,7 @@ export function renderSharedDashboardView(state) {
           })
           .join('\\n');
         wrap.innerHTML =
-          '<div class="table-wrap"><table>' +
+          '<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table>' +
           '<thead><tr><th scope="col">Client</th><th scope="col">Client ID</th><th scope="col">Active Tokens</th><th scope="col">Last Used</th><th scope="col">Actions</th></tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
           '</table></div>';
@@ -2749,7 +2930,7 @@ export function renderSharedDashboardView(state) {
               + '<div class="provider-head">'
               + '<div class="provider-title"><span class="' + dotClass + '"></span><span>' + escAttr(p.name) + '</span></div>'
               + '<label class="switch" title="Enable/Disable ' + escAttr(p.name) + '">'
-              + '<input type="checkbox" aria-label="Enable ' + escAttr(p.name) + '" data-toggle-provider="' + escAttr(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
+              + '<input type="checkbox" role="switch" aria-label="Enable ' + escAttr(p.name) + '" data-toggle-provider="' + escAttr(p.id) + '"' + (p.enabled ? ' checked' : '') + ' />'
               + '<span class="slider"></span></label>'
               + '</div>'
               + '<div class="meta">' + escAttr(stateText) + '</div>'

@@ -5,6 +5,7 @@ import {
   canMutate,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -33,6 +34,8 @@ let currentState = null;
 
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
 
 const { selectTab } = initTabs(['services', 'approvals', 'settings']);
 
@@ -91,6 +94,7 @@ function render(st) {
   const roBtn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-global-ro'));
   if (roBtn) {
     roBtn.textContent = `Global Read-Only: ${st.readOnlyMode ? 'ON' : 'OFF'}`;
+    roBtn.setAttribute('aria-pressed', st.readOnlyMode ? 'true' : 'false');
     roBtn.className = st.readOnlyMode ? 'danger' : '';
     roBtn.disabled = !operatorAllowed;
   }
@@ -108,26 +112,29 @@ function render(st) {
         const enabled = svc.enabled !== false;
         const rawState = String(svc.state || 'running').toUpperCase();
         const tone = !enabled ? 'warn' : rawState === 'RUNNING' ? 'ok' : rawState === 'ERROR' ? 'err' : 'warn';
-        const toggleBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: enabled ? 'sm danger' : 'sm primary',
-            disabled: !mutable,
-            onclick: async () => {
-              if (!callServerTool) return;
-              /** @type {HTMLButtonElement} */ (toggleBtn).disabled = true;
-              try {
-                await callServerTool('lmcp_set_service_enabled', { service: svc.id, enabled: !enabled });
-                showToast(`${svc.name || svc.id} ${enabled ? 'disabled' : 'enabled'}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-                /** @type {HTMLButtonElement} */ (toggleBtn).disabled = !mutable;
-              }
+        const toggleBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: enabled ? 'sm danger' : 'sm primary',
+              disabled: !mutable,
+              onclick: async () => {
+                if (!callServerTool || !canMutate(currentState)) return;
+                toggleBtn.disabled = true;
+                try {
+                  await callServerTool('lmcp_set_service_enabled', { service: svc.id, enabled: !enabled });
+                  showToast(`${svc.name || svc.id} ${enabled ? 'disabled' : 'enabled'}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (toggleBtn.isConnected) toggleBtn.disabled = !canMutate(currentState);
+                }
+              },
             },
-          },
-          [enabled ? 'Disable' : 'Enable']
+            [enabled ? 'Disable' : 'Enable']
+          )
         );
         svcList.appendChild(
           el('div', { className: 'svc-row' }, [
@@ -152,79 +159,77 @@ function render(st) {
       appList.textContent = 'No pending approvals.';
     } else {
       for (const item of approvals) {
-        const approveBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm primary',
-            disabled: !mutable,
-            onclick: async () => {
-              if (!callServerTool) return;
-              /** @type {HTMLButtonElement} */ (approveBtn).disabled = true;
-              try {
-                await callServerTool('lmcp_decide_approval', { id: item.id, approved: true });
-                showToast(`Approved ${item.toolName || item.id}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-                /** @type {HTMLButtonElement} */ (approveBtn).disabled = !mutable;
-              }
-            },
-          },
-          ['Approve']
-        );
-        /** @type {HTMLElement[]} */
-        const rowActions = [approveBtn];
-        if (item.grantable !== false) {
-          const grantBtn = el(
-            'button',
-            {
-              type: 'button',
-              className: 'sm',
-              disabled: !mutable,
-              onclick: async () => {
-                if (!callServerTool) return;
-                /** @type {HTMLButtonElement} */ (grantBtn).disabled = true;
-                try {
-                  await callServerTool('lmcp_decide_approval', {
-                    id: item.id,
-                    approved: true,
-                    grantDurationMs: 900000,
-                  });
-                  showToast(`Approved ${item.toolName || item.id} (15m grant)`);
-                  await refreshState();
-                } catch (err) {
-                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-                  /** @type {HTMLButtonElement} */ (grantBtn).disabled = !mutable;
-                }
+        /** @type {HTMLButtonElement[]} */
+        const rowActions = [];
+        /**
+         * @param {Record<string, unknown>} args
+         * @param {string} toastMsg
+         */
+        const decideRow = async (args, toastMsg) => {
+          if (!callServerTool || !canMutate(currentState)) return;
+          for (const b of rowActions) b.disabled = true;
+          try {
+            await callServerTool('lmcp_decide_approval', args);
+            showToast(toastMsg);
+            await refreshState();
+          } catch (err) {
+            showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            const allow = canMutate(currentState);
+            for (const b of rowActions) {
+              if (b.isConnected) b.disabled = !allow;
+            }
+          }
+        };
+
+        rowActions.push(
+          /** @type {HTMLButtonElement} */ (
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'sm primary',
+                disabled: !mutable,
+                onclick: () => void decideRow({ id: item.id, approved: true }, `Approved ${item.toolName || item.id}`),
               },
-            },
-            ['Approve 15m']
-          );
-          rowActions.push(grantBtn);
-        }
-        const denyBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm danger',
-            disabled: !mutable,
-            onclick: async () => {
-              if (!callServerTool) return;
-              /** @type {HTMLButtonElement} */ (denyBtn).disabled = true;
-              try {
-                await callServerTool('lmcp_decide_approval', { id: item.id, approved: false });
-                showToast(`Denied ${item.toolName || item.id}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-                /** @type {HTMLButtonElement} */ (denyBtn).disabled = !mutable;
-              }
-            },
-          },
-          ['Deny']
+              ['Approve']
+            )
+          )
         );
-        rowActions.push(denyBtn);
+        if (item.grantable !== false) {
+          rowActions.push(
+            /** @type {HTMLButtonElement} */ (
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'sm',
+                  disabled: !mutable,
+                  onclick: () =>
+                    void decideRow(
+                      { id: item.id, approved: true, grantDurationMs: 900000 },
+                      `Approved ${item.toolName || item.id} (15m grant)`
+                    ),
+                },
+                ['Approve 15m']
+              )
+            )
+          );
+        }
+        rowActions.push(
+          /** @type {HTMLButtonElement} */ (
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'sm danger',
+                disabled: !mutable,
+                onclick: () => void decideRow({ id: item.id, approved: false }, `Denied ${item.toolName || item.id}`),
+              },
+              ['Deny']
+            )
+          )
+        );
         const metaText = [
           item.scopeKey ? `[${item.scopeKey}]` : '',
           item.argsSummary || item.reason || 'Awaiting operator decision',
@@ -251,7 +256,7 @@ function render(st) {
     revokeAllBtn.classList.toggle('hidden', grants.length === 0);
     revokeAllBtn.disabled = !mutable;
     revokeAllBtn.onclick = async () => {
-      if (!callServerTool) return;
+      if (!callServerTool || !canMutate(currentState)) return;
       revokeAllBtn.disabled = true;
       try {
         await callServerTool('lmcp_revoke_approval_grant', { all: true });
@@ -259,7 +264,8 @@ function render(st) {
         await refreshState();
       } catch (err) {
         showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        revokeAllBtn.disabled = !mutable;
+      } finally {
+        if (revokeAllBtn.isConnected) revokeAllBtn.disabled = !canMutate(currentState);
       }
     };
   }
@@ -273,26 +279,29 @@ function render(st) {
       for (const g of grants) {
         const mins = Math.max(1, Math.ceil(Number(g.remainingMs || 0) / 60000));
         const usesText = g.maxUses ? `${g.uses ?? 0}/${g.maxUses} uses` : `${g.uses ?? 0} uses`;
-        const revokeBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm danger',
-            disabled: !mutable,
-            onclick: async () => {
-              if (!callServerTool) return;
-              /** @type {HTMLButtonElement} */ (revokeBtn).disabled = true;
-              try {
-                await callServerTool('lmcp_revoke_approval_grant', { id: g.id });
-                showToast(`Revoked grant ${g.id}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-                /** @type {HTMLButtonElement} */ (revokeBtn).disabled = !mutable;
-              }
+        const revokeBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm danger',
+              disabled: !mutable,
+              onclick: async () => {
+                if (!callServerTool || !canMutate(currentState)) return;
+                revokeBtn.disabled = true;
+                try {
+                  await callServerTool('lmcp_revoke_approval_grant', { id: g.id });
+                  showToast(`Revoked grant ${g.id}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (revokeBtn.isConnected) revokeBtn.disabled = !canMutate(currentState);
+                }
+              },
             },
-          },
-          ['Revoke']
+            ['Revoke']
+          )
         );
         grantsList.appendChild(
           el('div', { className: 'svc-row' }, [
@@ -313,20 +322,29 @@ function render(st) {
     clearEl(setList);
     setList.className = '';
 
-    const blockBtn = el(
-      'button',
-      {
-        type: 'button',
-        className: st.blockInternalUrls ? 'sm' : 'sm danger',
-        disabled: !mutable,
-        onclick: async () => {
-          if (!callServerTool) return;
-          await callServerTool('lmcp_update_settings', { blockInternalUrls: !st.blockInternalUrls });
-          showToast('Updated internal URL protection');
-          await refreshState();
+    const blockBtn = /** @type {HTMLButtonElement} */ (
+      el(
+        'button',
+        {
+          type: 'button',
+          className: st.blockInternalUrls ? 'sm' : 'sm danger',
+          disabled: !mutable,
+          onclick: async () => {
+            if (!callServerTool || !canMutate(currentState)) return;
+            blockBtn.disabled = true;
+            try {
+              await callServerTool('lmcp_update_settings', { blockInternalUrls: !st.blockInternalUrls });
+              showToast('Updated internal URL protection');
+              await refreshState();
+            } catch (err) {
+              showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+              if (blockBtn.isConnected) blockBtn.disabled = !canMutate(currentState);
+            }
+          },
         },
-      },
-      [st.blockInternalUrls ? 'ON' : 'OFF']
+        [st.blockInternalUrls ? 'ON' : 'OFF']
+      )
     );
     setList.appendChild(
       el('div', { className: 'setting-row' }, [
@@ -338,6 +356,7 @@ function render(st) {
       ])
     );
 
+    const prevHumanize = st.humanizeMode === 'off' || st.humanizeMode === 'default' ? st.humanizeMode : 'careful';
     const humanizeSelect = /** @type {HTMLSelectElement} */ (
       el(
         'select',
@@ -345,11 +364,22 @@ function render(st) {
           'aria-label': 'Browser humanize mode',
           disabled: !mutable,
           onchange: async (ev) => {
-            if (!callServerTool) return;
+            if (!callServerTool || !canMutate(currentState)) {
+              humanizeSelect.value = prevHumanize;
+              return;
+            }
             const val = /** @type {HTMLSelectElement} */ (ev.target).value;
-            await callServerTool('lmcp_update_settings', { humanizeMode: val });
-            showToast(`Humanize mode set to ${val}`);
-            await refreshState();
+            humanizeSelect.disabled = true;
+            try {
+              await callServerTool('lmcp_update_settings', { humanizeMode: val });
+              showToast(`Humanize mode set to ${val}`);
+              await refreshState();
+            } catch (err) {
+              humanizeSelect.value = prevHumanize;
+              showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+            } finally {
+              if (humanizeSelect.isConnected) humanizeSelect.disabled = !canMutate(currentState);
+            }
           },
         },
         [
@@ -359,7 +389,7 @@ function render(st) {
         ]
       )
     );
-    humanizeSelect.value = st.humanizeMode === 'off' || st.humanizeMode === 'default' ? st.humanizeMode : 'careful';
+    humanizeSelect.value = prevHumanize;
     setList.appendChild(
       el('div', { className: 'setting-row' }, [
         el('div', {}, [
@@ -384,10 +414,13 @@ function render(st) {
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const data = await callServerTool('lmcp_control_center_get_state', {});
+    if (seq !== refreshSeq) return;
     if (data) render(/** @type {ControlCenterState} */ (data));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -398,12 +431,17 @@ $('btn-refresh')?.addEventListener('click', () => {
 
 $('btn-toggle-global-ro')?.addEventListener('click', async () => {
   if (!callServerTool || !currentState || !canOperate(currentState)) return;
+  const roBtn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-global-ro'));
+  const nextReadOnly = !currentState.readOnlyMode;
+  if (roBtn) roBtn.disabled = true;
   try {
-    await callServerTool('lmcp_update_settings', { readOnlyMode: !currentState.readOnlyMode });
-    showToast(`Global Read-Only ${!currentState.readOnlyMode ? 'ON' : 'OFF'}`);
+    await callServerTool('lmcp_update_settings', { readOnlyMode: nextReadOnly });
+    showToast(`Global Read-Only ${nextReadOnly ? 'ON' : 'OFF'}`);
     await refreshState();
   } catch (err) {
     showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (roBtn && roBtn.isConnected) roBtn.disabled = !canOperate(currentState);
   }
 });
 
@@ -416,6 +454,16 @@ connectApp({
     if (st.activeTab) selectTab(st.activeTab);
     render(st);
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-mode'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-mode'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
@@ -423,5 +471,6 @@ connectApp({
   })
   .catch((err) => {
     setBadge($('badge-mode'), 'OFFLINE', 'err');
+    disablePanelActions();
     showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
   });

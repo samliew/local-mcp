@@ -12,12 +12,13 @@
  * @property {URL} parsedUrl
  * @property {Record<string, any>} controller
  * @property {(snapshot: Record<string, unknown>) => void} broadcastState
- * @property {(req: import('node:http').IncomingMessage) => Promise<Record<string, unknown>>} readJsonBody
+ * @property {(req: import('node:http').IncomingMessage, opts?: { maxBytes?: number }) => Promise<Record<string, unknown>>} readJsonBody
  * @property {(res: import('node:http').ServerResponse, status: number, payload: unknown) => void} sendJson
  * @property {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, status: number, payload: unknown, opts?: Record<string, unknown>) => Promise<void>} sendCompressedJson
  * @property {(err: unknown) => string} formatSafeErrorMessage
  * @property {(req: import('node:http').IncomingMessage) => boolean} isSameMachineRequest
  * @property {(req: import('node:http').IncomingMessage) => boolean} [isMaintenanceAuthorized]
+ * @property {<T>(req: import('node:http').IncomingMessage, payload: T) => T} [redactForRequest]
  * @property {(ip: string) => string} normalizeIp
  */
 
@@ -28,8 +29,19 @@
  * @returns {Promise<boolean>}
  */
 export async function handleConnectorRoutes(ctx) {
-  const { req, res, method, pathname, controller, broadcastState, readJsonBody, sendJson, formatSafeErrorMessage } =
-    ctx;
+  const {
+    req,
+    res,
+    method,
+    pathname,
+    controller,
+    broadcastState,
+    readJsonBody,
+    sendJson,
+    formatSafeErrorMessage,
+    redactForRequest,
+  } = ctx;
+  const redact = redactForRequest ?? ((_r, p) => p);
   if (!pathname.startsWith('/api/connector/')) return false;
 
   if (method === 'GET' && pathname === '/api/connector/state') {
@@ -37,8 +49,12 @@ export async function handleConnectorRoutes(ctx) {
       sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
       return true;
     }
-    const state = await controller.getConnectorDashboardState();
-    sendJson(res, 200, { ok: true, ...state });
+    try {
+      const state = await controller.getConnectorDashboardState();
+      sendJson(res, 200, redact(req, { ok: true, ...state }));
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: formatSafeErrorMessage(err) });
+    }
     return true;
   }
 
@@ -187,8 +203,12 @@ export async function handleConnectorRoutes(ctx) {
       sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
       return true;
     }
-    const status = await controller.getConnectorMcpStatus();
-    sendJson(res, 200, { ok: true, ...status });
+    try {
+      const status = await controller.getConnectorMcpStatus();
+      sendJson(res, 200, redact(req, { ok: true, ...status }));
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: formatSafeErrorMessage(err) });
+    }
     return true;
   }
 

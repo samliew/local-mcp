@@ -22,7 +22,9 @@ export async function handleAutomationRoutes(ctx) {
     sendJson,
     sendCompressedJson,
     formatSafeErrorMessage,
+    redactForRequest,
   } = ctx;
+  const redact = redactForRequest ?? ((_r, p) => p);
   if (!pathname.startsWith('/api/automation/')) return false;
 
   if (method === 'GET' && pathname === '/api/automation/cron-preview') {
@@ -37,8 +39,12 @@ export async function handleAutomationRoutes(ctx) {
       sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
       return true;
     }
-    const state = await controller.getAutomationDashboardState();
-    await sendCompressedJson(req, res, 200, { ok: true, ...state }, { etag: true });
+    try {
+      const state = await controller.getAutomationDashboardState();
+      await sendCompressedJson(req, res, 200, redact(req, { ok: true, ...state }), { etag: true });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: formatSafeErrorMessage(err) });
+    }
     return true;
   }
 
@@ -81,8 +87,16 @@ export async function handleAutomationRoutes(ctx) {
       sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
       return true;
     }
+    /** @type {string} */
+    let workflowId;
     try {
-      const result = await controller.automationRotateWebhookSecret(webhookRotateMatch[1]);
+      workflowId = decodeURIComponent(webhookRotateMatch[1]);
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'Malformed workflow identifier encoding.' });
+      return true;
+    }
+    try {
+      const result = await controller.automationRotateWebhookSecret(workflowId);
       broadcastState(await controller.getStatusSnapshot());
       sendJson(res, 200, { ok: true, ...result });
     } catch (err) {
@@ -98,8 +112,16 @@ export async function handleAutomationRoutes(ctx) {
       sendJson(res, 501, { ok: false, error: 'Local Automation service is not enabled.' });
       return true;
     }
+    /** @type {string} */
+    let workflowId;
     try {
-      const result = await controller.automationDeleteWebhookSecret(webhookDeleteMatch[1]);
+      workflowId = decodeURIComponent(webhookDeleteMatch[1]);
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'Malformed workflow identifier encoding.' });
+      return true;
+    }
+    try {
+      const result = await controller.automationDeleteWebhookSecret(workflowId);
       broadcastState(await controller.getStatusSnapshot());
       sendJson(res, 200, { ok: true, ...result });
     } catch (err) {

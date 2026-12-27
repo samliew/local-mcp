@@ -130,7 +130,7 @@ export function getDateTimeClientScript() {
         }
         const raw = String(value).trim();
         if (!raw) return null;
-        if (/^-?\\d+$/.test(raw)) {
+        if (/^-?\\d{9,}$/.test(raw)) {
           const num = Number(raw);
           if (Number.isFinite(num)) {
             const ms = Math.abs(num) < 1e11 ? num * 1000 : num;

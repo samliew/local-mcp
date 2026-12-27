@@ -90,7 +90,7 @@ export function renderTerminalDashboardView(state) {
   const idleMinutes = Math.max(1, Math.round((state.idleTimeoutMs ?? 15 * 60_000) / 60_000));
 
   const presets = Array.isArray(state.presets) ? state.presets : [];
-  const presetsHtml = `<div class="table-wrap"><table>
+  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table>
           <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -109,8 +109,8 @@ export function renderTerminalDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const sessionsHtml = `<div class="table-wrap"><table>
-          <thead><tr><th scope="col" class="col-id">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Action</th></tr></thead>
+  const sessionsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Terminal Sessions"><table>
+          <thead><tr><th scope="col" class="col-id">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>${
             state.sessions.length === 0
               ? renderEmptyTableRowHtml(6, 'No active terminal sessions.')
@@ -241,7 +241,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-term-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-term-readonly" type="checkbox" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-term-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Blocks creating terminals or running commands.</div>
                 </div>
@@ -252,7 +252,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
                     <span class="toggle-title">Skip Approval Prompts${state.approvalRequired ? '' : ' (ON — Auto-Run)'}</span>
-                    <span class="switch"><input id="set-term-approval" type="checkbox" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-term-approval" type="checkbox" role="switch" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">When off (default), asks for your approval in the dashboard before creating terminal sessions or running commands.</div>
                 </div>
@@ -263,7 +263,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-term-persist">
                     <span class="toggle-title">Persist Sessions Across Restarts</span>
-                    <span class="switch"><input id="set-term-persist" type="checkbox" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
+                    <span class="switch"><input id="set-term-persist" type="checkbox" role="switch" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
                   <div class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
                   ${
@@ -341,12 +341,12 @@ export function renderTerminalDashboardView(state) {
             <select id="xterm-session-select">
               ${state.sessions.length === 0 ? '<option value="">No active sessions</option>' : state.sessions.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${escapeHtml(s.shell)})</option>`).join('')}
             </select>
-            <span id="xterm-conn-status" class="muted">Idle</span>
+            <span id="xterm-conn-status" class="muted" role="status" aria-live="polite">Idle</span>
             <div class="xterm-search">
               <input type="search" id="xterm-search-input" placeholder="Find in terminal…" aria-label="Search terminal output" data-no-autosave="true" />
-              <button type="button" id="xterm-search-prev" class="btn" title="Previous match (Shift+Enter)" aria-label="Previous match">↑</button>
-              <button type="button" id="xterm-search-next" class="btn" title="Next match (Enter)" aria-label="Next match">↓</button>
-              <button type="button" id="xterm-search-clear" class="btn" title="Clear search (Esc)" aria-label="Clear search">×</button>
+              <button type="button" id="xterm-search-prev" class="btn btn-icon" data-tooltip="Previous match (Shift+Enter)" aria-label="Previous match"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
+              <button type="button" id="xterm-search-next" class="btn btn-icon" data-tooltip="Next match (Enter)" aria-label="Next match"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+              <button type="button" id="xterm-search-clear" class="btn btn-icon" data-tooltip="Clear search (Esc)" aria-label="Clear search"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
             </div>
           </div>
           <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>
@@ -391,7 +391,7 @@ export function renderTerminalDashboardView(state) {
       'sec-terminal-agent',
       'sec-terminal-audit',
     ],
-    extraActionsJs: `
+    helperJs: `
       ${renderPresetEditorClientJs({
         presetsDataElId: 'terminal-presets-data',
         presetsEndpoint: '/api/terminal/presets',
@@ -400,6 +400,8 @@ export function renderTerminalDashboardView(state) {
         includeMount: false,
         presetsSectionId: 'sec-terminal-presets',
       })}
+    `,
+    extraActionsJs: `
       if (await handlePresetAction(action, btn)) return;
       if (action === 'kill-session') {
         const sid = btn.getAttribute('data-sid');
@@ -451,8 +453,19 @@ export function renderTerminalDashboardView(state) {
   let searchAddon = null;
   let webglAddon = null;
   let resizeObserver = null;
+  let fitTimer = null;
+  let fitRaf = null;
+  let resizePostTimer = null;
+  let lastResizeSent = '';
+  let inputFlushTimer = null;
+  let inputBuffer = '';
+  let inputBufferSid = '';
+  let inputChain = Promise.resolve();
+  let inputErrToastAt = 0;
   let es = null;
   let activeSid = '';
+  let metricsTimer = null;
+  let metricsInFlight = false;
 
   function openSafeWebLink(_ev, uri) {
     try {
@@ -464,8 +477,18 @@ export function renderTerminalDashboardView(state) {
     }
   }
 
+  function isLiveSectionVisible(mountEl) {
+    if (!mountEl || mountEl.offsetParent === null) return false;
+    if (mountEl.clientWidth === 0 || mountEl.clientHeight === 0) return false;
+    const details = document.querySelector('#sec-terminal-live details.sec-details');
+    if (details instanceof HTMLDetailsElement && !details.open) return false;
+    return true;
+  }
+
   function safeFit() {
     if (!fitAddon || !term) return;
+    const mountEl = document.getElementById('xterm-mount');
+    if (!isLiveSectionVisible(mountEl)) return;
     try {
       fitAddon.fit();
     } catch {
@@ -473,13 +496,61 @@ export function renderTerminalDashboardView(state) {
     }
   }
 
+  function scheduleSafeFit() {
+    if (fitTimer) clearTimeout(fitTimer);
+    if (fitRaf) {
+      cancelAnimationFrame(fitRaf);
+      fitRaf = null;
+    }
+    fitTimer = setTimeout(() => {
+      fitTimer = null;
+      fitRaf = requestAnimationFrame(() => {
+        fitRaf = null;
+        safeFit();
+      });
+    }, 100);
+  }
+
+  function flushInputBuffer() {
+    if (inputFlushTimer) {
+      clearTimeout(inputFlushTimer);
+      inputFlushTimer = null;
+    }
+    if (!inputBuffer || !inputBufferSid) return;
+    const chunk = inputBuffer;
+    const sid = inputBufferSid;
+    inputBuffer = '';
+    inputBufferSid = '';
+    inputChain = inputChain
+      .then(() => {
+        if (sid !== activeSid) return;
+        return window.lmcpPostJson('/api/terminal/input', { id: sid, data: chunk });
+      })
+      .catch((err) => {
+        const now = Date.now();
+        if (now - inputErrToastAt > 3000 && typeof window.showToast === 'function') {
+          inputErrToastAt = now;
+          window.showToast(
+            'Terminal input failed: ' + (err && err.message ? err.message : String(err)),
+            { type: 'error' }
+          );
+        }
+      });
+  }
+
   function connectSession(sid) {
+    flushInputBuffer();
     if (es) { es.close(); es = null; }
+    if (resizePostTimer) { clearTimeout(resizePostTimer); resizePostTimer = null; }
+    lastResizeSent = '';
     activeSid = sid || '';
     const statusEl = document.getElementById('xterm-conn-status');
     const mountEl = document.getElementById('xterm-mount');
     if (!mountEl) return;
     if (!sid) {
+      if (term) {
+        try { term.reset(); } catch {}
+      }
       if (statusEl) statusEl.textContent = 'No session selected';
       return;
     }
@@ -519,37 +590,57 @@ export function renderTerminalDashboardView(state) {
       }
       safeFit();
       if (typeof ResizeObserver === 'function' && !resizeObserver) {
-        resizeObserver = new ResizeObserver(() => safeFit());
+        resizeObserver = new ResizeObserver(() => scheduleSafeFit());
         resizeObserver.observe(mountEl);
       }
       const liveDetails = document.querySelector('#sec-terminal-live details.sec-details');
       if (liveDetails && !liveDetails.dataset.fitBound) {
         liveDetails.dataset.fitBound = '1';
         liveDetails.addEventListener('toggle', () => {
-          if (liveDetails instanceof HTMLDetailsElement && liveDetails.open) safeFit();
+          if (liveDetails instanceof HTMLDetailsElement && liveDetails.open) {
+            scheduleSafeFit();
+            void refreshHostMetrics();
+          }
         });
       }
-      let inputChain = Promise.resolve();
       term.onData((data) => {
-        const sid = activeSid;
-        if (!sid) return;
-        inputChain = inputChain
-          .then(() => {
-            if (sid !== activeSid) return;
-            return window.lmcpPostJson('/api/terminal/input', { id: sid, data });
-          })
-          .catch(() => {});
+        const currentSid = activeSid;
+        if (!currentSid || !data) return;
+        if (inputBufferSid && inputBufferSid !== currentSid) {
+          flushInputBuffer();
+        }
+        inputBufferSid = currentSid;
+        inputBuffer += data;
+        if (!inputFlushTimer) {
+          inputFlushTimer = setTimeout(flushInputBuffer, 16);
+        }
       });
       term.onResize((sz) => {
-        if (!activeSid) return;
-        window.lmcpPostJson('/api/terminal/resize', { id: activeSid, cols: sz.cols, rows: sz.rows }).catch(() => {});
+        const currentSid = activeSid;
+        if (!currentSid) return;
+        const key = currentSid + ':' + sz.cols + 'x' + sz.rows;
+        if (key === lastResizeSent) return;
+        if (resizePostTimer) clearTimeout(resizePostTimer);
+        resizePostTimer = setTimeout(() => {
+          resizePostTimer = null;
+          if (currentSid !== activeSid) return;
+          lastResizeSent = key;
+          window.lmcpPostJson('/api/terminal/resize', { id: currentSid, cols: sz.cols, rows: sz.rows }).catch(() => {});
+        }, 120);
       });
     } else {
       term.reset();
     }
-    if (statusEl) statusEl.textContent = 'Connected: ' + sid;
-    es = new EventSource('/api/terminal/stream?id=' + encodeURIComponent(sid));
-    es.addEventListener('data', (ev) => {
+    const localSid = sid;
+    const localEs = new EventSource('/api/terminal/stream?id=' + encodeURIComponent(localSid));
+    es = localEs;
+    if (statusEl) statusEl.textContent = 'Connecting: ' + localSid;
+    localEs.onopen = () => {
+      if (es !== localEs || activeSid !== localSid) return;
+      if (statusEl) statusEl.textContent = 'Connected: ' + localSid;
+    };
+    localEs.addEventListener('data', (ev) => {
+      if (es !== localEs || activeSid !== localSid) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg && typeof msg.chunk === 'string' && term) {
@@ -557,19 +648,44 @@ export function renderTerminalDashboardView(state) {
         }
       } catch {}
     });
-    es.onerror = () => {
+    localEs.onerror = () => {
+      if (es !== localEs || activeSid !== localSid) return;
       if (statusEl) statusEl.textContent = 'Disconnected';
     };
   }
 
-  window.addEventListener('pagehide', () => {
+  function disposeResources() {
+    if (inputFlushTimer) { clearTimeout(inputFlushTimer); inputFlushTimer = null; }
+    inputBuffer = '';
+    inputBufferSid = '';
+    if (fitTimer) { clearTimeout(fitTimer); fitTimer = null; }
+    if (fitRaf) { cancelAnimationFrame(fitRaf); fitRaf = null; }
+    if (resizePostTimer) { clearTimeout(resizePostTimer); resizePostTimer = null; }
     if (es) {
-      try {
-        es.close();
-      } catch {}
+      try { es.close(); } catch {}
       es = null;
     }
-  });
+    if (resizeObserver) {
+      try { resizeObserver.disconnect(); } catch {}
+      resizeObserver = null;
+    }
+    if (metricsTimer) {
+      clearInterval(metricsTimer);
+      metricsTimer = null;
+    }
+    if (webglAddon) {
+      try { webglAddon.dispose(); } catch {}
+      webglAddon = null;
+    }
+    if (term) {
+      try { term.dispose(); } catch {}
+      term = null;
+    }
+    fitAddon = null;
+    searchAddon = null;
+  }
+
+  window.addEventListener('pagehide', disposeResources);
 
   function bindSearchControls() {
     const input = document.getElementById('xterm-search-input');
@@ -632,33 +748,39 @@ export function renderTerminalDashboardView(state) {
     }
   });
 
-  let metricsTimer = null;
-
-  window.addEventListener('beforeunload', () => {
-    if (es) { es.close(); es = null; }
-    if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
-    if (metricsTimer) { clearInterval(metricsTimer); metricsTimer = null; }
-  });
-
   function syncSessionDropdown() {
     const sel = document.getElementById('xterm-session-select');
     if (!(sel instanceof HTMLSelectElement)) return;
     const rows = Array.from(document.querySelectorAll('#sec-terminal-sessions [data-action="kill-session"][data-sid]'));
-    const nextIds = rows.map((b) => b.getAttribute('data-sid') || '').filter(Boolean);
+    const nextSessions = rows
+      .map((b) => {
+        const sid = b.getAttribute('data-sid') || '';
+        const tr = b.closest('tr');
+        const shellCell = tr && tr.children && tr.children[1] ? (tr.children[1].textContent || '').trim() : '';
+        return { id: sid, shell: shellCell };
+      })
+      .filter((s) => Boolean(s.id));
+    const nextIds = nextSessions.map((s) => s.id);
     const prevVal = sel.value || activeSid;
-    const existingIds = Array.from(sel.options).map((o) => o.value).filter(Boolean);
-    if (nextIds.join(',') !== existingIds.join(',')) {
+    const existingSig = Array.from(sel.options)
+      .filter((o) => Boolean(o.value))
+      .map((o) => o.value + '|' + (o.textContent || ''))
+      .join(',');
+    const nextSig = nextSessions
+      .map((s) => s.id + '|' + (s.shell ? s.id + ' (' + s.shell + ')' : s.id))
+      .join(',');
+    if (nextSig !== existingSig) {
       sel.innerHTML = '';
-      if (nextIds.length === 0) {
+      if (nextSessions.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
         opt.textContent = 'No active sessions';
         sel.appendChild(opt);
       } else {
-        for (const sid of nextIds) {
+        for (const s of nextSessions) {
           const opt = document.createElement('option');
-          opt.value = sid;
-          opt.textContent = sid;
+          opt.value = s.id;
+          opt.textContent = s.shell ? s.id + ' (' + s.shell + ')' : s.id;
           sel.appendChild(opt);
         }
       }
@@ -753,11 +875,18 @@ export function renderTerminalDashboardView(state) {
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
   }
   async function refreshHostMetrics() {
-    if (document.visibilityState !== 'visible') return;
+    if (metricsInFlight || document.visibilityState !== 'visible') return;
+    const liveDetails = document.querySelector('#sec-terminal-live details.sec-details');
+    if (liveDetails instanceof HTMLDetailsElement && !liveDetails.open) return;
     const strip = document.getElementById('term-host-metrics');
     if (!strip) return;
+    metricsInFlight = true;
     try {
-      const res = await fetch('/api/terminal/host-metrics', { credentials: 'same-origin' });
+      const opts = { credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        opts.signal = AbortSignal.timeout(5000);
+      }
+      const res = await fetch('/api/terminal/host-metrics', opts);
       if (!res.ok) return;
       const d = await res.json();
       const cpu = Number.isFinite(d.cpuPct) ? d.cpuPct.toFixed(0) + '%' : '—';
@@ -770,6 +899,8 @@ export function renderTerminalDashboardView(state) {
       strip.textContent = 'CPU ' + cpu + ' · Memory ' + mem + ' · Disk ' + disk + ' · Load ' + load;
     } catch {
       // Ignore transient polling errors.
+    } finally {
+      metricsInFlight = false;
     }
   }
   function startMetricsPolling() {
@@ -785,8 +916,7 @@ export function renderTerminalDashboardView(state) {
   startMetricsPolling();
 
   initXtermPanel();
-  window.addEventListener('lmcp:view-refreshed', initXtermPanel);
-})();
+  window.addEventListener('lmcp:view-refreshed', initXtermPanel);})();
 </script>`,
   });
 }

@@ -4,6 +4,7 @@ import {
   appendKv,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -13,6 +14,8 @@ import {
 
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
 
 initTabs(['hosts', 'safety']);
 
@@ -66,16 +69,18 @@ function render(st) {
         tbody.appendChild(row);
       }
       wrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', { scope: 'col' }, ['Host']),
-              el('th', { scope: 'col' }, ['Host Key']),
-              el('th', {}, ['Commands']),
-              el('th', {}, ['Files']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Host']),
+                el('th', { scope: 'col' }, ['Host Key']),
+                el('th', { scope: 'col' }, ['Commands']),
+                el('th', { scope: 'col' }, ['Files']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -92,10 +97,13 @@ function render(st) {
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const st = await callServerTool('ssh_panel_state', {});
+    if (seq !== refreshSeq) return;
     render(st);
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -108,7 +116,23 @@ if (refreshBtn) {
 void connectApp({
   name: 'Local SSH',
   onToolResult: (data) => render(data),
-}).then(({ callTool }) => {
-  callServerTool = callTool;
-  return refreshState();
-});
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-status'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-status'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
+})
+  .then(({ callTool }) => {
+    callServerTool = callTool;
+    return refreshState();
+  })
+  .catch((err) => {
+    setBadge($('badge-status'), 'OFFLINE', 'err');
+    disablePanelActions();
+    showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
+  });

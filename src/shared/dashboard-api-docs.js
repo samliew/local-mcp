@@ -193,6 +193,7 @@ export function renderApiDocsParts() {
 
   function statusPillClass(code) {
     if (code >= 200 && code < 300) return 'ok';
+    if (code >= 300 && code < 400) return 'info';
     if (code >= 400 && code < 500) return 'warn';
     return 'err';
   }
@@ -254,7 +255,7 @@ export function renderApiDocsParts() {
       paramsSection.className = 'apidocs-params';
       paramsSection.innerHTML =
         '<' + subHeadingTag + '>Parameters</' + subHeadingTag + '>' +
-        '<div class="table-wrap"><table class="apidocs-param-table">' +
+        '<div class="table-wrap" tabindex="0" role="region" aria-label="Parameters"><table class="apidocs-param-table">' +
         '<thead><tr><th scope="col">Name</th><th scope="col">In</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>' +
         '<tbody>' +
         ep.params
@@ -386,7 +387,11 @@ export function renderApiDocsParts() {
     });
   }
 
-  searchEl.addEventListener('input', render);
+  let searchDebounceTimer = null;
+  searchEl.addEventListener('input', () => {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(render, 120);
+  });
 
   expandAllBtn.addEventListener('click', () => {
     listEl.querySelectorAll('details.apidocs-item').forEach((d) => {

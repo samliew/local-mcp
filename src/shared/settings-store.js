@@ -3110,12 +3110,28 @@ export class SettingsStore {
       ...dbSvc,
       connections: Array.isArray(dbSvc.connections) ? dbSvc.connections.map((c) => toPublicDbConnection(c)) : [],
     };
+    const sshSvc = services?.ssh;
+    const publicSsh =
+      sshSvc && typeof sshSvc === 'object'
+        ? {
+            ...sshSvc,
+            hosts: Array.isArray(sshSvc.hosts)
+              ? sshSvc.hosts.map((h) => {
+                  if (!h || typeof h !== 'object') return h;
+                  const { secrets: _omittedHostSecrets, ...publicHost } = /** @type {Record<string, any>} */ (h);
+                  void _omittedHostSecrets;
+                  return publicHost;
+                })
+              : [],
+          }
+        : sshSvc;
     return {
       ...rest,
       services: {
         ...services,
         connector: publicConnector,
         db: publicDb,
+        ...(publicSsh !== undefined ? { ssh: publicSsh } : {}),
       },
       webhooks: publicWebhooks,
       playwrightExtensionTokenConfigured: Boolean(_omittedPwExtToken),

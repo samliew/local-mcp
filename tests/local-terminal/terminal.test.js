@@ -129,7 +129,7 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.match(html, /3\. Monitor Sessions &amp; Live Terminal/);
   assert.match(html, /href="\/#sec-shared-connector"/);
   assert.match(html, /href="#sec-terminal-live"/);
-  assert.match(html, /fetch\('\/api\/settings'/);
+  assert.match(html, /lmcpPostJson\('\/api\/settings'/);
   assert.doesNotMatch(html, /dashboardSetupSteps[\s\S]*\/api\/shared\/settings/);
   assert.match(html, /Security Posture/);
   assert.match(html, /Security Settings/);
@@ -463,7 +463,7 @@ test('renderTerminalDashboardView covers paused, disabled, read-only, approval-o
   assert.match(htmlDisabled, /btn-term-stop-persistent/);
   assert.match(htmlDisabled, /\/api\/terminal\/persistent\/stop-all/);
   assert.match(htmlDisabled, /let inputChain = Promise\.resolve\(\)/);
-  assert.equal((htmlDisabled.match(/addEventListener\('beforeunload'/g) || []).length, 2);
+  assert.equal((htmlDisabled.match(/addEventListener\('beforeunload'/g) || []).length, 1);
   assert.match(htmlDisabled, /clearInterval\(metricsTimer\)/);
 
   const htmlDefault = renderTerminalDashboardView({

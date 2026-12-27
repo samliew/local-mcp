@@ -140,7 +140,7 @@ test('renderDesktopDashboardView renders Security Posture, Desktop Settings, and
   assert.match(html, /3\. Connect AI Services/);
   assert.match(html, /href="\/#sec-shared-connector"/);
   assert.match(html, /href="#sec-desktop-agent"/);
-  assert.match(html, /fetch\('\/api\/settings'/);
+  assert.match(html, /lmcpPostJson\('\/api\/settings'/);
   assert.match(html, /Security Posture/);
   assert.match(html, /Security Settings/);
   assert.equal(/Security &amp; Desktop Controls/.test(html), false);

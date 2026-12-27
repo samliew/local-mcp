@@ -136,6 +136,7 @@ export class LocalSshService extends McpServiceBase {
         typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl ? ctx.dashboardUrl : this._getDashboardUrl();
       return {
         isLocalhost: Boolean(ctx.isLocalhost),
+        ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         state: this.state,
         dashboardUrl: `${dashBase.replace(/\/+$/, '')}/ssh`,

@@ -4,6 +4,7 @@ import {
   appendKv,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -39,6 +40,8 @@ import {
 
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
+
+let refreshSeq = 0;
 
 const { selectTab } = initTabs(['connections', 'safety']);
 
@@ -77,24 +80,29 @@ function render(st) {
         const healthClass =
           health.lastTestOk === true ? 'badge ok' : health.lastTestOk === false ? 'badge err' : 'badge';
 
-        const testBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm',
-            disabled: !c.enabled,
-            onclick: async () => {
-              if (!callServerTool) return;
-              try {
-                await callServerTool('db_test_connection', { connectionId: c.id });
-                showToast(`Tested ${c.id}`);
-                await refreshState();
-              } catch (err) {
-                showToast(`Test failed: ${err instanceof Error ? err.message : String(err)}`);
-              }
+        const testBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              disabled: !c.enabled,
+              onclick: async () => {
+                if (!callServerTool) return;
+                testBtn.disabled = true;
+                try {
+                  await callServerTool('db_test_connection', { connectionId: c.id });
+                  showToast(`Tested ${c.id}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Test failed: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (callServerTool !== null && testBtn.isConnected) testBtn.disabled = !c.enabled;
+                }
+              },
             },
-          },
-          ['Test']
+            ['Test']
+          )
         );
 
         const row = el('tr', {}, [
@@ -113,16 +121,18 @@ function render(st) {
         tbody.appendChild(row);
       }
 
-      const table = el('table', {}, [
-        el('thead', {}, [
-          el('tr', {}, [
-            el('th', {}, ['Connection']),
-            el('th', {}, ['Mode']),
-            el('th', {}, ['Health']),
-            el('th', {}, ['Actions']),
+      const table = el('div', { className: 'table-wrap' }, [
+        el('table', {}, [
+          el('thead', {}, [
+            el('tr', {}, [
+              el('th', { scope: 'col' }, ['Connection']),
+              el('th', { scope: 'col' }, ['Mode']),
+              el('th', { scope: 'col' }, ['Health']),
+              el('th', { scope: 'col' }, ['Actions']),
+            ]),
           ]),
+          tbody,
         ]),
-        tbody,
       ]);
       wrap.appendChild(table);
     }
@@ -148,18 +158,17 @@ function render(st) {
     ]);
     safetyRows.appendChild(ul);
   }
-
-  if (st.activeTab === 'safety' || st.activeTab === 'connections') {
-    selectTab(st.activeTab);
-  }
 }
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const res = await callServerTool('db_app_get_state', {});
+    if (seq !== refreshSeq) return;
     if (res) render(/** @type {DbPanelState} */ (res));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -173,12 +182,30 @@ connectApp({
   version: '3.1.0',
   onToolResult: (result) => {
     if (result && typeof result === 'object') {
-      render(/** @type {DbPanelState} */ (result));
+      const st = /** @type {DbPanelState} */ (result);
+      if (st.activeTab === 'safety' || st.activeTab === 'connections') {
+        selectTab(st.activeTab);
+      }
+      render(st);
     }
+  },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-status'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-status'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
   },
 })
   .then((ctx) => {
     callServerTool = ctx.callTool;
-    void refreshState();
+    return refreshState();
   })
-  .catch(() => {});
+  .catch((err) => {
+    setBadge($('badge-status'), 'OFFLINE', 'err');
+    disablePanelActions();
+    showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
+  });

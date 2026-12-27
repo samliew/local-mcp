@@ -249,28 +249,28 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-readonly">
                       <span class="toggle-title">Read-Only Mode</span>
-                      <span class="switch"><input id="set-readonly" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-readonly" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Blocks clicks, typing, uploads, and page scripts.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-ssrf">
                       <span class="toggle-title">Block Internal Network URLs</span>
-                      <span class="switch"><input id="set-ssrf" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-ssrf" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Blocks opening localhost, private network addresses, Tailscale links, and local files.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-approval">
                       <span class="toggle-title">Require Approval for High-Risk Actions</span>
-                      <span class="switch"><input id="set-approval" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-approval" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Pauses high-risk actions until you approve or deny them in this dashboard.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-browser-openapi">
                       <span class="toggle-title">Enable OpenAPI / REST Actions</span>
-                      <span class="switch"><input id="set-browser-openapi" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-browser-openapi" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
                     <div id="browser-openapi-url-row" class="mt-6 row-inline" hidden>
@@ -300,14 +300,14 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-shot-opt">
                       <span class="toggle-title">Compress Screenshots</span>
-                      <span class="switch"><input id="set-shot-opt" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-shot-opt" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Resizes and compresses screenshots to reduce bandwidth and speed up responses.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-session-rec">
                       <span class="toggle-title">Auto-Recover Expired Sessions</span>
-                      <span class="switch"><input id="set-session-rec" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-session-rec" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Automatically reconnects and retries if a session with an AI service expires.</div>
                   </div>
@@ -318,7 +318,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-autorestart">
                       <span class="toggle-title">Auto-Restart Browser Engine</span>
-                      <span class="switch"><input id="set-autorestart" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-autorestart" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Automatically restarts the browser engine if it crashes.</div>
                   </div>
@@ -351,28 +351,28 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-ignore-roots">
                       <span class="toggle-title">Ignore Client Roots (--ignore-roots)</span>
-                      <span class="switch"><input id="set-pw-ignore-roots" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-pw-ignore-roots" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Prevents @playwright/mcp from stalling 60s waiting on unanswered roots/list requests from cloud clients.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-block-sw">
                       <span class="toggle-title">Block Service Workers</span>
-                      <span class="switch"><input id="set-pw-block-sw" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-pw-block-sw" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">Passes <code>--block-service-workers</code> to prevent page service workers from caching or intercepting network requests.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-background">
                       <span class="toggle-title">Background Tabs (--background)</span>
-                      <span class="switch"><input id="set-pw-background" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-pw-background" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">In extension mode, keeps controlled tabs from activating or stealing window focus.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-no-tab-group">
                       <span class="toggle-title">Disable Tab Grouping (--no-tab-group)</span>
-                      <span class="switch"><input id="set-pw-no-tab-group" type="checkbox" /><span class="slider"></span></span>
+                      <span class="switch"><input id="set-pw-no-tab-group" type="checkbox" role="switch" /><span class="slider"></span></span>
                     </label>
                     <div class="field-desc">In extension mode, prevents Chrome from grouping controlled tabs into a named tab group.</div>
                   </div>
@@ -441,9 +441,9 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <select id="pw-profile-select" aria-label="Browser Profile" class="min-w-110">
                     <option value="default">default</option>
                   </select>
-                  <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" class="w-120" aria-label="New profile name" />
-                  <button type="button" id="btn-pw-profile-create" class="btn" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
-                  <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled data-tooltip="Delete the selected non-default browser profile.">Delete</button>
+                  <input id="pw-profile-new-name" type="text" placeholder="new-profile" maxlength="48" class="w-120" aria-label="New browser profile name" />
+                  <button type="button" id="btn-pw-profile-create" class="btn" aria-label="Create browser profile" data-tooltip="Create a new named browser profile for the selected engine.">+ Profile</button>
+                  <button type="button" id="btn-pw-profile-delete" class="btn danger" disabled aria-label="Delete browser profile" data-tooltip="Delete the selected non-default browser profile.">Delete</button>
                   <select id="pw-mode-select" aria-label="Browser Mode">
                     <option value="extension">Extension</option>
                     <option value="profile">Managed Profile</option>
@@ -459,17 +459,17 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <select id="pw-storage-state-select" aria-label="Saved Session State" class="min-w-160">
                     <option value="">Session State: None</option>
                   </select>
-                  <input id="pw-storage-state-file" type="file" accept=".json,application/json" hidden />
-                  <button type="button" id="btn-pw-storage-state-import" class="btn" data-tooltip="Import a Playwright storageState JSON file (saved with 0600 permissions, loopback only).">Import State</button>
-                  <button type="button" id="btn-pw-storage-state-export" class="btn" disabled data-tooltip="Export the selected storageState JSON file (loopback only).">Export</button>
-                  <button type="button" id="btn-pw-storage-state-delete" class="btn danger" disabled data-tooltip="Delete the selected saved storageState file.">Delete</button>
+                  <input id="pw-storage-state-file" type="file" accept=".json,application/json" aria-label="Upload Playwright storageState JSON file" hidden />
+                  <button type="button" id="btn-pw-storage-state-import" class="btn" aria-label="Import saved session state" data-tooltip="Import a Playwright storageState JSON file (saved with 0600 permissions, loopback only).">Import State</button>
+                  <button type="button" id="btn-pw-storage-state-export" class="btn" disabled aria-label="Export saved session state" data-tooltip="Export the selected storageState JSON file (loopback only).">Export</button>
+                  <button type="button" id="btn-pw-storage-state-delete" class="btn danger" disabled aria-label="Delete saved session state" data-tooltip="Delete the selected saved storageState file.">Delete</button>
                 </div>
                 <div id="pw-cdp-row" class="controls" hidden>
                   <input id="pw-cdp-endpoint" type="text" placeholder="http://127.0.0.1:9222" aria-label="CDP Endpoint URL" data-no-autosave="true" />
-                  <button type="button" id="btn-pw-cdp-save" class="btn">Save CDP</button>
+                  <button type="button" id="btn-pw-cdp-save" class="btn" aria-label="Save CDP endpoint">Save CDP</button>
                   <label class="toggle-row inline-label-row" for="pw-allow-remote-cdp">
                     <span class="toggle-title">Allow remote CDP</span>
-                    <span class="switch"><input id="pw-allow-remote-cdp" type="checkbox" data-no-autosave="true" /><span class="slider"></span></span>
+                    <span class="switch"><input id="pw-allow-remote-cdp" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
                   </label>
                 </div>
                 <div class="field-desc" id="pw-cdp-hint" hidden></div>
@@ -699,7 +699,13 @@ export function renderDashboardHtml(navItems, opts = {}) {
         const roEl = $('set-readonly');
         roEl.checked = browserRo || globalRo;
         roEl.disabled = globalRo;
-        roEl.title = globalRo ? 'Locked ON by Global Read-Only.' : '';
+        if (globalRo) {
+          roEl.title = 'Locked ON by Global Read-Only.';
+          roEl.setAttribute('data-tooltip', 'Locked ON by Global Read-Only.');
+        } else {
+          roEl.removeAttribute('title');
+          roEl.removeAttribute('data-tooltip');
+        }
         const ssrfEl = $('set-ssrf');
         ssrfEl.checked = Boolean(s.blockInternalUrls);
         const approvalEl = $('set-approval');
@@ -709,14 +715,17 @@ export function renderDashboardHtml(navItems, opts = {}) {
         if (openApiCb) openApiCb.checked = browserOpenApi;
         const openApiUrl = state?.urls?.browserOpenApiUrl || '';
         const openApiRow = $('browser-openapi-url-row');
+        const maskedEl = $('browser-openapi-url-masked');
+        const copyBtn = $('btn-copy-browser-openapi');
         if (openApiRow) {
           openApiRow.hidden = !(browserOpenApi && openApiUrl);
           if (browserOpenApi && openApiUrl) {
             const masked = openApiUrl.replace(new RegExp('(/(?:mcp|sse|messages|openapi\\\\.json)/)([A-Za-z0-9_-]+)'), '$1••••••••••••••••');
-            const maskedEl = $('browser-openapi-url-masked');
             if (maskedEl) maskedEl.textContent = masked;
-            const copyBtn = $('btn-copy-browser-openapi');
             if (copyBtn) copyBtn.setAttribute('data-copy-text', openApiUrl);
+          } else {
+            if (maskedEl) maskedEl.textContent = '';
+            if (copyBtn) copyBtn.setAttribute('data-copy-text', '');
           }
         }
         $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
@@ -817,7 +826,10 @@ export function renderDashboardHtml(navItems, opts = {}) {
 
       async function saveSettingPatch(patch, successMsg) {
         try {
-          await apiPost('/api/settings', patch);
+          const data = await apiPost('/api/settings', patch);
+          if (!data || !data.status) {
+            await loadInitial().catch(() => { renderState(); });
+          }
           if (successMsg) showToast(successMsg, { type: 'success' });
           return true;
         } catch (err) {
@@ -843,6 +855,17 @@ export function renderDashboardHtml(navItems, opts = {}) {
           el.addEventListener('change', () => {
             clearTimeout(autoSaveTimers[containerId]);
             delete autoSaveTimers[containerId];
+            if (el.id === 'set-readonly' && el instanceof HTMLInputElement) {
+              if (state?.settings?.readOnlyMode) {
+                el.checked = true;
+                return;
+              }
+              const rollback = applyBrowserReadOnlyCard(Boolean(el.checked));
+              void saveSettingPatch(patchFn(), null).then((ok) => {
+                if (!ok) rollback();
+              });
+              return;
+            }
             void saveSettingPatch(patchFn(), null);
           });
         });
@@ -905,10 +928,29 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           roBtn.textContent = ro ? 'Read-Only: ON' : 'Read-Only: OFF';
           roBtn.className = ro ? 'btn warn' : 'btn';
           roBtn.disabled = globalRo;
+          roBtn.setAttribute('aria-pressed', ro ? 'true' : 'false');
           if (globalRo) {
             roBtn.title = 'Global Read-Only is ON on the Shared Dashboard.';
+            roBtn.setAttribute('data-tooltip', 'Global Read-Only is ON on the Shared Dashboard.');
           } else {
             roBtn.removeAttribute('title');
+            roBtn.setAttribute('data-tooltip', 'Toggle Read-Only mode for Local Browser (blocks clicks, typing, uploads, and page scripts).');
+          }
+          const controlsEl = roBtn.parentElement;
+          if (controlsEl) {
+            let lockHint = controlsEl.querySelector('.lock-hint');
+            if (globalRo) {
+              if (!lockHint) {
+                lockHint = document.createElement('span');
+                lockHint.className = 'lock-hint';
+                lockHint.textContent = 'RO';
+                roBtn.insertAdjacentElement('afterend', lockHint);
+              }
+              lockHint.hidden = false;
+              lockHint.setAttribute('data-tooltip', 'Global Read-Only is ON on the Shared Dashboard.');
+            } else if (lockHint) {
+              lockHint.hidden = true;
+            }
           }
         }
         const postureEl = $('browser-sec-posture');
@@ -973,6 +1015,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           browserToggleBtn.classList.toggle('btn-danger-hover', browserEnabled);
           browserToggleBtn.classList.remove('danger');
           browserToggleBtn.setAttribute('data-enabled', browserEnabled ? 'false' : 'true');
+          browserToggleBtn.setAttribute('aria-pressed', browserEnabled ? 'true' : 'false');
         }
         $('pw-status').textContent = (pw.status || 'unknown').toUpperCase();
         $('pw-meta').textContent = '127.0.0.1:' + (pw.port || '—') + ' • engine: ' + (pw.browserEngine || 'chrome') + ' • mode: ' + (pw.browserMode || '—') + (pw.pid ? ' • PID ' + pw.pid : '') + (pw.restartCount ? ' • restarts: ' + pw.restartCount : '');
@@ -1016,6 +1059,17 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           void refreshProfiles(activeEngine);
         } else if (profSel && document.activeElement !== profSel) {
           profSel.value = activeProfile;
+        }
+        const stSel = $('pw-storage-state-select');
+        if (stSel && (stSel.getAttribute('data-engine') !== activeEngine || stSel.getAttribute('data-loaded') !== '1')) {
+          void refreshStorageStates(activeEngine);
+        } else if (stSel && document.activeElement !== stSel) {
+          const activeStorage = (state.settings && state.settings.storageStateName) || '';
+          stSel.value = activeStorage;
+          const expBtn = $('btn-pw-storage-state-export');
+          const delStBtn = $('btn-pw-storage-state-delete');
+          if (expBtn) expBtn.disabled = !activeStorage;
+          if (delStBtn) delStBtn.disabled = !activeStorage;
         }
         const installBridgeBtn = $('btn-install-bridge');
         if (installBridgeBtn) {
@@ -1117,6 +1171,20 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         });
       }
 
+      let toolToggleChain = Promise.resolve();
+      function syncGroupCheckboxFromDom(panel) {
+        if (!panel) return;
+        const groupCb = panel.querySelector('input[data-action="toggle-tool-group"]');
+        if (!(groupCb instanceof HTMLInputElement)) return;
+        const childCbs = Array.from(panel.querySelectorAll('input[data-action="toggle-tool"][data-tool]')).filter(
+          (cb) => cb instanceof HTMLInputElement && !cb.disabled
+        );
+        if (childCbs.length === 0) return;
+        const checkedCount = childCbs.filter((cb) => cb.checked).length;
+        groupCb.checked = checkedCount === childCbs.length;
+        groupCb.indeterminate = checkedCount > 0 && checkedCount < childCbs.length;
+      }
+
       $('browser-tool-toggles')?.addEventListener('change', (ev) => {
         const target = ev.target;
         if (!(target instanceof HTMLInputElement)) return;
@@ -1124,23 +1192,29 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (action === 'toggle-tool') {
           const tool = target.getAttribute('data-tool');
           if (!tool) return;
-          const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
-            ? [...state.settings.services.browser.disabledTools]
-            : [];
-          const nextSet = new Set(prevDisabled);
-          if (target.checked) nextSet.delete(tool);
-          else nextSet.add(tool);
-          const nextDisabled = Array.from(nextSet);
-          if (state?.settings?.services?.browser) {
-            state.settings.services.browser.disabledTools = nextDisabled;
-          }
-          void saveSettingPatch(
-            { services: { browser: { disabledTools: nextDisabled } } },
-            (target.checked ? 'Enabled ' : 'Disabled ') + tool
-          ).then((ok) => {
-            if (!ok && state?.settings?.services?.browser) {
-              state.settings.services.browser.disabledTools = prevDisabled;
-              renderState();
+          const nextChecked = target.checked;
+          const itemLabel = target.closest('.tool-toggle-item');
+          if (itemLabel) itemLabel.classList.toggle('disabled', !nextChecked);
+          syncGroupCheckboxFromDom(target.closest('.subpanel[data-tool-group]'));
+          toolToggleChain = toolToggleChain.then(async () => {
+            const baseDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+              ? [...state.settings.services.browser.disabledTools]
+              : [];
+            const nextSet = new Set(baseDisabled);
+            if (nextChecked) nextSet.delete(tool);
+            else nextSet.add(tool);
+            const nextDisabled = Array.from(nextSet);
+            const ok = await saveSettingPatch(
+              { services: { browser: { disabledTools: nextDisabled } } },
+              (nextChecked ? 'Enabled ' : 'Disabled ') + tool
+            );
+            if (ok) {
+              if (state?.settings?.services?.browser) {
+                state.settings.services.browser.disabledTools = nextDisabled;
+              }
+            } else {
+              lastBrowserToolsKey = '';
+              renderBrowserToolToggles();
             }
           });
           return;
@@ -1154,30 +1228,36 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
             (cb) => cb instanceof HTMLInputElement && !cb.disabled
           );
           if (childCbs.length === 0) return;
-          const prevDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
-            ? [...state.settings.services.browser.disabledTools]
-            : [];
-          const nextSet = new Set(prevDisabled);
+          const toolNames = [];
           for (const cb of childCbs) {
             cb.checked = nextChecked;
+            const itemLabel = cb.closest('.tool-toggle-item');
+            if (itemLabel) itemLabel.classList.toggle('disabled', !nextChecked);
             const tn = cb.getAttribute('data-tool');
-            if (tn) {
+            if (tn) toolNames.push(tn);
+          }
+          const grpLabel = target.getAttribute('data-group') || 'group';
+          toolToggleChain = toolToggleChain.then(async () => {
+            const baseDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+              ? [...state.settings.services.browser.disabledTools]
+              : [];
+            const nextSet = new Set(baseDisabled);
+            for (const tn of toolNames) {
               if (nextChecked) nextSet.delete(tn);
               else nextSet.add(tn);
             }
-          }
-          const nextDisabled = Array.from(nextSet);
-          if (state?.settings?.services?.browser) {
-            state.settings.services.browser.disabledTools = nextDisabled;
-          }
-          const grpLabel = target.getAttribute('data-group') || 'group';
-          void saveSettingPatch(
-            { services: { browser: { disabledTools: nextDisabled } } },
-            (nextChecked ? 'Enabled all ' : 'Disabled all ') + grpLabel + ' tools'
-          ).then((ok) => {
-            if (!ok && state?.settings?.services?.browser) {
-              state.settings.services.browser.disabledTools = prevDisabled;
-              renderState();
+            const nextDisabled = Array.from(nextSet);
+            const ok = await saveSettingPatch(
+              { services: { browser: { disabledTools: nextDisabled } } },
+              (nextChecked ? 'Enabled all ' : 'Disabled all ') + grpLabel + ' tools'
+            );
+            if (ok) {
+              if (state?.settings?.services?.browser) {
+                state.settings.services.browser.disabledTools = nextDisabled;
+              }
+            } else {
+              lastBrowserToolsKey = '';
+              renderBrowserToolToggles();
             }
           });
         }
@@ -1207,6 +1287,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const typeLabels = { combo: 'Helper', agent: 'Task Agent' };
         const wrap = document.createElement('div');
         wrap.className = 'table-wrap synthetic-tools-table-wrap';
+        wrap.tabIndex = 0;
+        wrap.setAttribute('role', 'region');
+        wrap.setAttribute('aria-label', 'Extra tools');
         const table = document.createElement('table');
         table.className = 'synthetic-tools-table';
         const thead = document.createElement('thead');
@@ -1288,10 +1371,18 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         return data;
       }
 
+      let loadInitialSeq = 0;
       async function loadInitial() {
-        const res = await fetch('/api/status');
+        const seq = ++loadInitialSeq;
+        const fetchOpts = { cache: 'no-store' };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+          fetchOpts.signal = AbortSignal.timeout(15000);
+        }
+        const res = await fetch('/api/status', fetchOpts);
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        state = await res.json();
+        const nextState = await res.json();
+        if (seq !== loadInitialSeq) return;
+        state = nextState;
         auditEntries = state.audit || [];
         renderState();
         renderAudit();
@@ -1305,6 +1396,15 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
       }
 
+      let auditRafId = 0;
+      function scheduleRenderAudit() {
+        if (auditRafId) return;
+        auditRafId = requestAnimationFrame(() => {
+          auditRafId = 0;
+          renderAudit();
+        });
+      }
+
       function connectEvents() {
         window.addEventListener('lmcp:reconnected', () => {
           void loadInitial().catch(() => {});
@@ -1312,11 +1412,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         window.addEventListener('lmcp:entry', (ev) => {
           const entry = ev.detail;
           if (!entry || typeof entry !== 'object') return;
-          const tr = String(entry.transport || '');
-          if (tr && tr !== 'browser') return;
+          if (String(entry.transport || '') !== 'browser') return;
           auditEntries.unshift(entry);
           if (auditEntries.length > 500) auditEntries.length = 500;
-          renderAudit();
+          scheduleRenderAudit();
         });
         window.addEventListener('lmcp:state', (ev) => {
           const nextState = ev.detail;
@@ -1329,17 +1428,35 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
 
       function applyBrowserReadOnlyCard(next) {
         const roBtn = $('btn-readonly');
+        const roCb = $('set-readonly');
         const postureEl = $('browser-sec-posture');
         const postureCard = postureEl ? postureEl.closest('.overview-card') : null;
         const prevBtnText = roBtn ? roBtn.textContent : null;
         const prevBtnClass = roBtn ? roBtn.className : null;
+        const prevBtnPressed = roBtn ? roBtn.getAttribute('aria-pressed') : null;
+        const prevCbChecked = roCb instanceof HTMLInputElement ? roCb.checked : null;
         const prevMetricText = postureEl ? postureEl.textContent : null;
         const prevCardClass = postureCard ? postureCard.className : null;
+        const writePanel = document.querySelector('#browser-tool-toggles .subpanel[data-tool-group="write"]');
+        const prevWriteStates = [];
+        if (writePanel) {
+          writePanel.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+            if (cb instanceof HTMLInputElement) {
+              const item = cb.closest('.tool-toggle-item, .tool-group-toggle');
+              prevWriteStates.push({ cb, disabled: cb.disabled, checked: cb.checked, item, itemDisabled: item ? item.classList.contains('disabled') : false });
+              cb.disabled = Boolean(next);
+              if (next) cb.checked = false;
+              if (item && next) item.classList.add('disabled');
+            }
+          });
+        }
         const approvalOn = Boolean(state?.settings?.approvalEnabled);
         if (roBtn) {
           roBtn.textContent = next ? 'Read-Only: ON' : 'Read-Only: OFF';
           roBtn.className = next ? 'btn warn' : 'btn';
+          roBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
         }
+        if (roCb instanceof HTMLInputElement) roCb.checked = Boolean(next);
         if (postureEl) postureEl.textContent = next ? 'READ-ONLY' : (approvalOn ? 'PROTECTED' : 'STANDARD');
         if (postureCard) {
           postureCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
@@ -1348,28 +1465,29 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         return () => {
           if (roBtn && prevBtnText !== null) roBtn.textContent = prevBtnText;
           if (roBtn && prevBtnClass !== null) roBtn.className = prevBtnClass;
+          if (roBtn && prevBtnPressed !== null) roBtn.setAttribute('aria-pressed', prevBtnPressed);
+          if (roCb instanceof HTMLInputElement && prevCbChecked !== null) roCb.checked = prevCbChecked;
           if (postureEl && prevMetricText !== null) postureEl.textContent = prevMetricText;
           if (postureCard && prevCardClass !== null) postureCard.className = prevCardClass;
+          prevWriteStates.forEach(({ cb, disabled, checked, item, itemDisabled }) => {
+            cb.disabled = disabled;
+            cb.checked = checked;
+            if (item) item.classList.toggle('disabled', itemDisabled);
+          });
         };
-      }
-
-      const roCheckbox = $('set-readonly');
-      if (roCheckbox) {
-        roCheckbox.addEventListener('change', () => {
-          if (state?.settings?.readOnlyMode) return;
-          applyBrowserReadOnlyCard(Boolean(roCheckbox.checked));
-        });
       }
 
       $('btn-readonly').addEventListener('click', async () => {
         if (state?.settings?.readOnlyMode) return;
+        const btn = $('btn-readonly');
         const next = !Boolean(state?.settings?.services?.browser?.readOnly);
         const rollback = applyBrowserReadOnlyCard(next);
+        if (btn) btn.disabled = true;
         try {
-          await saveSettingPatch({ services: { browser: { readOnly: next } } }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
-        } catch (err) {
-          rollback();
-          showToast('Error: ' + err.message, { type: 'error' });
+          const ok = await saveSettingPatch({ services: { browser: { readOnly: next } } }, next ? 'Read-Only Mode ON' : 'Read-Only Mode OFF');
+          if (!ok) rollback();
+        } finally {
+          if (btn) btn.disabled = Boolean(state?.settings?.readOnlyMode);
         }
       });
       $('btn-restart-pw').addEventListener('click', async () => {
@@ -1388,6 +1506,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const prevBtnText = labelSpan ? labelSpan.textContent : btn.textContent;
         const prevAria = btn.getAttribute('aria-label') || '';
         const prevTip = btn.getAttribute('data-tooltip') || '';
+        const prevPressed = btn.getAttribute('aria-pressed') || '';
         const statusCard = svcStatusEl ? svcStatusEl.closest('.overview-card') : btn.closest('.overview-card');
         const prevCardClass = statusCard ? statusCard.className : null;
         const prevDanger = btn.classList.contains('danger');
@@ -1399,8 +1518,9 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         else btn.textContent = nextVerb;
         btn.setAttribute('aria-label', nextVerb + ' Local Browser');
         btn.setAttribute('data-tooltip', nextVerb + ' Local Browser');
-        btn.classList.toggle('danger', enabled);
-        btn.classList.remove('btn-danger-hover');
+        btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        btn.classList.toggle('btn-danger-hover', enabled);
+        btn.classList.remove('danger');
         btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
         if (svcStatusEl && prevStatusText !== 'STOPPED') {
           svcStatusEl.textContent = enabled ? 'RUNNING' : 'DISABLED';
@@ -1410,8 +1530,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           if (enabled) statusCard.classList.add('status-ok');
         }
         try {
-          await apiPost('/api/services/browser/enable', { enabled });
-          await loadInitial();
+          const data = await apiPost('/api/services/browser/enable', { enabled });
+          if (!data || !data.status) {
+            await loadInitial();
+          }
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });
         } catch (err) {
           if (statusCard && prevCardClass !== null) statusCard.className = prevCardClass;
@@ -1420,6 +1542,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           else btn.textContent = prevBtnText;
           if (prevAria) btn.setAttribute('aria-label', prevAria);
           if (prevTip) btn.setAttribute('data-tooltip', prevTip);
+          if (prevPressed) btn.setAttribute('aria-pressed', prevPressed);
           btn.classList.toggle('btn-danger-hover', prevDangerHover);
           btn.setAttribute('data-enabled', prevDataEnabled);
           if (svcStatusEl && prevStatusText !== null) svcStatusEl.textContent = prevStatusText;
@@ -1497,71 +1620,130 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (ok) input.value = '';
       });
       $('btn-clear-pw-ext-token')?.addEventListener('click', async () => {
-        const input = $('set-pw-ext-token');
-        if (input instanceof HTMLInputElement) input.value = '';
-        await saveSettingPatch({ playwrightExtensionToken: '' }, 'Playwright extension token cleared');
+        const confirmed = await window.lmcpConfirm({
+          title: 'Clear Extension Token',
+          message: 'Clear the saved Playwright extension token?',
+          confirmLabel: 'Clear Token',
+          cancelLabel: 'Cancel',
+          danger: true,
+        });
+        if (!confirmed) return;
+        const btn = $('btn-clear-pw-ext-token');
+        if (btn) btn.disabled = true;
+        try {
+          const input = $('set-pw-ext-token');
+          if (input instanceof HTMLInputElement) input.value = '';
+          await saveSettingPatch({ playwrightExtensionToken: '' }, 'Playwright extension token cleared');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
       });
 
       $('filter-outcome').addEventListener('change', renderAudit);
       $('search-audit').addEventListener('input', renderAudit);
 
-      async function refreshProfiles(engineOverride) {
+      let profilesSeq = 0;
+      let profilesInFlightEngine = null;
+      let profilesInFlightPromise = null;
+      function refreshProfiles(engineOverride) {
         const engSel = $('pw-engine-select');
         const profSel = $('pw-profile-select');
         const delBtn = $('btn-pw-profile-delete');
-        if (!profSel) return;
+        if (!profSel) return Promise.resolve();
         const engine = engineOverride || (engSel ? engSel.value : 'chrome');
-        try {
-          const r = await fetch('/api/browser/profiles?engine=' + encodeURIComponent(engine), { credentials: 'same-origin' });
-          if (!r.ok) return;
-          const data = await r.json();
-          if (!Array.isArray(data.profiles)) return;
-          profSel.setAttribute('data-engine', engine);
-          profSel.replaceChildren();
-          data.profiles.forEach((p) => {
-            const opt = document.createElement('option');
-            opt.value = p.name;
-            opt.textContent = p.name;
-            profSel.appendChild(opt);
-          });
-          profSel.value = data.activeProfile || 'default';
-          if (delBtn) delBtn.disabled = profSel.value === 'default';
-        } catch (err) {
-          console.warn('[local-mcp] Failed to load browser profiles:', err);
+        if (profilesInFlightPromise && profilesInFlightEngine === engine) {
+          return profilesInFlightPromise;
         }
+        const seq = ++profilesSeq;
+        profilesInFlightEngine = engine;
+        const p = (async () => {
+          try {
+            const fetchOpts = { credentials: 'same-origin', cache: 'no-store' };
+            if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+              fetchOpts.signal = AbortSignal.timeout(10000);
+            }
+            const r = await fetch('/api/browser/profiles?engine=' + encodeURIComponent(engine), fetchOpts);
+            if (!r.ok) return;
+            const data = await r.json();
+            if (seq !== profilesSeq) return;
+            if (!Array.isArray(data.profiles)) return;
+            profSel.setAttribute('data-engine', engine);
+            profSel.replaceChildren();
+            data.profiles.forEach((pItem) => {
+              const opt = document.createElement('option');
+              opt.value = pItem.name;
+              opt.textContent = pItem.name;
+              profSel.appendChild(opt);
+            });
+            profSel.value = data.activeProfile || 'default';
+            if (delBtn) delBtn.disabled = profSel.value === 'default';
+          } catch (err) {
+            console.warn('[local-mcp] Failed to load browser profiles:', err);
+          } finally {
+            if (profilesInFlightPromise === p) {
+              profilesInFlightPromise = null;
+              profilesInFlightEngine = null;
+            }
+          }
+        })();
+        profilesInFlightPromise = p;
+        return p;
       }
 
-      async function refreshStorageStates(engineOverride) {
+      let storageStatesSeq = 0;
+      let storageStatesInFlightEngine = null;
+      let storageStatesInFlightPromise = null;
+      function refreshStorageStates(engineOverride) {
         const engSel = $('pw-engine-select');
         const stSel = $('pw-storage-state-select');
         const expBtn = $('btn-pw-storage-state-export');
         const delBtn = $('btn-pw-storage-state-delete');
-        if (!stSel) return;
+        if (!stSel) return Promise.resolve();
         const engine = engineOverride || (engSel ? engSel.value : 'chrome');
-        try {
-          const r = await fetch('/api/browser/storage-states?engine=' + encodeURIComponent(engine), { credentials: 'same-origin' });
-          if (!r.ok) return;
-          const data = await r.json();
-          if (!Array.isArray(data.states)) return;
-          stSel.setAttribute('data-engine', engine);
-          stSel.replaceChildren();
-          const noneOpt = document.createElement('option');
-          noneOpt.value = '';
-          noneOpt.textContent = 'Session State: None';
-          stSel.appendChild(noneOpt);
-          data.states.forEach((st) => {
-            const opt = document.createElement('option');
-            opt.value = st.name;
-            opt.textContent = st.name;
-            stSel.appendChild(opt);
-          });
-          stSel.value = data.activeStorageState || '';
-          const hasSelection = Boolean(stSel.value);
-          if (expBtn) expBtn.disabled = !hasSelection;
-          if (delBtn) delBtn.disabled = !hasSelection;
-        } catch (err) {
-          console.warn('[local-mcp] Failed to load browser storage states:', err);
+        if (storageStatesInFlightPromise && storageStatesInFlightEngine === engine) {
+          return storageStatesInFlightPromise;
         }
+        const seq = ++storageStatesSeq;
+        storageStatesInFlightEngine = engine;
+        const p = (async () => {
+          try {
+            const fetchOpts = { credentials: 'same-origin', cache: 'no-store' };
+            if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+              fetchOpts.signal = AbortSignal.timeout(10000);
+            }
+            const r = await fetch('/api/browser/storage-states?engine=' + encodeURIComponent(engine), fetchOpts);
+            if (!r.ok) return;
+            const data = await r.json();
+            if (seq !== storageStatesSeq) return;
+            if (!Array.isArray(data.states)) return;
+            stSel.setAttribute('data-engine', engine);
+            stSel.setAttribute('data-loaded', '1');
+            stSel.replaceChildren();
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '';
+            noneOpt.textContent = 'Session State: None';
+            stSel.appendChild(noneOpt);
+            data.states.forEach((st) => {
+              const opt = document.createElement('option');
+              opt.value = st.name;
+              opt.textContent = st.name;
+              stSel.appendChild(opt);
+            });
+            stSel.value = data.activeStorageState || '';
+            const hasSelection = Boolean(stSel.value);
+            if (expBtn) expBtn.disabled = !hasSelection;
+            if (delBtn) delBtn.disabled = !hasSelection;
+          } catch (err) {
+            console.warn('[local-mcp] Failed to load browser storage states:', err);
+          } finally {
+            if (storageStatesInFlightPromise === p) {
+              storageStatesInFlightPromise = null;
+              storageStatesInFlightEngine = null;
+            }
+          }
+        })();
+        storageStatesInFlightPromise = p;
+        return p;
       }
 
       $('pw-engine-select')?.addEventListener('change', async (ev) => {
@@ -1579,26 +1761,42 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           });
           if (!okConfirm) { sel.value = prev; return; }
         }
-        const ok = await saveSettingPatch({ browserEngine: sel.value, browserProfileName: 'default' }, 'Switched browser engine to ' + sel.value);
-        if (ok) { await refreshProfiles(sel.value); await refreshStorageStates(sel.value); }
-        else sel.value = prev;
+        sel.disabled = true;
+        try {
+          const ok = await saveSettingPatch({ browserEngine: sel.value, browserProfileName: 'default' }, 'Switched browser engine to ' + sel.value);
+          if (ok) { await refreshProfiles(sel.value); await refreshStorageStates(sel.value); }
+          else sel.value = prev;
+        } finally {
+          sel.disabled = false;
+        }
       });
       $('pw-mode-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
         const prev = (state && state.settings && state.settings.browserMode) || (state && state.playwright && state.playwright.browserMode) || 'extension';
-        const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
-        if (!ok) {
-          sel.value = prev;
-          return;
+        sel.disabled = true;
+        try {
+          const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
+          if (!ok) {
+            sel.value = prev;
+            return;
+          }
+          const cdpRow = $('pw-cdp-row');
+          if (cdpRow) cdpRow.hidden = sel.value !== 'cdp';
+        } finally {
+          sel.disabled = false;
         }
-        const cdpRow = $('pw-cdp-row');
-        if (cdpRow) cdpRow.hidden = sel.value !== 'cdp';
       });
       $('btn-pw-cdp-save')?.addEventListener('click', async () => {
+        const btn = $('btn-pw-cdp-save');
         const input = $('pw-cdp-endpoint');
         const val = input instanceof HTMLInputElement ? input.value.trim() : '';
-        await saveSettingPatch({ cdpEndpoint: val || null }, val ? 'Saved CDP endpoint' : 'Cleared CDP endpoint');
+        if (btn) btn.disabled = true;
+        try {
+          await saveSettingPatch({ cdpEndpoint: val || null }, val ? 'Saved CDP endpoint' : 'Cleared CDP endpoint');
+        } finally {
+          if (btn) btn.disabled = false;
+        }
       });
       $('pw-allow-remote-cdp')?.addEventListener('change', async (ev) => {
         const chk = ev.target;
@@ -1613,15 +1811,25 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           });
           if (!confirmed) { chk.checked = false; return; }
         }
-        const ok = await saveSettingPatch({ allowRemoteCdp: chk.checked }, chk.checked ? 'Remote CDP enabled' : 'Remote CDP disabled');
-        if (!ok) chk.checked = !chk.checked;
+        chk.disabled = true;
+        try {
+          const ok = await saveSettingPatch({ allowRemoteCdp: chk.checked }, chk.checked ? 'Remote CDP enabled' : 'Remote CDP disabled');
+          if (!ok) chk.checked = !chk.checked;
+        } finally {
+          chk.disabled = false;
+        }
       });
       $('pw-stealth-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
         const prev = (state && state.settings && state.settings.stealthPreset) || 'standard';
-        const ok = await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
-        if (!ok) sel.value = prev;
+        sel.disabled = true;
+        try {
+          const ok = await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
+          if (!ok) sel.value = prev;
+        } finally {
+          sel.disabled = false;
+        }
       });
       $('pw-profile-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
@@ -1641,13 +1849,19 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const delBtn = $('btn-pw-profile-delete');
         if (delBtn) delBtn.disabled = name === 'default';
-        const ok = await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
-        if (!ok) {
-          sel.value = prev;
-          if (delBtn) delBtn.disabled = prev === 'default';
+        sel.disabled = true;
+        try {
+          const ok = await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
+          if (!ok) {
+            sel.value = prev;
+            if (delBtn) delBtn.disabled = prev === 'default';
+          }
+        } finally {
+          sel.disabled = false;
         }
       });
       $('btn-pw-profile-create')?.addEventListener('click', async () => {
+        const btn = $('btn-pw-profile-create');
         const input = $('pw-profile-new-name');
         const engSel = $('pw-engine-select');
         const name = input instanceof HTMLInputElement ? input.value.trim().toLowerCase() : '';
@@ -1655,6 +1869,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           showToast('Enter a profile name (lowercase letters, digits, hyphens, underscores).', { type: 'error' });
           return;
         }
+        if (btn) btn.disabled = true;
         try {
           const res = await apiPost('/api/browser/profiles', { engine: engSel ? engSel.value : 'chrome', name });
           if (input instanceof HTMLInputElement) input.value = '';
@@ -1662,9 +1877,12 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           await refreshProfiles(engSel ? engSel.value : 'chrome');
         } catch (err) {
           showToast('Create profile failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = false;
         }
       });
       $('btn-pw-profile-delete')?.addEventListener('click', async () => {
+        const btn = $('btn-pw-profile-delete');
         const profSel = $('pw-profile-select');
         const engSel = $('pw-engine-select');
         const name = profSel instanceof HTMLSelectElement ? profSel.value : 'default';
@@ -1677,6 +1895,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           danger: true,
         });
         if (!confirmed) return;
+        if (btn) btn.disabled = true;
         try {
           const engine = engSel ? engSel.value : 'chrome';
           await apiPost('/api/browser/profiles/delete', { engine, name });
@@ -1684,6 +1903,8 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           await refreshProfiles(engine);
         } catch (err) {
           showToast('Delete profile failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = !(profSel instanceof HTMLSelectElement && profSel.value && profSel.value !== 'default');
         }
       });
       $('btn-pw-launch-cdp')?.addEventListener('click', async () => {
@@ -1722,12 +1943,23 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
       $('pw-storage-state-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
+        const prev = (state && state.settings && state.settings.storageStateName) || '';
         const name = sel.value || null;
         const expBtn = $('btn-pw-storage-state-export');
         const delBtn = $('btn-pw-storage-state-delete');
         if (expBtn) expBtn.disabled = !name;
         if (delBtn) delBtn.disabled = !name;
-        await saveSettingPatch({ storageStateName: name }, name ? 'Selected session state ' + name : 'Cleared active session state');
+        sel.disabled = true;
+        try {
+          const ok = await saveSettingPatch({ storageStateName: name }, name ? 'Selected session state ' + name : 'Cleared active session state');
+          if (!ok) {
+            sel.value = prev;
+            if (expBtn) expBtn.disabled = !prev;
+            if (delBtn) delBtn.disabled = !prev;
+          }
+        } finally {
+          sel.disabled = false;
+        }
       });
       $('btn-pw-storage-state-import')?.addEventListener('click', () => {
         const fileEl = $('pw-storage-state-file');
@@ -1740,23 +1972,32 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         const input = ev.target;
         if (!(input instanceof HTMLInputElement) || !input.files || !input.files[0]) return;
         const file = input.files[0];
-        const defaultName = String(file.name || 'session')
-          .replace(/\\.json$/i, '')
-          .toLowerCase()
-          .replace(/[^a-z0-9_-]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 48) || 'session';
-        const stateName = await window.lmcpPrompt({
-          title: 'Import Session State',
-          message: 'Enter a name for this saved Playwright storageState (lowercase letters, digits, hyphens, underscores):',
-          defaultValue: defaultName,
-          confirmLabel: 'Import',
-          cancelLabel: 'Cancel',
-        });
-        if (!stateName || !stateName.trim()) return;
+        const importBtn = $('btn-pw-storage-state-import');
         try {
+          if (file.size > 5 * 1024 * 1024) {
+            showToast('Session state file exceeds 5 MB limit.', { type: 'error' });
+            return;
+          }
+          const defaultName = String(file.name || 'session')
+            .replace(/\\.json$/i, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'session';
+          const stateName = await window.lmcpPrompt({
+            title: 'Import Session State',
+            message: 'Enter a name for this saved Playwright storageState (lowercase letters, digits, hyphens, underscores):',
+            defaultValue: defaultName,
+            confirmLabel: 'Import',
+            cancelLabel: 'Cancel',
+          });
+          if (!stateName || !stateName.trim()) return;
+          if (importBtn) importBtn.disabled = true;
           const text = await file.text();
           const parsed = JSON.parse(text);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('File must contain a JSON object.');
+          }
           const engSel = $('pw-engine-select');
           const engine = engSel ? engSel.value : 'chrome';
           await apiPost('/api/browser/storage-states/import', { engine, name: stateName.trim().toLowerCase(), state: parsed });
@@ -1764,14 +2005,19 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           await refreshStorageStates(engine);
         } catch (err) {
           showToast('Import session state failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (importBtn) importBtn.disabled = false;
+          input.value = '';
         }
       });
       $('btn-pw-storage-state-export')?.addEventListener('click', async () => {
+        const btn = $('btn-pw-storage-state-export');
         const stSel = $('pw-storage-state-select');
         const engSel = $('pw-engine-select');
         const name = stSel instanceof HTMLSelectElement ? stSel.value : '';
         if (!name) return;
         const engine = engSel ? engSel.value : 'chrome';
+        if (btn) btn.disabled = true;
         try {
           const r = await fetch('/api/browser/storage-states/export?engine=' + encodeURIComponent(engine) + '&name=' + encodeURIComponent(name), { credentials: 'same-origin' });
           const data = await r.json().catch(() => ({}));
@@ -1784,13 +2030,16 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           document.body.appendChild(a);
           a.click();
           a.remove();
-          URL.revokeObjectURL(url);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
           showToast('Exported session state "' + name + '"', { type: 'success' });
         } catch (err) {
           showToast('Export session state failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = !(stSel instanceof HTMLSelectElement && stSel.value);
         }
       });
       $('btn-pw-storage-state-delete')?.addEventListener('click', async () => {
+        const btn = $('btn-pw-storage-state-delete');
         const stSel = $('pw-storage-state-select');
         const engSel = $('pw-engine-select');
         const name = stSel instanceof HTMLSelectElement ? stSel.value : '';
@@ -1803,6 +2052,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           danger: true,
         });
         if (!confirmed) return;
+        if (btn) btn.disabled = true;
         try {
           const engine = engSel ? engSel.value : 'chrome';
           await apiPost('/api/browser/storage-states/delete', { engine, name });
@@ -1810,6 +2060,8 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           await refreshStorageStates(engine);
         } catch (err) {
           showToast('Delete session state failed: ' + err.message, { type: 'error' });
+        } finally {
+          if (btn) btn.disabled = !(stSel instanceof HTMLSelectElement && stSel.value);
         }
       });
 
@@ -1817,7 +2069,8 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (state) renderState();
       });
 
-      loadInitial().then(connectEvents).catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
+      connectEvents();
+      loadInitial().catch((err) => showToast('Init error: ' + err.message, { type: 'error' }));
     })();
   </script>`;
 

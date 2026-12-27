@@ -209,7 +209,7 @@ export function renderDeveloperHubView(state) {
       : '<p class="muted">Click <strong>Refresh Status</strong> to inspect sidecars and runtime dependencies.</p>';
   const checkedTs = renderLocalTimestampAttrs(checkedAt, { mode: 'datetime', emptyText: 'Never' });
 
-  const statusPillClass = updateAvailable ? 'pill warn' : 'pill ok';
+  const statusPillClass = updateAvailable ? 'pill warn' : latestVersion ? 'pill ok' : 'pill';
   const statusPillLabel = updateAvailable
     ? `Update Available (v${latestVersion})`
     : latestVersion
@@ -408,14 +408,14 @@ export function renderDeveloperHubView(state) {
             <label class="toggle-row">
               <span>Check for updates on startup</span>
               <span class="switch">
-                <input type="checkbox" id="toggle-update-check-enabled" data-no-autosave="true"${updateCheckEnabled ? ' checked' : ''} />
+                <input type="checkbox" role="switch" id="toggle-update-check-enabled" data-no-autosave="true"${updateCheckEnabled ? ' checked' : ''}${canRunMaintenance ? '' : ' disabled data-loopback-locked="true"'} />
                 <span class="slider"></span>
               </span>
             </label>
             <label class="toggle-row">
               <span>Auto-install updates (checks every 6 hours while idle and restarts automatically)</span>
               <span class="switch">
-                <input type="checkbox" id="toggle-auto-update-enabled" data-no-autosave="true"${autoUpdateEnabled ? ' checked' : ''} />
+                <input type="checkbox" role="switch" id="toggle-auto-update-enabled" data-no-autosave="true"${autoUpdateEnabled ? ' checked' : ''}${canRunMaintenance ? '' : ' disabled data-loopback-locked="true"'} />
                 <span class="slider"></span>
               </span>
             </label>
@@ -434,7 +434,7 @@ export function renderDeveloperHubView(state) {
         <dl class="hub-meta-list" id="hub-maintenance-list">
           ${maintenanceRowsHtml}
         </dl>
-        <pre id="hub-maintenance-output" class="hub-update-log mono hidden"></pre>
+        <pre id="hub-maintenance-output" class="hub-update-log mono hidden" tabindex="0" role="region" aria-label="Maintenance output"></pre>
       </section>
 
       <section class="panel hub-card" id="hub-release-notes-card">
@@ -443,7 +443,7 @@ export function renderDeveloperHubView(state) {
           <a id="link-hub-full-notes" class="btn" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer">Read Full Release Notes</a>
         </div>
         <div id="hub-release-notes-body" class="markdown-body hub-release-notes-body">
-          ${releaseNotesHtml || '<p class="muted">No release notes loaded yet. Click <strong>Check for Updates</strong> to fetch the latest release details.</p>'}
+          ${releaseNotesHtml ? downgradeHeadingsHtml(releaseNotesHtml) : '<p class="muted">No release notes loaded yet. Click <strong>Check for Updates</strong> to fetch the latest release details.</p>'}
         </div>
         <p id="hub-release-notes-truncated" class="muted${release?.releaseNotesTruncated ? '' : ' hidden'}">
           Release notes truncated for preview. Open GitHub for the full changelog.
@@ -455,13 +455,15 @@ export function renderDeveloperHubView(state) {
           <h2>Update Log</h2>
           <button type="button" id="btn-hub-refresh-update-log" class="btn">Refresh Log</button>
         </div>
-        <pre id="hub-update-log-pre" class="hub-update-log mono">${escapeHtml(updateLogText || 'No update log entries yet (~/.local-mcp/logs/update.log).')}</pre>
+        <pre id="hub-update-log-pre" class="hub-update-log mono" tabindex="0" role="region" aria-label="Update log">${escapeHtml(updateLogText || 'No update log entries yet (~/.local-mcp/logs/update.log).')}</pre>
       </section>
     </div>
   `;
 
   const hubScriptHtml = `<script>
 (() => {
+  const canRunMaintenance = ${canRunMaintenance ? 'true' : 'false'};
+  const downgradeHeadingsHtml = ${downgradeHeadingsHtml.toString()};
   const tabs = Array.from(document.querySelectorAll('[data-hub-tab]'));
   const panels = {
     docs: document.getElementById('hub-panel-docs'),
@@ -522,24 +524,35 @@ export function renderDeveloperHubView(state) {
   // Copy button handler for fenced code blocks inside .markdown-body
   document.addEventListener('click', async (ev) => {
     const copyBtn = ev.target instanceof Element ? ev.target.closest('[data-md-copy]') : null;
-    if (!copyBtn) return;
+    if (!(copyBtn instanceof HTMLElement)) return;
+    if (copyBtn.dataset.mdCopying === '1') return;
     const block = copyBtn.closest('.md-code-block');
     const codeEl = block ? block.querySelector('pre code') : null;
     const text = codeEl ? codeEl.textContent || '' : '';
     if (!text) return;
-    const copied =
-      typeof window.lmcpCopyWithToast === 'function'
-        ? await window.lmcpCopyWithToast(text, {
-            successMessage: 'Code copied to clipboard',
-            errorMessage: 'Failed to copy code',
-          })
-        : false;
-    if (copied) {
-      const origLabel = copyBtn.textContent || 'Copy';
-      copyBtn.textContent = 'Copied';
-      setTimeout(() => {
-        if (copyBtn.textContent === 'Copied') copyBtn.textContent = origLabel;
-      }, 1500);
+    const origLabel = copyBtn.dataset.mdCopyOrigLabel || copyBtn.textContent || 'Copy';
+    copyBtn.dataset.mdCopyOrigLabel = origLabel;
+    copyBtn.dataset.mdCopying = '1';
+    try {
+      const copied =
+        typeof window.lmcpCopyWithToast === 'function'
+          ? await window.lmcpCopyWithToast(text, {
+              successMessage: 'Code copied to clipboard',
+              errorMessage: 'Failed to copy code',
+            })
+          : false;
+      if (copied) {
+        copyBtn.textContent = 'Copied';
+        const prevTimer = Number(copyBtn.dataset.mdCopyTimer || 0);
+        if (prevTimer) clearTimeout(prevTimer);
+        const timerId = setTimeout(() => {
+          copyBtn.textContent = origLabel;
+          delete copyBtn.dataset.mdCopyTimer;
+        }, 1500);
+        copyBtn.dataset.mdCopyTimer = String(timerId);
+      }
+    } finally {
+      delete copyBtn.dataset.mdCopying;
     }
   });
 
@@ -561,7 +574,7 @@ export function renderDeveloperHubView(state) {
     const avail = Boolean(data.updateAvailable && data.latestVersion);
     if (tabDot) tabDot.classList.toggle('hidden', !avail);
     if (pill) {
-      pill.className = avail ? 'pill warn' : 'pill ok';
+      pill.className = avail ? 'pill warn' : data.latestVersion ? 'pill ok' : 'pill';
       pill.textContent = avail
         ? 'Update Available (v' + data.latestVersion + ')'
         : data.latestVersion
@@ -603,8 +616,13 @@ export function renderDeveloperHubView(state) {
     const rawRelUrl = data.release && typeof data.release.releaseUrl === 'string' ? data.release.releaseUrl : '';
     const relUrl = rawRelUrl.toLowerCase().startsWith('https://') ? rawRelUrl : '${escapeHtml(GITHUB_RELEASES_URL)}';
     if (fullNotesLink instanceof HTMLAnchorElement) fullNotesLink.href = relUrl;
-    if (notesBody && typeof data.releaseNotesHtml === 'string' && data.releaseNotesHtml.trim()) {
-      notesBody.innerHTML = data.releaseNotesHtml;
+    if (notesBody && typeof data.releaseNotesHtml === 'string') {
+      if (data.releaseNotesHtml.trim()) {
+        notesBody.innerHTML = downgradeHeadingsHtml(data.releaseNotesHtml);
+      } else {
+        notesBody.innerHTML =
+          '<p class="muted">No release notes loaded yet. Click <strong>Check for Updates</strong> to fetch the latest release details.</p>';
+      }
     }
     if (notesTrunc) {
       notesTrunc.classList.toggle('hidden', !(data.release && data.release.releaseNotesTruncated));
@@ -643,6 +661,10 @@ export function renderDeveloperHubView(state) {
   if (nightlyBtn) {
     nightlyBtn.addEventListener('click', async () => {
       if (nightlyBtn instanceof HTMLButtonElement && nightlyBtn.disabled) return;
+      if (!canRunMaintenance || nightlyBtn.getAttribute('data-loopback-locked') === 'true') {
+        window.showToast('Applying updates requires loopback or enabled LAN access.', { type: 'warn' });
+        return;
+      }
       const confirmed = typeof window.lmcpConfirm === 'function'
         ? await window.lmcpConfirm({
             title: 'Pull & Rebuild Latest Commit (Nightly)',
@@ -654,14 +676,37 @@ export function renderDeveloperHubView(state) {
       if (!confirmed) return;
       if (nightlyBtn instanceof HTMLButtonElement) nightlyBtn.disabled = true;
       try {
+        let prevStartedAt = null;
+        try {
+          const stOpts = { cache: 'no-store' };
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            stOpts.signal = AbortSignal.timeout(4000);
+          }
+          const stRes = await fetch('/api/status', stOpts);
+          if (stRes.ok) {
+            const st = await stRes.json().catch(() => null);
+            prevStartedAt = st && st.startedAt ? st.startedAt : null;
+          }
+        } catch {}
         const data = await window.lmcpPostJson('/api/update/nightly', {});
         window.showToast(
           (data && data.message) || 'Pulling latest commit and restarting Local MCP...',
           { type: 'success', durationMs: 8000 }
         );
+        const reenable = () => {
+          if (nightlyBtn instanceof HTMLButtonElement) nightlyBtn.disabled = !canRunMaintenance;
+        };
+        if (typeof window.lmcpPollUntilRestarted === 'function') {
+          window.lmcpPollUntilRestarted({
+            prevStartedAt: prevStartedAt || (data && data.startedAt ? data.startedAt : null),
+            onTimeout: reenable,
+          });
+        } else {
+          setTimeout(reenable, 15000);
+        }
       } catch (err) {
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        if (nightlyBtn instanceof HTMLButtonElement) nightlyBtn.disabled = false;
+        if (nightlyBtn instanceof HTMLButtonElement) nightlyBtn.disabled = !canRunMaintenance;
       }
     });
   }
@@ -670,6 +715,10 @@ export function renderDeveloperHubView(state) {
   if (applyBtn) {
     applyBtn.addEventListener('click', async () => {
       if (applyBtn instanceof HTMLButtonElement && applyBtn.disabled) return;
+      if (!canRunMaintenance || applyBtn.getAttribute('data-loopback-locked') === 'true') {
+        window.showToast('Applying updates requires loopback or enabled LAN access.', { type: 'warn' });
+        return;
+      }
       if (typeof window.lmcpApplyUpdate === 'function') {
         await window.lmcpApplyUpdate(applyBtn);
       }
@@ -681,7 +730,12 @@ export function renderDeveloperHubView(state) {
     refreshLogBtn.addEventListener('click', async () => {
       if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = true;
       try {
-        const res = await fetch('/api/update/log?lines=150');
+        const fetchOpts = { cache: 'no-store' };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+          fetchOpts.signal = AbortSignal.timeout(8000);
+        }
+        const res = await fetch('/api/update/log?lines=150', fetchOpts);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         const pre = document.getElementById('hub-update-log-pre');
         if (pre) {
@@ -689,7 +743,7 @@ export function renderDeveloperHubView(state) {
           pre.scrollTop = pre.scrollHeight;
         }
       } catch (err) {
-        window.showToast('Failed to refresh update log', { type: 'error' });
+        window.showToast('Failed to refresh update log: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
       } finally {
         if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = false;
       }
@@ -700,12 +754,20 @@ export function renderDeveloperHubView(state) {
   if (toggleCheck instanceof HTMLInputElement) {
     toggleCheck.addEventListener('change', async () => {
       const nextVal = toggleCheck.checked;
+      if (!canRunMaintenance || toggleCheck.getAttribute('data-loopback-locked') === 'true') {
+        toggleCheck.checked = !nextVal;
+        window.showToast('Changing update settings requires loopback or enabled LAN access.', { type: 'warn' });
+        return;
+      }
+      toggleCheck.disabled = true;
       try {
         await window.lmcpPostJson('/api/shared/settings', { updateCheckEnabled: nextVal });
         window.showToast(nextVal ? 'Startup update checks enabled' : 'Startup update checks disabled');
       } catch (err) {
         toggleCheck.checked = !nextVal;
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      } finally {
+        toggleCheck.disabled = !canRunMaintenance;
       }
     });
   }
@@ -714,6 +776,11 @@ export function renderDeveloperHubView(state) {
   if (toggleAuto instanceof HTMLInputElement) {
     toggleAuto.addEventListener('change', async () => {
       const nextVal = toggleAuto.checked;
+      if (!canRunMaintenance || toggleAuto.getAttribute('data-loopback-locked') === 'true') {
+        toggleAuto.checked = !nextVal;
+        window.showToast('Changing update settings requires loopback or enabled LAN access.', { type: 'warn' });
+        return;
+      }
       if (nextVal && typeof window.lmcpConfirm === 'function') {
         const ok = await window.lmcpConfirm({
           title: 'Enable Automatic Updates?',
@@ -726,12 +793,15 @@ export function renderDeveloperHubView(state) {
           return;
         }
       }
+      toggleAuto.disabled = true;
       try {
         await window.lmcpPostJson('/api/shared/settings', { autoUpdateEnabled: nextVal });
         window.showToast(nextVal ? 'Automatic updates enabled (every 6h while idle)' : 'Automatic updates disabled');
       } catch (err) {
         toggleAuto.checked = !nextVal;
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      } finally {
+        toggleAuto.disabled = !canRunMaintenance;
       }
     });
   }
@@ -739,26 +809,31 @@ export function renderDeveloperHubView(state) {
   function renderMaintenanceStatus(data) {
     if (!data || !Array.isArray(data.targets)) return;
     for (const t of data.targets) {
-      const pill = document.querySelector('[data-maintenance-pill="' + t.id + '"]');
+      const escId = CSS.escape(String(t.id));
+      const pill = document.querySelector('[data-maintenance-pill="' + escId + '"]');
       if (pill) {
         pill.className = t.installed ? 'pill ok' : 'pill warn';
         pill.textContent = t.installed ? 'Installed' : 'Not Installed';
       }
-      const detail = document.querySelector('[data-maintenance-detail="' + t.id + '"]');
+      const detail = document.querySelector('[data-maintenance-detail="' + escId + '"]');
       if (detail && typeof t.detail === 'string') {
         detail.textContent = t.detail;
       }
-      const btn = document.querySelector('[data-maintenance-install="' + t.id + '"]');
+      const btn = document.querySelector('[data-maintenance-install="' + escId + '"]');
       if (btn instanceof HTMLButtonElement) {
         btn.textContent = t.actionLabel || btn.textContent;
         btn.setAttribute('data-maintenance-force', t.installed && t.id === 'cloudflared' ? 'true' : 'false');
-        btn.disabled = !t.supported || Boolean(data.inFlight);
+        btn.disabled = !canRunMaintenance || !t.supported || Boolean(data.inFlight);
       }
     }
   }
 
   async function refreshMaintenanceStatus() {
-    const res = await fetch('/api/maintenance/status', { headers: { accept: 'application/json' } });
+    const fetchOpts = { headers: { accept: 'application/json' }, cache: 'no-store' };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      fetchOpts.signal = AbortSignal.timeout(8000);
+    }
+    const res = await fetch('/api/maintenance/status', fetchOpts);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     renderMaintenanceStatus(data);
@@ -788,6 +863,10 @@ export function renderDeveloperHubView(state) {
     maintList.addEventListener('click', async (ev) => {
       const btn = ev.target instanceof Element ? ev.target.closest('[data-maintenance-install]') : null;
       if (!(btn instanceof HTMLButtonElement) || btn.disabled) return;
+      if (!canRunMaintenance || btn.getAttribute('data-loopback-locked') === 'true') {
+        window.showToast('Maintenance requires loopback or enabled LAN access.', { type: 'warn' });
+        return;
+      }
       const target = btn.getAttribute('data-maintenance-install') || '';
       const force = btn.getAttribute('data-maintenance-force') === 'true';
       if (!target) return;
@@ -798,6 +877,7 @@ export function renderDeveloperHubView(state) {
         maintOutput.textContent = 'Running maintenance for ' + target + '...';
         maintOutput.classList.remove('hidden');
       }
+      let refreshed = false;
       try {
         const res = await window.lmcpPostJson('/api/maintenance/install', { target, force });
         if (maintOutput) {
@@ -810,7 +890,11 @@ export function renderDeveloperHubView(state) {
           maintOutput.scrollTop = maintOutput.scrollHeight;
         }
         window.showToast((res && res.message) || 'Maintenance completed for ' + target);
-        await refreshMaintenanceStatus().catch(() => {});
+        await refreshMaintenanceStatus()
+          .then(() => {
+            refreshed = true;
+          })
+          .catch(() => {});
       } catch (err) {
         const msg = err && err.message ? err.message : String(err);
         if (maintOutput) {
@@ -819,8 +903,10 @@ export function renderDeveloperHubView(state) {
         }
         window.showToast('Maintenance failed: ' + msg, { type: 'error' });
       } finally {
-        btn.disabled = false;
-        btn.textContent = origLabel;
+        if (!refreshed) {
+          btn.disabled = !canRunMaintenance;
+          btn.textContent = origLabel;
+        }
       }
     });
   }
@@ -841,5 +927,6 @@ export function renderDeveloperHubView(state) {
     scriptHtml,
     paused: state.proxy?.paused,
     version: state.runtime.version,
+    canRunMaintenance,
   });
 }

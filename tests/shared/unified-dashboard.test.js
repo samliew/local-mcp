@@ -68,7 +68,7 @@ test('Unified dashboard renders H1 service-selector dropdown for Shared and Loca
     shellEnabled: false,
   });
   assert.match(folderHtml, /id="brand-switcher-btn"/);
-  assert.match(folderHtml, /Pick Folder/);
+  assert.match(folderHtml, /Browse…/);
   assert.match(folderHtml, /id="set-folder-shell"/);
 
   // Validate inline <script> syntax in both views via vm.Script & ensure zero inline onclick handlers
@@ -310,7 +310,7 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   const browserHtml = renderDashboardHtml();
   assert.match(browserHtml, /svcStatusEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(browserHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
-  assert.match(browserHtml, /btn\.classList\.toggle\('danger', enabled\)/);
+  assert.match(browserHtml, /btn\.classList\.toggle\('btn-danger-hover', enabled\)/);
   assert.match(browserHtml, /if \(svcStatusEl && prevStatusText !== null\) svcStatusEl\.textContent = prevStatusText/);
 
   const sharedHtml = renderSharedDashboardView({
@@ -340,7 +340,7 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
   });
   assert.match(sharedHtml, /pill\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(sharedHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
-  assert.match(sharedHtml, /el\.classList\.toggle\('danger', enabled\)/);
+  assert.match(sharedHtml, /el\.classList\.toggle\('btn-danger-hover', enabled\)/);
   assert.match(sharedHtml, /pill\.className = prevPillClass/);
 });
 

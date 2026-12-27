@@ -174,7 +174,7 @@ describe('Shared Dashboard View', () => {
     assert.match(html, /id="settings-io-status"/);
     assert.match(html, /\/api\/settings\/export\?includeSecrets=/);
     assert.match(html, /\/api\/settings\/import/);
-    assert.match(html, /64 \* 1024/);
+    assert.match(html, /5 \* 1024 \* 1024/);
     assert.ok(!html.includes('id="setup-reopen-bar"'), 'Show Setup Guide should be in header topbar-actions');
     assert.match(html, /data-section-id="sec-overview"/);
     assert.match(html, /data-section-id="sec-shared-settings"/);
@@ -279,7 +279,7 @@ describe('Shared Dashboard View', () => {
     assert.ok(!html.includes('Local MCP (Shared)'));
 
     // Service telemetry rendered without Endpoint/Connector URL
-    assert.match(html, /data-service-telemetry="browser"[^>]*>Requests: 0 • Sessions: 0</);
+    assert.match(html, /data-service-telemetry="browser"[^>]*>Total Requests: 0 • Active Sessions: 0</);
 
     // Connection section placed before OAuth Clients and Master Keyring,
     // with Tunnel & Auth (#sec-tunnel-link) at the start of Connection

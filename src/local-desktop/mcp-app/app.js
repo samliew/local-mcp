@@ -5,6 +5,7 @@ import {
   canMutate,
   clearEl,
   connectApp,
+  disablePanelActions,
   el,
   initTabs,
   renderReadOnlyNotice,
@@ -42,7 +43,20 @@ let currentState = null;
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
 let callServerTool = null;
 
+let refreshSeq = 0;
+
 const { selectTab } = initTabs(['overview', 'clipboard', 'remote']);
+
+/**
+ * @param {DesktopState | null} st
+ * @returns {boolean}
+ */
+function canRevokeShares(st) {
+  const rpState = String(
+    st?.remotePlugin?.state || (st?.remotePlugin?.installed === false ? 'not_installed' : 'stopped')
+  ).toLowerCase();
+  return Boolean(st?.isLocalhost && st?.toolProfile !== 'readonly' && rpState === 'running');
+}
 
 /**
  * @param {DesktopState | null} st
@@ -56,7 +70,7 @@ function render(st) {
   const rpRunning = rpState === 'running';
   const mutable = canMutate(st);
   const canWriteClip = mutable && Boolean(st.allowClipboardWrite);
-  const canRevoke = Boolean(st.isLocalhost && st.toolProfile !== 'readonly' && rpRunning);
+  const canRevoke = canRevokeShares(st);
 
   setBadge($('badge-mode'), st.readOnly ? 'READ-ONLY' : 'READY', st.readOnly ? 'warn' : 'ok');
   setBadge(
@@ -159,20 +173,31 @@ function render(st) {
       const tbody = el('tbody');
       for (const sh of shares) {
         const sid = String(sh.shareId || '');
-        const revBtn = el(
-          'button',
-          {
-            type: 'button',
-            className: 'sm danger',
-            disabled: !canRevoke,
-            onclick: async () => {
-              if (!callServerTool || !sid) return;
-              await callServerTool('remote_desktop_share_revoke', { shareId: sid });
-              showToast(`Revoked session ${sid}`);
-              await refreshState();
+        const revBtn = /** @type {HTMLButtonElement} */ (
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm danger',
+              disabled: !canRevoke,
+              onclick: async () => {
+                if (!callServerTool || !sid || !canRevokeShares(currentState)) return;
+                revBtn.disabled = true;
+                try {
+                  await callServerTool('remote_desktop_share_revoke', { shareId: sid });
+                  showToast(`Revoked session ${sid}`);
+                  await refreshState();
+                } catch (err) {
+                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                } finally {
+                  if (callServerTool !== null && revBtn.isConnected) {
+                    revBtn.disabled = !canRevokeShares(currentState);
+                  }
+                }
+              },
             },
-          },
-          ['Revoke']
+            ['Revoke']
+          )
         );
         tbody.appendChild(
           el('tr', {}, [
@@ -184,16 +209,18 @@ function render(st) {
         );
       }
       sharesWrap.appendChild(
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', {}, ['Guest']),
-              el('th', {}, ['Share ID']),
-              el('th', {}, ['Access']),
-              el('th', {}, ['Action']),
+        el('div', { className: 'table-wrap' }, [
+          el('table', {}, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Guest']),
+                el('th', { scope: 'col' }, ['Share ID']),
+                el('th', { scope: 'col' }, ['Access']),
+                el('th', { scope: 'col' }, ['Action']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
         ])
       );
     }
@@ -202,10 +229,13 @@ function render(st) {
 
 async function refreshState() {
   if (!callServerTool) return;
+  const seq = ++refreshSeq;
   try {
     const data = await callServerTool('desktop_app_get_state', {});
+    if (seq !== refreshSeq) return;
     if (data) render(/** @type {DesktopState} */ (data));
   } catch (err) {
+    if (seq !== refreshSeq) return;
     showToast(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -214,25 +244,36 @@ $('btn-refresh')?.addEventListener('click', () => void refreshState());
 
 $('btn-read-clip')?.addEventListener('click', async () => {
   const box = $('clip-preview');
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-read-clip'));
   if (!callServerTool || !box) return;
+  if (btn) btn.disabled = true;
   try {
     const res = await callServerTool('clipboard_read', {});
     box.textContent = typeof res?.text === 'string' ? res.text || '(clipboard empty)' : JSON.stringify(res, null, 2);
   } catch (err) {
     box.textContent = `Error: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    if (btn && btn.isConnected && callServerTool !== null) btn.disabled = false;
   }
 });
 
 $('btn-write-clip')?.addEventListener('click', async () => {
   const inp = /** @type {HTMLInputElement | null} */ ($('input-clip'));
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-write-clip'));
   const text = inp?.value ?? '';
   if (!callServerTool || !text || !canMutate(currentState) || !currentState?.allowClipboardWrite) return;
+  if (btn) btn.disabled = true;
+  if (inp) inp.disabled = true;
   try {
     await callServerTool('clipboard_write', { text });
     if (inp) inp.value = '';
     showToast('Updated clipboard');
   } catch (err) {
     showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    const allow = Boolean(callServerTool !== null && canMutate(currentState) && currentState?.allowClipboardWrite);
+    if (btn && btn.isConnected) btn.disabled = !allow;
+    if (inp && inp.isConnected) inp.disabled = !allow;
   }
 });
 
@@ -245,6 +286,16 @@ connectApp({
     if (st.activeTab) selectTab(st.activeTab);
     render(st);
   },
+  onClose: () => {
+    callServerTool = null;
+    setBadge($('badge-mode'), 'DISCONNECTED', 'err');
+    disablePanelActions();
+    showToast('Connection to host closed');
+  },
+  onError: (err) => {
+    setBadge($('badge-mode'), 'ERROR', 'err');
+    showToast(`Host error: ${err.message}`);
+  },
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
@@ -252,5 +303,6 @@ connectApp({
   })
   .catch((err) => {
     setBadge($('badge-mode'), 'OFFLINE', 'err');
+    disablePanelActions();
     showToast(`Connect error: ${err instanceof Error ? err.message : String(err)}`);
   });
