@@ -221,7 +221,7 @@ describe('audit-formatter & full payload storage', () => {
       ],
       settings: {},
     });
-    assert.match(html, /<table class="audit-table">/);
+    assert.match(html, /<table class="audit-table" aria-label="[^"]+">/);
     assert.ok(!html.includes('<th>Outcome</th>'));
     assert.match(html, /ran git status/);
     assert.match(html, /View payload/);

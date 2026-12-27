@@ -728,7 +728,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.match(cardHtml, /<h2>Extra Tools<\/h2>/);
     assert.doesNotMatch(cardHtml, /<div class="metric">/);
     assert.doesNotMatch(cardHtml, /<div class="meta">/);
-    assert.match(cardHtml, /<table class="synthetic-tools-table">/);
+    assert.match(cardHtml, /<table class="synthetic-tools-table" aria-label="[^"]+">/);
     assert.match(cardHtml, /terminal_run_task/);
     assert.match(cardHtml, /terminal_watch_until/);
     assert.match(cardHtml, /Task Agent/);
