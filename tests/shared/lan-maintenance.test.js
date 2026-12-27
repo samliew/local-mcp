@@ -191,8 +191,6 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
     const lanAllowedPosts = [
       ['/api/self-repair', '{}'],
       ['/api/services/desktop/self-repair', '{}'],
-      ['/api/download/install', '{}'],
-      ['/api/download/update-helpers', '{}'],
       ['/api/download/self-check', '{}'],
       ['/api/download/restart', '{}'],
       ['/api/update/check', '{}'],
@@ -200,6 +198,8 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       ['/api/maintenance/install', JSON.stringify({ target: 'cloudflared', force: true })],
     ];
     const loopbackRequiredPosts = [
+      ['/api/download/install', '{}'],
+      ['/api/download/update-helpers', '{}'],
       ['/api/desktop/remote/install-agent', '{}'],
       ['/api/desktop/remote/uninstall-agent', '{}'],
     ];
@@ -265,11 +265,10 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       'content-type': 'application/json',
     };
 
-    // 1. Explicitly allowlisted LAN IP is treated as loopback (execute, modify, save settings)
+    // 1. Explicitly allowlisted LAN IP is treated as trusted-local (execute, modify, save settings)
     for (const [url, body] of [
       ['/api/shutdown', '{}'],
       ['/api/token/rotate', '{}'],
-      ['/api/download/pick-folder', '{}'],
       ['/api/settings', JSON.stringify({ readOnlyMode: false })],
     ]) {
       const res = await invokeDashboard(server, {
@@ -281,6 +280,18 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       });
       assert.equal(res.statusCode, 200, `${url} should succeed for explicitly allowlisted LAN IP`);
     }
+    const pickFolderLanRes = await invokeDashboard(server, {
+      remoteAddress: '192.168.1.77',
+      method: 'POST',
+      url: '/api/download/pick-folder',
+      headers: lanHeaders,
+      body: '{}',
+    });
+    assert.equal(
+      pickFolderLanRes.statusCode,
+      403,
+      '/api/download/pick-folder requires strict loopback and must return 403 on LAN'
+    );
 
     // 2. Proxied requests (X-Forwarded-For / CF-Connecting-IP) are rejected even when allowlisted
     const beforeProxyCount = calls.length;

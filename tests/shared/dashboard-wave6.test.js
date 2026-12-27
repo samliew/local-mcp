@@ -233,7 +233,7 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
     assert.match(script, /if \(el\.value\.trim\(\) === ''\) return;/);
   });
 
-  it('Hub update toggles disable in-flight and roll back on error; Browser saveSettingPatch handles missing data.status and error rollback', () => {
+  it('Hub update toggles disable in-flight and roll back on error; Browser saveSettingPatch handles missing data.status and error rollback', async () => {
     const hubHtml = renderDeveloperHubView({
       services: [],
       tools: [],
@@ -256,7 +256,69 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
     assert.match(hubHtml, /finally\s*\{[\s\S]*?\.disabled\s*=/);
 
     const browserHtml = renderDashboardHtml();
-    assert.match(browserHtml, /async function saveSettingPatch\(/);
-    assert.match(browserHtml, /if \(data && data\.status\)/);
+    const fnMatch = browserHtml.match(/async function saveSettingPatch\(patch, successMsg\) \{[\s\S]*?\n {6}\}/);
+    assert.ok(fnMatch, 'saveSettingPatch must exist in Browser dashboard view');
+    assert.match(fnMatch[0], /if \(!data \|\| !data\.status\)/);
+
+    let loadInitialCalls = 0;
+    let renderStateCalls = 0;
+    /** @type {Array<{ msg: string, type?: string }>} */
+    const patchToasts = [];
+    /** @type {(url: string, patch: any) => Promise<any>} */
+    let apiPostImpl = async () => ({ status: { ok: true } });
+
+    const saveSettingPatch = vm.runInNewContext(`(${fnMatch[0]})`, {
+      apiPost: (/** @type {string} */ url, /** @type {any} */ patch) => apiPostImpl(url, patch),
+      loadInitial: async () => {
+        loadInitialCalls += 1;
+      },
+      renderState: () => {
+        renderStateCalls += 1;
+      },
+      showToast: (/** @type {string} */ msg, /** @type {{ type?: string }} */ opts) => {
+        patchToasts.push({ msg, type: opts?.type });
+      },
+    });
+
+    // 1. data.status present -> no fallback loadInitial, returns true
+    assert.equal(await saveSettingPatch({ readOnly: true }, 'Saved OK'), true);
+    assert.equal(loadInitialCalls, 0);
+    assert.equal(patchToasts.at(-1)?.type, 'success');
+
+    // 2. data.status missing -> calls loadInitial() fallback, returns true
+    apiPostImpl = async () => ({ ok: true });
+    assert.equal(await saveSettingPatch({ readOnly: false }, 'Saved'), true);
+    assert.equal(loadInitialCalls, 1);
+
+    // 3. apiPost rejects -> calls renderState() rollback, shows error toast, returns false
+    apiPostImpl = async () => {
+      throw new Error('HTTP 500');
+    };
+    assert.equal(await saveSettingPatch({ readOnly: true }, 'Saved'), false);
+    assert.equal(renderStateCalls, 1);
+    assert.equal(patchToasts.at(-1)?.type, 'error');
+    assert.match(patchToasts.at(-1)?.msg || '', /HTTP 500/);
+  });
+
+  it('dashboard-shell hoists hasOpenedOnce outside connectEventSource so EventSource.CLOSED reconnect fires lmcp:reconnected', async () => {
+    const { renderDashboardShell } = await import('../../src/shared/dashboard-shell.js');
+    const shellHtml = renderDashboardShell({
+      title: 'Test',
+      activeId: 'shared',
+      navItems: [],
+      bodyHtml: '<main></main>',
+    });
+    const hasOpenedIdx = shellHtml.indexOf('let hasOpenedOnce = false;');
+    const connectIdx = shellHtml.indexOf('const connectEventSource = () => {');
+    assert.ok(hasOpenedIdx !== -1, 'hasOpenedOnce must be declared in shell script');
+    assert.ok(connectIdx !== -1, 'connectEventSource must be declared in shell script');
+    assert.ok(
+      hasOpenedIdx < connectIdx,
+      'hasOpenedOnce must be hoisted outside connectEventSource() so CLOSED -> reconnect cycles dispatch lmcp:reconnected'
+    );
+    assert.match(
+      shellHtml,
+      /if \(hasOpenedOnce\)\s*\{\s*refreshGlobalBanners\(\);\s*window\.dispatchEvent\(new CustomEvent\('lmcp:reconnected'\)\);/
+    );
   });
 });

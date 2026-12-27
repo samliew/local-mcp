@@ -2467,12 +2467,13 @@ export class DashboardServer {
               ? gatewayObj.port
               : 8932;
         const publicBaseUrl = tunnelObj?.publicBaseUrl ?? tunnelObj?.publicUrl ?? null;
-        const activeToken =
-          isSameMachineRequest(req) && typeof this._controller.getActiveGatewayToken === 'function'
+        const activeToken = isSameMachineRequest(req)
+          ? typeof this._controller.getActiveGatewayToken === 'function'
             ? this._controller.getActiveGatewayToken()
             : typeof gatewayObj?.token === 'string'
               ? gatewayObj.token
-              : undefined;
+              : undefined
+          : undefined;
         try {
           const generated = buildClientConfigPayload({
             client,
@@ -2872,7 +2873,7 @@ export class DashboardServer {
           sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
           return;
         }
-        const isLoopback = this._isTrustedLocalRequest(req);
+        const isLoopback = isSameMachineRequest(req);
         if (!isLoopback) {
           sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
           return;
@@ -3934,7 +3935,7 @@ export class DashboardServer {
         sendJson,
         sendCompressedJson,
         formatSafeErrorMessage,
-        isSameMachineRequest: (r) => this._isTrustedLocalRequest(r),
+        isSameMachineRequest,
         isMaintenanceAuthorized: (r) => this._isMaintenanceAuthorized(r),
         redactForRequest: (r, p) => this._redactForRequest(r, p),
         normalizeIp,

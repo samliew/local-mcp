@@ -1,6 +1,7 @@
 // @ts-check
 import { API_DOC_CATEGORIES, API_DOCS_VERSION, API_ENDPOINTS } from './api-docs-catalog.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
+import { renderTableWrapHtml } from './dashboard-icons.js';
 
 /**
  * Renders the reusable body markup and client script for the API Reference view
@@ -97,6 +98,9 @@ export function renderApiDocsParts() {
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&#39;');
   }
+
+  const escAttr = esc;
+  const renderTableWrapHtml = ${renderTableWrapHtml.toString()};
 
   function formatPayload(val) {
     if (val === null || val === undefined) return '';
@@ -253,9 +257,8 @@ export function renderApiDocsParts() {
     if (Array.isArray(ep.params) && ep.params.length > 0) {
       const paramsSection = document.createElement('div');
       paramsSection.className = 'apidocs-params';
-      paramsSection.innerHTML =
-        '<' + subHeadingTag + '>Parameters</' + subHeadingTag + '>' +
-        '<div class="table-wrap" tabindex="0" role="region" aria-label="Parameters"><table class="apidocs-param-table">' +
+      const paramTableHtml =
+        '<table class="apidocs-param-table">' +
         '<thead><tr><th scope="col">Name</th><th scope="col">In</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>' +
         '<tbody>' +
         ep.params
@@ -270,7 +273,10 @@ export function renderApiDocsParts() {
               '</tr>'
           )
           .join('') +
-        '</tbody></table></div>';
+        '</tbody></table>';
+      paramsSection.innerHTML =
+        '<' + subHeadingTag + '>Parameters</' + subHeadingTag + '>' +
+        renderTableWrapHtml({ label: 'Parameters', tableHtml: paramTableHtml });
       body.appendChild(paramsSection);
     }
 

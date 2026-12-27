@@ -1835,6 +1835,7 @@ export function renderServiceClientScript(opts) {
       const QR_LOC = ${qrLocJson};
       let currentDisabledTools = new Set(${disabledJson});
       let auditEntries = ${auditJson};
+      let pendingAuditEntries = null;
       const ALLOWED_OUTCOMES = new Set(['allowed', 'denied', 'policy_blocked', 'approval_denied', 'rate_limited', 'paused', 'error']);
       let connectorUrls = ${urlsJson};
       let activeConnectUrl = ${activeUrlJson};
@@ -2103,16 +2104,26 @@ export function renderServiceClientScript(opts) {
             const nextEl = doc.getElementById(id);
             const curEl = document.getElementById(id);
             if (nextEl && curEl) {
-              if (curEl.querySelector('dialog[open]') || curEl.closest('dialog[open]')) {
-                continue;
-              }
+              const hasOpenDialog = Boolean(curEl.querySelector('dialog[open]') || curEl.closest('dialog[open]'));
               const auditDataEl = nextEl.querySelector('#' + SERVICE_ID + '-audit-data');
               if (auditDataEl && auditDataEl.textContent) {
                 try {
-                  auditEntries = JSON.parse(auditDataEl.textContent);
+                  const parsedAudit = JSON.parse(auditDataEl.textContent);
+                  if (hasOpenDialog) {
+                    pendingAuditEntries = parsedAudit;
+                  } else {
+                    auditEntries = parsedAudit;
+                    pendingAuditEntries = null;
+                  }
                 } catch (err) {
                   console.warn('[local-mcp] Failed to parse audit entries payload:', err);
                 }
+              } else if (!hasOpenDialog && pendingAuditEntries !== null && id === 'sec-' + SERVICE_ID + '-audit') {
+                auditEntries = pendingAuditEntries;
+                pendingAuditEntries = null;
+              }
+              if (hasOpenDialog) {
+                continue;
               }
               if (id === 'sec-' + SERVICE_ID + '-audit' || id === 'sec-' + SERVICE_ID + '-agent') {
                 continue;
@@ -2593,6 +2604,7 @@ export function renderServiceClientScript(opts) {
           try {
             await window.lmcpPostJson('/api/audit/clear', {});
             auditEntries = [];
+            pendingAuditEntries = null;
             renderAuditTable();
             if (typeof window.showToast === 'function') window.showToast('Audit view cleared');
           } catch (err) {
@@ -2660,6 +2672,7 @@ export function renderServiceClientScript(opts) {
       });
       window.addEventListener('lmcp:cleared', () => {
         auditEntries = [];
+            pendingAuditEntries = null;
         renderAuditTable();
       });
     })();

@@ -2176,6 +2176,7 @@ ${getAuditClientScript()}
         /** @type {EventSource | null} */
         let activeEs = null;
         let pageUnloading = false;
+        let hasOpenedOnce = false;
         let reconnectTimer = null;
         let reconnectAttempt = 0;
         const clearReconnectTimer = () => {
@@ -2220,7 +2221,6 @@ ${getAuditClientScript()}
           pageUnloading = false;
           const es = new EventSource('/api/events');
           activeEs = es;
-          let hasOpenedOnce = false;
           es.onopen = () => {
             reconnectAttempt = 0;
             clearReconnectTimer();
