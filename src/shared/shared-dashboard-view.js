@@ -63,6 +63,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *   startup?: { supported?: boolean, enabled?: boolean },
  *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
  *   isSameMachine?: boolean,
+ *   isLoopback?: boolean,
  *   isWindows?: boolean,
  *   proxy?: { paused?: boolean, totalRequests?: number },
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
@@ -121,6 +122,7 @@ export function renderSharedDashboardView(state) {
   const startupSupported = Boolean(state.startup?.supported);
   const isWindows = state.isWindows !== undefined ? Boolean(state.isWindows) : process.platform === 'win32';
   const isSameMachine = state.isSameMachine !== undefined ? Boolean(state.isSameMachine) : true;
+  const isLoopback = state.isLoopback !== undefined ? Boolean(state.isLoopback) : isSameMachine;
   const elevatedTaskInstalled = Boolean(state.elevatedHelper?.taskInstalled);
   const elevatedTaskTerminal = Boolean(state.elevatedHelper?.taskAllowElevatedTerminal);
   const cfHostname = state.settings?.cloudflareHostname ?? '';
@@ -165,7 +167,7 @@ export function renderSharedDashboardView(state) {
         </h2>
         <div class="meta mt-6" data-service-telemetry="${escapeHtml(s.id)}">Requests: ${s.totalRequests ?? 0} • Sessions: ${s.activeSessions ?? 0}</div>
         <div class="row mt-8">${
-          isSameMachine
+          isLoopback
             ? `
           <button type="button" class="btn btn-sm" data-action="toggle-tray" data-service="${escapeHtml(s.id)}" data-enabled="${s.trayEnabled ? 'false' : 'true'}" data-tooltip="Show or hide this service in the system tray menu.">
             Tray: ${s.trayEnabled ? 'ON' : 'OFF'}
@@ -185,11 +187,8 @@ export function renderSharedDashboardView(state) {
                     ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
                     : `Enable or disable Administrator (Elevated) access for ${s.name} (loopback only).`;
                 const elevDisabled = svcRo;
-                const lockHint = svcRo
-                  ? `<span class="lock-hint" data-tooltip="${escapeHtml(elevTooltip)}">${ICONS.lock} RO</span>`
-                  : '';
                 return `
-          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button>${lockHint}</span>`;
+          <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button></span>`;
               })()
             : ''
         }

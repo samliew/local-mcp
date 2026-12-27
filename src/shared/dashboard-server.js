@@ -1466,6 +1466,7 @@ export class DashboardServer {
               /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
                 ...maybeRedactSsrState(await this._controller.getSharedDashboardState()),
                 isSameMachine: sameMachine,
+                isLoopback: isSameMachineRequest(req),
                 isWindows: process.platform === 'win32',
               })
             )
