@@ -328,7 +328,7 @@ $('btn-refresh')?.addEventListener('click', () => void refreshState());
 
 connectApp({
   name: 'Local Connector',
-  version: '3.1.0',
+  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {ConnectorPanelState} */ (data);

@@ -216,7 +216,7 @@ $('btn-refresh')?.addEventListener('click', () => {
 
 connectApp({
   name: 'Local Automation',
-  version: '3.1.0',
+  version: '3.2.0',
   onToolResult: (data) => {
     if (data && typeof data === 'object') {
       render(/** @type {AutomationPanelState} */ (data));

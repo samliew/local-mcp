@@ -48,7 +48,7 @@ import {
  * @property {Array<{ id: string, timestamp: string, toolName: string, mimeType: string, optimizedBytes: number }>} [screenshots]
  */
 
-const app = new App({ name: 'Local Browser MCP Inspector', version: '3.1.0' }, {});
+const app = new App({ name: 'Local Browser MCP Inspector', version: '3.2.0' }, {});
 
 /** @type {StructuredToolData | null} */
 let currentResultData = null;

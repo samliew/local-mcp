@@ -447,7 +447,7 @@ $('btn-toggle-global-ro')?.addEventListener('click', async () => {
 
 connectApp({
   name: 'Local-MCP Control Center',
-  version: '3.1.0',
+  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {ControlCenterState} */ (data);
