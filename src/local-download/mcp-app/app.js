@@ -7,6 +7,7 @@ import {
   connectApp,
   disablePanelActions,
   el,
+  fmtBytes,
   initTabs,
   renderReadOnlyNotice,
   setBadge,
@@ -50,17 +51,6 @@ function isPluginRunning(st) {
  */
 function canPauseQueue(st) {
   return Boolean(st?.isLocalhost && st?.toolProfile !== 'readonly' && isPluginRunning(st));
-}
-
-/**
- * @param {number} bytes
- */
-function fmtBytes(bytes) {
-  const n = Number(bytes || 0);
-  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${Math.round(n)} B`;
 }
 
 /**

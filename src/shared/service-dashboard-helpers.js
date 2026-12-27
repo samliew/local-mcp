@@ -1206,6 +1206,7 @@ export function renderEmptyTableRowHtml(colspan, message) {
  *   footerHtml?: string,
  *   size?: 'sm' | 'md' | 'lg' | 'xl',
  *   extraClass?: string,
+ *   errorId?: string,
  * }} opts
  * @returns {string}
  */
@@ -1215,6 +1216,9 @@ export function renderFormModalHtml(opts) {
   const subtitleHtml = opts.subtitle ? `<p class="lmcp-form-dialog-subtitle">${escapeHtml(opts.subtitle)}</p>` : '';
   const sizeClass = opts.size ? ` lmcp-form-dialog-${escapeHtml(opts.size)}` : '';
   const extraClass = opts.extraClass ? ` ${escapeHtml(opts.extraClass)}` : '';
+  const errorHtml = opts.errorId
+    ? `\n        <div id="${escapeHtml(opts.errorId)}" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`
+    : '';
   const footerHtml = opts.footerHtml
     ? `\n      <div class="lmcp-form-dialog-footer">\n        ${opts.footerHtml}\n      </div>`
     : '';
@@ -1227,7 +1231,7 @@ export function renderFormModalHtml(opts) {
         <button type="button" class="btn btn-sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">${ICONS.x}</button>
       </div>
       <div class="lmcp-form-dialog-body">
-        ${opts.bodyHtml}
+        ${opts.bodyHtml}${errorHtml}
       </div>${footerHtml}
     </dialog>`;
 }

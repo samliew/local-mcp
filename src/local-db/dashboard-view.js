@@ -134,15 +134,7 @@ function renderDbWidgetsScript(defaults) {
       }
 
       function setModalError(errorElId, msg) {
-        const el = document.getElementById(errorElId);
-        if (!el) return;
-        if (msg) {
-          el.textContent = msg;
-          el.classList.remove('hidden');
-        } else {
-          el.textContent = '';
-          el.classList.add('hidden');
-        }
+        if (typeof window.lmcpSetModalError === 'function') window.lmcpSetModalError(errorElId, msg);
       }
 
       function clearSecretFields(includeId = true) {

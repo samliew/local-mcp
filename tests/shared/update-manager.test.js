@@ -15,6 +15,7 @@ import {
   clearLastUpdateError,
   compareSemver,
   detectInstallMethod,
+  runNightlyUpdatePreflight,
   downloadValidatedTarball,
   executeUpdate,
   extractTarGzSafely,
@@ -822,5 +823,53 @@ describe('update-manager — semver, cache, preflight, safe tar.gz, lockfile, an
       /Refusing unsigned tarball update/i
     );
     assert.equal(fetchCalled, false);
+  });
+});
+
+describe('runNightlyUpdatePreflight', () => {
+  it('rejects non-git installs, detached HEAD, leading-dash branch names, and dirty trees', async () => {
+    const nonGit = await runNightlyUpdatePreflight({ packageRoot: '/tmp', installMethod: 'npm' });
+    assert.equal(nonGit.ok, false);
+    assert.equal(nonGit.reason, 'unsupported_install_method');
+
+    const detached = await runNightlyUpdatePreflight({
+      packageRoot: '/tmp',
+      installMethod: 'git',
+      execFileFn: async () => ({ exitCode: 0, stdout: 'HEAD\n', stderr: '' }),
+    });
+    assert.equal(detached.ok, false);
+    assert.equal(detached.reason, 'invalid_branch');
+
+    const dashBranch = await runNightlyUpdatePreflight({
+      packageRoot: '/tmp',
+      installMethod: 'git',
+      execFileFn: async () => ({ exitCode: 0, stdout: '-evil-branch\n', stderr: '' }),
+    });
+    assert.equal(dashBranch.ok, false);
+    assert.equal(dashBranch.reason, 'invalid_branch');
+
+    const dirty = await runNightlyUpdatePreflight({
+      packageRoot: '/tmp',
+      installMethod: 'git',
+      execFileFn: async (_cmd, args) => {
+        if (args[0] === 'rev-parse') return { exitCode: 0, stdout: 'main\n', stderr: '' };
+        return { exitCode: 0, stdout: ' M src/shared/dashboard-server.js\n', stderr: '' };
+      },
+    });
+    assert.equal(dirty.ok, false);
+    assert.equal(dirty.reason, 'dirty_working_tree');
+
+    const clean = await runNightlyUpdatePreflight({
+      packageRoot: '/tmp',
+      installMethod: 'git',
+      execFileFn: async (_cmd, args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return { exitCode: 0, stdout: 'main\n', stderr: '' };
+        if (args[0] === 'status') return { exitCode: 0, stdout: '', stderr: '' };
+        return { exitCode: 0, stdout: '32ca951\n', stderr: '' };
+      },
+    });
+    assert.equal(clean.ok, true);
+    assert.equal(clean.branch, 'main');
+    assert.equal(clean.beforeSha, '32ca951');
   });
 });

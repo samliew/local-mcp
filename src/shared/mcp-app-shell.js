@@ -12,6 +12,20 @@ export function $(id) {
 }
 
 /**
+ * Formats a byte count into a human-readable B / KB / MB / GB string.
+ *
+ * @param {number | null | undefined} bytes
+ * @returns {string}
+ */
+export function fmtBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+/**
  * Removes all child nodes from an element.
  *
  * @param {HTMLElement | null} node

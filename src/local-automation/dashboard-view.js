@@ -673,15 +673,7 @@ export function renderAutomationDashboardView(data) {
         try { return JSON.parse(el.textContent); } catch { return { workflows: [], recentToolCalls: [] }; }
       }
       function setAutoModalError(errorId, msg) {
-        const el = document.getElementById(errorId);
-        if (!el) return;
-        if (msg) {
-          el.textContent = msg;
-          el.classList.remove('hidden');
-        } else {
-          el.textContent = '';
-          el.classList.add('hidden');
-        }
+        if (typeof window.lmcpSetModalError === 'function') window.lmcpSetModalError(errorId, msg);
       }
       function resetDagPreview() {
         const box = document.getElementById('wf-dag-preview');

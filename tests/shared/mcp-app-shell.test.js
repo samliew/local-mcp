@@ -9,6 +9,7 @@ import {
   extractStructured,
   renderReadOnlyNotice,
   setBadge,
+  fmtBytes,
 } from '../../src/shared/mcp-app-shell.js';
 
 /**
@@ -158,5 +159,16 @@ describe('mcp-app-shell pure and DOM helpers', () => {
     } finally {
       globalThis.document = prevDoc;
     }
+  });
+});
+
+describe('fmtBytes', () => {
+  it('formats byte counts cleanly across B, KB, MB, and GB', () => {
+    assert.equal(fmtBytes(0), '0 B');
+    assert.equal(fmtBytes(null), '0 B');
+    assert.equal(fmtBytes(512), '512 B');
+    assert.equal(fmtBytes(2048), '2 KB');
+    assert.equal(fmtBytes(1.5 * 1024 * 1024), '1.5 MB');
+    assert.equal(fmtBytes(2.25 * 1024 * 1024 * 1024), '2.25 GB');
   });
 });

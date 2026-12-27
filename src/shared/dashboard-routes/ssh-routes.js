@@ -168,6 +168,7 @@ export async function handleSshRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/ssh/exec-batch') {
+    req.setTimeout?.(0);
     if (!controller.sshExecBatch) {
       sendJson(res, 501, { ok: false, error: 'Local SSH service is not enabled.' });
       return true;

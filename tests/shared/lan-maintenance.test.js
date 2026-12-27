@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
-import { DashboardServer } from '../../src/shared/dashboard-server.js';
+import { DashboardServer, redactLanStatusPayload } from '../../src/shared/dashboard-server.js';
 import {
   formatMaintenanceOutput,
   MAINTENANCE_TARGETS,
@@ -492,5 +492,68 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
     assert.equal(unavailRes.ok, false);
     assert.equal(unavailRes.statusCode, 501);
     assert.equal(auditEntries.at(-1)?.statusCode, 501);
+  });
+});
+
+describe('Strict loopback and unallowlisted LAN security boundaries', () => {
+  it('blocks /api/download/restart, /api/download/update-helpers, and /api/update/nightly for unallowlisted LAN clients', async () => {
+    const { server } = createTestServer({ lanEnabled: true, lanAllowlist: '192.168.1.99/32' });
+    const lanHeaders = {
+      host: '192.168.1.50:39123',
+      origin: 'http://192.168.1.50:39123',
+      'content-type': 'application/json',
+    };
+    for (const url of ['/api/download/restart', '/api/download/update-helpers', '/api/update/nightly']) {
+      const res = await invokeDashboard(server, {
+        remoteAddress: '192.168.1.77',
+        method: 'POST',
+        url,
+        headers: lanHeaders,
+        body: '{}',
+      });
+      assert.equal(res.statusCode, 403, `Unallowlisted LAN client must receive 403 for ${url}`);
+    }
+  });
+
+  it('blocks /api/update/nightly and /connector/oauth/start even for allowlisted LAN clients', async () => {
+    const { server } = createTestServer({ lanEnabled: true, lanAllowlist: '192.168.1.0/24' });
+    const lanHeaders = {
+      host: '192.168.1.50:39123',
+      origin: 'http://192.168.1.50:39123',
+      'content-type': 'application/json',
+    };
+    const nightlyRes = await invokeDashboard(server, {
+      remoteAddress: '192.168.1.77',
+      method: 'POST',
+      url: '/api/update/nightly',
+      headers: lanHeaders,
+      body: '{}',
+    });
+    assert.equal(nightlyRes.statusCode, 403);
+
+    const oauthRes = await invokeDashboard(server, {
+      remoteAddress: '192.168.1.77',
+      method: 'GET',
+      url: '/connector/oauth/start?id=demo',
+      headers: { host: '192.168.1.50:39123' },
+    });
+    assert.equal(oauthRes.statusCode, 403);
+  });
+
+  it('redactLanStatusPayload scrubs Telegram bot URLs without trailing slash and extended secret keys', () => {
+    const scrubbed = /** @type {Record<string, unknown>} */ (
+      redactLanStatusPayload({
+        telegramUrl: 'https://api.telegram.org/bot123456:SECRET_TOKEN_ABC',
+        masterToken: 'mt_live_12345',
+        botToken: 'bt_live_12345',
+        keyPassphrase: 'super-secret-passphrase',
+        sshKey: '-----BEGIN OPENSSH PRIVATE KEY-----',
+      })
+    );
+    assert.equal(scrubbed.telegramUrl, 'https://api.telegram.org/bot[REDACTED]');
+    assert.equal(scrubbed.masterToken, '[REDACTED]');
+    assert.equal(scrubbed.botToken, '[REDACTED]');
+    assert.equal(scrubbed.keyPassphrase, '[REDACTED]');
+    assert.equal(scrubbed.sshKey, '[REDACTED]');
   });
 });

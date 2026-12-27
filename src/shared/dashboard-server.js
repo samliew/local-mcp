@@ -181,7 +181,7 @@ const MAX_SSE_CLIENTS = 50;
 const MAX_SSE_CLIENTS_PER_IP = 15;
 const MAX_TERMINAL_REPLAY_BYTES = 256 * 1024;
 const MAX_SNAPSHOT_DIFF_BYTES = 256 * 1024;
-const MAX_SNAPSHOT_DIFF_CACHE_ENTRIES = 200;
+const MAX_SNAPSHOT_DIFF_CACHE_ENTRIES = 48;
 const DEFAULT_MAX_JSON_BODY_BYTES = 64 * 1024;
 const LARGE_MAX_JSON_BODY_BYTES = 5 * 1024 * 1024;
 
@@ -804,7 +804,7 @@ function getTerminalSessionErrorStatus(err) {
 }
 
 const SENSITIVE_LAN_KEY_RE =
-  /^(?:secret|activeSecret|token|accessToken|refreshToken|authToken|sessionToken|authCode|statusSecret|csrfToken|codeChallenge|apiKey|api_key|password|passwd|passphrase|privateKey|clientSecret|webhookSecret|cloudflareToken|playwrightExtensionToken|extensionToken|cookie|cookies|authorization|secretKey|dsn|connectionString)$/i;
+  /^(?:secret|activeSecret|token|accessToken|refreshToken|authToken|sessionToken|authCode|statusSecret|csrfToken|codeChallenge|apiKey|api_key|password|passwd|passphrase|privateKey|clientSecret|webhookSecret|cloudflareToken|playwrightExtensionToken|extensionToken|cookie|cookies|authorization|secretKey|dsn|connectionString|masterToken|botToken|bearerToken|oauthToken|sshKey|pem|keyPassphrase)$/i;
 
 /**
  * Scrubs tokenized MCP/OpenAPI paths, query-string tokens, and path-embedded webhook secrets from a string.
@@ -819,7 +819,7 @@ function scrubLanString(val, forceFullRedact) {
     .replace(/(\/(?:t|mcp|sse|messages|openapi\.json)\/)[^/?#\s]+/gi, '$1[REDACTED]')
     .replace(/(\/api\/webhooks\/\d+\/)[^/?#\s]+/gi, '$1[REDACTED]')
     .replace(/(\/services\/[A-Z0-9]+\/[A-Z0-9]+\/)[^/?#\s]+/gi, '$1[REDACTED]')
-    .replace(/(\/bot)[^/?#\s]+(\/)/gi, '$1[REDACTED]$2')
+    .replace(/(\/bot)[^/?#\s]+(\/|$|[?#])/gi, '$1[REDACTED]$2')
     .replace(/((?:^|\/\/)[^/\s]*ntfy\.sh\/)[^/?#\s]+/gi, '$1[REDACTED]');
   if (forceFullRedact || out !== val) {
     out = redactInlineCredentials(redactToken(out));
@@ -1020,9 +1020,7 @@ function isLanMaintenancePostPath(pathname) {
     pathname === '/api/update/dismiss' ||
     pathname === '/api/update/check' ||
     pathname === '/api/agent/probe' ||
-    pathname === '/api/download/update-helpers' ||
-    pathname === '/api/download/self-check' ||
-    pathname === '/api/download/restart'
+    pathname === '/api/download/self-check'
   );
 }
 
@@ -1642,6 +1640,7 @@ export class DashboardServer {
                 ...maybeRedactSsrState(await this._controller.getSharedDashboardState()),
                 isSameMachine: sameMachine,
                 isLoopback: isSameMachineRequest(req),
+                canRunMaintenance: this._isMaintenanceAuthorized(req),
                 isWindows: process.platform === 'win32',
               })
             )
@@ -1820,7 +1819,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/connector/oauth/start') {
-        if (!this._isTrustedLocalRequest(req)) {
+        if (!isSameMachineRequest(req)) {
           sendJson(res, 403, { error: 'OAuth sign-in is only allowed from this computer (loopback).' });
           return;
         }
@@ -1987,6 +1986,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/playground/invoke') {
+        req.setTimeout?.(0);
         const snap = await this._controller.getStatusSnapshot();
         const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
         if (proxyInfo?.paused) {
@@ -2073,9 +2073,14 @@ export class DashboardServer {
         try {
           replay = termSvc.pty.getRawBuffer(sid);
           if (replay && Buffer.byteLength(replay, 'utf8') > MAX_TERMINAL_REPLAY_BYTES) {
-            replay = replay.slice(-MAX_TERMINAL_REPLAY_BYTES);
+            const buf = Buffer.from(replay, 'utf8');
+            let start = buf.length - MAX_TERMINAL_REPLAY_BYTES;
+            while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+              start += 1;
+            }
+            replay = buf.subarray(start).toString('utf8');
           }
-          req.setTimeout(0);
+          req.setTimeout?.(0);
           res.setTimeout(0);
           res.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
@@ -2292,6 +2297,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/settings/import') {
+        req.setTimeout?.(0);
         const handler = this._controller.applySettings ?? this._controller.updateSettings;
         if (!handler) {
           sendJson(res, 501, { error: 'Settings import is not enabled.' });
@@ -2305,6 +2311,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/backup/export') {
+        req.setTimeout?.(0);
         if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: encrypted backup export is restricted to same-machine loopback access.',
@@ -2360,6 +2367,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/backup/restore') {
+        req.setTimeout?.(0);
         if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             error: 'Forbidden: encrypted backup restore is restricted to same-machine loopback access.',
@@ -2600,7 +2608,7 @@ export class DashboardServer {
         req.once('close', cleanup);
         res.once('close', cleanup);
         res.once('error', cleanup);
-        req.setTimeout(0);
+        req.setTimeout?.(0);
         res.setTimeout(0);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -4075,6 +4083,7 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/maintenance/install') {
+        req.setTimeout?.(0);
         if (!this._isTrustedLocalRequest(req)) {
           sendJson(res, 403, {
             ok: false,
@@ -4132,8 +4141,8 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/update/nightly') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or an allowlisted LAN IP.' });
+        if (!isSameMachineRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: nightly git updates require a loopback request from this machine.' });
           return;
         }
         if (!this._controller.requestNightlyUpdate) {

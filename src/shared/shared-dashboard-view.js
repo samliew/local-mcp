@@ -64,6 +64,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
  *   isSameMachine?: boolean,
  *   isLoopback?: boolean,
+ *   canRunMaintenance?: boolean,
  *   isWindows?: boolean,
  *   proxy?: { paused?: boolean, totalRequests?: number },
  *   agent?: import('./llm-providers.js').ProviderProbeSummary | null,
@@ -799,6 +800,7 @@ export function renderSharedDashboardView(state) {
             subtitle:
               'Portable passphrase-encrypted archive containing settings and reversible secrets (LLM keys, DB & Connector passwords, tunnel tokens).',
             size: 'md',
+            errorId: 'shared-backup-error',
             bodyHtml: `<p class="muted">
               Inspect a backup to recover a forgotten secret without overwriting live settings, or restore an archive directly.
             </p>
@@ -2998,10 +3000,13 @@ export function renderSharedDashboardView(state) {
     })();
   </script>`;
 
+  const canRunMaintenance = state.canRunMaintenance !== undefined ? Boolean(state.canRunMaintenance) : isSameMachine;
+
   return renderDashboardShell({
     extraStylesheets: ['/assets/uplot.css'],
     title: 'Shared Settings',
     activeId: 'shared',
+    canRunMaintenance,
     navItems,
     topbarActionsHtml,
     bodyHtml,

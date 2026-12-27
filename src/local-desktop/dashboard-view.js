@@ -539,9 +539,7 @@ export function renderDesktopDashboardView(state) {
   const mcCert = state.meshcentralCert ?? null;
   const mcInstalled = mc ? mc.installed !== false : true;
   const mcState = !mcSettings.enabled ? 'disabled' : !mcInstalled ? 'not_installed' : (mc?.state ?? 'stopped');
-  const canManageMeshAgent =
-    state.isSameMachine !== false ||
-    Boolean(state.elevatedHelper?.taskInstalled || state.elevatedHelper?.method === 'scheduled-task');
+  const canManageMeshAgent = state.isSameMachine !== false;
   const mcStatusText = mcState.toUpperCase().replace(/_/g, ' ');
   const mcStatusPillClass =
     mcState === 'running'

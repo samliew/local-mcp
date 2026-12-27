@@ -18,6 +18,7 @@ import {
   checkForLatestRelease,
   detectInstallMethod,
   executeNightlyGitUpdate,
+  runNightlyUpdatePreflight,
   executeUpdate,
   releaseUpdateLock,
   runUpdatePreflight,
@@ -855,10 +856,16 @@ async function main() {
       if (config.updateNightly) {
         targetVersion = 'nightly';
         const installMethod = detectInstallMethod(projectRoot);
-        if (installMethod !== 'git') {
-          throw new Error('Nightly commit updates are only supported for git checkout installs.');
+        const nightlyPreflight = await runNightlyUpdatePreflight({
+          packageRoot: projectRoot,
+          installMethod,
+        });
+        if (!nightlyPreflight.ok) {
+          throw new Error(nightlyPreflight.error || 'Nightly update preflight failed.');
         }
-        console.log('Pulling latest commit from origin and rebuilding Local MCP (nightly)...');
+        console.log(
+          `Pulling latest commit on ${nightlyPreflight.branch} from origin and rebuilding Local MCP (nightly)...`
+        );
         await stopRunningInstance(config);
         stoppedOldInstance = true;
         const nightlyRes = await executeNightlyGitUpdate({

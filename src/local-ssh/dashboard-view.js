@@ -463,15 +463,7 @@ export function renderSshDashboardHtml(state) {
       const MAX_BATCH_OUTPUT_CHARS = 100000;
 
       function setSshModalError(errorId, msg) {
-        const errEl = document.getElementById(errorId);
-        if (!errEl) return;
-        if (msg) {
-          errEl.textContent = msg;
-          errEl.classList.remove('hidden');
-        } else {
-          errEl.textContent = '';
-          errEl.classList.add('hidden');
-        }
+        if (typeof window.lmcpSetModalError === 'function') window.lmcpSetModalError(errorId, msg);
       }
 
       function syncSshBatchToggleAll() {

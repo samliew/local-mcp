@@ -445,3 +445,49 @@ describe('Shared dashboard view branch coverage', () => {
     assert.ok(html3.includes('ONLINE'));
   });
 });
+
+describe('Shared dashboard loopback gating, maintenance flag, and backup modal a11y', () => {
+  it('hides Tray toggle when isLoopback is false even if isSameMachine is true, and renders backup modal alert box', () => {
+    const html = renderSharedDashboardView(
+      /** @type {any} */ ({
+        navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+        services: [
+          {
+            id: 'folder',
+            name: 'Local Folder',
+            enabled: true,
+            trayEnabled: true,
+            readOnly: false,
+            elevated: false,
+            supportsElevation: true,
+            totalRequests: 1,
+            activeSessions: 0,
+          },
+        ],
+        settings: {},
+        tunnel: { active: false },
+        keys: [],
+        oauthClients: [],
+        isSameMachine: true,
+        isLoopback: false,
+        canRunMaintenance: false,
+        isWindows: true,
+      })
+    );
+    assert.equal(
+      /<button[^>]*data-action="toggle-tray"/.test(html),
+      false,
+      'Tray toggle must be hidden when isLoopback is false'
+    );
+    assert.equal(
+      html.includes('id="shared-backup-error"'),
+      true,
+      'Backup modal must include inline role=alert error box'
+    );
+    assert.equal(
+      html.includes('const shellCanRunMaintenance = false;'),
+      true,
+      'canRunMaintenance=false must propagate to shell'
+    );
+  });
+});

@@ -1651,6 +1651,64 @@ export async function executeUpdate(opts) {
 }
 
 /**
+ * Validates that a git checkout is eligible for a nightly pull & rebuild before stopping the daemon.
+ *
+ * @param {{
+ *   packageRoot: string,
+ *   installMethod?: InstallMethod,
+ *   execFileFn?: typeof defaultExecFile,
+ * }} opts
+ * @returns {Promise<{ ok: boolean, installMethod: InstallMethod, branch?: string, beforeSha?: string, reason?: string, error?: string }>}
+ */
+export async function runNightlyUpdatePreflight(opts) {
+  const installMethod = opts.installMethod ?? detectInstallMethod(opts.packageRoot);
+  if (installMethod !== 'git') {
+    return {
+      ok: false,
+      installMethod,
+      reason: 'unsupported_install_method',
+      error: 'Nightly commit updates are only supported for git checkout installs.',
+    };
+  }
+  const execFileFn = opts.execFileFn ?? defaultExecFile;
+  const env = buildMinimalSubprocessEnv();
+
+  const branchRes = await execFileFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.packageRoot, env });
+  const branch = (branchRes.stdout || '').trim();
+  if (branchRes.exitCode !== 0 || !branch || branch === 'HEAD' || branch.startsWith('-')) {
+    return {
+      ok: false,
+      installMethod,
+      reason: 'invalid_branch',
+      error:
+        'Cannot pull latest commit from a detached HEAD or invalid branch name. Switch to a branch (e.g. main) first.',
+    };
+  }
+
+  const statusRes = await execFileFn('git', ['status', '--porcelain'], { cwd: opts.packageRoot, env });
+  if (statusRes.exitCode !== 0) {
+    return {
+      ok: false,
+      installMethod,
+      reason: 'git_status_failed',
+      error: `git status failed: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+    };
+  }
+  if ((statusRes.stdout || '').trim()) {
+    return {
+      ok: false,
+      installMethod,
+      reason: 'dirty_working_tree',
+      error: 'Working tree has uncommitted changes. Commit or stash your changes before pulling latest.',
+    };
+  }
+
+  const beforeRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
+  const beforeSha = (beforeRes.stdout || '').trim();
+  return { ok: true, installMethod, branch, beforeSha };
+}
+
+/**
  * Performs a git fast-forward pull of the current branch and rebuilds project assets
  * (for nightly/alpha installs on git checkouts). Does not alter signed stable release logic.
  *
@@ -1686,7 +1744,7 @@ export async function executeNightlyGitUpdate(opts) {
 
   const branchRes = await execFileFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.packageRoot, env });
   const branch = (branchRes.stdout || '').trim();
-  if (branchRes.exitCode !== 0 || !branch || branch === 'HEAD') {
+  if (branchRes.exitCode !== 0 || !branch || branch === 'HEAD' || branch.startsWith('-')) {
     const msg = 'Cannot pull latest commit from a detached HEAD. Switch to a branch (e.g. main) first.';
     logLine(`Nightly update aborted: ${msg}`);
     throw new Error(msg);

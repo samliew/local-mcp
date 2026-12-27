@@ -980,3 +980,24 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     );
   });
 });
+
+it('Desktop dashboard hides MeshAgent install controls on LAN even when elevated scheduled task is installed', () => {
+  const html = renderDesktopDashboardView(
+    /** @type {any} */ ({
+      services: [{ id: 'desktop', name: 'Local Desktop', enabled: true, state: 'running', readOnly: false }],
+      readOnly: false,
+      allowScreenCapture: true,
+      allowClipboardWrite: false,
+      settings: {},
+      isSameMachine: false,
+      elevatedHelper: { taskInstalled: true, method: 'scheduled-task' },
+      meshcentralSettings: { enabled: true, port: 4430 },
+      meshcentral: { installed: true, state: 'running', agentEnrolled: false },
+    })
+  );
+  assert.equal(
+    html.includes('data-action="install-mesh-agent"'),
+    false,
+    'MeshAgent install button must not be enabled when isSameMachine is false'
+  );
+});

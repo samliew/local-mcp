@@ -741,6 +741,27 @@ ${getDateTimeClientScript()}
         }
       };
 
+      window.lmcpSetModalError = function (errorElId, msg) {
+        const el = document.getElementById(errorElId);
+        if (!el) return;
+        if (msg) {
+          el.textContent = String(msg);
+          el.classList.remove('hidden');
+        } else {
+          el.textContent = '';
+          el.classList.add('hidden');
+        }
+      };
+
+      window.lmcpEscapeHtml = function (v) {
+        return String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      };
+
       document.addEventListener('click', (ev) => {
         const target = ev.target;
         if (!(target instanceof Element)) return;

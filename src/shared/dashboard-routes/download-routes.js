@@ -97,6 +97,7 @@ export async function handleDownloadRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/download/install') {
+    req.setTimeout?.(0);
     if (!isSameMachineRequest(req)) {
       sendJson(res, 403, { ok: false, error: 'Forbidden: sidecar installation requires loopback or allowlisted LAN.' });
       return true;
