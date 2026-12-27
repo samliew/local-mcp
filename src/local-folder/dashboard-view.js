@@ -143,7 +143,7 @@ export function renderFolderDashboardView(state) {
   const semMounts = state.semanticIndex?.mounts ?? [];
   const semRowsHtml =
     semMounts.length > 0
-      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table><thead><tr><th scope="col">Mount</th><th scope="col">Files</th><th scope="col">Chunks</th><th scope="col">Vectors</th><th scope="col">Updated</th></tr></thead><tbody>${semMounts
+      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table aria-label="Mounted folders"><thead><tr><th scope="col">Mount</th><th scope="col">Files</th><th scope="col">Chunks</th><th scope="col">Vectors</th><th scope="col">Updated</th></tr></thead><tbody>${semMounts
           .map((m) => {
             const semTs = renderLocalTimestampAttrs(m.lastUpdatedAt, { mode: 'datetime', emptyText: 'Not indexed' });
             return `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td${semTs.attrs ? ` ${semTs.attrs}` : ''}>${escapeHtml(semTs.text)}</td></tr>`;
@@ -166,7 +166,7 @@ export function renderFolderDashboardView(state) {
     topTools: Array.isArray(state.telemetry?.topTools) ? state.telemetry.topTools : [],
   };
 
-  const mountsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Mounted Folders"><table>
+  const mountsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Mounted Folders"><table aria-label="Mounted Folders">
           <thead><tr><th scope="col" class="col-name">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="nowrap">Remote AI</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -194,7 +194,7 @@ export function renderFolderDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table>
+  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table aria-label="Command Presets">
           <thead><tr><th scope="col" class="col-name">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="col-md">CWD</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -217,7 +217,7 @@ export function renderFolderDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const jobsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Background Jobs"><table>
+  const jobsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Background Jobs"><table aria-label="Background Jobs">
           <thead><tr><th scope="col" class="col-id">Job ID</th><th scope="col" class="col-lg">Command</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -241,7 +241,7 @@ export function renderFolderDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const snapshotsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Modified Files"><table>
+  const snapshotsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Modified Files"><table aria-label="Modified Files">
           <thead><tr><th scope="col" class="nowrap">Time</th><th scope="col" class="col-md">Tool</th><th scope="col" class="col-lg">File</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -788,6 +788,7 @@ export function renderFolderDashboardView(state) {
             pill.className = allowRemoteMcp ? 'pill ok' : 'pill warn';
             pill.textContent = allowRemoteMcp ? 'Allowed' : 'Local-only';
           }
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
           } catch (err) {
@@ -798,6 +799,8 @@ export function renderFolderDashboardView(state) {
               pill.textContent = prevPillText;
             }
             throw err;
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
           }
           window.showToast(allowRemoteMcp ? 'Enabled Remote AI for ' + name : 'Set ' + name + ' to Local-only');
           await refreshView();

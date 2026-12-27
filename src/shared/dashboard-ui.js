@@ -861,7 +861,9 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 return;
               }
               const rollback = applyBrowserReadOnlyCard(Boolean(el.checked));
+              el.disabled = true;
               void saveSettingPatch(patchFn(), null).then((ok) => {
+                el.disabled = Boolean(state?.settings?.readOnlyMode);
                 if (!ok) rollback();
               });
               return;
@@ -1443,7 +1445,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           writePanel.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
             if (cb instanceof HTMLInputElement) {
               const item = cb.closest('.tool-toggle-item, .tool-group-toggle');
-              prevWriteStates.push({ cb, disabled: cb.disabled, checked: cb.checked, item, itemDisabled: item ? item.classList.contains('disabled') : false });
+              prevWriteStates.push({ cb, disabled: cb.disabled, checked: cb.checked, indeterminate: cb.indeterminate, item, itemDisabled: item ? item.classList.contains('disabled') : false });
               cb.disabled = Boolean(next);
               if (next) cb.checked = false;
               if (item && next) item.classList.add('disabled');
@@ -1469,9 +1471,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           if (roCb instanceof HTMLInputElement && prevCbChecked !== null) roCb.checked = prevCbChecked;
           if (postureEl && prevMetricText !== null) postureEl.textContent = prevMetricText;
           if (postureCard && prevCardClass !== null) postureCard.className = prevCardClass;
-          prevWriteStates.forEach(({ cb, disabled, checked, item, itemDisabled }) => {
+          prevWriteStates.forEach(({ cb, disabled, checked, indeterminate, item, itemDisabled }) => {
             cb.disabled = disabled;
             cb.checked = checked;
+            cb.indeterminate = Boolean(indeterminate);
             if (item) item.classList.toggle('disabled', itemDisabled);
           });
         };
@@ -1531,7 +1534,10 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         try {
           const data = await apiPost('/api/services/browser/enable', { enabled });
-          if (!data || !data.status) {
+          if (data && data.status) {
+            state = data.status;
+            render(state);
+          } else {
             await loadInitial();
           }
           showToast((enabled ? 'Enabled' : 'Disabled') + ' Local Browser', { type: 'success' });

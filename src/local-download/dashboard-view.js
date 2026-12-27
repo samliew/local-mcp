@@ -785,7 +785,7 @@ export function renderDownloadDashboardView(state) {
           </div>
 
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Downloads and Queue">
-            <table>
+            <table aria-label="Download jobs queue">
               <thead>
                 <tr>
                   <th scope="col" class="col-xl">File</th>

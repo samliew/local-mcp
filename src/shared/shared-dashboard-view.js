@@ -101,7 +101,7 @@ export function renderSharedDashboardView(state) {
   const webhookTargetsHtml =
     webhookTargets.length === 0
       ? '<p class="muted mt-6 mb-0">No webhook targets configured yet.</p>'
-      : `<div class="table-wrap mt-8" tabindex="0" role="region" aria-label="Webhook targets"><table>
+      : `<div class="table-wrap mt-8" tabindex="0" role="region" aria-label="Webhook targets"><table aria-label="Remote connections">
           <thead><tr><th scope="col">Type</th><th scope="col">Endpoint / Chat</th><th scope="col">Secret</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${webhookTargets
@@ -187,7 +187,7 @@ export function renderSharedDashboardView(state) {
                   : !isSameMachine
                     ? 'Loopback only: open this dashboard on localhost to toggle Elevated Access.'
                     : `Enable or disable Administrator (Elevated) access for ${s.name} (loopback only).`;
-                const elevDisabled = svcRo;
+                const elevDisabled = svcRo || !isSameMachine;
                 return `
           <span class="row" data-tooltip="${escapeHtml(elevTooltip)}"><button type="button" class="btn btn-sm${elevOn ? ' warn' : ''}" data-action="toggle-elevated" data-service="${escapeHtml(s.id)}" data-enabled="${elevOn ? 'false' : 'true'}" aria-pressed="${elevOn ? 'true' : 'false'}" data-label-prefix="Elevated Access" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevDisabled ? ' disabled' : ''}>Elevated Access: ${elevOn ? 'ON' : 'OFF'}</button></span>`;
               })()
@@ -232,7 +232,7 @@ export function renderSharedDashboardView(state) {
   const oauthClientsHtml =
     state.oauthClients.length === 0
       ? '<p class="muted">No OAuth 2.1 clients registered yet.</p>'
-      : `<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table>
+      : `<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table aria-label="OAuth clients">
           <thead><tr><th scope="col" class="col-md">Client</th><th scope="col" class="col-md">Client ID</th><th scope="col" class="nowrap">Active Tokens</th><th scope="col" class="nowrap">Last Used</th><th scope="col" class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
@@ -636,7 +636,7 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Master keyring"><table>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Master keyring"><table aria-label="Master keyring">
             <thead>
               <tr><th scope="col" class="col-md">Key Name</th><th scope="col" class="col-md">Key</th><th scope="col" class="col-lg">Allowed Services</th><th scope="col" class="nowrap">Actions</th></tr>
             </thead>
@@ -708,7 +708,7 @@ export function renderSharedDashboardView(state) {
             </div>
           </div>
           <div class="table-wrap mt-12" tabindex="0" role="region" aria-label="Top Tools Telemetry">
-            <table class="telemetry-tools-table">
+            <table class="telemetry-tools-table" aria-label="Registered services">
               <thead>
                 <tr>
                   <th scope="col" class="col-md">Tool</th>
@@ -759,7 +759,7 @@ export function renderSharedDashboardView(state) {
             <button type="button" id="btn-clear-shared-audit" class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
-            <table class="audit-table">
+            <table class="audit-table" aria-label="Audit Log">
               ${renderAuditTableHeadHtml()}
               <tbody id="shared-audit-tbody">${auditRowsHtml}</tbody>
             </table>
@@ -1626,7 +1626,7 @@ export function renderSharedDashboardView(state) {
                 const enabled = el.getAttribute('data-enabled') === 'true';
                 await window.lmcpPostJson('/api/funnel', { enabled });
                 window.showToast(enabled ? 'Public Access enabled' : 'Public Access disabled');
-                await refreshSharedView(['sec-overview', 'sec-shared-connector', 'sec-shared-settings']);
+                await refreshSharedView(['sec-overview', 'sec-setup', 'sec-tunnel-link', 'sec-shared-connector', 'sec-shared-settings']);
               } else if (action === 'regenerate-tunnel') {
                 await window.lmcpPostJson('/api/tunnel/regenerate', {});
                 window.showToast('Quick Tunnel regenerated');
@@ -1937,14 +1937,32 @@ export function renderSharedDashboardView(state) {
             window.showToast('Link mode updated to ' + el.value);
             await refreshSharedView();
           } else if (action === 'toggle-webhooks-enabled' && el instanceof HTMLInputElement) {
-            await window.lmcpPostJson('/api/shared/settings', { webhooks: { enabled: el.checked } });
-            window.showToast('Alert webhooks ' + (el.checked ? 'enabled' : 'disabled'));
-            await refreshSharedView();
+            const prev = !el.checked;
+            el.disabled = true;
+            try {
+              await window.lmcpPostJson('/api/shared/settings', { webhooks: { enabled: el.checked } });
+              window.showToast('Alert webhooks ' + (el.checked ? 'enabled' : 'disabled'));
+              await refreshSharedView();
+            } catch (err) {
+              el.checked = prev;
+              throw err;
+            } finally {
+              el.disabled = false;
+            }
           } else if (action === 'toggle-webhook-event' && el instanceof HTMLInputElement) {
+            const prev = !el.checked;
             const events = Array.from(document.querySelectorAll('.webhook-event-cb:checked')).map((c) => c.value);
-            await window.lmcpPostJson('/api/shared/settings', { webhooks: { events } });
-            window.showToast('Webhook alert events updated');
-            await refreshSharedView();
+            el.disabled = true;
+            try {
+              await window.lmcpPostJson('/api/shared/settings', { webhooks: { events } });
+              window.showToast('Webhook alert events updated');
+              await refreshSharedView();
+            } catch (err) {
+              el.checked = prev;
+              throw err;
+            } finally {
+              el.disabled = false;
+            }
           } else if (action === 'set-tunnel-provider' && el instanceof HTMLSelectElement) {
             const cfBox = document.getElementById('cf-named-box');
             if (el.value === 'cloudflare-named') {
@@ -2006,6 +2024,8 @@ export function renderSharedDashboardView(state) {
             } else {
               return;
             }
+            const prevDisabled = el instanceof HTMLInputElement ? el.disabled : false;
+            if (el instanceof HTMLInputElement) el.disabled = true;
             try {
               await window.lmcpPostJson('/api/shared/settings', { [key]: value });
               window.showToast('Shared setting saved');
@@ -2017,6 +2037,8 @@ export function renderSharedDashboardView(state) {
                 el.value = prevVal;
               }
               throw settingErr;
+            } finally {
+              if (el instanceof HTMLInputElement) el.disabled = prevDisabled;
             }
           } else if (el.id === 'inspect-backup-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
             const file = el.files[0];
@@ -2727,7 +2749,7 @@ export function renderSharedDashboardView(state) {
           })
           .join('\\n');
         wrap.innerHTML =
-          '<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table>' +
+          '<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table aria-label="OAuth clients">' +
           '<thead><tr><th scope="col">Client</th><th scope="col">Client ID</th><th scope="col">Active Tokens</th><th scope="col">Last Used</th><th scope="col">Actions</th></tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
           '</table></div>';

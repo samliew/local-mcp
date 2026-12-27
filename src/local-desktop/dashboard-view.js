@@ -359,7 +359,8 @@ function renderDesktopWidgetsScript(opts) {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }
           } finally {
-            el.disabled = false;
+            const sleepEl = document.getElementById('set-mc-allow-power');
+            el.disabled = !isSleepToggle && sleepEl instanceof HTMLInputElement && !sleepEl.checked;
           }
         }
       });
@@ -958,7 +959,7 @@ export function renderDesktopDashboardView(state) {
             </div>
             <div class="field-desc">Active guest sharing links on this computer (share URLs are never shown). You can revoke sessions even in Read-Only mode.</div>
             <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
-              <table>
+              <table aria-label="Connected remote devices">
                 <thead>
                   <tr>
                     <th scope="col" class="col-md">Guest</th>

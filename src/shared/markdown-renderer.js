@@ -422,7 +422,7 @@ export function renderMarkdownToHtml(markdown, options) {
           })
           .join('');
         blocks.push(
-          `<div class="table-wrap"><table><thead><tr>${thHtml}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>`
+          `<div class="table-wrap"><table aria-label="Data table"><thead><tr>${thHtml}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>`
         );
         continue;
       }

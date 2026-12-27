@@ -455,7 +455,7 @@ export function renderAutomationDashboardView(data) {
           </div>
           <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
             <script id="automation-page-meta" type="application/json">${pageMetaJson}</script>
-            <table>
+            <table aria-label="Configured automation workflows">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Workflow</th>
@@ -474,6 +474,7 @@ export function renderAutomationDashboardView(data) {
           <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
 
           ${renderFormModalHtml({
+            errorId: 'wf-editor-error',
             id: 'wf-editor-modal',
             title: 'Create or Edit Workflow (YAML / JSON)',
             subtitle: 'Author multi-step workflows, enable inbound HMAC webhooks, or preview step dependencies.',
@@ -492,7 +493,6 @@ export function renderAutomationDashboardView(data) {
             <div class="controls mt-8">
               <button type="button" class="btn btn-sm" data-action="wf-insert-webhook" data-tooltip="Insert or enable an inbound HMAC webhook trigger block in the editor above">Enable Webhook Block</button>
             </div>
-            <div id="wf-editor-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
             <div id="wf-dag-preview" class="mt-10 hidden" data-idiomorph-ignore="true"></div>
             <pre id="wf-dag-step-detail" class="snippet mt-8 hidden" data-idiomorph-ignore="true"></pre>`,
             footerHtml: `<button type="button" class="btn primary" data-action="wf-save">Save Workflow</button>
@@ -524,13 +524,14 @@ export function renderAutomationDashboardView(data) {
           })}
 
           ${renderFormModalHtml({
+            errorId: 'wf-audit-macro-error',
             id: 'wf-audit-macro-modal',
             title: 'Audit-to-Macro Builder',
             subtitle:
               'Select 2 or more recent successful tool calls from any service and click Save as Macro to pre-fill a draft workflow.',
             size: 'lg',
             bodyHtml: `<div id="sec-automation-audit-macro" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Recent Tool Calls for Macro Builder">
-              <table>
+              <table aria-label="Saved workflow snapshots">
                 <thead>
                   <tr>
                     <th scope="col">Pick</th>
@@ -543,8 +544,7 @@ export function renderAutomationDashboardView(data) {
                   ${renderAuditMacroRowsHtml(recentToolCalls)}
                 </tbody>
               </table>
-            </div>
-            <div id="wf-audit-macro-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
+            </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="wf-from-audit">Save as Macro</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
@@ -559,7 +559,7 @@ export function renderAutomationDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Scheduled Workflows">
-            <table>
+            <table aria-label="Scheduled cron jobs">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Workflow</th>
@@ -586,7 +586,7 @@ export function renderAutomationDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active and Recent Workflow Runs">
-            <table>
+            <table aria-label="Recent automation runs">
               <thead>
                 <tr>
                   <th scope="col" class="col-id">Run ID</th>

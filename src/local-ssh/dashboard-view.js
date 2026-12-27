@@ -216,7 +216,7 @@ export function renderSshDashboardHtml(state) {
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
           </div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="SSH Host Library">
-            <table>
+            <table aria-label="SSH Host Library">
               <thead>
                 <tr>
                   <th scope="col" class="col-host">Host</th>
@@ -231,6 +231,7 @@ export function renderSshDashboardHtml(state) {
           </div>
 
           ${renderFormModalHtml({
+            errorId: 'ssh-add-host-error',
             id: 'ssh-add-host-modal',
             title: 'Add SSH Host',
             subtitle: 'Add an SSH or SFTP host to your local library.',
@@ -264,13 +265,13 @@ export function renderSshDashboardHtml(state) {
                   <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
-            </div>
-            <div id="ssh-add-host-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
+            </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="ssh-add-host">Save Host</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
+            errorId: 'ssh-import-error',
             id: 'ssh-import-hosts-modal',
             title: 'Import Hosts',
             subtitle: 'Import from OpenSSH Config (~/.ssh/config) or Ansible INI Inventory.',
@@ -285,13 +286,13 @@ export function renderSshDashboardHtml(state) {
             <div class="field mt-8">
               <label for="ssh-import-content">Config / Inventory Content</label>
               <textarea id="ssh-import-content" rows="6" aria-label="SSH config or Ansible inventory content" placeholder="Paste SSH config or Ansible INI here (leave blank with OpenSSH Config to read ~/.ssh/config)"></textarea>
-            </div>
-            <div id="ssh-import-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
+            </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="ssh-import-run">Import</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
+            errorId: 'ssh-secret-error',
             id: 'ssh-secret-modal',
             title: 'SSH Credentials',
             subtitle: 'Write-only secrets. Leave any field blank to keep its existing stored value.',
@@ -333,8 +334,7 @@ export function renderSshDashboardHtml(state) {
                   <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-passphrase" data-no-autosave="true" /><span class="slider"></span></span>
                 </label>
               </div>
-            </div>
-            <div id="ssh-secret-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`,
+            </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="ssh-secret-save">Save Credentials</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}

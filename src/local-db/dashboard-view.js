@@ -476,7 +476,7 @@ export function renderDbDashboardView(data) {
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="db-secrets-modal">Update Credentials…</button>
           </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Database Connections">
-            <table>
+            <table aria-label="Configured database connections">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Connection</th>
@@ -492,6 +492,7 @@ export function renderDbDashboardView(data) {
           </div>
 
           ${renderFormModalHtml({
+            errorId: 'db-editor-error',
             id: 'db-editor-modal',
             title: 'Add / Edit Database Connection',
             subtitle: 'Configure driver, read/write policy, row limits, and column redaction rules.',
@@ -627,13 +628,13 @@ export function renderDbDashboardView(data) {
                 </div>
               </div>
             </div>
-            <div id="db-editor-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="db-save">Save Connection</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
+            errorId: 'db-secrets-error',
             id: 'db-secrets-modal',
             title: 'Credentials & Secrets',
             subtitle:
@@ -654,7 +655,6 @@ export function renderDbDashboardView(data) {
                 <input id="db-secret-dsn" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
             </div>
-            <div id="db-secrets-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="db-save-secrets">Save Credentials</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,

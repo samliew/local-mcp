@@ -90,7 +90,7 @@ export function renderTerminalDashboardView(state) {
   const idleMinutes = Math.max(1, Math.round((state.idleTimeoutMs ?? 15 * 60_000) / 60_000));
 
   const presets = Array.isArray(state.presets) ? state.presets : [];
-  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table>
+  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table aria-label="Command Presets">
           <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -109,7 +109,7 @@ export function renderTerminalDashboardView(state) {
           </tbody>
         </table></div>`;
 
-  const sessionsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Terminal Sessions"><table>
+  const sessionsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Terminal Sessions"><table aria-label="Terminal Sessions">
           <thead><tr><th scope="col" class="col-id">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>${
             state.sessions.length === 0

@@ -258,7 +258,7 @@ export function renderApiDocsParts() {
       const paramsSection = document.createElement('div');
       paramsSection.className = 'apidocs-params';
       const paramTableHtml =
-        '<table class="apidocs-param-table">' +
+        '<table class="apidocs-param-table" aria-label="API parameters">' +
         '<thead><tr><th scope="col">Name</th><th scope="col">In</th><th scope="col">Type</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>' +
         '<tbody>' +
         ep.params

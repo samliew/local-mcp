@@ -454,6 +454,7 @@ export function renderDashboardShell(options) {
         const prevWarn = btn.classList.contains('warn');
         const prevDataEnabled = btn.getAttribute('data-enabled') || '';
         const prevAriaPressed = btn.getAttribute('aria-pressed');
+        const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         if (persistTask) {
           btn.textContent = 'Installing Task…';
@@ -496,7 +497,7 @@ export function renderDashboardShell(options) {
             window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
         } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
         }
       };
 ${getClipboardClientScript()}
@@ -2485,7 +2486,7 @@ ${getAuditClientScript()}
         }
         if (mode === 'unified') {
           return (
-            '<table class="diff-table diff-unified"><tbody>' +
+            '<table class="diff-table diff-unified" aria-label="Unified diff"><tbody>' +
             rows
               .map((r) => {
                 if (r.type === 'hunk') {
@@ -2570,7 +2571,7 @@ ${getAuditClientScript()}
             );
           }
         }
-        return '<table class="diff-table diff-split"><tbody>' + splitRows.join('') + '</tbody></table>';
+        return '<table class="diff-table diff-split" aria-label="Split diff"><tbody>' + splitRows.join('') + '</tbody></table>';
       }
 
       function renderApprovalPreviewBody(item) {
@@ -2595,7 +2596,7 @@ ${getAuditClientScript()}
           const entries = p.fields ? Object.entries(p.fields) : [];
           bodyEl.innerHTML =
             entries.length > 0
-              ? '<table class="diff-table"><tbody>' +
+              ? '<table class="diff-table" aria-label="Directory diff"><tbody>' +
                 entries
                   .map(
                     ([k, v]) =>

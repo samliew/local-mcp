@@ -626,7 +626,7 @@ export function renderConnectorDashboardView(state) {
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="conn-actions-modal">Saved Actions…</button>
           </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Connections">
-            <table>
+            <table aria-label="Configured connectors">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Connection</th>
@@ -644,6 +644,7 @@ export function renderConnectorDashboardView(state) {
           </div>
 
           ${renderFormModalHtml({
+            errorId: 'conn-editor-error',
             id: 'conn-editor-modal',
             title: 'Add / Edit Connection',
             subtitle: 'Configure API base URL, authentication, approval policy, and path allowlists.',
@@ -844,13 +845,13 @@ export function renderConnectorDashboardView(state) {
                 </div>
               </div>
             </div>
-            <div id="conn-editor-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="conn-save">Save Connection</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
+            errorId: 'conn-secrets-error',
             id: 'conn-secrets-modal',
             title: 'Credentials & Secrets',
             subtitle: 'Select a connection ID to set or replace credentials. Stored values are never displayed.',
@@ -885,13 +886,13 @@ export function renderConnectorDashboardView(state) {
                 <input id="conn-secret-client-secret" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
             </div>
-            <div id="conn-secrets-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="conn-save-secrets">Save Credentials</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
 
           ${renderFormModalHtml({
+            errorId: 'conn-actions-error',
             id: 'conn-actions-modal',
             title: 'Saved Actions Editor',
             subtitle: 'Define named actions so AI agents can call them via connection_action_run.',
@@ -932,7 +933,6 @@ export function renderConnectorDashboardView(state) {
                 <input id="conn-action-desc" type="text" data-no-autosave="true" placeholder="Returns open issues for a repository" />
               </div>
             </div>
-            <div id="conn-actions-error" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>
           </div>`,
             footerHtml: `<button type="button" class="btn danger" data-action="conn-action-delete">Delete</button>
               <button type="button" class="btn primary" data-action="conn-action-save">Save Action</button>
@@ -950,7 +950,7 @@ export function renderConnectorDashboardView(state) {
         <div class="sec-body">
           <div class="field-desc">Federate external <code>mcp-stdio</code> or <code>mcp-http</code> MCP servers through Local Connector with policy allow/blocklists, Read-Only Mode, and Approval Queue guardrails.</div>
           <div class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="External MCP Servers">
-            <table>
+            <table aria-label="Connector actions">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Server</th>
@@ -1007,7 +1007,7 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Built-in Presets">
-            <table>
+            <table aria-label="OpenAPI endpoints">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Preset</th>

@@ -597,7 +597,7 @@ export function renderExtraToolsCardHtml(extraTools) {
               ${renderTableWrapHtml({
                 label: 'Extra Tools',
                 className: 'synthetic-tools-table-wrap',
-                tableHtml: `<table class="synthetic-tools-table">
+                tableHtml: `<table class="synthetic-tools-table" aria-label="Synthetic tools">
                   <thead>
                     <tr>
                       <th scope="col">Tool</th>
@@ -1040,7 +1040,7 @@ export function renderAuditSection(opts) {
           </div>
           ${renderTableWrapHtml({
             label: 'Audit Log',
-            tableHtml: `<table class="audit-table">
+            tableHtml: `<table class="audit-table" aria-label="Audit log entries">
               ${renderAuditTableHeadHtml()}
               <tbody id="${tbodyId}">${rowsHtml}</tbody>
             </table>${dataScriptHtml}`,
@@ -2296,7 +2296,9 @@ export function renderServiceClientScript(opts) {
           if (nextChecked) currentDisabledTools.delete(tool);
           else currentDisabledTools.add(tool);
           syncToolGroupCheckboxes(target.closest('.subpanel[data-tool-group]') || document);
+          target.disabled = true;
           void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
+            target.disabled = false;
             if (!ok) {
               target.checked = !nextChecked;
               if (pill) pill.classList.toggle('disabled', nextChecked);
@@ -2329,7 +2331,11 @@ export function renderServiceClientScript(opts) {
             }
           }
           syncToolGroupCheckboxes(panel);
+          target.disabled = true;
+          for (const { cb } of prevStates) cb.disabled = true;
           void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
+            target.disabled = false;
+            for (const { cb } of prevStates) cb.disabled = false;
             if (!ok) {
               currentDisabledTools = prevDisabledSnapshot;
               for (const { cb, checked } of prevStates) {
@@ -2352,7 +2358,10 @@ export function renderServiceClientScript(opts) {
           const titleEl = toggleField ? toggleField.querySelector('.toggle-title') : null;
           const prevTitleText = titleEl ? titleEl.textContent : null;
           const rollbackRo = isRoToggle ? applyReadOnlyOverviewState(target.checked) : null;
-          void saveSettings(collectAutoSavePatch()).then((ok) => {
+          const patchPayload = collectAutoSavePatch();
+          if (isCheckbox) target.disabled = true;
+          void saveSettings(patchPayload).then((ok) => {
+            if (isCheckbox) target.disabled = false;
             if (!ok) {
               if (rollbackRo) rollbackRo();
               if (isCheckbox && prevChecked !== null) {
@@ -2415,6 +2424,7 @@ export function renderServiceClientScript(opts) {
         }
         if (action === 'toggle-reveal') {
           revealToken = !revealToken;
+          btn.setAttribute('aria-pressed', revealToken ? 'true' : 'false');
           renderConnector();
           return;
         }
@@ -2467,9 +2477,20 @@ export function renderServiceClientScript(opts) {
         }
         if (action === 'toggle-readonly-btn') {
           const val = btn.getAttribute('data-value') === 'true';
+          const roCb = document.querySelector('input[data-autosave-key="readOnly"]');
+          const prevRoCb = roCb instanceof HTMLInputElement ? roCb.checked : null;
+          if (roCb instanceof HTMLInputElement) roCb.checked = val;
           const rollback = applyReadOnlyOverviewState(val);
-          const ok = await saveSettings({ readOnly: val });
-          if (!ok) rollback();
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          try {
+            const ok = await saveSettings({ readOnly: val });
+            if (!ok) {
+              if (roCb instanceof HTMLInputElement && prevRoCb !== null) roCb.checked = prevRoCb;
+              rollback();
+            }
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          }
           return;
         }
         if (action === 'toggle-elevated') {
@@ -2485,6 +2506,7 @@ export function renderServiceClientScript(opts) {
           const metricEl = card ? card.querySelector('.metric') : null;
           const prevMetricText = metricEl ? metricEl.textContent : null;
           const labelSpan = btn.querySelector('.btn-label-hide-sm');
+          const hadLabelSpan = Boolean(labelSpan);
           const hasSvg = Boolean(btn.querySelector('svg'));
           const prevBtnText = labelSpan ? labelSpan.textContent : btn.textContent;
           const prevAriaLabel = btn.getAttribute('aria-label');
@@ -2546,7 +2568,8 @@ export function renderServiceClientScript(opts) {
             if (statusCard && prevCardClass !== null) statusCard.className = prevCardClass;
             btn.classList.toggle('danger', prevDanger);
             const targetSpan = btn.querySelector('.btn-label-hide-sm');
-            if (targetSpan) targetSpan.textContent = prevBtnText;
+            if (targetSpan && !hadLabelSpan) targetSpan.remove();
+            else if (targetSpan) targetSpan.textContent = prevBtnText;
             else if (!hasSvg) btn.textContent = prevBtnText;
             if (prevAriaLabel === null) btn.removeAttribute('aria-label');
             else btn.setAttribute('aria-label', prevAriaLabel);

@@ -341,5 +341,5 @@ export function renderStructuredDiffHtml(oldText, newText, options = {}) {
   }
 
   const tableClass = mode === 'split' ? 'diff-table diff-split' : 'diff-table diff-unified';
-  return `<div class="table-wrap lmcp-diff"><table class="${tableClass}"><tbody>${htmlRows.join('')}</tbody></table></div>`;
+  return `<div class="table-wrap lmcp-diff"><table class="${tableClass}" aria-label="Diff comparison"><tbody>${htmlRows.join('')}</tbody></table></div>`;
 }
