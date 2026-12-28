@@ -48,7 +48,7 @@ describe('WebhookNotifier & Alert Webhooks (Priority 6B)', () => {
       {
         id: 'w3',
         type: 'telegram',
-        url: buildUrl('https', 'tg.example.test'),
+        url: 'https://api.telegram.org',
         chatId: '987654',
         secret: '123456:BOT_SECRET',
       },
@@ -56,6 +56,20 @@ describe('WebhookNotifier & Alert Webhooks (Priority 6B)', () => {
     );
     assert.ok(tg.url.includes('/bot123456%3ABOT_SECRET/sendMessage'));
     assert.equal(JSON.parse(tg.body).chat_id, '987654');
+    assert.throws(
+      () =>
+        buildWebhookRequest(
+          {
+            id: 'w3-bad',
+            type: 'telegram',
+            url: buildUrl('https', 'evil.example.test'),
+            chatId: '987654',
+            secret: '123456:BOT_SECRET',
+          },
+          { event: 'job_completed', title: 'Job Done', message: 'Build succeeded', timestamp: ts }
+        ),
+      /api\.telegram\.org/
+    );
 
     const generic = buildWebhookRequest(
       { id: 'w4', type: 'generic', url: buildUrl('https', 'hooks.example.test', '/alert'), secret: 'signing-secret' },

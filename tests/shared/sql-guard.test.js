@@ -120,4 +120,18 @@ describe('sql-guard', () => {
     const legitEscaped = validateReadOnlySql("SELECT 'it\\'s ok' AS greeting", { dialect: 'mysql' });
     assert.equal(legitEscaped.ok, true);
   });
+
+  it('blocks SELECT INTO, PostgreSQL DoS/session-admin functions, and MariaDB executable comments', () => {
+    assert.equal(validateReadOnlySql('SELECT * INTO leaked FROM users', { dialect: 'postgres' }).ok, false);
+    assert.equal(validateReadOnlySql('SELECT pg_sleep(5)', { dialect: 'postgres' }).ok, false);
+    assert.equal(validateReadOnlySql('SELECT pg_terminate_backend(123)', { dialect: 'postgres' }).ok, false);
+    assert.equal(
+      validateReadOnlySql("SELECT set_config('log_statement', 'none', false)", { dialect: 'postgres' }).ok,
+      false
+    );
+    assert.equal(
+      validateReadOnlySql('SELECT 1 /*M!50000 UNION SELECT 2; DROP TABLE users */', { dialect: 'mysql' }).ok,
+      false
+    );
+  });
 });

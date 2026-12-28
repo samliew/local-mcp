@@ -15,6 +15,7 @@ import {
   resolveMeshCtrlEntry,
 } from '../../scripts/setup-meshcentral.mjs';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../shared/settings-store.js';
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 import { assertSafeCliArg as assertSafeSharedCliArg } from '../shared/subprocess-runner.js';
 import { redactMeshCentralLog } from './meshcentral-manager.js';
 
@@ -576,6 +577,7 @@ export class MeshCtrlClient {
     try {
       return await this._execFile(this._nodeExecPath, [this._meshctrlEntry, action, ...args, ...authArgs], {
         cwd: opts.cwd ?? this._paths.baseDir,
+        env: buildMinimalSubprocessEnv(),
         timeout: opts.timeoutMs ?? this._timeoutMs,
         windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,

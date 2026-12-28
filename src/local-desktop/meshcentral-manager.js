@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from '../shared/force-stop.js';
 import { processRegistry } from '../shared/process-registry.js';
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 import {
   ensureDefaultDeviceGroup,
   ensureMeshCentralBootstrapped,
@@ -678,6 +679,7 @@ export class MeshCentralManager extends EventEmitter {
       ];
       const execOpts = {
         cwd: this._paths.baseDir,
+        env: buildMinimalSubprocessEnv(),
         timeout: boundedMs,
         windowsHide: true,
         maxBuffer: 2 * 1024 * 1024,

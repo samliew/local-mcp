@@ -51,7 +51,11 @@ export function createNdjsonParser(onMessage, opts = {}) {
     if (!trimmed) return;
     const byteLen = Buffer.byteLength(trimmed, 'utf8');
     if (byteLen > maxLineBytes) {
-      onError?.(new Error(`NDJSON frame exceeded maximum allowed size (${byteLen} > ${maxLineBytes} bytes).`));
+      const overflowErr = Object.assign(
+        new Error(`NDJSON frame exceeded maximum allowed size (${byteLen} > ${maxLineBytes} bytes).`),
+        { code: 'ERR_NDJSON_FRAME_TOO_LARGE' }
+      );
+      onError?.(overflowErr);
       return;
     }
     /** @type {any} */
@@ -80,7 +84,11 @@ export function createNdjsonParser(onMessage, opts = {}) {
             lineBuf = '';
             lineBytes = 0;
             overflowing = true;
-            onError?.(new Error(`NDJSON frame exceeded maximum allowed size (> ${maxLineBytes} bytes).`));
+            onError?.(
+              Object.assign(new Error(`NDJSON frame exceeded maximum allowed size (> ${maxLineBytes} bytes).`), {
+                code: 'ERR_NDJSON_FRAME_TOO_LARGE',
+              })
+            );
           } else {
             lineBuf += tail;
           }

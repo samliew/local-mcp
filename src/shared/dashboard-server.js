@@ -1680,6 +1680,7 @@ export class DashboardServer {
               hasIssue,
               globalReadOnly: Boolean(snapSettings?.readOnlyMode),
               isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
               canRunMaintenance: this._isMaintenanceAuthorized(req),
             })
           )
@@ -1698,6 +1699,8 @@ export class DashboardServer {
             /** @type {unknown} */ ({
               ...maybeRedactSsrState(await this._controller.getFolderDashboardState()),
               isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
             })
           )
         );
@@ -1711,11 +1714,15 @@ export class DashboardServer {
           return;
         }
         const html = renderTerminalDashboardView(
-          /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ ({
-            ...maybeRedactSsrState(await this._controller.getTerminalDashboardState()),
-            isSameMachine: sameMachine,
-            isWindows: process.platform === 'win32',
-          })
+          /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ (
+            /** @type {unknown} */ ({
+              ...maybeRedactSsrState(await this._controller.getTerminalDashboardState()),
+              isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
+              isWindows: process.platform === 'win32',
+            })
+          )
         );
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -1727,11 +1734,15 @@ export class DashboardServer {
           return;
         }
         const html = renderDesktopDashboardView(
-          /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ ({
-            ...maybeRedactSsrState(await this._controller.getDesktopDashboardState()),
-            isSameMachine: sameMachine,
-            isWindows: process.platform === 'win32',
-          })
+          /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ (
+            /** @type {unknown} */ ({
+              ...maybeRedactSsrState(await this._controller.getDesktopDashboardState()),
+              isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
+              isWindows: process.platform === 'win32',
+            })
+          )
         );
         await sendDashboardHtml(req, res, 200, html);
         return;
@@ -1747,6 +1758,8 @@ export class DashboardServer {
             /** @type {unknown} */ ({
               ...maybeRedactSsrState(await this._controller.getDownloadDashboardState()),
               isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
             })
           )
         );
@@ -1765,6 +1778,8 @@ export class DashboardServer {
             dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
             ...connectorState,
             isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
           })
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1780,6 +1795,8 @@ export class DashboardServer {
           /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ ({
             ...maybeRedactSsrState(await this._controller.getSshDashboardState()),
             isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
           })
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1796,6 +1813,8 @@ export class DashboardServer {
             /** @type {unknown} */ ({
               ...maybeRedactSsrState(await this._controller.getDbDashboardState()),
               isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
             })
           )
         );
@@ -1812,6 +1831,8 @@ export class DashboardServer {
           /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ ({
             ...maybeRedactSsrState(await this._controller.getAutomationDashboardState()),
             isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
           })
         );
         await sendDashboardHtml(req, res, 200, html);
@@ -1854,7 +1875,7 @@ export class DashboardServer {
       }
 
       if (method === 'GET' && pathname === '/connector/oauth/callback') {
-        if (!this._isTrustedLocalRequest(req)) {
+        if (!isSameMachineRequest(req)) {
           sendJson(res, 403, { error: 'OAuth callback is only allowed from this computer (loopback).' });
           return;
         }

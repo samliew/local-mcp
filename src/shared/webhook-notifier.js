@@ -141,8 +141,18 @@ export function buildWebhookRequest(target, alert) {
     const chatId = String(target.chatId || '').trim();
     if (!token) throw new Error('Telegram target requires a bot token in secret.');
     if (!chatId) throw new Error('Telegram target requires a chatId.');
-    const base = String(target.url || 'https://api.telegram.org').replace(/\/+$/, '');
-    const url = `${base}/bot${encodeURIComponent(token)}/sendMessage`;
+    if (target.url) {
+      let parsedTg;
+      try {
+        parsedTg = new URL(String(target.url));
+      } catch {
+        throw new Error('Telegram target URL must be https://api.telegram.org.');
+      }
+      if (parsedTg.protocol !== 'https:' || parsedTg.hostname.toLowerCase() !== 'api.telegram.org') {
+        throw new Error('Telegram target URL must be pinned to https://api.telegram.org.');
+      }
+    }
+    const url = `https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`;
     const body = JSON.stringify({
       chat_id: chatId,
       text: message ? `${title}\n${message}` : title,

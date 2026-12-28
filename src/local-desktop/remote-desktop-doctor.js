@@ -17,6 +17,7 @@ import {
 } from '../../scripts/setup-meshcentral.mjs';
 import { buildManualElevationCommand, getSystemPowerShellPath, runElevated } from '../shared/elevation.js';
 import { buildServiceSelfRepairResult, resolvePortConflict } from '../shared/self-repair.js';
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 import { resolveNpmInvocation } from '../shared/update-manager.js';
 import { buildManualAgentCommand, installLocalMeshAgent } from './meshagent-installer.js';
 import { MESHCENTRAL_NOT_INSTALLED_MESSAGE, redactMeshCentralLog } from './meshcentral-manager.js';
@@ -107,6 +108,7 @@ const POSIX_AGENT_SERVICE_NAME = 'meshagent';
  */
 async function defaultExecFile(file, args, options) {
   const { stdout, stderr } = await execFileAsync(file, args, {
+    env: buildMinimalSubprocessEnv(),
     ...options,
     shell: false,
     encoding: 'utf8',

@@ -85,7 +85,7 @@ export const DEFAULT_DEVICE_GROUP_CONSENT = 69;
  * @typedef {(
  *   file: string,
  *   args: string[],
- *   options: { cwd?: string, timeout?: number, windowsHide?: boolean, maxBuffer?: number, signal?: AbortSignal }
+ *   options: { cwd?: string, env?: NodeJS.ProcessEnv, timeout?: number, windowsHide?: boolean, maxBuffer?: number, signal?: AbortSignal }
  * ) => Promise<{ stdout: string, stderr: string }>} ExecFileRunner
  */
 

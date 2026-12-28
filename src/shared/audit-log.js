@@ -59,7 +59,7 @@ const INLINE_CREDENTIAL_PATTERNS = [
     replace: '$1[REDACTED]',
   },
   {
-    re: /([a-z][a-z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
+    re: /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
     replace: '$1$2:[REDACTED]@',
   },
   {

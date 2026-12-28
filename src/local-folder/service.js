@@ -449,18 +449,32 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
+   * Returns a caller-scoped MountManager view enforcing `enforceRemoteTargetOptIn` for remote clients.
+   *
+   * @param {{ isRemoteClient?: boolean, isLocalhost?: boolean } | undefined} caller
+   * @returns {MountManager}
+   */
+  _getScopedMounts(caller) {
+    const enforceRemote = this._isEnforceRemoteTargetOptIn();
+    if (caller?.isRemoteClient && enforceRemote) {
+      return /** @type {MountManager} */ (
+        /** @type {unknown} */ (
+          this.mounts.createScopedView(
+            (m) => isTargetAllowedForCaller(m, caller, { enforceRemoteTargetOptIn: true, defaultAllow: false }),
+            { deniedMessage: 'Mount is not available to remote AI clients.' }
+          )
+        )
+      );
+    }
+    return this.mounts;
+  }
+
+  /**
    * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
-    const enforceRemote = this._isEnforceRemoteTargetOptIn();
-    const scopedMounts =
-      runtime.isRemoteClient && enforceRemote
-        ? this.mounts.createScopedView(
-            (m) => isTargetAllowedForCaller(m, runtime, { enforceRemoteTargetOptIn: true, defaultAllow: false }),
-            { deniedMessage: 'Mount is not available to remote AI clients.' }
-          )
-        : this.mounts;
+    const scopedMounts = this._getScopedMounts(runtime);
     return {
       mounts: scopedMounts,
       snapshots: this.snapshots,
@@ -581,7 +595,7 @@ export class LocalFolderService extends McpServiceBase {
    * @param {unknown} id
    * @param {string} method
    * @param {Record<string, unknown>} params
-   * @param {{ scopes: string[] }} authContext
+   * @param {{ scopes: string[], isRemoteClient?: boolean, isLocalhost?: boolean }} authContext
    * @returns {Promise<Record<string, unknown> | undefined>}
    */
   async _handleExtendedRpc(id, method, params, authContext) {
@@ -635,7 +649,7 @@ export class LocalFolderService extends McpServiceBase {
    * @param {unknown} id
    * @param {string} method
    * @param {Record<string, unknown>} params
-   * @param {{ scopes: string[] }} authContext
+   * @param {{ scopes: string[], isRemoteClient?: boolean, isLocalhost?: boolean }} authContext
    * @returns {Promise<Record<string, unknown>>}
    */
   async _dispatchResourceRpc(id, method, params, authContext) {
@@ -663,8 +677,9 @@ export class LocalFolderService extends McpServiceBase {
           },
         };
       }
+      const scopedMounts = this._getScopedMounts(authContext);
       if (method === 'resources/list') {
-        const fileResources = await listAllResources(this.mounts, opts);
+        const fileResources = await listAllResources(scopedMounts, opts);
         const all = [...fileResources, ...this._listUiResources()];
         const { page, nextCursor } = paginate(
           all,
@@ -681,7 +696,7 @@ export class LocalFolderService extends McpServiceBase {
         }
         return { jsonrpc: '2.0', id, result: { contents: uiRes.contents } };
       }
-      const contents = await readResourceContents(this.mounts, uri, opts);
+      const contents = await readResourceContents(scopedMounts, uri, opts);
       return { jsonrpc: '2.0', id, result: { contents: [contents] } };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -694,7 +709,7 @@ export class LocalFolderService extends McpServiceBase {
    * @param {unknown} id
    * @param {string} method
    * @param {Record<string, unknown>} params
-   * @param {{ scopes: string[] }} authContext
+   * @param {{ scopes: string[], isRemoteClient?: boolean, isLocalhost?: boolean }} authContext
    * @returns {Promise<Record<string, unknown>>}
    */
   async _dispatchResourceSubscription(id, method, params, authContext) {
@@ -715,7 +730,8 @@ export class LocalFolderService extends McpServiceBase {
     try {
       if (this._subscriptions.has(uri)) return { jsonrpc: '2.0', id, result: {} };
       const parsed = parseResourceUri(uri);
-      const { absPath, relPath } = await this.mounts.resolvePath({
+      const scopedMounts = this._getScopedMounts(authContext);
+      const { absPath, relPath } = await scopedMounts.resolvePath({
         mount: parsed.mount,
         path: parsed.path,
         mustExist: true,
@@ -764,7 +780,7 @@ export class LocalFolderService extends McpServiceBase {
   /**
    * @param {unknown} id
    * @param {Record<string, unknown>} params
-   * @param {{ scopes: string[] }} authContext
+   * @param {{ scopes: string[], isRemoteClient?: boolean, isLocalhost?: boolean }} authContext
    * @returns {Promise<Record<string, unknown>>}
    */
   async _dispatchCompletion(id, params, authContext) {
@@ -777,7 +793,8 @@ export class LocalFolderService extends McpServiceBase {
     }
     const arg = /** @type {{ name?: string, value?: string }} */ (params.argument ?? {});
     const context = /** @type {{ arguments?: Record<string, string> }} */ (params.context ?? {}).arguments ?? {};
-    const all = await completeArgument(this.mounts, String(arg.name ?? ''), String(arg.value ?? ''), context, {
+    const scopedMounts = this._getScopedMounts(authContext);
+    const all = await completeArgument(scopedMounts, String(arg.name ?? ''), String(arg.value ?? ''), context, {
       secretGuardEnabled: this.secretGuardEnabled,
     });
     const values = all.slice(0, 100);

@@ -173,9 +173,8 @@ export class ConnectorOAuthManager {
     /** @type {string | null} */
     let matchedKey = null;
     for (const key of this._pending.keys()) {
-      if (timingSafeEqualStr(key, rawState)) {
+      if (timingSafeEqualStr(key, rawState) && matchedKey === null) {
         matchedKey = key;
-        break;
       }
     }
     if (!matchedKey) {
@@ -310,6 +309,14 @@ export class ConnectorOAuthManager {
     let revokedRemotely = false;
     if (revokeUrl && tokenToRevoke) {
       try {
+        const parsedRevoke = new URL(revokeUrl);
+        const isLoopbackRevoke =
+          parsedRevoke.hostname === '127.0.0.1' ||
+          parsedRevoke.hostname === 'localhost' ||
+          parsedRevoke.hostname === '[::1]';
+        if (parsedRevoke.protocol !== 'https:' && !(parsedRevoke.protocol === 'http:' && isLoopbackRevoke)) {
+          throw new Error(`Connector OAuth revokeUrl must use https:// (got ${parsedRevoke.protocol}).`);
+        }
         const body = new URLSearchParams({ token: tokenToRevoke }).toString();
         const res = await this._fetchFn(revokeUrl, {
           method: 'POST',
@@ -358,6 +365,14 @@ export class ConnectorOAuthManager {
     if (!oa || !oa.tokenUrl) {
       throw new Error(`Connection "${conn.id}" is missing oauth2.tokenUrl.`);
     }
+    const parsedTokenUrl = new URL(oa.tokenUrl);
+    const isLoopbackToken =
+      parsedTokenUrl.hostname === '127.0.0.1' ||
+      parsedTokenUrl.hostname === 'localhost' ||
+      parsedTokenUrl.hostname === '[::1]';
+    if (parsedTokenUrl.protocol !== 'https:' && !(parsedTokenUrl.protocol === 'http:' && isLoopbackToken)) {
+      throw new Error(`Connector OAuth tokenUrl must use https:// (got ${parsedTokenUrl.protocol}).`);
+    }
     const params = new URLSearchParams(formParams);
     /** @type {Record<string, string>} */
     const headers = {
@@ -398,8 +413,10 @@ export class ConnectorOAuthManager {
 
     if (res.status < 200 || res.status >= 300) {
       let errCode = String(data.error_description || data.error || `HTTP ${res.status}`);
-      if (clientSecret && errCode.includes(clientSecret)) {
-        errCode = errCode.split(clientSecret).join('[REDACTED]');
+      for (const secretVal of [clientSecret, formParams.refresh_token, formParams.code, formParams.code_verifier]) {
+        if (typeof secretVal === 'string' && secretVal.length >= 4 && errCode.includes(secretVal)) {
+          errCode = errCode.split(secretVal).join('[REDACTED]');
+        }
       }
       errCode = errCode.replace(
         /\b(?:Bearer|access_token|refresh_token)\s*[:=]?\s*[A-Za-z0-9._~+/-]{12,}\b/gi,

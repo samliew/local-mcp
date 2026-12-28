@@ -1,6 +1,6 @@
 // @ts-check
 import { constants } from 'node:fs';
-import { open, realpath, writeFile } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -462,7 +462,13 @@ export function createSshTools(options) {
           throw new Error(`Mount "${writeMount.name}" is read-only.`);
         }
         await assertNotInsideLocalMcpDataDir(writeAbsPath);
-        await writeFile(writeAbsPath, fetched.data);
+        const writeFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0);
+        const fh = await open(writeAbsPath, writeFlags, 0o600);
+        try {
+          await fh.writeFile(fetched.data);
+        } finally {
+          await fh.close();
+        }
         onMetric('sftpWrite');
         return {
           ok: true,

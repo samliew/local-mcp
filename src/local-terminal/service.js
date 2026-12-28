@@ -307,6 +307,7 @@ export class LocalTerminalService extends McpServiceBase {
           'terminal_exec',
           'terminal_exec_batch',
           'terminal_run_task',
+          'terminal_run_checks',
           'terminal_create_preset',
         ]);
         const grantable = !isElevated && !nonGrantableTools.has(toolName);

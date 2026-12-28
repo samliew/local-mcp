@@ -51,7 +51,7 @@ export function validatePostgresConnectionString(dsn, requireSsl) {
   }
   if (requireSsl) {
     const sslmode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
-    if (sslmode === 'disable' || sslmode === 'allow' || sslmode === 'prefer') {
+    if (sslmode === 'disable' || sslmode === 'allow' || sslmode === 'prefer' || sslmode === 'no-verify') {
       throw new Error(`connectionString sslmode="${sslmode}" conflicts with TLS enabled.`);
     }
   }

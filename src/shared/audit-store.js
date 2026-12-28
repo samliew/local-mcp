@@ -2,6 +2,7 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { scrubSecretsDeep } from './audit-log.js';
 import { clampInt } from './mcp-service-base.js';
 
 /**
@@ -628,6 +629,7 @@ export class AuditStore {
    * @param {number} [maxRows]
    */
   saveWorkflowRun(record, maxRows = 200) {
+    const scrubbed = scrubSecretsDeep(record, null, { redactInline: true });
     this._db
       .prepare(
         `INSERT OR REPLACE INTO workflow_runs (
@@ -643,7 +645,7 @@ export class AuditStore {
         String(record.startedAt),
         record.finishedAt ? String(record.finishedAt) : null,
         Number(record.durationMs ?? 0),
-        JSON.stringify(record)
+        JSON.stringify(scrubbed)
       );
     const keep = clampInt(maxRows, 10, 1000, 200);
     this._db

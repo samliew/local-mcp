@@ -42,6 +42,7 @@ const FORBIDDEN_READ_KEYWORDS = new Set([
   'UNLOCK',
   'OUTFILE',
   'DUMPFILE',
+  'INTO',
 ]);
 
 const DESTRUCTIVE_DDL_KEYWORDS = new Set(['DROP', 'TRUNCATE', 'ALTER', 'ATTACH', 'DETACH', 'GRANT', 'REVOKE']);
@@ -86,6 +87,12 @@ export const FORBIDDEN_READ_FUNCTIONS = new Set([
   'DBLINK_EXEC',
   'DBLINK_CONNECT',
   'LOAD_FILE',
+  'PG_SLEEP',
+  'PG_SLEEP_FOR',
+  'PG_SLEEP_UNTIL',
+  'PG_TERMINATE_BACKEND',
+  'PG_CANCEL_BACKEND',
+  'SET_CONFIG',
 ]);
 
 /**
@@ -147,9 +154,9 @@ export function lexSql(sql, options = {}) {
 
     // Block comment: /* ... */ (lex inner tokens for MySQL executable comments /*!50000 ... */)
     if (ch === '/' && src[i + 1] === '*') {
-      if (src[i + 2] === '!') {
+      if (src[i + 2] === '!' || (src[i + 2] === 'M' && src[i + 3] === '!')) {
         execCommentDepth += 1;
-        i += 3;
+        i += src[i + 2] === 'M' ? 4 : 3;
         while (i < src.length && src[i] >= '0' && src[i] <= '9') i += 1;
         continue;
       }
@@ -414,9 +421,9 @@ export function extractSqlIdentifiers(sql, options = {}) {
       continue;
     }
     if (ch === '/' && src[i + 1] === '*') {
-      if (src[i + 2] === '!') {
+      if (src[i + 2] === '!' || (src[i + 2] === 'M' && src[i + 3] === '!')) {
         execCommentDepth += 1;
-        i += 3;
+        i += src[i + 2] === 'M' ? 4 : 3;
         while (i < src.length && src[i] >= '0' && src[i] <= '9') i += 1;
         continue;
       }

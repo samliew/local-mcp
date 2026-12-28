@@ -295,17 +295,25 @@ export class ApprovalQueue extends EventEmitter {
     }
 
     const wfGrant = this._workflowGrantAls.getStore();
-    if (wfGrant && !request.elevated && (!wfGrant.toolName || wfGrant.toolName === request.toolName)) {
+    if (
+      wfGrant &&
+      !request.elevated &&
+      typeof wfGrant.toolName === 'string' &&
+      wfGrant.toolName.length > 0 &&
+      wfGrant.toolName === request.toolName
+    ) {
       return Promise.resolve({
         approved: true,
         reason: `Pre-approved by workflow run ${wfGrant.runId} (step ${wfGrant.stepId}).`,
       });
     }
 
-    const scopeKey =
-      typeof request.scopeKey === 'string' && request.scopeKey.trim()
-        ? request.scopeKey.trim().slice(0, 200)
-        : `tool:${request.toolName}`;
+    const rawScopeKey = typeof request.scopeKey === 'string' ? request.scopeKey.trim() : '';
+    const scopeKey = rawScopeKey
+      ? rawScopeKey.length > 200
+        ? `${rawScopeKey.slice(0, 180)}:${crypto.createHash('sha256').update(rawScopeKey).digest('hex').slice(0, 16)}`
+        : rawScopeKey
+      : `tool:${request.toolName}`;
     const grantable = request.grantable !== false;
     const maxGrantTtlMs =
       typeof request.maxGrantTtlMs === 'number' && Number.isFinite(request.maxGrantTtlMs) && request.maxGrantTtlMs > 0

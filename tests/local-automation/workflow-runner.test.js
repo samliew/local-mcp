@@ -251,4 +251,50 @@ describe('WorkflowRunner fail-closed unknown tool classification', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('redacts inline secrets and truncates oversized step outputs in persisted workflow runs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-store-scrub-'));
+    try {
+      const store = new WorkflowStore({ dataDir: tmpDir });
+      const huge = 'x'.repeat(80 * 1024);
+      store.recordRun({
+        runId: 'run-scrub-1',
+        workflowId: 'wf-scrub',
+        workflowName: 'Scrub Test',
+        trigger: 'mcp',
+        status: 'completed',
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs: 12,
+        error: null,
+        steps: {
+          s1: {
+            stepId: 's1',
+            service: 'connector',
+            tool: 'connector_request',
+            ok: true,
+            skipped: false,
+            durationMs: 10,
+            attempts: 1,
+            output: {
+              apiKey: 'sk-super-secret-value-1234567890',
+              token: 'ghp_1234567890abcdef1234567890abcdef1234',
+              header: 'Authorization: Bearer my-secret-jwt-token-value',
+              big: huge,
+            },
+          },
+        },
+      });
+
+      const [saved] = store.listRuns({ workflowId: 'wf-scrub', limit: 1 });
+      assert.ok(saved);
+      const raw = JSON.stringify(saved);
+      assert.ok(!raw.includes('sk-super-secret-value-1234567890'));
+      assert.ok(!raw.includes('ghp_1234567890abcdef1234567890abcdef1234'));
+      assert.ok(!raw.includes('my-secret-jwt-token-value'));
+      assert.ok(raw.includes('truncated for storage'));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

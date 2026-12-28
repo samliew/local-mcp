@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { scrubSecretsDeep } from '../shared/audit-log.js';
 import {
   WORKFLOW_ID_RE,
   parseWorkflowDocument,
@@ -15,6 +16,33 @@ import {
 } from './schema.js';
 
 export const MAX_WORKFLOW_RUN_HISTORY = 200;
+const MAX_STORED_STEP_OUTPUT_BYTES = 64 * 1024;
+
+/**
+ * Redacts secrets and caps oversized per-step outputs before persisting a run record.
+ *
+ * @param {import('./schema.js').WorkflowRunRecord} record
+ * @returns {import('./schema.js').WorkflowRunRecord}
+ */
+function sanitizeRunRecordForStorage(record) {
+  const scrubbed = /** @type {import('./schema.js').WorkflowRunRecord} */ (
+    scrubSecretsDeep(record, null, { redactInline: true })
+  );
+  if (scrubbed && scrubbed.steps && typeof scrubbed.steps === 'object') {
+    for (const stepRec of Object.values(scrubbed.steps)) {
+      if (!stepRec || stepRec.output === undefined) continue;
+      try {
+        const serialized = typeof stepRec.output === 'string' ? stepRec.output : JSON.stringify(stepRec.output);
+        if (typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') > MAX_STORED_STEP_OUTPUT_BYTES) {
+          stepRec.output = `${serialized.slice(0, MAX_STORED_STEP_OUTPUT_BYTES)}… [truncated for storage]`;
+        }
+      } catch {
+        stepRec.output = '[unserializable output]';
+      }
+    }
+  }
+  return scrubbed;
+}
 
 /**
  * @param {string} p
@@ -225,20 +253,21 @@ export class WorkflowStore {
    * @param {import('./schema.js').WorkflowRunRecord} record
    */
   recordRun(record) {
+    const safeRecord = sanitizeRunRecordForStorage(record);
     const store = this._getAuditStore();
     if (store && typeof store.saveWorkflowRun === 'function') {
       try {
-        store.saveWorkflowRun(record, MAX_WORKFLOW_RUN_HISTORY);
+        store.saveWorkflowRun(safeRecord, MAX_WORKFLOW_RUN_HISTORY);
         return;
       } catch {
         // Fallback to in-memory ring buffer if SQLite is unavailable
       }
     }
-    const idx = this._memoryRuns.findIndex((r) => r.runId === record.runId);
+    const idx = this._memoryRuns.findIndex((r) => r.runId === safeRecord.runId);
     if (idx !== -1) {
-      this._memoryRuns[idx] = record;
+      this._memoryRuns[idx] = safeRecord;
     } else {
-      this._memoryRuns.unshift(record);
+      this._memoryRuns.unshift(safeRecord);
       if (this._memoryRuns.length > MAX_WORKFLOW_RUN_HISTORY) {
         this._memoryRuns.length = MAX_WORKFLOW_RUN_HISTORY;
       }

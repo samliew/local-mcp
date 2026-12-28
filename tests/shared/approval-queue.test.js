@@ -200,7 +200,7 @@ describe('ApprovalQueue', () => {
 
 it('ApprovalQueue.runWithWorkflowGrant auto-approves non-elevated requests inside grant context', async () => {
   const q = new ApprovalQueue();
-  const res = await q.runWithWorkflowGrant({ runId: 'run-123', stepId: 'step_1' }, () =>
+  const res = await q.runWithWorkflowGrant({ runId: 'run-123', stepId: 'step_1', toolName: 'folder_write_file' }, () =>
     q.requestApproval({
       toolName: 'folder_write_file',
       argsSummary: 'test.txt',
@@ -211,6 +211,17 @@ it('ApprovalQueue.runWithWorkflowGrant auto-approves non-elevated requests insid
   assert.equal(res.approved, true);
   assert.match(res.reason || '', /Pre-approved by workflow run run-123/);
   assert.equal(q.getPending().length, 0);
+
+  // Missing toolName must fail closed (not wildcard auto-approve)
+  const denied = await q.runWithWorkflowGrant({ runId: 'run-123', stepId: 'step_2' }, () =>
+    q.requestApproval({
+      toolName: 'folder_write_file',
+      argsSummary: 'test.txt',
+      clientIp: '127.0.0.1',
+      timeoutMs: 30,
+    })
+  );
+  assert.equal(denied.approved, false);
 });
 
 it('ApprovalQueue enforces maxGrantTtlMs on snapshots and clamps granted TTLs (including Infinity)', async () => {

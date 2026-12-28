@@ -344,4 +344,28 @@ describe('Local Connector OAuth 2.0 manager', () => {
       /Missing access_token/i
     );
   });
+
+  it('rejects non-HTTPS non-loopback tokenUrl endpoints', async () => {
+    const store = new ConnectionStore({ settingsStore: /** @type {any} */ (createSettingsStub()) });
+    await store.upsert({
+      id: 'oa-http',
+      name: 'OA Plain HTTP',
+      kind: 'rest',
+      baseUrl: 'https://example.com',
+      auth: {
+        type: 'oauth2',
+        oauth2: {
+          grant: 'client_credentials',
+          clientId: 'cid',
+          tokenUrl: 'http://auth.example.com/token',
+        },
+      },
+    });
+    const oauth = new ConnectorOAuthManager({
+      connectionStore: store,
+      fetchFn: /** @type {any} */ (async () => ({ status: 200, headers: {}, body: Buffer.from('{}') })),
+      getBlockedLocalPorts: () => new Set(),
+    });
+    await assert.rejects(() => oauth.getAccessToken(/** @type {any} */ (store.get('oa-http'))), /HTTPS/i);
+  });
 });

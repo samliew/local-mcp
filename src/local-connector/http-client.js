@@ -246,7 +246,8 @@ export class ConnectorHttpClient {
       };
 
       // Inject auth
-      const injectedAuthHeaders = await this._injectAuth(conn, targetUrl, mergedHeaders);
+      const injectedAuthHeaders = await this._injectAuth(conn, targetUrl, mergedHeaders, scrubList);
+      const hasQueryApiKey = conn.auth.type === 'apiKey' && (conn.auth.apiKey?.in ?? 'header') === 'query';
 
       /** @type {string | Buffer | undefined} */
       let outboundBody;
@@ -284,6 +285,7 @@ export class ConnectorHttpClient {
           maxBytes,
           timeoutMs,
           signal: req.signal,
+          ...(hasQueryApiKey ? { maxRedirects: 0 } : {}),
           allowPrivate: true,
           blockedLocalPorts: this._getBlockedLocalPorts,
           blockMetadataIps: true,
@@ -432,8 +434,9 @@ export class ConnectorHttpClient {
    * @param {import('../shared/settings-store.js').ConnectorConnection} conn
    * @param {URL} targetUrl
    * @param {Record<string, string>} headers
+   * @param {string[]} [scrubList]
    */
-  async _injectAuth(conn, targetUrl, headers) {
+  async _injectAuth(conn, targetUrl, headers, scrubList = []) {
     /** @param {string} name @param {string} val */
     const setHeaderDedup = (name, val) => {
       const lower = name.toLowerCase();
@@ -473,6 +476,7 @@ export class ConnectorHttpClient {
     }
     if (auth.type === 'oauth2') {
       const token = await this._oauth.getAccessToken(conn);
+      if (token && token.length >= 4 && !scrubList.includes(token)) scrubList.push(token);
       setHeaderDedup('authorization', `Bearer ${token}`);
       return ['authorization'];
     }

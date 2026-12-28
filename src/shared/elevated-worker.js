@@ -792,6 +792,24 @@ export async function createElevatedWorkerRuntime(options) {
         throw new Error(`Shell "${shellBin}" is not in the allowedShells list.`);
       }
       const lowerShell = path.basename(shellBin).toLowerCase();
+      const KNOWN_SYSTEM_SHELLS = new Set([
+        'cmd.exe',
+        'cmd',
+        'powershell.exe',
+        'powershell',
+        'pwsh.exe',
+        'pwsh',
+        'sh',
+        'bash',
+        'zsh',
+        'fish',
+        'dash',
+        'ash',
+        'ksh',
+      ]);
+      if (!KNOWN_SYSTEM_SHELLS.has(lowerShell)) {
+        throw new Error(`Shell "${shellBin}" is not a permitted system shell.`);
+      }
       const shellArgs =
         platform === 'win32' && (lowerShell === 'cmd.exe' || lowerShell === 'cmd')
           ? ['/d', '/s', '/c', command]
@@ -873,6 +891,25 @@ export async function createElevatedWorkerRuntime(options) {
       const allowedShells = Array.isArray(params?.allowedShells)
         ? params.allowedShells.filter((s) => typeof s === 'string' && s.trim()).map((s) => String(s).trim())
         : [];
+      const lowerPtyShell = path.basename(shell).toLowerCase();
+      const KNOWN_PTY_SHELLS = new Set([
+        'cmd.exe',
+        'cmd',
+        'powershell.exe',
+        'powershell',
+        'pwsh.exe',
+        'pwsh',
+        'sh',
+        'bash',
+        'zsh',
+        'fish',
+        'dash',
+        'ash',
+        'ksh',
+      ]);
+      if (!KNOWN_PTY_SHELLS.has(lowerPtyShell)) {
+        throw new Error(`Shell "${shell}" is not a permitted system shell.`);
+      }
       if (allowedShells.length > 0 && !allowedShells.includes(shell)) {
         throw new Error(`Shell "${shell}" is not in the allowedShells list.`);
       }
@@ -1022,6 +1059,9 @@ export async function createElevatedWorkerRuntime(options) {
     }
 
     if (method === 'terminal.pty.kill') {
+      if (!activeCapabilities.has('terminal.pty')) {
+        throw new Error('CAPABILITY_DISABLED: terminal.pty is not enabled on the elevated worker.');
+      }
       const id = String(params?.sessionId ?? '');
       return await killPtySession(id);
     }
@@ -1248,15 +1288,16 @@ export async function createElevatedWorkerRuntime(options) {
     {
       maxLineBytes: CONTROL_FRAME_MAX_BYTES,
       onError: (err) => {
-        if (err.message.includes('exceeded maximum')) {
+        if (
+          /** @type {Error & { code?: string }} */ (err).code === 'ERR_NDJSON_FRAME_TOO_LARGE' ||
+          err.message.includes('exceeded maximum')
+        ) {
           sendFrame({
             jsonrpc: '2.0',
             id: null,
             error: { code: -32600, message: 'Control frame exceeds 64 KB limit.' },
           });
-          if (err.message.includes('(> ')) {
-            void cleanupAndStop('frame_overflow');
-          }
+          void cleanupAndStop('frame_overflow');
           return;
         }
         sendFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON frame.' } });
@@ -1330,10 +1371,8 @@ export async function createElevatedWorkerRuntime(options) {
 export async function runElevatedWorkerCli(argv = process.argv.slice(2)) {
   const scheduledTaskMode = argv.includes('--scheduled-task');
   const bsIdx = argv.indexOf('--bootstrap');
-  const bootstrapPath =
-    bsIdx !== -1 && argv[bsIdx + 1]
-      ? argv[bsIdx + 1]
-      : path.join(os.homedir(), '.local-mcp', 'runtime', 'elevated-bootstrap.json');
+  const defaultBootstrapPath = path.join(os.homedir(), '.local-mcp', 'runtime', 'elevated-bootstrap.json');
+  const bootstrapPath = !scheduledTaskMode && bsIdx !== -1 && argv[bsIdx + 1] ? argv[bsIdx + 1] : defaultBootstrapPath;
 
   await createElevatedWorkerRuntime({
     bootstrapPath,
