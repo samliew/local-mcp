@@ -34,6 +34,7 @@ import {
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
+  renderTelemetrySparklineHtml,
 } from '../shared/service-dashboard-helpers.js';
 import {
   DEFAULT_DOWNLOAD_SETTINGS,
@@ -771,6 +772,7 @@ export function renderDownloadDashboardView(state) {
       ],
       topTools: tel.topTools,
     })}
+    ${renderTelemetrySparklineHtml({ id: 'download-throughput', title: 'Download Throughput', unit: ' KB/s', values: [] })}
 
     <div id="sec-download-queue" class="card section">
       <details class="sec-details" data-section-id="sec-download-queue"${sectionOpenAttr(collapsed, 'sec-download-queue')}>

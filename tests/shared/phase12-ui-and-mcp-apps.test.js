@@ -1,0 +1,61 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { startAutoRefresh } from '../../src/shared/mcp-app-shell.js';
+import {
+  renderTelemetrySparklineHtml,
+  renderToolsetProfileControlHtml,
+} from '../../src/shared/service-dashboard-helpers.js';
+import { renderBrowserDashboardView } from '../../src/local-browser/dashboard-view.js';
+
+test('Phase 12: startAutoRefresh guards overlapping calls and stops cleanly', async () => {
+  let count = 0;
+  let release = () => {};
+  const handle = startAutoRefresh(async () => {
+    count += 1;
+    await new Promise((r) => {
+      release = () => r(undefined);
+    });
+  }, 60_000);
+
+  const p1 = handle.trigger();
+  const p2 = handle.trigger(); // skipped because inFlight === true
+  assert.equal(count, 1);
+  release();
+  await Promise.all([p1, p2]);
+  handle.stop();
+  await handle.trigger(); // skipped because stopped === true
+  assert.equal(count, 1);
+});
+
+test('Phase 12: toolsetProfile selector, telemetry sparklines, and dedicated local-browser view render safely', () => {
+  const ctrl = renderToolsetProfileControlHtml({
+    serviceId: 'browser',
+    currentProfile: 'compact',
+    disabled: false,
+  });
+  assert.ok(ctrl.includes('data-toolset-profile-service="browser"'));
+  assert.ok(ctrl.includes('role="status"'));
+  assert.ok(ctrl.includes('min-height:44px'));
+  assert.ok(ctrl.includes('value="compact" selected'));
+
+  const spark = renderTelemetrySparklineHtml({
+    id: 'db-query-latency',
+    title: 'Query Latency',
+    unit: ' ms',
+    values: [12, 18, 9],
+  });
+  assert.ok(spark.includes('data-sparkline-id="db-query-latency"'));
+  assert.ok(spark.includes('9 ms'));
+
+  const html = renderBrowserDashboardView([{ id: 'browser', href: '/browser', label: 'Browser' }], {
+    paused: false,
+    settings: { readOnlyMode: false, services: { browser: { toolsetProfile: 'full' } } },
+    serviceStatus: 'RUNNING',
+    serviceEnabled: true,
+    hasIssue: false,
+  });
+  assert.ok(html.includes('data-browser-dedicated-view="true"'));
+  assert.ok(html.includes('new WeakSet()'));
+  assert.ok(html.includes('data-toolset-profile-service="browser"'));
+});

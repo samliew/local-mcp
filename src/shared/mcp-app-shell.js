@@ -353,3 +353,62 @@ export async function connectApp(opts) {
 
   return { app, callTool };
 }
+
+/**
+ * Starts a visibility-aware, overlap-guarded periodic refresh loop for MCP App panels.
+ * Pauses automatically while `document.hidden` is true, skips ticks while an earlier
+ * refresh promise is still in flight, and cleans up on `beforeunload` or `stop()`.
+ *
+ * @param {() => Promise<unknown> | unknown} fn
+ * @param {number} [intervalMs=15000]
+ * @returns {{ stop: () => void, trigger: () => Promise<void> }}
+ */
+export function startAutoRefresh(fn, intervalMs = 15_000) {
+  const safeInterval = Math.max(2_000, Math.min(300_000, Number(intervalMs) || 15_000));
+  let stopped = false;
+  let inFlight = false;
+
+  async function trigger() {
+    if (stopped || inFlight) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    inFlight = true;
+    try {
+      await fn();
+    } catch {
+      // Errors are surfaced by the caller's own refresh handler.
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  const timer = setInterval(() => {
+    void trigger();
+  }, safeInterval);
+
+  const onVisibility = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      void trigger();
+    }
+  };
+
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', stop);
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', stop);
+  }
+
+  return { stop, trigger };
+}

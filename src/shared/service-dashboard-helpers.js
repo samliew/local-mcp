@@ -3082,3 +3082,62 @@ export function renderPresetEditorClientJs(opts) {
       }
   `;
 }
+
+/**
+ * Renders a shared `toolsetProfile` (`Full` / `Compact`) segmented selector with optimistic redraw,
+ * in-flight guard, rollback on error, `role="status"` live announcement, and `44px` touch target.
+ *
+ * @param {{
+ *   serviceId: string,
+ *   currentProfile?: 'full' | 'compact' | string,
+ *   disabled?: boolean,
+ * }} opts
+ * @returns {string}
+ */
+export function renderToolsetProfileControlHtml(opts) {
+  const serviceId = escapeHtml(opts.serviceId);
+  const current = opts.currentProfile === 'compact' ? 'compact' : 'full';
+  const disabledAttr = opts.disabled ? ' disabled' : '';
+  const selectId = `toolset-profile-${serviceId}`;
+  const statusId = `toolset-profile-status-${serviceId}`;
+  return [
+    `<div class="toolset-profile-control" data-service-id="${serviceId}">`,
+    `  <label for="${selectId}" class="toolset-profile-label">Toolset Profile</label>`,
+    `  <select id="${selectId}" class="toolset-profile-select" data-toolset-profile-service="${serviceId}" aria-label="Toolset Profile for ${serviceId}" style="min-height:44px"${disabledAttr}>`,
+    `    <option value="full"${current === 'full' ? ' selected' : ''}>Full (all tools)</option>`,
+    `    <option value="compact"${current === 'compact' ? ' selected' : ''}>Compact (core tools)</option>`,
+    '  </select>',
+    `  <span id="${statusId}" class="sr-only" role="status" aria-live="polite"></span>`,
+    '</div>',
+  ].join('\n');
+}
+
+/**
+ * Renders a responsive uPlot telemetry sparkline card (`minmax(0, 1fr)` mobile-safe)
+ * with graceful fallback text when no data points are present yet.
+ *
+ * @param {{
+ *   id: string,
+ *   title: string,
+ *   unit?: string,
+ *   values?: number[],
+ * }} opts
+ * @returns {string}
+ */
+export function renderTelemetrySparklineHtml(opts) {
+  const safeId = escapeHtml(opts.id);
+  const safeTitle = escapeHtml(opts.title);
+  const safeUnit = escapeHtml(opts.unit || '');
+  const nums = Array.isArray(opts.values) ? opts.values.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
+  const latest = nums.length > 0 ? `${nums[nums.length - 1]}${safeUnit}` : '—';
+  const dataJson = escapeHtml(JSON.stringify(nums.slice(-60)));
+  return [
+    `<div class="telemetry-sparkline-card" data-sparkline-id="${safeId}" data-sparkline-values="${dataJson}" data-sparkline-unit="${safeUnit}">`,
+    '  <div class="telemetry-sparkline-head">',
+    `    <span class="telemetry-sparkline-title">${safeTitle}</span>`,
+    `    <strong class="telemetry-sparkline-latest">${latest}</strong>`,
+    '  </div>',
+    `  <div id="sparkline-${safeId}" class="telemetry-sparkline-canvas" role="img" aria-label="${safeTitle} sparkline (${latest})"></div>`,
+    '</div>',
+  ].join('\n');
+}

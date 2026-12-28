@@ -10,6 +10,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /**
@@ -254,6 +255,9 @@ $('btn-dir-up')?.addEventListener('click', () => {
   void loadDirectory(activeMount, nextRelPath);
 });
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 connectApp({
   name: 'Local Folder & Mounts',
   version: '3.2.0',
@@ -264,6 +268,8 @@ connectApp({
     render(st);
   },
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-mode'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -276,6 +282,8 @@ connectApp({
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

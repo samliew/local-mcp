@@ -25,6 +25,7 @@ import {
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
+  renderTelemetrySparklineHtml,
 } from '../shared/service-dashboard-helpers.js';
 import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 import { DEFAULT_DB_SETTINGS, mergeDbSettings, resolvePageSetupDismissed } from '../shared/settings-store.js';
@@ -465,6 +466,7 @@ export function renderDbDashboardView(data) {
       ],
       topTools: tel.topTools,
     })}
+    ${renderTelemetrySparklineHtml({ id: 'db-query-latency', title: 'Query Latency', unit: ' ms', values: [] })}
 
     <div id="sec-db-connections" class="card section">
       <details class="sec-details" data-section-id="sec-db-connections"${sectionOpenAttr(collapsed, 'sec-db-connections')}>

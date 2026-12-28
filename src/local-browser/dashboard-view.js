@@ -1,0 +1,79 @@
+// @ts-check
+/**
+ * Dedicated Local Browser dashboard view module (`src/local-browser/dashboard-view.js`).
+ * Wraps the browser dashboard experience with named profiles, storage states, saved recipes,
+ * and shared `toolsetProfile` controls using WeakSet morph-safe listeners.
+ */
+
+import { renderDashboardHtml } from '../shared/dashboard-ui.js';
+import { escapeHtml } from '../shared/dashboard-shell.js';
+import { renderToolsetProfileControlHtml } from '../shared/service-dashboard-helpers.js';
+
+/**
+ * Renders the dedicated `/browser` dashboard view HTML, injecting the browser `toolsetProfile`
+ * summary bar and WeakSet-guarded interactive listeners cleanly into the standard shell.
+ *
+ * @param {Parameters<typeof renderDashboardHtml>[0]} navItems
+ * @param {Record<string, unknown>} state
+ * @returns {string}
+ */
+export function renderBrowserDashboardView(navItems, state = {}) {
+  const baseHtml = renderDashboardHtml(
+    navItems,
+    /** @type {Parameters<typeof renderDashboardHtml>[1]} */ (/** @type {unknown} */ (state))
+  );
+  const settings = /** @type {Record<string, any>} */ (state.settings || {});
+  const browserCfg = /** @type {Record<string, any>} */ (settings.services?.browser || {});
+  const currentProfile = browserCfg.toolsetProfile === 'compact' ? 'compact' : 'full';
+  const readOnly = Boolean(settings.readOnlyMode || browserCfg.readOnly);
+  const profileControl = renderToolsetProfileControlHtml({
+    serviceId: 'browser',
+    currentProfile,
+    disabled: readOnly,
+  });
+  const enhancementScript = `<script>
+(function () {
+  const wired = new WeakSet();
+  function wireToolsetProfile() {
+    document.querySelectorAll('select[data-toolset-profile-service]').forEach((sel) => {
+      if (!(sel instanceof HTMLSelectElement) || wired.has(sel)) return;
+      wired.add(sel);
+      let inFlight = false;
+      let prevVal = sel.value;
+      sel.addEventListener('change', async () => {
+        if (inFlight) { sel.value = prevVal; return; }
+        const nextVal = sel.value;
+        const svcId = sel.getAttribute('data-toolset-profile-service') || 'browser';
+        const statusEl = document.getElementById('toolset-profile-status-' + svcId);
+        inFlight = true;
+        sel.disabled = true;
+        if (statusEl) statusEl.textContent = 'Updating toolset profile...';
+        try {
+          const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ services: { [svcId]: { toolsetProfile: nextVal } } }),
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          prevVal = nextVal;
+          if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
+        } catch (err) {
+          sel.value = prevVal;
+          if (statusEl) statusEl.textContent = 'Failed to update toolset profile.';
+        } finally {
+          inFlight = false;
+          sel.disabled = false;
+        }
+      });
+    });
+  }
+  wireToolsetProfile();
+  document.addEventListener('lmcp:view-refreshed', wireToolsetProfile);
+})();
+</script>`;
+  const injectedBanner = `<div class="browser-profile-bar" data-browser-dedicated-view="true" aria-label="${escapeHtml('Local Browser Toolset Profile')}">${profileControl}</div>`;
+  if (baseHtml.includes('</main>')) {
+    return baseHtml.replace('</main>', `${injectedBanner}\n</main>\n${enhancementScript}`);
+  }
+  return `${baseHtml}\n${injectedBanner}\n${enhancementScript}`;
+}

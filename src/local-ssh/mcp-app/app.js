@@ -10,6 +10,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /** @type {((name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null>) | null} */
@@ -113,10 +114,15 @@ if (refreshBtn) {
   refreshBtn.addEventListener('click', () => void refreshState());
 }
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 void connectApp({
   name: 'Local SSH',
   onToolResult: (data) => render(data),
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-status'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -129,6 +135,8 @@ void connectApp({
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

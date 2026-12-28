@@ -11,6 +11,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /**
@@ -277,6 +278,9 @@ $('btn-write-clip')?.addEventListener('click', async () => {
   }
 });
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 connectApp({
   name: 'Local Desktop & Remote Access',
   version: '3.2.0',
@@ -287,6 +291,8 @@ connectApp({
     render(st);
   },
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-mode'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -299,6 +305,8 @@ connectApp({
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

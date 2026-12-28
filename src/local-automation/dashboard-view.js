@@ -26,6 +26,7 @@ import {
   renderTelemetrySection,
   renderToolTogglesHtml,
   sectionOpenAttr,
+  renderTelemetrySparklineHtml,
 } from '../shared/service-dashboard-helpers.js';
 import {
   DEFAULT_AUTOMATION_SETTINGS,
@@ -442,6 +443,7 @@ export function renderAutomationDashboardView(data) {
       ],
       topTools: Array.isArray(tel.topTools) ? tel.topTools : [],
     })}
+    ${renderTelemetrySparklineHtml({ id: 'automation-run-duration', title: 'Workflow Duration', unit: ' ms', values: [] })}
 
     <div id="sec-automation-workflows" class="card section">
       <details class="sec-details" data-section-id="sec-automation-workflows"${sectionOpenAttr(collapsed, 'sec-automation-workflows')}>

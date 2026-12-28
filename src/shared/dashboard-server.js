@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
 import { renderSVG } from 'uqr';
+import { renderBrowserDashboardView } from '../local-browser/dashboard-view.js';
 import { renderConnectorDashboardView } from '../local-connector/dashboard-view.js';
 import { renderAutomationDashboardView } from '../local-automation/dashboard-view.js';
 import { renderDbDashboardView } from '../local-db/dashboard-view.js';
@@ -1669,9 +1670,9 @@ export class DashboardServer {
         const hasIssue = Boolean(
           serviceEnabled && (Boolean(browserSvc?.lastError) || (browserSvc && browserSvc.state !== 'running'))
         );
-        const html = renderDashboardHtml(
+        const html = renderBrowserDashboardView(
           this._buildNavItems(),
-          /** @type {Parameters<typeof renderDashboardHtml>[1]} */ (
+          /** @type {Record<string, unknown>} */ (
             /** @type {unknown} */ ({
               paused: Boolean(proxyInfo?.paused),
               settings: snapSettings,
