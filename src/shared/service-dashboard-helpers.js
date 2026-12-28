@@ -966,7 +966,7 @@ export function renderToolTogglesHtml(
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
           const roAllowedAttr = g.key === 'read' || t.readOnlyAllowed ? ' data-ro-allowed="true"' : '';
           return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}" data-tool="${escapeHtml(t.name)}"${roAllowedAttr} ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}"${roAllowedAttr} data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
