@@ -12,6 +12,8 @@ import { validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { CONNECTOR_SLUG_RE, maskWebhookUrl } from './connection-store.js';
 import { resolveConnectionUrl } from './http-client.js';
 import { decide, isWriteMethod, normalizeRequestPath } from './policy.js';
+import { InboundWebhookQueue } from './inbound-webhook-queue.js';
+import { parseOpenApiOperations, runBoundedWebSocket } from './openapi-ws-tools.js';
 import { getConnectorPreset, listConnectorPresets } from './presets.js';
 
 const HTTP_METHODS = /** @type {const} */ (['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']);
@@ -129,6 +131,7 @@ export function renderActionPath(template, params) {
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createConnectorTools(deps) {
+  const webhookQueue = /** @type {any} */ (deps).webhookQueue ?? new InboundWebhookQueue();
   const isRemoteAllowed = (
     /** @type {{ allowRemoteMcp?: boolean } | null | undefined} */ conn,
     /** @type {any} */ ctx
@@ -1290,6 +1293,120 @@ export function createConnectorTools(deps) {
           redirectUri: `${baseDash}/connector/oauth/callback`,
           instructions: 'Open authorizeUrl in your local browser to complete OAuth 2.0 sign-in.',
         };
+      },
+    },
+
+    // 19. connection_import_openapi
+    {
+      name: 'connection_import_openapi',
+      title: 'Import OpenAPI Spec',
+      category: 'write',
+      requiredScope: 'connector:write',
+      description:
+        'Import safe HTTP action definitions from an OpenAPI 3.x JSON spec or https:// URL (SSRF-guarded, max 2 MiB / 100 actions).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z
+        .object({
+          connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          spec: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
+          url: z.string().url().optional(),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_import_openapi is blocked.');
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval(
+            'connection_import_openapi',
+            String(args.url || args.connectionId || 'inline OpenAPI spec')
+          );
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied connection_import_openapi.');
+        }
+        const parsed = await parseOpenApiOperations({
+          spec: /** @type {string | Record<string, unknown> | undefined} */ (args.spec),
+          url: typeof args.url === 'string' ? args.url : undefined,
+        });
+        return { ok: true, ...parsed };
+      },
+    },
+
+    // 20. connection_ws_send
+    {
+      name: 'connection_ws_send',
+      title: 'Send WebSocket Message',
+      category: 'write',
+      requiredScope: 'connector:write',
+      description:
+        'Send a bounded message over an SSRF-guarded ws:// or wss:// WebSocket connection and collect replies.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      zodSchema: z
+        .object({
+          url: z.string().min(1),
+          message: z.string(),
+          maxMessages: z.number().int().min(1).max(100).optional(),
+          timeoutMs: z.number().int().min(200).max(60_000).optional(),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_ws_send is blocked.');
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval('connection_ws_send', String(args.url));
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied connection_ws_send.');
+        }
+        return runBoundedWebSocket({
+          url: String(args.url),
+          message: String(args.message),
+          maxMessages: args.maxMessages !== undefined ? Number(args.maxMessages) : 1,
+          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : 5_000,
+        });
+      },
+    },
+
+    // 21. connection_ws_listen
+    {
+      name: 'connection_ws_listen',
+      title: 'Listen on WebSocket',
+      category: 'read',
+      requiredScope: 'connector:read',
+      readOnlyAllowed: true,
+      description: 'Listen for bounded messages on an SSRF-guarded ws:// or wss:// WebSocket connection.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      zodSchema: z
+        .object({
+          url: z.string().min(1),
+          maxMessages: z.number().int().min(1).max(100).optional(),
+          timeoutMs: z.number().int().min(200).max(60_000).optional(),
+        })
+        .strict(),
+      handler: async (args) => {
+        return runBoundedWebSocket({
+          url: String(args.url),
+          maxMessages: args.maxMessages !== undefined ? Number(args.maxMessages) : 10,
+          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : 5_000,
+        });
+      },
+    },
+
+    // 22. connection_webhook_events_list
+    {
+      name: 'connection_webhook_events_list',
+      title: 'List Inbound Webhook Events',
+      category: 'read',
+      requiredScope: 'connector:read',
+      readOnlyAllowed: true,
+      description: 'List recent HMAC-verified inbound webhook events from the bounded connector ring buffer.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          limit: z.number().int().min(1).max(200).optional(),
+        })
+        .strict(),
+      handler: async (args) => {
+        const events = webhookQueue.list({
+          connectionId: typeof args.connectionId === 'string' ? args.connectionId : undefined,
+          limit: args.limit !== undefined ? Number(args.limit) : 50,
+        });
+        return { count: events.length, events };
       },
     },
   ]);

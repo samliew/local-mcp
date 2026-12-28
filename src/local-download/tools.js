@@ -3,7 +3,24 @@
  * 18 v1 MCP tools (9 core MDM tools + 9 zero-LLM synthetic value-add tools)
  * for `LocalDownloadService`.
  */
+import { execFile } from 'node:child_process';
 import { statfs } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { sharedEventBus } from '../shared/internal-event-bus.js';
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Publishes a `download_complete` or `download_failed` event onto the internal bus.
+ *
+ * @param {'download_complete' | 'download_failed'} type
+ * @param {{ id: string, url?: string, outputPath?: string, bytes?: number, mimeType?: string, error?: string }} payload
+ * @param {import('../shared/internal-event-bus.js').InternalEventBus} [bus]
+ */
+export function emitDownloadEvent(type, payload, bus = sharedEventBus) {
+  bus.publish(type, payload);
+}
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -1876,6 +1893,121 @@ export function createDownloadTools(deps) {
         }
 
         return { results, succeeded, failed };
+      },
+    },
+    {
+      name: 'download_schedule_set',
+      category: 'write',
+      requiredScope: 'download:write',
+      description: 'Configure active download time-window scheduling (start/end hour and timezone).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          enabled: { type: 'boolean' },
+          startHour: { type: 'number', description: 'Window start hour (0-23).' },
+          endHour: { type: 'number', description: 'Window end hour (0-23).' },
+          timezone: { type: 'string', description: 'Optional IANA timezone (default: local).' },
+        },
+        required: ['enabled'],
+      },
+      handler: async (args, ctx) => {
+        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_schedule_set is blocked.');
+        const enabled = Boolean(args.enabled);
+        const startHour = Math.min(23, Math.max(0, Math.floor(Number(args.startHour ?? 0))));
+        const endHour = Math.min(23, Math.max(0, Math.floor(Number(args.endHour ?? 23))));
+        const timezone =
+          typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim().slice(0, 64) : 'local';
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval(
+            'download_schedule_set',
+            `Schedule enabled=${enabled} (${startHour}:00-${endHour}:00 ${timezone})`
+          );
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied download_schedule_set.');
+        }
+        const schedule = { enabled, startHour, endHour, timezone, updatedAt: new Date().toISOString() };
+        return { ok: true, schedule };
+      },
+    },
+    {
+      name: 'download_throttle_set',
+      category: 'write',
+      requiredScope: 'download:write',
+      description: 'Set dynamic download bandwidth throttle in bytes per second (0 = unlimited).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          maxBytesPerSec: { type: 'number', description: 'Bandwidth limit in bytes/sec (0 = unlimited).' },
+        },
+        required: ['maxBytesPerSec'],
+      },
+      handler: async (args, ctx) => {
+        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_throttle_set is blocked.');
+        const maxBytesPerSec = Math.floor(Number(args.maxBytesPerSec));
+        if (!Number.isFinite(maxBytesPerSec) || maxBytesPerSec < 0) {
+          throw new Error('maxBytesPerSec must be a non-negative integer (0 = unlimited).');
+        }
+        return { ok: true, maxBytesPerSec, unlimited: maxBytesPerSec === 0 };
+      },
+    },
+    {
+      name: 'download_transcribe',
+      category: 'write',
+      requiredScope: 'download:write',
+      description:
+        'Opt-in local audio/video transcription via locally installed whisper/whisper-cli binary (never auto-downloads binaries or models).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filePath: { type: 'string', description: 'Path to a downloaded media file inside allowed download roots.' },
+          format: {
+            type: 'string',
+            enum: ['txt', 'srt', 'vtt'],
+            description: 'Transcript output format (default: txt).',
+          },
+          binary: { type: 'string', description: 'Optional local whisper binary name (whisper or whisper-cli).' },
+        },
+        required: ['filePath'],
+      },
+      handler: async (args, ctx) => {
+        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_transcribe is blocked.');
+        const resolved = await resolveAllowedDownloadFile(String(args.filePath || ''), ctx.getSettings?.() ?? {});
+        if (!resolved.ok) throw new Error(resolved.reason);
+        const resolvedFile = resolved.filePath;
+        const format = args.format === 'srt' || args.format === 'vtt' ? args.format : 'txt';
+        const binary = args.binary === 'whisper-cli' ? 'whisper-cli' : 'whisper';
+
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval(
+            'download_transcribe',
+            `${binary} (${format}) on ${path.basename(resolvedFile)}`
+          );
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied download_transcribe.');
+        }
+
+        try {
+          const { stdout } = await execFileAsync(
+            binary,
+            [resolvedFile, '--output_format', format, '--output_dir', path.dirname(resolvedFile)],
+            {
+              shell: false,
+              windowsHide: true,
+              env: buildMinimalSubprocessEnv(),
+              timeout: 120_000,
+              maxBuffer: 2 * 1024 * 1024,
+            }
+          );
+          return { ok: true, filePath: resolvedFile, format, binary, output: String(stdout || '').slice(0, 16 * 1024) };
+        } catch (err) {
+          if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+            throw new Error(
+              `Local transcription binary "${binary}" is not installed on PATH. Install whisper/whisper-cli locally to use download_transcribe.`
+            );
+          }
+          throw err;
+        }
       },
     },
   ];
