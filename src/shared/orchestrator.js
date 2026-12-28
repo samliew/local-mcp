@@ -19,7 +19,7 @@ import { GatewayServer } from './gateway-server.js';
 import { forceKillPort } from './force-stop.js';
 import { KeyringStore } from './keyring-store.js';
 import { MaintenanceManager } from './maintenance-manager.js';
-import { runPresetProcess } from './preset-runner.js';
+import { normalizeLegacyQuotedPreset, runPresetProcess } from './preset-runner.js';
 import { processRegistry } from './process-registry.js';
 import { LlmProviderRouter } from './llm-providers.js';
 import { LlmSecretsStore } from './llm-secrets-store.js';
@@ -596,12 +596,15 @@ export class LocalBrowserMcpOrchestrator {
       maxSessions: initialSettings.services.terminal.maxSessions,
       idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
       allowedShells: initialSettings.services.terminal.allowedShells,
-      presets: (initialSettings.services.terminal.presets ?? []).map((p, idx) => ({
-        id: `preset_${idx}_${p.name}`,
-        name: p.name,
-        command: p.command,
-        args: [...(p.args ?? [])],
-      })),
+      presets: (initialSettings.services.terminal.presets ?? []).map((p, idx) => {
+        const fixed = normalizeLegacyQuotedPreset(p.command, p.args ?? []);
+        return {
+          id: `preset_${idx}_${p.name}`,
+          name: p.name,
+          command: fixed.command,
+          args: fixed.args,
+        };
+      }),
       addPreset: async (preset) => {
         this.terminalService.presets.push(preset);
         await this.settingsStore.update({
@@ -1247,12 +1250,15 @@ export class LocalBrowserMcpOrchestrator {
             }
             seenNames.add(key);
             const rawArgs = Array.isArray(p?.args) ? p.args : [];
-            const args = rawArgs.map((/** @type {unknown} */ a) => String(a));
+            const fixed = normalizeLegacyQuotedPreset(
+              command,
+              rawArgs.map((/** @type {unknown} */ a) => String(a))
+            );
             normalized.push({
               id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
               name,
-              command,
-              args,
+              command: fixed.command,
+              args: fixed.args,
             });
           }
           this.terminalService.presets = normalized;
@@ -4990,19 +4996,25 @@ export class LocalBrowserMcpOrchestrator {
         // Skip missing/unavailable mount path on startup.
       }
     }
-    this.folderService.presets = loadedSettings.services.folder.presets.map((p, idx) => ({
-      id: `preset_${idx}_${p.name}`,
-      name: p.name,
-      command: p.command,
-      args: p.args,
-      mount: p.mountName ?? null,
-    }));
-    this.terminalService.presets = (loadedSettings.services.terminal.presets ?? []).map((p, idx) => ({
-      id: `preset_${idx}_${p.name}`,
-      name: p.name,
-      command: p.command,
-      args: [...(p.args ?? [])],
-    }));
+    this.folderService.presets = loadedSettings.services.folder.presets.map((p, idx) => {
+      const fixed = normalizeLegacyQuotedPreset(p.command, p.args ?? []);
+      return {
+        id: `preset_${idx}_${p.name}`,
+        name: p.name,
+        command: fixed.command,
+        args: fixed.args,
+        mount: p.mountName ?? null,
+      };
+    });
+    this.terminalService.presets = (loadedSettings.services.terminal.presets ?? []).map((p, idx) => {
+      const fixed = normalizeLegacyQuotedPreset(p.command, p.args ?? []);
+      return {
+        id: `preset_${idx}_${p.name}`,
+        name: p.name,
+        command: fixed.command,
+        args: fixed.args,
+      };
+    });
 
     const assertNotStopping = () => {
       if (this._stopping) {

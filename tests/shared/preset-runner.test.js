@@ -7,6 +7,7 @@ import test, { describe, it } from 'node:test';
 import {
   buildScrubbedEnv,
   killChildProcessTree,
+  normalizeLegacyQuotedPreset,
   resolvePresetExecSpec,
   runChecksBatch,
   runPresetProcess,
@@ -243,4 +244,61 @@ describe('preset-runner branch coverage', () => {
     assert.equal(batch.results[1].exitCode, 3);
     assert.match(String(batch.results[1].stderr), /bad/);
   });
+});
+
+test('normalizeLegacyQuotedPreset and resolvePresetExecSpec handle legacy split quotes and Windows .ahk/.ps1 scripts', () => {
+  // Exact regression for legacy whitespace-split quoted Windows path with spaces and '!'
+  assert.deepEqual(
+    normalizeLegacyQuotedPreset('"C:\\Google', ['Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk"']),
+    {
+      command: 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk',
+      args: [],
+    }
+  );
+  assert.deepEqual(
+    normalizeLegacyQuotedPreset('"C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk"', [
+      '--force',
+    ]),
+    {
+      command: 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk',
+      args: ['--force'],
+    }
+  );
+  assert.deepEqual(normalizeLegacyQuotedPreset('git', ['status']), { command: 'git', args: ['status'] });
+
+  const ahkSpec = resolvePresetExecSpec(
+    '"C:\\Google',
+    ['Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk"'],
+    process.env,
+    'win32'
+  );
+  assert.equal(ahkSpec.bin, 'powershell.exe');
+  assert.equal(ahkSpec.args[0], '-NoProfile');
+  assert.equal(ahkSpec.args[2], '-Command');
+  assert.match(
+    ahkSpec.args[3],
+    /Start-Process -FilePath 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown\.ahk' -PassThru -Wait/
+  );
+
+  const ps1Spec = resolvePresetExecSpec(
+    'C:\\Google Drive\\Programs\\!SCRIPTS\\deploy.ps1',
+    ['--dry-run'],
+    process.env,
+    'win32'
+  );
+  assert.equal(ps1Spec.bin, 'powershell.exe');
+  assert.deepEqual(ps1Spec.args, [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    'C:\\Google Drive\\Programs\\!SCRIPTS\\deploy.ps1',
+    '--dry-run',
+  ]);
+
+  assert.throws(
+    () => resolvePresetExecSpec('C:\\bad\npath.ahk', [], process.env, 'win32'),
+    /control characters|newline/i
+  );
 });

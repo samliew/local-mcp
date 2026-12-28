@@ -174,17 +174,85 @@ export function spawnWithTreeTimeout(bin, args, opts) {
 }
 
 /**
+ * Repairs legacy presets whose quoted executable path with spaces was previously split
+ * on whitespace (e.g. `command: '"C:\\Google'`, `args: ['Drive\\...\\script.ahk"']`)
+ * or saved with literal outer quotes around `command`.
+ *
+ * @param {string} command
+ * @param {string[]} [args]
+ * @returns {{ command: string, args: string[] }}
+ */
+export function normalizeLegacyQuotedPreset(command, args = []) {
+  const rawCmd = String(command ?? '').trim();
+  const rawArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];
+  if (!rawCmd) return { command: rawCmd, args: rawArgs };
+  const q = rawCmd[0];
+  if (q !== '"' && q !== "'") {
+    return { command: rawCmd, args: rawArgs };
+  }
+  // Case 1: command wrapped in matching outer quotes (e.g. '"C:\Google Drive\script.ahk"')
+  if (rawCmd.length >= 2 && rawCmd.endsWith(q) && !rawCmd.slice(1, -1).includes(q)) {
+    return { command: rawCmd.slice(1, -1), args: rawArgs };
+  }
+  // Case 2: unclosed opening quote in command closed at the end of a subsequent arg
+  if (!rawCmd.slice(1).includes(q)) {
+    for (let i = 0; i < rawArgs.length; i += 1) {
+      const part = rawArgs[i];
+      if (part.endsWith(q) && !part.slice(0, -1).includes(q)) {
+        const joined = [rawCmd.slice(1), ...rawArgs.slice(0, i), part.slice(0, -1)].join(' ');
+        return { command: joined, args: rawArgs.slice(i + 1) };
+      }
+    }
+  }
+  return { command: rawCmd, args: rawArgs };
+}
+
+/**
+ * Escapes a string as a PowerShell single-quoted literal where `$`, `!`, `&`, `|`, `%`,
+ * `"`, and backticks are never interpolated.
+ *
+ * @param {string} s
+ * @returns {string}
+ */
+function psSingleQuote(s) {
+  return `'${String(s).replace(/'/g, "''")}'`;
+}
+
+/**
  * Resolves a command and argument array for safe `shell: false` execution,
  * handling Windows `.cmd`/`.bat` shims (`npm-cli.js`/`npx-cli.js` direct Node invocation
- * or validated `cmd.exe /d /s /c`).
+ * or validated `cmd.exe /d /s /c`), `.ps1` scripts, and file-associated scripts (`.ahk`,
+ * `.vbs`, `.wsf`, `.lnk`).
  *
  * @param {string} command
  * @param {string[]} args
  * @param {NodeJS.ProcessEnv} env
+ * @param {NodeJS.Platform} [platform]
  * @returns {{ bin: string, args: string[] }}
  */
-export function resolvePresetExecSpec(command, args, env) {
-  if (process.platform === 'win32') {
+export function resolvePresetExecSpec(command, args, env, platform = process.platform) {
+  const normalized = normalizeLegacyQuotedPreset(command, args);
+  command = normalized.command;
+  args = normalized.args;
+  if (platform === 'win32') {
+    if (/\.ps1$/i.test(command)) {
+      assertNoControlChars(command, 'preset command');
+      for (const a of args) assertNoControlChars(a, 'preset argument');
+      return {
+        bin: 'powershell.exe',
+        args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', command, ...args],
+      };
+    }
+    if (/\.(ahk|vbs|wsf|lnk)$/i.test(command)) {
+      assertNoControlChars(command, 'preset command');
+      for (const a of args) assertNoControlChars(a, 'preset argument');
+      const argListPart = args.length > 0 ? ` -ArgumentList @(${args.map(psSingleQuote).join(',')})` : '';
+      const psScript = `$p = Start-Process -FilePath ${psSingleQuote(command)}${argListPart} -PassThru -Wait; if ($null -ne $p -and $null -ne $p.ExitCode) { exit $p.ExitCode }`;
+      return {
+        bin: 'powershell.exe',
+        args: ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      };
+    }
     const isCmdOrBat = /\.(cmd|bat)$/i.test(command);
     const isExe = /\.exe$/i.test(command);
     /** @type {string | null} */
