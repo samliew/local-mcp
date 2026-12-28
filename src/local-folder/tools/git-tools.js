@@ -1,5 +1,5 @@
 // @ts-check
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { processRegistry } from '../../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
 import { checkSecretGuard } from '../secret-guard.js';
@@ -139,8 +139,120 @@ async function validateGitRef(ref, mountName, ctx, sgEnabled, toolName) {
   }
 }
 
+const MAX_PATCH_BYTES = 256 * 1024;
+const SAFE_BRANCH_NAME_RE = /^[A-Za-z0-9._/@-]+$/;
+
 /**
- * Builds read-only Git tools (`git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`).
+ * Executes a `git` command with stdin input (e.g. `git apply`) using `shell: false`.
+ *
+ * @param {string} cwd
+ * @param {string[]} args
+ * @param {string} stdinText
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<string>}
+ */
+async function runGitWithStdin(cwd, args, stdinText, signal) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'git',
+      [
+        '--no-pager',
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'core.quotepath=false',
+        '-c',
+        'core.attributesfile=/dev/null',
+        ...args,
+      ],
+      {
+        cwd,
+        shell: false,
+        windowsHide: true,
+        env: buildMinimalSubprocessEnv({ GIT_TERMINAL_PROMPT: '0' }),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }
+    );
+    processRegistry.registerChild(child, { name: 'git', label: 'folder-git' });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (/** @type {Error | null} */ err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(stdout);
+    };
+    const onAbort = () => {
+      child.kill();
+      finish(new Error('Git command aborted.'));
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(new Error('Git command timed out.'));
+    }, 15_000);
+    timer.unref?.();
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout?.on('data', (d) => {
+      if (stdout.length < 256 * 1024) stdout += String(d);
+    });
+    child.stderr?.on('data', (d) => {
+      if (stderr.length < 16 * 1024) stderr += String(d);
+    });
+    child.on('error', (err) => finish(err));
+    child.on('close', (code) => {
+      if (code === 0) finish(null);
+      else finish(new Error(stderr.trim() || `git exited with code ${code}`));
+    });
+    child.stdin?.end(stdinText, 'utf8');
+  });
+}
+
+/**
+ * Validates and resolves an array of relative paths inside a mount for Git operations.
+ *
+ * @param {string} mountName
+ * @param {unknown} rawPaths
+ * @param {import('./fs-tools.js').FolderToolContext} ctx
+ * @param {boolean} sgEnabled
+ * @param {string} toolName
+ * @returns {Promise<string[]>}
+ */
+async function resolveSafeGitPaths(mountName, rawPaths, ctx, sgEnabled, toolName) {
+  if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+    throw new Error(`${toolName} requires a non-empty paths array.`);
+  }
+  /** @type {string[]} */
+  const safePaths = [];
+  for (const item of rawPaths) {
+    const rawPath = String(item || '').trim();
+    if (!rawPath) continue;
+    if (rawPath.startsWith(':(') || rawPath.startsWith('-')) {
+      throw new Error(`Invalid git pathspec "${rawPath}".`);
+    }
+    const resolved = await ctx.mounts.resolvePath({ mount: mountName, path: rawPath });
+    if (resolved.relPath.startsWith(':')) {
+      throw new Error(`Invalid git pathspec "${rawPath}".`);
+    }
+    if (checkSecretGuard(resolved.relPath, { enabled: sgEnabled }).blocked) {
+      throw new Error(`Secret Guard blocked ${toolName} on sensitive path.`);
+    }
+    safePaths.push(resolved.relPath);
+  }
+  if (safePaths.length === 0) {
+    throw new Error(`${toolName} requires at least one valid path.`);
+  }
+  return safePaths;
+}
+
+/**
+ * Builds Git tools (read-only and approval-gated write tools). (`git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`).
  *
  * @returns {import('./fs-tools.js').FolderToolDefinition[]}
  */
@@ -387,6 +499,273 @@ export function createGitTools() {
           log: logOut,
           ...(includeBranches ? { branches: branchesOut } : {}),
         };
+      },
+    },
+    {
+      name: 'git_blame',
+      category: 'git',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'Show git blame attribution for a file or line range in a mounted folder.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          path: { type: 'string' },
+          startLine: { type: 'number', description: '1-based start line (default: 1).' },
+          endLine: { type: 'number', description: '1-based end line (capped at 300 lines from startLine).' },
+        },
+        required: ['mount', 'path'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const [relPath] = await resolveSafeGitPaths(mount.name, [args.path], ctx, sgEnabled, 'git_blame');
+        const startLine = Math.max(1, Math.floor(Number(args.startLine) || 1));
+        const endLine = Math.min(
+          startLine + 299,
+          Math.max(startLine, Math.floor(Number(args.endLine) || startLine + 99))
+        );
+        const output = await runGit(
+          absPath,
+          ['blame', '--line-porcelain', '-L', `${startLine},${endLine}`, '--', relPath],
+          ctx.signal
+        );
+        return { mount: mount.name, path: relPath, startLine, endLine, output: output.slice(0, 64 * 1024) };
+      },
+    },
+    {
+      name: 'git_stage',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Stage specific files in a mounted git repository.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['mount', 'paths'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Read-Only Mode is active. git_stage is blocked.');
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const safePaths = await resolveSafeGitPaths(mount.name, args.paths, ctx, sgEnabled, 'git_stage');
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('git_stage', `${mount.name}: ${safePaths.join(', ')}`, {
+            scopeKey: `git_write:${mount.name}`,
+          });
+          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_stage.');
+        }
+        await runGit(absPath, ['add', '--', ...safePaths], ctx.signal);
+        return { ok: true, mount: mount.name, staged: safePaths };
+      },
+    },
+    {
+      name: 'git_unstage',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Unstage specific files in a mounted git repository without discarding working tree edits.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['mount', 'paths'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Read-Only Mode is active. git_unstage is blocked.');
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const safePaths = await resolveSafeGitPaths(mount.name, args.paths, ctx, sgEnabled, 'git_unstage');
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('git_unstage', `${mount.name}: ${safePaths.join(', ')}`, {
+            scopeKey: `git_write:${mount.name}`,
+          });
+          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_unstage.');
+        }
+        await runGit(absPath, ['restore', '--staged', '--', ...safePaths], ctx.signal);
+        return { ok: true, mount: mount.name, unstaged: safePaths };
+      },
+    },
+    {
+      name: 'git_commit',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Create a git commit from currently staged changes in a mounted folder (never bypasses hooks).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          message: { type: 'string', description: 'Commit message (non-empty).' },
+        },
+        required: ['mount', 'message'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Read-Only Mode is active. git_commit is blocked.');
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const message = String(args.message || '').trim();
+        if (!message) throw new Error('Commit message must be non-empty.');
+        if (message.length > 4096) throw new Error('Commit message exceeds 4096 characters.');
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('git_commit', `${mount.name}: ${message.slice(0, 120)}`, {
+            scopeKey: `git_write:${mount.name}`,
+          });
+          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_commit.');
+        }
+        const output = await runGit(absPath, ['commit', '-m', message], ctx.signal);
+        const sha = (await runGit(absPath, ['rev-parse', '--short', 'HEAD'], ctx.signal)).trim();
+        return { ok: true, mount: mount.name, sha, output: output.trim() };
+      },
+    },
+    {
+      name: 'git_checkout',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Switch branches or create a new branch in a mounted git repository.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          ref: { type: 'string', description: 'Branch name or ref to switch to.' },
+          createBranch: { type: 'boolean', description: 'Create a new branch with -b.' },
+        },
+        required: ['mount', 'ref'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Read-Only Mode is active. git_checkout is blocked.');
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const ref = String(args.ref || '').trim();
+        if (!ref || ref.startsWith('-') || ref.includes('..') || ref.includes(':') || !SAFE_BRANCH_NAME_RE.test(ref)) {
+          throw new Error(`Invalid git ref "${ref}".`);
+        }
+        const createBranch = Boolean(args.createBranch);
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval(
+            'git_checkout',
+            `${mount.name}: ${createBranch ? '-b ' : ''}${ref}`,
+            { scopeKey: `git_write:${mount.name}` }
+          );
+          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_checkout.');
+        }
+        const gitArgs = createBranch ? ['checkout', '-b', ref] : ['checkout', ref, '--'];
+        const output = await runGit(absPath, gitArgs, ctx.signal);
+        return { ok: true, mount: mount.name, ref, createBranch, output: output.trim() };
+      },
+    },
+    {
+      name: 'git_stash',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'List, push, or pop git stashes in a mounted repository.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          action: { type: 'string', enum: ['list', 'push', 'pop'] },
+          message: { type: 'string', description: 'Optional stash message (for push).' },
+          ref: { type: 'string', description: 'Optional stash ref like stash@{0} (for pop).' },
+        },
+        required: ['mount', 'action'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const action = String(args.action || '').trim();
+        if (!['list', 'push', 'pop'].includes(action)) {
+          throw new Error('git_stash action must be list, push, or pop.');
+        }
+        if (sec.readOnly && action !== 'list') {
+          throw new Error(`Read-Only Mode is active. git_stash ${action} is blocked.`);
+        }
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        if (action === 'list') {
+          const output = await runGit(absPath, ['stash', 'list'], ctx.signal);
+          return { ok: true, mount: mount.name, action, output: output.trim() };
+        }
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval('git_stash', `${mount.name}: stash ${action}`, {
+            scopeKey: `git_write:${mount.name}`,
+          });
+          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_stash.');
+        }
+        /** @type {string[]} */
+        const gitArgs = ['stash', action];
+        if (action === 'push' && typeof args.message === 'string' && args.message.trim()) {
+          gitArgs.push('-m', args.message.trim().slice(0, 200));
+        } else if (action === 'pop' && typeof args.ref === 'string' && args.ref.trim()) {
+          const ref = args.ref.trim();
+          if (!/^stash@\{\d+\}$/.test(ref)) {
+            throw new Error(`Invalid stash ref "${ref}".`);
+          }
+          gitArgs.push(ref);
+        }
+        const output = await runGit(absPath, gitArgs, ctx.signal);
+        return { ok: true, mount: mount.name, action, output: output.trim() };
+      },
+    },
+    {
+      name: 'git_diff_apply',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Validate or apply a unified diff patch inside a mounted git repository.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          patch: { type: 'string', description: 'Unified diff patch content (max 256 KiB).' },
+          checkOnly: { type: 'boolean', description: 'Dry-run check with git apply --check (default: false).' },
+        },
+        required: ['mount', 'patch'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const checkOnly = Boolean(args.checkOnly);
+        if (sec.readOnly && !checkOnly) {
+          throw new Error('Read-Only Mode is active. git_diff_apply is blocked.');
+        }
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        const patch = String(args.patch || '');
+        if (!patch.trim()) throw new Error('Patch content must be non-empty.');
+        if (Buffer.byteLength(patch, 'utf8') > MAX_PATCH_BYTES) {
+          throw new Error(`Patch exceeds ${MAX_PATCH_BYTES} bytes limit.`);
+        }
+        // Inspect patch headers for traversal or Secret Guard targets.
+        for (const line of patch.split(/\r?\n/)) {
+          const m = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
+          if (!m) continue;
+          const target = unquoteGitPath(m[1]);
+          if (target === '/dev/null') continue;
+          if (target.startsWith('/') || target.startsWith('../') || target.includes('/../')) {
+            throw new Error(`Patch target "${target}" escapes repository root.`);
+          }
+          if (sgEnabled && checkSecretGuard(target).blocked) {
+            throw new Error('Secret Guard blocked git_diff_apply on sensitive path.');
+          }
+        }
+        if (!checkOnly && ctx.requestApproval) {
+          const decision = await ctx.requestApproval('git_diff_apply', `${mount.name} (${patch.length} chars)`, {
+            scopeKey: `git_write:${mount.name}`,
+          });
+          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_diff_apply.');
+        }
+        const gitArgs = checkOnly ? ['apply', '--check', '-'] : ['apply', '-'];
+        const output = await runGitWithStdin(absPath, gitArgs, patch, ctx.signal);
+        return { ok: true, mount: mount.name, checkOnly, output: output.trim() };
       },
     },
   ];

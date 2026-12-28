@@ -24,6 +24,8 @@ import { createPdfTools } from './tools/pdf-tools.js';
 import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { createSemanticSearchTools } from './tools/search-tools.js';
+import { createArchiveTools } from './tools/archive-tools.js';
+import { createSnapshotTools } from './tools/snapshot-tools.js';
 import { createWebTools } from './tools/web-tools.js';
 
 export const MCP_APP_FOLDER_PANEL_URI = 'ui://local-folder/panel.html';
@@ -197,6 +199,8 @@ export class LocalFolderService extends McpServiceBase {
       ...createDocTools(),
       ...createDataTools(),
       ...createPdfTools(),
+      ...createSnapshotTools(),
+      ...createArchiveTools(),
       ...createSemanticSearchTools({ getSemanticIndex: () => this.semanticIndex }),
       ...createFolderTaskAgentTools({
         getLlmRouter: () => this._llmRouter,

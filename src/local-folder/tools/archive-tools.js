@@ -1,0 +1,310 @@
+// @ts-check
+import { execFile } from 'node:child_process';
+import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
+import { extractArchiveSafely } from '../../shared/archive-utils.js';
+import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
+import { checkSecretGuard } from '../secret-guard.js';
+
+const execFileAsync = promisify(execFile);
+
+const MAX_ARCHIVE_CREATE_FILES = 1_000;
+const MAX_ARCHIVE_CREATE_BYTES = 100 * 1024 * 1024; // 100 MiB
+const MAX_ARCHIVE_EXTRACT_ENTRIES = 2_000;
+const MAX_ARCHIVE_EXTRACT_BYTES = 200 * 1024 * 1024; // 200 MiB
+
+/**
+ * Builds a minimal pure-JS `.zip` buffer (deflate/store + CRC32) so `.zip` creation
+ * works identically across Windows, macOS, and Linux with zero external binaries.
+ *
+ * @param {Array<{ name: string, data: Buffer }>} entries
+ * @returns {Buffer}
+ */
+function buildZipBuffer(entries) {
+  /** @type {Buffer[]} */
+  const localParts = [];
+  /** @type {Buffer[]} */
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
+    const crc = zlib.crc32(entry.data) >>> 0;
+    const compressed = zlib.deflateRawSync(entry.data);
+    const useDeflate = compressed.length < entry.data.length;
+    const payload = useDeflate ? compressed : entry.data;
+    const method = useDeflate ? 8 : 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0); // local file header signature
+    lfh.writeUInt16LE(20, 4); // version needed
+    lfh.writeUInt16LE(0x0800, 6); // UTF-8 flag
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt16LE(0, 10);
+    lfh.writeUInt16LE(0, 12);
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(payload.length, 18);
+    lfh.writeUInt32LE(entry.data.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    localParts.push(lfh, nameBuf, payload);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0); // central dir signature
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0x0800, 8);
+    cdh.writeUInt16LE(method, 10);
+    cdh.writeUInt16LE(0, 12);
+    cdh.writeUInt16LE(0, 14);
+    cdh.writeUInt32LE(crc, 16);
+    cdh.writeUInt32LE(payload.length, 20);
+    cdh.writeUInt32LE(entry.data.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(0, 32);
+    cdh.writeUInt16LE(0, 34);
+    cdh.writeUInt16LE(0, 36);
+    cdh.writeUInt32LE(0, 38);
+    cdh.writeUInt32LE(offset, 42);
+
+    centralParts.push(cdh, nameBuf);
+    offset += lfh.length + nameBuf.length + payload.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+/**
+ * Recursively collects regular files inside a mounted root while excluding symlinks and Secret Guard paths.
+ *
+ * @param {string} mountRoot
+ * @param {string} absTarget
+ * @param {boolean} sgEnabled
+ * @param {{ files: Array<{ absPath: string, relPath: string, size: number }>, skippedSecrets: string[], totalBytes: number }} acc
+ */
+async function collectFilesForArchive(mountRoot, absTarget, sgEnabled, acc) {
+  const lst = await lstat(absTarget);
+  if (lst.isSymbolicLink()) return;
+  const rel = path.relative(mountRoot, absTarget).replace(/\\/g, '/');
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Archive source path escapes mounted root.');
+  }
+  if (sgEnabled && rel && checkSecretGuard(rel).blocked) {
+    acc.skippedSecrets.push(rel);
+    return;
+  }
+  if (lst.isDirectory()) {
+    const entries = await readdir(absTarget, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      await collectFilesForArchive(mountRoot, path.join(absTarget, entry.name), sgEnabled, acc);
+    }
+    return;
+  }
+  if (!lst.isFile()) return;
+  if (acc.files.length >= MAX_ARCHIVE_CREATE_FILES) {
+    throw new Error(`Archive file count exceeds limit (${MAX_ARCHIVE_CREATE_FILES}).`);
+  }
+  if (acc.totalBytes + lst.size > MAX_ARCHIVE_CREATE_BYTES) {
+    throw new Error(`Archive total uncompressed size exceeds limit (${MAX_ARCHIVE_CREATE_BYTES} bytes).`);
+  }
+  acc.totalBytes += lst.size;
+  acc.files.push({ absPath: absTarget, relPath: rel, size: lst.size });
+}
+
+/**
+ * Builds MCP tools for safe archive creation (`archive_create`) and extraction (`archive_extract`).
+ *
+ * @returns {import('./fs-tools.js').FolderToolDefinition[]}
+ */
+export function createArchiveTools() {
+  return [
+    {
+      name: 'archive_create',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Create a .zip or .tar.gz archive from mounted workspace files (excluding Secret Guard matches).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Mount name.' },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Relative file or directory paths within the mount to include.',
+          },
+          outputPath: { type: 'string', description: 'Relative output archive path within the mount.' },
+          format: { type: 'string', enum: ['zip', 'tar.gz'], description: 'Archive format (default: zip).' },
+        },
+        required: ['mount', 'paths', 'outputPath'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Read-Only Mode is active. archive_create is blocked.');
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const mountName = String(args.mount || '').trim();
+        const rawPaths = Array.isArray(args.paths) ? args.paths.map((p) => String(p || '').trim()).filter(Boolean) : [];
+        if (rawPaths.length === 0) throw new Error('At least one source path is required.');
+        const rawOutput = String(args.outputPath || '').trim();
+        if (!rawOutput) throw new Error('outputPath is required.');
+        const format = args.format === 'tar.gz' || rawOutput.toLowerCase().endsWith('.tar.gz') ? 'tar.gz' : 'zip';
+
+        const rootResolved = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
+        const outResolved = await ctx.mounts.resolvePath({ mount: mountName, path: rawOutput });
+        if (sgEnabled && checkSecretGuard(outResolved.relPath).blocked) {
+          throw new Error('Secret Guard blocked archive_create outputPath.');
+        }
+
+        /** @type {{ files: Array<{ absPath: string, relPath: string, size: number }>, skippedSecrets: string[], totalBytes: number }} */
+        const acc = { files: [], skippedSecrets: [], totalBytes: 0 };
+        for (const p of rawPaths) {
+          const resolved = await ctx.mounts.resolvePath({ mount: mountName, path: p });
+          await collectFilesForArchive(rootResolved.absPath, resolved.absPath, sgEnabled, acc);
+        }
+        if (acc.files.length === 0) {
+          throw new Error(
+            'No eligible files found to archive (all paths were empty, symlinks, or Secret Guard blocked).'
+          );
+        }
+
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval(
+            'archive_create',
+            `${mountName}:${outResolved.relPath} (${acc.files.length} files, ${format})`,
+            { scopeKey: `archive_create:${mountName}` }
+          );
+          if (!decision.approved) {
+            throw new Error(decision.reason || 'Operator denied archive_create.');
+          }
+        }
+
+        await mkdir(path.dirname(outResolved.absPath), { recursive: true });
+        if (format === 'zip') {
+          const zipEntries = [];
+          for (const f of acc.files) {
+            const data = await readFile(f.absPath);
+            zipEntries.push({ name: f.relPath, data });
+          }
+          await writeFile(outResolved.absPath, buildZipBuffer(zipEntries));
+        } else {
+          const tarArgs = [
+            '-czf',
+            outResolved.absPath,
+            '-C',
+            rootResolved.absPath,
+            '--',
+            ...acc.files.map((f) => f.relPath),
+          ];
+          await execFileAsync('tar', tarArgs, {
+            shell: false,
+            windowsHide: true,
+            env: buildMinimalSubprocessEnv(),
+            timeout: 60_000,
+            maxBuffer: 4 * 1024 * 1024,
+          });
+        }
+        const outStat = await stat(outResolved.absPath);
+        return {
+          ok: true,
+          mount: mountName,
+          outputPath: outResolved.relPath,
+          format,
+          fileCount: acc.files.length,
+          uncompressedBytes: acc.totalBytes,
+          archiveBytes: outStat.size,
+          skippedSecrets: acc.skippedSecrets,
+        };
+      },
+    },
+    {
+      name: 'archive_extract',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description:
+        'Safely extract a .zip, .tar, or .tar.gz archive into a mounted folder with Zip-Slip and size-cap guards.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Mount name.' },
+          archivePath: { type: 'string', description: 'Relative path to the archive inside the mount.' },
+          outputDir: { type: 'string', description: 'Relative destination directory inside the mount.' },
+          maxEntries: { type: 'number', description: 'Optional max entries cap (default: 2000).' },
+          maxTotalBytes: { type: 'number', description: 'Optional max decompressed byte cap (default: 200 MiB).' },
+        },
+        required: ['mount', 'archivePath', 'outputDir'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) throw new Error('Read-Only Mode is active. archive_extract is blocked.');
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const mountName = String(args.mount || '').trim();
+        const archiveResolved = await ctx.mounts.resolvePath({
+          mount: mountName,
+          path: String(args.archivePath || '').trim(),
+        });
+        const outResolved = await ctx.mounts.resolvePath({
+          mount: mountName,
+          path: String(args.outputDir || '').trim(),
+        });
+        if (
+          sgEnabled &&
+          (checkSecretGuard(archiveResolved.relPath).blocked || checkSecretGuard(outResolved.relPath).blocked)
+        ) {
+          throw new Error('Secret Guard blocked archive_extract path.');
+        }
+
+        if (ctx.requestApproval) {
+          const decision = await ctx.requestApproval(
+            'archive_extract',
+            `${mountName}:${archiveResolved.relPath} -> ${outResolved.relPath}`,
+            { scopeKey: `archive_extract:${mountName}` }
+          );
+          if (!decision.approved) {
+            throw new Error(decision.reason || 'Operator denied archive_extract.');
+          }
+        }
+
+        const maxEntries = Math.min(
+          MAX_ARCHIVE_EXTRACT_ENTRIES,
+          Math.max(1, Number(args.maxEntries) || MAX_ARCHIVE_EXTRACT_ENTRIES)
+        );
+        const maxTotalBytes = Math.min(
+          MAX_ARCHIVE_EXTRACT_BYTES,
+          Math.max(1024, Number(args.maxTotalBytes) || MAX_ARCHIVE_EXTRACT_BYTES)
+        );
+        const extracted = await extractArchiveSafely(archiveResolved.absPath, outResolved.absPath, {
+          maxEntries,
+          maxTotalBytes,
+          useWorker: false,
+          signal: ctx.signal,
+        });
+        return {
+          ok: true,
+          mount: mountName,
+          format: extracted.format,
+          outputDir: outResolved.relPath,
+          entryCount: extracted.entryCount,
+          totalBytes: extracted.totalBytes,
+          files: extracted.files,
+        };
+      },
+    },
+  ];
+}

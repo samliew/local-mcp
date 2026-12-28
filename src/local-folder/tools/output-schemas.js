@@ -170,4 +170,123 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
     },
     required: ['ok', 'passed', 'failed', 'results'],
   },
+  snapshot_list: {
+    type: 'object',
+    properties: { count: { type: 'integer' }, snapshots: { type: 'array' } },
+    required: ['count', 'snapshots'],
+  },
+  snapshot_get: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      mount: { type: 'string' },
+      path: { type: 'string' },
+      diff: { type: 'string' },
+      reverted: { type: 'boolean' },
+    },
+    required: ['id', 'mount', 'path', 'diff'],
+  },
+  snapshot_revert: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      dryRun: { type: 'boolean' },
+      id: { type: 'string' },
+      action: { type: 'string' },
+    },
+    required: ['ok', 'id', 'action'],
+  },
+  archive_create: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      outputPath: { type: 'string' },
+      format: { type: 'string' },
+      fileCount: { type: 'integer' },
+      archiveBytes: { type: 'integer' },
+    },
+    required: ['ok', 'mount', 'outputPath', 'fileCount'],
+  },
+  archive_extract: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      format: { type: 'string' },
+      outputDir: { type: 'string' },
+      entryCount: { type: 'integer' },
+      files: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['ok', 'mount', 'outputDir', 'entryCount', 'files'],
+  },
+  git_blame: {
+    type: 'object',
+    properties: {
+      mount: { type: 'string' },
+      path: { type: 'string' },
+      startLine: { type: 'integer' },
+      endLine: { type: 'integer' },
+      output: { type: 'string' },
+    },
+    required: ['mount', 'path', 'output'],
+  },
+  git_stage: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      staged: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['ok', 'mount', 'staged'],
+  },
+  git_unstage: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      unstaged: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['ok', 'mount', 'unstaged'],
+  },
+  git_commit: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      sha: { type: 'string' },
+      output: { type: 'string' },
+    },
+    required: ['ok', 'mount', 'sha'],
+  },
+  git_checkout: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      ref: { type: 'string' },
+      createBranch: { type: 'boolean' },
+    },
+    required: ['ok', 'mount', 'ref'],
+  },
+  git_stash: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      action: { type: 'string' },
+      output: { type: 'string' },
+    },
+    required: ['ok', 'mount', 'action'],
+  },
+  git_diff_apply: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      checkOnly: { type: 'boolean' },
+      output: { type: 'string' },
+    },
+    required: ['ok', 'mount', 'checkOnly'],
+  },
 });
