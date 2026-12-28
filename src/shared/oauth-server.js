@@ -600,6 +600,10 @@ export class OAuthServer {
           authorization_endpoint: `${origin}/oauth/authorize`,
           token_endpoint: `${origin}/oauth/token`,
           registration_endpoint: `${origin}/oauth/register`,
+          revocation_endpoint: `${origin}/oauth/revoke`,
+          introspection_endpoint: `${origin}/oauth/introspect`,
+          client_id_metadata_document_supported: true,
+          authorization_response_iss_parameter_supported: true,
           response_types_supported: ['code'],
           grant_types_supported: ['authorization_code', 'refresh_token'],
           code_challenge_methods_supported: ['S256'],
@@ -1248,6 +1252,56 @@ export class OAuthServer {
 
       recordTokenFailure(400, `OAuth token failed: unsupported_grant_type (${String(grantType || 'missing')})`);
       this._sendJson(res, 400, { error: 'unsupported_grant_type' });
+      return true;
+    }
+
+    // 6. RFC 7009 Token Revocation
+    if (method === 'POST' && rawPathname === '/oauth/revoke') {
+      const rawBody = await readBody(req, 16 * 1024).catch(() => '');
+      const params = Object.fromEntries(new URLSearchParams(rawBody));
+      const token = String(params.token || '').trim();
+      if (token) {
+        let changed = false;
+        if (this.accessTokens.delete(token)) changed = true;
+        if (this.refreshTokens.delete(token)) changed = true;
+        if (changed) {
+          this._revocationEpoch += 1;
+          await this.persist().catch(() => {});
+        }
+      }
+      this._sendJson(res, 200, { revoked: true });
+      return true;
+    }
+
+    // 7. RFC 7662 Token Introspection (loopback or authenticated bearer only)
+    if (method === 'POST' && rawPathname === '/oauth/introspect') {
+      const remoteAddr = req.socket?.remoteAddress || '';
+      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        this._sendJson(res, 403, {
+          error: 'access_denied',
+          error_description: 'Introspection requires loopback access.',
+        });
+        return true;
+      }
+      const rawBody = await readBody(req, 16 * 1024).catch(() => '');
+      const params = Object.fromEntries(new URLSearchParams(rawBody));
+      const token = String(params.token || '').trim();
+      const now = Date.now();
+      this._pruneExpired(now);
+      const access = token ? this.accessTokens.get(token) : null;
+      if (access && access.expiresAt > now) {
+        this._sendJson(res, 200, {
+          active: true,
+          scope: access.scopes.join(' '),
+          client_id: access.clientId,
+          token_type: 'Bearer',
+          exp: Math.floor(access.expiresAt / 1000),
+          iss: origin,
+        });
+        return true;
+      }
+      this._sendJson(res, 200, { active: false });
       return true;
     }
 

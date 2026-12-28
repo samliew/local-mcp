@@ -79,6 +79,9 @@ export function redactToken(text, activeTokens) {
  * @property {'all' | 'code' | 'web' | 'ops' | 'minimal' | 'custom'} [toolProfile]
  * @property {string[] | null} [allowedTools]
  * @property {boolean} [dynamicTools]
+ * @property {string | null} [expiresAt]
+ * @property {number | null} [rateLimitPerMin]
+ * @property {{ requests: number, errors: number, rateLimited: number }} [usage]
  */
 
 /**
@@ -95,6 +98,10 @@ export function redactToken(text, activeTokens) {
  * @property {'all' | 'code' | 'web' | 'ops' | 'minimal' | 'custom'} [toolProfile]
  * @property {string[] | null} [allowedTools]
  * @property {boolean} [dynamicTools]
+ * @property {string | null} [expiresAt]
+ * @property {boolean} [expired]
+ * @property {number | null} [rateLimitPerMin]
+ * @property {{ requests: number, errors: number, rateLimited: number }} [usage]
  */
 
 /**
@@ -142,6 +149,8 @@ export class KeyringStore {
     /** @type {KeyringEntry[]} */
     this.keys = [];
     this._loaded = false;
+    /** @type {Map<string, number[]>} */
+    this._keyRateWindows = new Map();
     /** @type {Promise<void>} */
     this._saveQueue = Promise.resolve();
   }
@@ -207,7 +216,7 @@ export class KeyringStore {
    * @param {string} name
    * @param {string[] | null} allowedServices
    * @param {string[] | null} allowedScopes
-   * @param {{ toolProfile?: KeyringEntry['toolProfile'], allowedTools?: string[] | null, dynamicTools?: boolean }} [extra]
+   * @param {{ toolProfile?: KeyringEntry['toolProfile'], allowedTools?: string[] | null, dynamicTools?: boolean, expiresAt?: string | null, rateLimitPerMin?: number | null }} [extra]
    * @returns {KeyringEntry}
    */
   _buildEntry(name, allowedServices, allowedScopes, extra = {}) {
@@ -225,6 +234,12 @@ export class KeyringStore {
       toolProfile: extra.toolProfile ?? 'all',
       allowedTools: Array.isArray(extra.allowedTools) && extra.allowedTools.length > 0 ? [...extra.allowedTools] : null,
       dynamicTools: Boolean(extra.dynamicTools),
+      expiresAt: typeof extra.expiresAt === 'string' && extra.expiresAt.trim() ? extra.expiresAt.trim() : null,
+      rateLimitPerMin:
+        typeof extra.rateLimitPerMin === 'number' && Number.isFinite(extra.rateLimitPerMin) && extra.rateLimitPerMin > 0
+          ? Math.floor(extra.rateLimitPerMin)
+          : null,
+      usage: { requests: 0, errors: 0, rateLimited: 0 },
     };
   }
 
@@ -269,6 +284,10 @@ export class KeyringStore {
       toolProfile: k.toolProfile ?? 'all',
       allowedTools: k.allowedTools ? [...k.allowedTools] : null,
       dynamicTools: Boolean(k.dynamicTools),
+      expiresAt: k.expiresAt ?? null,
+      expired: this.isKeyExpired(k),
+      rateLimitPerMin: k.rateLimitPerMin ?? null,
+      usage: k.usage ? { ...k.usage } : { requests: 0, errors: 0, rateLimited: 0 },
     }));
   }
 
@@ -282,6 +301,8 @@ export class KeyringStore {
    *   toolProfile?: KeyringEntry['toolProfile'],
    *   allowedTools?: string[] | null,
    *   dynamicTools?: boolean,
+   *   expiresAt?: string | null,
+   *   rateLimitPerMin?: number | null,
    *   makeActive?: boolean,
    * }} options
    * @returns {Promise<KeyringEntry>}
@@ -292,6 +313,8 @@ export class KeyringStore {
       toolProfile: options.toolProfile,
       allowedTools: options.allowedTools,
       dynamicTools: options.dynamicTools,
+      expiresAt: options.expiresAt ?? null,
+      rateLimitPerMin: options.rateLimitPerMin ?? null,
     });
     this.keys.push(entry);
     if (options.makeActive) {
@@ -384,6 +407,9 @@ export class KeyringStore {
     if (!matched) {
       return { valid: false, reason: 'Unknown token' };
     }
+    if (this.isKeyExpired(matched)) {
+      return { valid: false, reason: `Key "${matched.name}" has expired` };
+    }
     if (context.serviceId && matched.allowedServices && !matched.allowedServices.includes(context.serviceId)) {
       return { valid: false, reason: `Key "${matched.name}" is not authorized for service "${context.serviceId}"` };
     }
@@ -396,6 +422,63 @@ export class KeyringStore {
       void this._persist().catch(() => {});
     }
     return { valid: true, key: matched };
+  }
+
+  /**
+   * Returns true if the key has an `expiresAt` timestamp in the past.
+   *
+   * @param {KeyringEntry} key
+   * @param {number} [now]
+   * @returns {boolean}
+   */
+  isKeyExpired(key, now = Date.now()) {
+    if (!key?.expiresAt) return false;
+    const ts = Date.parse(key.expiresAt);
+    return Number.isFinite(ts) && ts <= now;
+  }
+
+  /**
+   * Checks and records a 60-second sliding-window per-key rate limit.
+   *
+   * @param {string} keyId
+   * @param {number} [now]
+   * @returns {{ allowed: boolean, limit: number | null, remaining: number | null }}
+   */
+  checkRateLimit(keyId, now = Date.now()) {
+    const key = this.keys.find((k) => k.id === keyId);
+    const limit = key?.rateLimitPerMin ?? null;
+    if (!limit || limit <= 0) {
+      return { allowed: true, limit: null, remaining: null };
+    }
+    const cutoff = now - 60_000;
+    const prev = (this._keyRateWindows.get(keyId) ?? []).filter((t) => t > cutoff);
+    if (prev.length >= limit) {
+      this._keyRateWindows.set(keyId, prev);
+      this.recordUsage(keyId, 'rate_limited');
+      return { allowed: false, limit, remaining: 0 };
+    }
+    prev.push(now);
+    this._keyRateWindows.set(keyId, prev);
+    return { allowed: true, limit, remaining: Math.max(0, limit - prev.length) };
+  }
+
+  /**
+   * Records a request outcome against a key's usage counters (throttled background persist).
+   *
+   * @param {string} keyId
+   * @param {'ok' | 'error' | 'rate_limited'} outcome
+   */
+  recordUsage(keyId, outcome = 'ok') {
+    const key = this.keys.find((k) => k.id === keyId);
+    if (!key) return;
+    if (!key.usage) key.usage = { requests: 0, errors: 0, rateLimited: 0 };
+    key.usage.requests += 1;
+    if (outcome === 'error') key.usage.errors += 1;
+    if (outcome === 'rate_limited') key.usage.rateLimited += 1;
+    if (!this._lastUsedPersistAt || Date.now() - this._lastUsedPersistAt >= 60_000) {
+      this._lastUsedPersistAt = Date.now();
+      void this._persist().catch(() => {});
+    }
   }
 
   /**
