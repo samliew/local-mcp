@@ -14,9 +14,9 @@ Automated invariants (`no-shell-true`, `no-raw-process-env`, `no-tailscale-reset
 ## 1. Auth, SSRF, Redirect & Input Policy
 
 - **Internal Proxy & OAuth**: Require per-boot `x-lmcp-internal-secret` (`crypto.timingSafeEqual`) before trusting `x-lmcp-*` headers. Require per-auth CSRF tokens on OAuth consent POSTs, bind refresh tokens to `client_id`, deduplicate in-flight `refresh_token` rotations, enforce `allowedServices` on MCP + REST/OpenAPI (`403`), point REST `401` `resource_metadata` to root `/.well-known/oauth-protected-resource`, and limit wildcard CORS to public OAuth discovery/token routes.
-- **SSE, SQL & Path Guards**: Exempt `/mcp/<token>` SSE paths from the 120s gateway timeout. Handle MySQL backslash escapes in `sql-guard.js` and block `OUTFILE`/`DUMPFILE` in read-only queries. Canonicalise `homeDir` via `realpathSync.native()` in `path-safety.js`.
+- **SSE, SQL & Path Guards**: Exempt `/mcp/<token>` SSE paths from the 120s gateway timeout. Handle MySQL backslash escapes in `sql-guard.js`, block `OUTFILE`/`DUMPFILE`/`SELECT INTO`/`pg_sleep*`/`/*M!...*/` in read-only queries, and strip leading SQL comments before DuckDB `LIMIT` checks. Set `PRAGMA busy_timeout = 5000` on SQLite stores, dispose dirty Postgres/MySQL connections after failed `ROLLBACK`, and hash pool keys with SHA-256. Canonicalise `homeDir` via `realpathSync.native()` in `path-safety.js` and use `O_NOFOLLOW` on file writes/downloads.
 - **Fail-Closed Redirects & Auth Headers**: When `resolveRedirects` is enabled, any `pinnedProbe()` error must reject (never fall back to the unprobed URL). Pass `stripAuthHeaders` (including `apiKey` headers) to `pinnedFetch()` so cross-origin 3xx redirects strip credentials. Re-validate `finalUrl` credentials + `validateOutboundUrl()`, and restrict DNS/IP failover strictly to pre-response TCP/TLS connect errors.
-- **CLI Args, Disk Floors & Audit Redaction**: Reject leading `-` flags (`assertSafeCliArg`), ASCII control chars (`< 32 || === 127`), and `freeBytes >= 0 && freeBytes < minFreeDiskBytes`. Strip `?query` and `#hash` in audit URL sanitisers and fail closed on oversized SSE frames (`MAX_TRANSFORM_RESPONSE_BYTES`).
+- **CLI Args, Disk Floors & Audit Redaction**: Reject leading `-` flags (`assertSafeCliArg`), pass `--force-local` to `tar`, reject ASCII control chars (`< 32 || === 127`) and `freeBytes >= 0 && freeBytes < minFreeDiskBytes`, and block dangerous caller env keys in PTY spawns. Keep secret/URL scrubbers linear-time (no ReDoS on ≥64 KiB payloads), cap persisted outputs at 64 KiB, strip `?query`/`#hash` in audit URL sanitisers, and fail closed on oversized SSE frames (`MAX_TRANSFORM_RESPONSE_BYTES`).
 - **Explicit Strict `zodSchema`**: Attach explicit `zodSchema` + matching `inputSchema` on every MCP tool (including `task-agent.js`).
 
 ## 2. Task-Agent & Approval Guardrails
@@ -27,7 +27,7 @@ Automated invariants (`no-shell-true`, `no-raw-process-env`, `no-tailscale-reset
 
 ## 3. Orchestrator, Sidecar & Dashboard Wiring
 
-- **Teardown & Sync**: Clean up process trees and state inside `finally`; wrap per-item share/grant/session revocations in `try/catch`. In `update<Svc>Settings()`, call `service.start()`/`stop()` when `enabled` toggles. Guard `restart*`/`update*Settings` against in-flight installers (`409` on conflict).
+- **Teardown & Sync**: Clean up process trees and state inside `finally`; use fresh `AbortSignal.timeout(...)` on cleanup HTTP calls and aggregate deadline budgets with jitter on multi-request connectors; wrap per-item share/grant/session revocations in `try/catch`. In `update<Svc>Settings()`, call `service.start()`/`stop()` when `enabled` toggles. Guard `restart*`/`update*Settings` against in-flight installers (`409` on conflict).
 - **Dashboard Error & Confirm Hygiene**: Map invalid arguments to `400` (not `500`), catch all dashboard `fetch()` errors with `window.showToast(..., { type: 'error' })`, guard percentage math with `Number.isFinite(...)`, and use `data-no-autosave="true"` + rollback on confirm-gated toggles.
 
 ## 4. Windows & Node 22 Hygiene
