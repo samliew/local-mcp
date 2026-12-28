@@ -950,7 +950,7 @@ export function renderConnectorDashboardView(state) {
         <div class="sec-body">
           <div class="field-desc">Federate external <code>mcp-stdio</code> or <code>mcp-http</code> MCP servers through Local Connector with policy allow/blocklists, Read-Only Mode, and Approval Queue guardrails.</div>
           <div class="table-wrap svc-table mt-10" tabindex="0" role="region" aria-label="External MCP Servers">
-            <table aria-label="Connector actions">
+            <table aria-label="External MCP Servers">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Server</th>
@@ -1007,7 +1007,7 @@ export function renderConnectorDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Built-in Presets">
-            <table aria-label="OpenAPI endpoints">
+            <table aria-label="Built-in Presets">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Preset</th>

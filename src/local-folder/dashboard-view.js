@@ -353,7 +353,7 @@ export function renderFolderDashboardView(state) {
               hasIssue: folderHasIssue,
               metricId: 'folder-svc-status',
               toggleBtnId: 'btn-folder-toggle',
-              repairLabel: 'Self-Repair',
+              repairLabel: 'Repair',
               reloadTooltip: 'Reload Local Folder handler without restarting the daemon.',
               restartTooltip: 'Fully stop and restart the Local Folder service.',
               repairTooltip: 'Run diagnostics and auto-repair for Local Folder mounts and watchers.',

@@ -1320,7 +1320,7 @@ export function renderSharedDashboardView(state) {
               elevBtn.setAttribute('data-enabled', elevOn ? 'false' : 'true');
               elevBtn.setAttribute('aria-pressed', elevOn ? 'true' : 'false');
               if (elevBtn instanceof HTMLButtonElement) {
-                elevBtn.disabled = svcRo;
+                elevBtn.disabled = svcRo || elevBtn.getAttribute('data-loopback-locked') === 'true';
               }
             }
             const repairBtn = card.querySelector('[data-action="self-repair-service"]');

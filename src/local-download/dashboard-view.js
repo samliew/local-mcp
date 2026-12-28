@@ -731,7 +731,7 @@ export function renderDownloadDashboardView(state) {
                     : `<button type="button" class="btn danger" data-action="pause-all-downloads" aria-label="Pause All"${!mdmRunning ? ' disabled' : ''} data-tooltip="Stop the active download queue immediately (allowed even in Read-Only mode).">${ICONS.pause}<span class="btn-label-hide-sm">Pause All</span></button>
                        <button type="button" class="btn" data-action="restart-mdm" aria-label="Restart Downloader Plugin" data-tooltip="Restart the Downloader Plugin background process.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>`
                 }
-                <button type="button" class="btn${mdmHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" aria-label="Self-Repair Downloader Plugin" data-tooltip="Diagnose and repair Downloader Plugin and download directory.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
+                <button type="button" class="btn${mdmHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="download" aria-label="Repair Downloader Plugin" data-tooltip="Diagnose and repair Downloader Plugin and download directory.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
               </div>
             </div>
             ${renderExtraToolsCardHtml(state.extraTools)}

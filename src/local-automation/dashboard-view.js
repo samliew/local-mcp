@@ -531,7 +531,7 @@ export function renderAutomationDashboardView(data) {
               'Select 2 or more recent successful tool calls from any service and click Save as Macro to pre-fill a draft workflow.',
             size: 'lg',
             bodyHtml: `<div id="sec-automation-audit-macro" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Recent Tool Calls for Macro Builder">
-              <table aria-label="Saved workflow snapshots">
+              <table aria-label="Recent Tool Calls for Macro Builder">
                 <thead>
                   <tr>
                     <th scope="col">Pick</th>

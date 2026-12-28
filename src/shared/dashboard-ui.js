@@ -1525,7 +1525,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const data = await apiPost('/api/services/browser/enable', { enabled });
           if (data && data.status) {
             state = data.status;
-            render(state);
+            renderState();
           } else {
             await loadInitial();
           }

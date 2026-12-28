@@ -1823,4 +1823,64 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     assert.match(sharedHtml, /hasAttribute\('data-idiomorph-ignore'\)/);
     assert.match(sharedHtml, /id="shared-audit-unread" class="pill hidden"/);
   });
+
+  it('Phase A remediation: /browser toggle renderState, loopback-locked elevated guard, table aria-labels, and SCSS contrast/touch targets', () => {
+    const browserHtml = renderDashboardHtml();
+    assert.doesNotMatch(
+      browserHtml,
+      /\brender\(state\);/,
+      'browser enable toggle must not call undefined render(state)'
+    );
+    assert.match(browserHtml, /state = data\.status;\s*renderState\(\);/);
+
+    const sharedHtml = renderSharedDashboardView({
+      services: [],
+      tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
+      linkMode: 'token',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+      settings: {},
+    });
+    assert.match(
+      sharedHtml,
+      /elevBtn\.disabled = svcRo \|\| elevBtn\.getAttribute\('data-loopback-locked'\) === 'true';/
+    );
+
+    const connectorHtml = renderConnectorDashboardView({
+      services: [],
+      servers: [],
+      presets: [],
+      audit: [],
+      readOnly: false,
+    });
+    assert.match(connectorHtml, /<table aria-label="External MCP Servers">/);
+    assert.match(connectorHtml, /<table aria-label="Built-in Presets">/);
+
+    const desktopHtml = renderDesktopDashboardView({
+      services: [],
+      readOnly: false,
+      globalReadOnly: false,
+      allowScreenCapture: true,
+      allowClipboardWrite: true,
+      maxImageWidth: 1280,
+      imageQuality: 80,
+    });
+    assert.match(desktopHtml, /<table aria-label="Active Remote Sessions">/);
+
+    const automationHtml = renderAutomationDashboardView({
+      services: [],
+      workflows: [],
+      runs: [],
+      recentCalls: [],
+      audit: [],
+      readOnly: false,
+    });
+    assert.match(automationHtml, /<table aria-label="Recent Tool Calls for Macro Builder">/);
+
+    const css = fs.readFileSync(path.join(process.cwd(), 'src/shared/css/common.scss'), 'utf8');
+    assert.doesNotMatch(css, /\.pill\.disabled\s*\{[^}]*opacity:\s*0\.48/);
+    assert.match(css, /\.audit-payload-link/);
+    assert.match(css, /\.lmcp-dag-node:focus-visible/);
+  });
 });

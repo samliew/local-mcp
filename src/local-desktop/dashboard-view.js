@@ -717,7 +717,7 @@ export function renderDesktopDashboardView(state) {
               running: deskStatusText === 'RUNNING',
               enabled: deskEnabled,
               hasIssue: deskHasIssue,
-              repairLabel: 'Self-Repair',
+              repairLabel: 'Repair',
               reloadTooltip: 'Reload Local Desktop handler without restarting the daemon.',
               restartTooltip: 'Fully stop and restart the Local Desktop service.',
               repairTooltip: 'Run diagnostics and auto-repair for Local Desktop and Remote Plugin.',
@@ -728,7 +728,7 @@ export function renderDesktopDashboardView(state) {
               <div class="meta">${mcState === 'not_installed' ? 'Remote Plugin not installed' : `Port ${mcPort} • ${escapeHtml(mcAgentLabel)}`}</div>
               <div class="controls">
                 <button type="button" class="btn" data-action="launch-remote-desktop" aria-label="Open Desktop"${launchDisabled ? ' disabled' : ''} data-tooltip="${escapeHtml(launchTooltip)}">${ICONS.externalLink}<span class="btn-label-hide-sm">Open Desktop</span></button>
-                <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Self-Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
+                <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
               </div>
             </div>
             ${renderExtraToolsCardHtml(state.extraTools)}
@@ -946,7 +946,7 @@ export function renderDesktopDashboardView(state) {
             <button type="button" class="btn" data-action="launch-remote-desktop" aria-label="Open Desktop"${launchDisabled ? ' disabled' : ''} data-tooltip="${escapeHtml(launchTooltip)}">${ICONS.externalLink}<span class="btn-label-hide-sm">Open Desktop</span></button>
             <button type="button" class="btn danger" data-action="revoke-all-remote-shares" aria-label="Revoke All"${!mcRunning ? ` disabled data-tooltip="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Remote Plugin is not running.'}"` : ' data-tooltip="Immediately revoke all active remote desktop share links (allowed even in Read-Only mode)."'}>${ICONS.square}<span class="btn-label-hide-sm">Revoke All</span></button>
             <button type="button" class="btn" data-action="restart-meshcentral" aria-label="Restart Remote Plugin"${!mcSettings.enabled || mcState === 'not_installed' ? ` disabled data-tooltip="${mcState === 'not_installed' ? 'Remote Plugin is not installed.' : 'Enable Remote Plugin first.'}"` : ' data-tooltip="Restart the Remote Plugin background process (revokes active shares first)."'}>${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
-            <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Self-Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Self-Repair</span></button>
+            <button type="button" class="btn${mcHasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="desktop" aria-label="Repair Remote Plugin" data-tooltip="Diagnose and repair Remote Plugin, port conflicts, certificates, and Remote Agent.">${ICONS.wrench}<span class="btn-label-hide-sm">Repair</span></button>
           </div>
 
           <div id="mc-shares-panel" class="subpanel">
@@ -959,7 +959,7 @@ export function renderDesktopDashboardView(state) {
             </div>
             <div class="field-desc">Active guest sharing links on this computer (share URLs are never shown). You can revoke sessions even in Read-Only mode.</div>
             <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Active Remote Sessions">
-              <table aria-label="Connected remote devices">
+              <table aria-label="Active Remote Sessions">
                 <thead>
                   <tr>
                     <th scope="col" class="col-md">Guest</th>
