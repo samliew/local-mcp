@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { describeCronExpression } from './cron-describe.js';
+import { parseWorkflowDocument, validateWorkflowDefinition } from './schema.js';
 
 const AUTOMATION_PANEL_URI = 'ui://local-automation/panel.html';
 
@@ -316,6 +317,165 @@ export function createAutomationTools(deps) {
         isLocalhost: Boolean(ctx?.isLocalhost),
         toolProfile: ctx?.toolProfile ?? 'full',
       }),
+    },
+    {
+      name: 'automation_workflow_validate',
+      title: 'Validate Workflow Definition',
+      description:
+        'Parse and validate a YAML or JSON workflow definition (schema, DAG acyclicity, and recursive-tool check) without saving.',
+      category: 'automation',
+      requiredScope: 'automation:read',
+      readOnlyAllowed: true,
+      zodSchema: z.object({
+        document: z.union([z.string(), z.record(z.string(), z.unknown())]),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: async (/** @type {Record<string, unknown>} */ args) => {
+        try {
+          const wf =
+            typeof args.document === 'string'
+              ? parseWorkflowDocument(args.document)
+              : validateWorkflowDefinition(args.document);
+          return jsonResult({
+            valid: true,
+            errors: [],
+            workflowId: wf.id,
+            stepCount: wf.steps.length,
+          });
+        } catch (err) {
+          return jsonResult({
+            valid: false,
+            errors: [err instanceof Error ? err.message : String(err)],
+          });
+        }
+      },
+    },
+    {
+      name: 'automation_workflow_create',
+      title: 'Create Automation Workflow',
+      description: 'Validate and save a new Local Automation workflow definition (approval-gated).',
+      category: 'automation',
+      requiredScope: 'automation:write',
+      readOnlyAllowed: false,
+      zodSchema: z.object({
+        document: z.union([z.string(), z.record(z.string(), z.unknown())]),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
+        if (deps.isEffectiveReadOnly())
+          throw new Error('Read-Only Mode is active. automation_workflow_create is blocked.');
+        const wf =
+          typeof args.document === 'string'
+            ? parseWorkflowDocument(args.document)
+            : validateWorkflowDefinition(args.document);
+        if (deps.getStore().get(wf.id)) {
+          throw new Error(`Workflow "${wf.id}" already exists. Use automation_workflow_update instead.`);
+        }
+        if (deps.requireApproval) {
+          await deps.requireApproval(
+            'automation_workflow_create',
+            `Create workflow "${wf.id}" (${wf.steps.length} steps)`,
+            {
+              signal: ctx?.signal,
+            }
+          );
+        }
+        const saved = await deps.getStore().upsert(wf);
+        deps.onSchedulesChanged?.();
+        return jsonResult({ ok: true, workflow: saved });
+      },
+    },
+    {
+      name: 'automation_workflow_update',
+      title: 'Update Automation Workflow',
+      description: 'Validate and update an existing Local Automation workflow definition (approval-gated).',
+      category: 'automation',
+      requiredScope: 'automation:write',
+      readOnlyAllowed: false,
+      zodSchema: z.object({
+        document: z.union([z.string(), z.record(z.string(), z.unknown())]),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
+        if (deps.isEffectiveReadOnly())
+          throw new Error('Read-Only Mode is active. automation_workflow_update is blocked.');
+        const wf =
+          typeof args.document === 'string'
+            ? parseWorkflowDocument(args.document)
+            : validateWorkflowDefinition(args.document);
+        if (deps.requireApproval) {
+          await deps.requireApproval('automation_workflow_update', `Update workflow "${wf.id}"`, {
+            signal: ctx?.signal,
+          });
+        }
+        const saved = await deps.getStore().upsert(wf);
+        deps.onSchedulesChanged?.();
+        return jsonResult({ ok: true, workflow: saved });
+      },
+    },
+    {
+      name: 'automation_workflow_delete',
+      title: 'Delete Automation Workflow',
+      description: 'Delete a saved Local Automation workflow by ID (approval-gated).',
+      category: 'automation',
+      requiredScope: 'automation:write',
+      readOnlyAllowed: false,
+      zodSchema: z.object({ workflowId: z.string().min(1) }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
+        if (deps.isEffectiveReadOnly())
+          throw new Error('Read-Only Mode is active. automation_workflow_delete is blocked.');
+        const id = String(args.workflowId || '').trim();
+        if (deps.requireApproval) {
+          await deps.requireApproval('automation_workflow_delete', `Delete workflow "${id}"`, {
+            signal: ctx?.signal,
+          });
+        }
+        const deleted = await deps.getStore().delete(id);
+        deps.onSchedulesChanged?.();
+        return jsonResult({ ok: true, workflowId: id, deleted });
+      },
+    },
+    {
+      name: 'automation_webhook_configure',
+      title: 'Configure Workflow Webhook',
+      description: 'Enable or configure inbound webhook settings for a Local Automation workflow (approval-gated).',
+      category: 'automation',
+      requiredScope: 'automation:write',
+      readOnlyAllowed: false,
+      zodSchema: z.object({
+        workflowId: z.string().min(1),
+        enabled: z.boolean(),
+        allowUnattendedWrite: z.boolean().optional(),
+        requireTimestamp: z.boolean().optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
+        if (deps.isEffectiveReadOnly())
+          throw new Error('Read-Only Mode is active. automation_webhook_configure is blocked.');
+        const id = String(args.workflowId || '').trim();
+        const existing = deps.getStore().get(id);
+        if (!existing) throw new Error(`Workflow "${id}" not found.`);
+        if (deps.requireApproval) {
+          await deps.requireApproval(
+            'automation_webhook_configure',
+            `Configure webhook for "${id}" (enabled=${Boolean(args.enabled)})`,
+            { signal: ctx?.signal }
+          );
+        }
+        const updated = await deps.getStore().upsert({
+          ...existing,
+          webhook: {
+            enabled: Boolean(args.enabled),
+            allowUnattendedWrite: Boolean(args.allowUnattendedWrite ?? existing.webhook?.allowUnattendedWrite ?? false),
+            maxPayloadBytes: existing.webhook?.maxPayloadBytes ?? 65_536,
+            maxSkewSeconds: existing.webhook?.maxSkewSeconds ?? 300,
+            requireTimestamp: Boolean(args.requireTimestamp ?? existing.webhook?.requireTimestamp ?? false),
+            notifyOn: existing.webhook?.notifyOn ?? 'failure',
+          },
+        });
+        return jsonResult({ ok: true, workflowId: id, webhook: updated.webhook });
+      },
     },
   ];
 }

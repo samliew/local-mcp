@@ -45,7 +45,16 @@ export const WorkflowStepSchema = z.object({
   dependsOn: z.array(z.string().regex(STEP_ID_RE)).max(MAX_WORKFLOW_STEPS).default([]),
   when: z.string().max(500).optional(),
   onError: z.enum(['fail', 'continue']).default('fail'),
+  onErrorStepId: z.string().regex(STEP_ID_RE).optional(),
   retries: z.number().int().min(0).max(MAX_STEP_RETRIES).default(0),
+  retryBackoffMs: z.number().int().min(0).max(30_000).optional(),
+  forEach: z
+    .object({
+      items: z.string().min(1).max(300),
+      maxItems: z.number().int().min(1).max(50).default(20),
+      concurrency: z.number().int().min(1).max(MAX_PARALLEL_BRANCHES).default(1),
+    })
+    .optional(),
   timeoutMs: z.number().int().min(1000).max(MAX_STEP_TIMEOUT_MS).default(DEFAULT_STEP_TIMEOUT_MS),
   readOnlyHint: z.boolean().optional(),
 });
@@ -68,6 +77,37 @@ export const WorkflowWebhookSchema = z.object({
   notifyOn: z.enum(['never', 'failure', 'always']).default('failure'),
 });
 
+export const WorkflowFileWatchTriggerSchema = z.object({
+  enabled: z.boolean().default(false),
+  mount: z.string().min(1).max(120),
+  glob: z.string().max(240).default('**/*'),
+  events: z
+    .array(z.enum(['add', 'change', 'unlink']))
+    .min(1)
+    .max(3)
+    .default(['change']),
+  debounceMs: z.number().int().min(50).max(60_000).default(1000),
+  allowUnattendedWrite: z.boolean().default(false),
+});
+
+export const WorkflowDownloadCompleteTriggerSchema = z.object({
+  enabled: z.boolean().default(false),
+  status: z.enum(['completed', 'failed']).default('completed'),
+  allowUnattendedWrite: z.boolean().default(false),
+});
+
+export const WorkflowConnectorWebhookTriggerSchema = z.object({
+  enabled: z.boolean().default(false),
+  connectionId: z.string().min(1).max(80),
+  allowUnattendedWrite: z.boolean().default(false),
+});
+
+export const WorkflowTriggersSchema = z.object({
+  fileWatch: WorkflowFileWatchTriggerSchema.optional(),
+  downloadComplete: WorkflowDownloadCompleteTriggerSchema.optional(),
+  connectorWebhook: WorkflowConnectorWebhookTriggerSchema.optional(),
+});
+
 export const WorkflowDefinitionSchema = z
   .object({
     id: z.string().regex(WORKFLOW_ID_RE, 'Workflow id must match /^[a-z0-9][a-z0-9_-]{0,63}$/'),
@@ -80,6 +120,7 @@ export const WorkflowDefinitionSchema = z
     steps: z.array(WorkflowStepSchema).min(1).max(MAX_WORKFLOW_STEPS),
     schedule: WorkflowScheduleSchema.nullable().optional(),
     webhook: WorkflowWebhookSchema.nullable().optional(),
+    triggers: WorkflowTriggersSchema.nullable().optional(),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),
   })
@@ -114,6 +155,22 @@ export const WorkflowDefinitionSchema = z
           });
         }
       }
+      if (step.onErrorStepId) {
+        if (!ids.has(step.onErrorStepId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Step "${step.id}" onErrorStepId references unknown step "${step.onErrorStepId}".`,
+            path: ['steps', i, 'onErrorStepId'],
+          });
+        }
+        if (step.onErrorStepId === step.id) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Step "${step.id}" onErrorStepId cannot reference itself.`,
+            path: ['steps', i, 'onErrorStepId'],
+          });
+        }
+      }
     }
     // Verify DAG acyclicity via Kahn's algorithm
     const inDegree = new Map();
@@ -125,6 +182,10 @@ export const WorkflowDefinitionSchema = z
     for (const s of wf.steps) {
       for (const dep of s.dependsOn) {
         if (adj.has(dep)) adj.get(dep).push(s.id);
+      }
+      if (s.onErrorStepId && adj.has(s.id) && ids.has(s.onErrorStepId) && s.onErrorStepId !== s.id) {
+        adj.get(s.id).push(s.onErrorStepId);
+        inDegree.set(s.onErrorStepId, (inDegree.get(s.onErrorStepId) ?? 0) + 1);
       }
     }
     const queue = [];
@@ -175,7 +236,7 @@ export const WorkflowDefinitionSchema = z
  * @property {string} runId
  * @property {string} workflowId
  * @property {string} workflowName
- * @property {'manual' | 'mcp' | 'cron' | 'rest' | 'webhook'} trigger
+ * @property {'manual' | 'mcp' | 'cron' | 'rest' | 'webhook' | 'file_watch' | 'download_complete' | 'connector_webhook'} trigger
  * @property {'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'} status
  * @property {string} startedAt
  * @property {string | null} finishedAt
