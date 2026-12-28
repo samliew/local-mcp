@@ -1,5 +1,4 @@
 // @ts-check
-import { escapeHtml } from './audit-formatter.js';
 import { ICONS } from './dashboard-icons.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import {
@@ -10,6 +9,7 @@ import {
   renderSecurityPostureCardHtml,
   renderServiceStatusCardHtml,
   renderSetupSection,
+  renderTelemetrySection,
   renderTaskAgentSectionHtml,
   renderToolTogglesHtml,
   sectionOpenAttr,
@@ -184,46 +184,39 @@ export function renderDashboardHtml(navItems, opts = {}) {
       </details>
     </div>
 
-    <div id="sec-telemetry" class="card section">
-      <details class="sec-details" data-section-id="sec-telemetry"${sectionOpenAttr(collapsedSections, 'sec-telemetry')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
-        </summary>
-        <div class="sec-body">
-          <div class="grid mb-0 stat-grid-compact">
-            <div>
-              <div class="meta">Total Requests</div>
-              <div class="metric" id="tel-total-requests">0</div>
-              <div class="meta" id="tel-outcomes">Allowed: 0 • Err: 0 • Blk: 0 • 429: 0</div>
-            </div>
-            <div>
-              <div class="meta">Response Time (Median / p95)</div>
-              <div class="metric" id="tel-latency">—</div>
-              <div class="meta" id="tel-stability">Cancelled: 0 • Restarts: 0</div>
-            </div>
-            <div>
-              <div class="meta">MCP Sessions</div>
-              <div class="metric" id="tel-mcp-sessions">0 active</div>
-              <div class="meta" id="tel-mcp-sessions-detail">Auto-recovered: 0</div>
-            </div>
-            <div>
-              <div class="meta">Total Bandwidth Saved</div>
-              <div class="metric" id="tel-saved">0 KB</div>
-              <div class="meta" id="tel-saved-detail">HTTP: 0 KB (0%) • Shots: 0 (0 KB)</div>
-            </div>
-            <div>
-              <div class="meta">Task Agent Runs</div>
-              <div class="metric" id="tel-agent">0 runs</div>
-              <div class="meta" id="tel-agent-detail">Fast: 0 • Recipe: 0 • LLM: 0 • Vis: 0 • H/O: 0</div>
-            </div>
-            <div>
-              <div class="meta">Most Used Tools</div>
-              <div id="tel-tools" class="tool-chips"><span class="meta">No tool calls yet</span></div>
-            </div>
-          </div>
-        </div>
-      </details>
-    </div>
+    ${renderTelemetrySection({
+      sectionId: 'sec-telemetry',
+      collapsedMap: collapsedSections,
+      totalRequests: 0,
+      totalRequestsId: 'tel-total-requests',
+      totalRequestsSub: { id: 'tel-outcomes', text: 'Allowed: 0 • Err: 0 • Blk: 0 • 429: 0' },
+      sampleCount: 0,
+      p50Ms: 0,
+      p95Ms: 0,
+      latencyId: 'tel-latency',
+      latencySub: { id: 'tel-stability', text: 'Cancelled: 0 • Restarts: 0' },
+      topToolsId: 'tel-tools',
+      metrics: [
+        {
+          label: 'MCP Sessions',
+          value: '0 active',
+          id: 'tel-mcp-sessions',
+          sub: { id: 'tel-mcp-sessions-detail', text: 'Auto-recovered: 0' },
+        },
+        {
+          label: 'Total Bandwidth Saved',
+          value: '0 KB',
+          id: 'tel-saved',
+          sub: { id: 'tel-saved-detail', text: 'HTTP: 0 KB (0%) • Shots: 0 (0 KB)' },
+        },
+        {
+          label: 'Task Agent Runs',
+          value: '0 runs',
+          id: 'tel-agent',
+          sub: { id: 'tel-agent-detail', text: 'Fast: 0 • Recipe: 0 • LLM: 0 • Vis: 0 • H/O: 0' },
+        },
+      ],
+    })}
 
     ${renderScreenshotGallerySectionHtml({
       serviceId: 'browser',
@@ -675,11 +668,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
         }
       }
 
-      const _escapeHtmlFallback = ${escapeHtml.toString()};
-      function escapeHtml(str) {
-        if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
-        return _escapeHtmlFallback(str);
-      }
+      const escapeHtml = (str) => window.escapeHtml(str);
 
       const browserToolDescriptions = ${JSON.stringify(browserToolDescriptions).replace(/</g, '\\u003c')};
 

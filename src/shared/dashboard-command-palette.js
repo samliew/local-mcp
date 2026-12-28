@@ -105,7 +105,7 @@ export function renderCommandPaletteHtml() {
       <button type="button" id="lmcp-cmd-close" class="btn btn-sm" aria-label="Close command palette">Esc</button>
     </div>
     <div id="lmcp-cmd-list" class="cmd-palette-list" role="listbox" aria-label="Available commands"></div>
-    <p id="lmcp-cmd-empty" class="cmd-palette-empty muted hidden">No matching commands.</p>
+    <p id="lmcp-cmd-empty" class="cmd-palette-empty muted hidden" role="status" aria-live="polite">No matching commands.</p>
     <div class="cmd-palette-footer">
       <span class="cmd-hint"><kbd class="cmd-kbd">↑↓</kbd> Navigate</span>
       <span class="cmd-hint"><kbd class="cmd-kbd">Enter</kbd> Run</span>

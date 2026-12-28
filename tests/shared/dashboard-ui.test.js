@@ -14,7 +14,7 @@ import { renderSshDashboardHtml } from '../../src/local-ssh/dashboard-view.js';
 import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
 import { API_ENDPOINTS } from '../../src/shared/api-docs-catalog.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
-import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
+import { escapeHtml, renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderFormModalHtml, renderTaskAgentSectionHtml } from '../../src/shared/service-dashboard-helpers.js';
 import {
@@ -450,6 +450,7 @@ describe('Dashboard UI markup and inline script contract', () => {
         HTMLInputElement: Object,
         HTMLSelectElement: Object,
         window: {
+          escapeHtml,
           addEventListener(/** @type {string} */ type, /** @type {(ev: any) => void} */ fn) {
             const list = windowListeners.get(type) ?? [];
             list.push(fn);

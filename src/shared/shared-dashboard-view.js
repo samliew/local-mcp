@@ -12,6 +12,7 @@ import {
 import {
   renderFormModalHtml,
   renderConnectionSection,
+  renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderReopenSetupButton,
   renderSetupSection,
@@ -708,7 +709,7 @@ export function renderSharedDashboardView(state) {
             </div>
           </div>
           <div class="table-wrap mt-12" tabindex="0" role="region" aria-label="Top Tools Telemetry">
-            <table class="telemetry-tools-table" aria-label="Registered services">
+            <table class="telemetry-tools-table" aria-label="Top tools telemetry">
               <thead>
                 <tr>
                   <th scope="col" class="col-md">Tool</th>
@@ -722,7 +723,7 @@ export function renderSharedDashboardView(state) {
                 </tr>
               </thead>
               <tbody id="telemetry-tools-tbody">
-                <tr><td colspan="8" class="muted">Loading tool telemetry…</td></tr>
+                ${renderEmptyTableRowHtml(8, 'Loading tool telemetry…')}
               </tbody>
             </table>
           </div>

@@ -729,17 +729,26 @@ export function renderSetupSection(opts) {
  *   sampleCount: number,
  *   p50Ms: number,
  *   p95Ms: number,
- *   metrics: Array<{ label: string, value: string | number, id?: string }>,
+ *   totalRequestsSub?: { id?: string, text: string },
+ *   latencySub?: { id?: string, text: string },
+ *   metrics: Array<{ label: string, value: string | number, id?: string, sub?: { id?: string, text: string } }>,
  *   topTools?: Array<{ tool: string, count: number }>,
  * }} opts
  * @returns {string}
  */
 export function renderTelemetrySection(opts) {
+  /** @param {{ id?: string, text: string } | undefined} sub */
+  const renderSub = (sub) =>
+    sub
+      ? `
+              <div class="meta"${sub.id ? ` id="${escapeHtml(sub.id)}"` : ''}>${escapeHtml(sub.text)}</div>`
+      : '';
+
   const metricsHtml = opts.metrics
     .map(
       (m) => `<div>
               <div class="meta">${escapeHtml(m.label)}</div>
-              <div class="metric"${m.id ? ` id="${escapeHtml(m.id)}"` : ''}>${escapeHtml(String(m.value))}</div>
+              <div class="metric"${m.id ? ` id="${escapeHtml(m.id)}"` : ''}>${escapeHtml(String(m.value))}</div>${renderSub(m.sub)}
             </div>`
     )
     .join('\n');
@@ -758,11 +767,11 @@ export function renderTelemetrySection(opts) {
           <div class="grid mb-0 stat-grid-compact">
             <div>
               <div class="meta">Total Requests</div>
-              <div class="metric"${totalRequestsIdAttr}>${opts.totalRequests}</div>
+              <div class="metric"${totalRequestsIdAttr}>${opts.totalRequests}</div>${renderSub(opts.totalRequestsSub)}
             </div>
             <div>
               <div class="meta">Response Time (Median / p95)</div>
-              <div class="metric"${latencyIdAttr}>${opts.sampleCount ? `${opts.p50Ms}ms / ${opts.p95Ms}ms` : '—'}</div>
+              <div class="metric"${latencyIdAttr}>${opts.sampleCount ? `${opts.p50Ms}ms / ${opts.p95Ms}ms` : '—'}</div>${renderSub(opts.latencySub)}
             </div>
             ${metricsHtml}
             <div>

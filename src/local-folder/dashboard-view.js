@@ -400,7 +400,7 @@ export function renderFolderDashboardView(state) {
           ${mountsHtml}
           <div class="row mt-10">
             <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
-            <label class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" role="switch" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
+            <label for="manual-mount-ro" class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" role="switch" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount</button>
             ${state.isSameMachine === false ? '' : '<button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>'}
           </div>
