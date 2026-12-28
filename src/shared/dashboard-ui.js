@@ -816,7 +816,10 @@ export function renderDashboardHtml(navItems, opts = {}) {
       async function saveSettingPatch(patch, successMsg) {
         try {
           const data = await apiPost('/api/settings', patch);
-          if (!data || !data.status) {
+          if (data && data.status) {
+            state = data.status;
+            renderState();
+          } else {
             await loadInitial().catch(() => { renderState(); });
           }
           if (successMsg) showToast(successMsg, { type: 'success' });
@@ -827,6 +830,8 @@ export function renderDashboardHtml(navItems, opts = {}) {
           return false;
         }
       }
+
+      window.lmcpRefreshBrowserStatus = () => loadInitial().catch(() => { renderState(); });
 
       function scheduleAutoSave(containerId, patchFn) {
         clearTimeout(autoSaveTimers[containerId]);
@@ -1767,6 +1772,8 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         if (!(sel instanceof HTMLSelectElement)) return;
         const prev = (state && state.settings && state.settings.browserMode) || (state && state.playwright && state.playwright.browserMode) || 'extension';
         sel.disabled = true;
+        const prevDisabled = Boolean(sel.disabled);
+        sel.disabled = true;
         try {
           const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
           if (!ok) {
@@ -1776,7 +1783,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           const cdpRow = $('pw-cdp-row');
           if (cdpRow) cdpRow.hidden = sel.value !== 'cdp';
         } finally {
-          sel.disabled = false;
+          sel.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
         }
       });
       $('btn-pw-cdp-save')?.addEventListener('click', async () => {
@@ -1803,24 +1810,26 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
           });
           if (!confirmed) { chk.checked = false; return; }
         }
+        const prevDisabled = Boolean(chk.disabled);
         chk.disabled = true;
         try {
           const ok = await saveSettingPatch({ allowRemoteCdp: chk.checked }, chk.checked ? 'Remote CDP enabled' : 'Remote CDP disabled');
           if (!ok) chk.checked = !chk.checked;
         } finally {
-          chk.disabled = false;
+          chk.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
         }
       });
       $('pw-stealth-select')?.addEventListener('change', async (ev) => {
         const sel = ev.target;
         if (!(sel instanceof HTMLSelectElement)) return;
         const prev = (state && state.settings && state.settings.stealthPreset) || 'standard';
+        const prevDisabled = Boolean(sel.disabled);
         sel.disabled = true;
         try {
           const ok = await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
           if (!ok) sel.value = prev;
         } finally {
-          sel.disabled = false;
+          sel.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
         }
       });
       $('pw-profile-select')?.addEventListener('change', async (ev) => {
@@ -1841,6 +1850,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
         }
         const delBtn = $('btn-pw-profile-delete');
         if (delBtn) delBtn.disabled = name === 'default';
+        const prevDisabled = Boolean(sel.disabled);
         sel.disabled = true;
         try {
           const ok = await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
@@ -1849,7 +1859,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
             if (delBtn) delBtn.disabled = prev === 'default';
           }
         } finally {
-          sel.disabled = false;
+          sel.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
         }
       });
       $('btn-pw-profile-create')?.addEventListener('click', async () => {

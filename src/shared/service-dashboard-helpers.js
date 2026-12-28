@@ -2736,6 +2736,46 @@ export function renderServiceClientScript(opts) {
       });
 
       window.lmcpRefreshView = refreshView;
+      window.lmcpRunConfirmToggle = async function lmcpRunConfirmToggle(opts) {
+        const el = opts && opts.el;
+        if (!(el instanceof HTMLInputElement)) return false;
+        const nextVal = Boolean(opts.nextVal);
+        const prevDisabled = Boolean(el.disabled);
+        const syncVisual = typeof opts.syncVisual === 'function' ? opts.syncVisual : null;
+        el.disabled = true;
+        try {
+          if (typeof opts.confirm === 'function') {
+            const approved = await opts.confirm();
+            if (!approved) {
+              el.checked = !nextVal;
+              if (syncVisual) syncVisual(!nextVal);
+              return false;
+            }
+          }
+          if (syncVisual) syncVisual(nextVal);
+          const rollbackHook = typeof opts.beforePost === 'function' ? opts.beforePost() : null;
+          try {
+            await window.lmcpPostJson(opts.url, opts.payload);
+            if (opts.successMessage) {
+              window.showToast(opts.successMessage, opts.toastOptions || undefined);
+            }
+            if (typeof opts.afterSave === 'function') {
+              await opts.afterSave();
+            } else {
+              await refreshView();
+            }
+            return true;
+          } catch (err) {
+            el.checked = !nextVal;
+            if (syncVisual) syncVisual(!nextVal);
+            if (typeof rollbackHook === 'function') rollbackHook();
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            return false;
+          }
+        } finally {
+          el.disabled = prevDisabled;
+        }
+      };
       window.lmcpRefreshSections = refreshView;
       window.addEventListener('lmcp:state', () => {
         void refreshView();

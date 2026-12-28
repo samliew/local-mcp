@@ -590,34 +590,31 @@ export function renderSshDashboardHtml(state) {
         const key = el.getAttribute('data-ssh-setting');
         if (!key) return;
         const nextVal = el.checked;
-        if (nextVal) {
-          const isCmd = key === 'allowAiCommands';
-          const ok = await window.lmcpConfirm({
-            title: isCmd ? 'Enable Global AI Commands?' : 'Enable Global AI SFTP Transfers?',
-            message: isCmd
-              ? 'AI clients will be allowed to run remote SSH commands on any host with per-host AI Commands enabled.'
-              : 'AI clients will be allowed to read, download, or upload files over SFTP on any host with per-host AI SFTP enabled.',
-            confirmLabel: 'Enable',
-            danger: true,
-          });
-          if (!ok) {
-            el.checked = false;
-            return;
-          }
-        }
-        el.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/ssh/settings', { [key]: nextVal });
-          const field = el.closest('.toggle-field');
-          if (field) field.classList.toggle('danger-state', nextVal);
-          window.showToast('Updated SSH setting', { type: 'success' });
-          await refreshSshView();
-        } catch (err) {
-          el.checked = !nextVal;
-          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          el.disabled = false;
-        }
+        const isCmd = key === 'allowAiCommands';
+        await window.lmcpRunConfirmToggle({
+          el,
+          nextVal,
+          confirm: nextVal
+            ? () =>
+                window.lmcpConfirm({
+                  title: isCmd ? 'Enable Global AI Commands?' : 'Enable Global AI SFTP Transfers?',
+                  message: isCmd
+                    ? 'AI clients will be allowed to run remote SSH commands on any host with per-host AI Commands enabled.'
+                    : 'AI clients will be allowed to read, download, or upload files over SFTP on any host with per-host AI SFTP enabled.',
+                  confirmLabel: 'Enable',
+                  danger: true,
+                })
+            : undefined,
+          syncVisual: (checked) => {
+            const field = el.closest('.toggle-field');
+            if (field) field.classList.toggle('danger-state', checked);
+          },
+          url: '/api/ssh/settings',
+          payload: { [key]: nextVal },
+          successMessage: 'Updated SSH setting',
+          toastOptions: { type: 'success' },
+          afterSave: () => refreshSshView(),
+        });
       });
 
       const handleModalInputClear = (ev) => {

@@ -45,6 +45,7 @@ export function renderBrowserDashboardView(navItems, state = {}) {
         const nextVal = sel.value;
         const svcId = sel.getAttribute('data-toolset-profile-service') || 'browser';
         const statusEl = document.getElementById('toolset-profile-status-' + svcId);
+        const prevDisabled = Boolean(sel.disabled);
         inFlight = true;
         sel.disabled = true;
         if (statusEl) statusEl.textContent = 'Updating toolset profile...';
@@ -57,12 +58,17 @@ export function renderBrowserDashboardView(navItems, state = {}) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           prevVal = nextVal;
           if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
+          if (typeof window.lmcpRefreshBrowserStatus === 'function') {
+            await window.lmcpRefreshBrowserStatus();
+          } else if (typeof window.lmcpRefreshView === 'function') {
+            await window.lmcpRefreshView();
+          }
         } catch (err) {
           sel.value = prevVal;
           if (statusEl) statusEl.textContent = 'Failed to update toolset profile.';
         } finally {
           inFlight = false;
-          sel.disabled = false;
+          sel.disabled = prevDisabled;
         }
       });
     });

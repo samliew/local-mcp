@@ -640,33 +640,20 @@ export function renderFolderDashboardView(state) {
             }
           }
         };
-        void (async () => {
-          target.disabled = true;
-          try {
-            if (!(await confirmFolderSecurityChange(key, value))) {
-              target.checked = !value;
-              syncVisual(!value);
-              return;
-            }
-            syncVisual(value);
-            const rollbackRo =
-              key === 'readOnly' && typeof window.lmcpSyncReadOnlyCard === 'function'
-                ? window.lmcpSyncReadOnlyCard(value)
-                : null;
-            try {
-              await window.lmcpPostJson('/api/folder/security', { [key]: value });
-              window.showToast('Security settings updated');
-              await refreshView();
-            } catch (err) {
-              target.checked = !value;
-              syncVisual(!value);
-              if (rollbackRo) rollbackRo();
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            target.disabled = false;
-          }
-        })();
+        void window.lmcpRunConfirmToggle({
+          el: target,
+          nextVal: value,
+          confirm: () => confirmFolderSecurityChange(key, value),
+          syncVisual,
+          beforePost: () =>
+            key === 'readOnly' && typeof window.lmcpSyncReadOnlyCard === 'function'
+              ? window.lmcpSyncReadOnlyCard(value)
+              : null,
+          url: '/api/folder/security',
+          payload: { [key]: value },
+          successMessage: 'Security settings updated',
+          afterSave: () => refreshView(),
+        });
         return;
       }
       if (action === 'save-semantic-settings') {
