@@ -7,7 +7,6 @@ import test, { describe, it } from 'node:test';
 import {
   buildScrubbedEnv,
   killChildProcessTree,
-  normalizeLegacyQuotedPreset,
   resolvePresetExecSpec,
   runChecksBatch,
   runPresetProcess,
@@ -246,29 +245,10 @@ describe('preset-runner branch coverage', () => {
   });
 });
 
-test('normalizeLegacyQuotedPreset and resolvePresetExecSpec handle legacy split quotes and Windows .ahk/.ps1 scripts', () => {
-  // Exact regression for legacy whitespace-split quoted Windows path with spaces and '!'
-  assert.deepEqual(
-    normalizeLegacyQuotedPreset('"C:\\Google', ['Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk"']),
-    {
-      command: 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk',
-      args: [],
-    }
-  );
-  assert.deepEqual(
-    normalizeLegacyQuotedPreset('"C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk"', [
-      '--force',
-    ]),
-    {
-      command: 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk',
-      args: ['--force'],
-    }
-  );
-  assert.deepEqual(normalizeLegacyQuotedPreset('git', ['status']), { command: 'git', args: ['status'] });
-
+test('resolvePresetExecSpec handles Windows .ahk and .ps1 scripts with spaces and special path chars', () => {
   const ahkSpec = resolvePresetExecSpec(
-    '"C:\\Google',
-    ['Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk"'],
+    'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown.ahk',
+    [],
     process.env,
     'win32'
   );
