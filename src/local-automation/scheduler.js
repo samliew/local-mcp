@@ -54,6 +54,8 @@ export class CronScheduler {
     this._auditLog = opts.auditLog ?? null;
     /** @type {Map<string, Cron>} */
     this._jobs = new Map();
+    /** @type {Set<string>} */
+    this._inFlight = new Set();
     /** @type {Record<string, { lastScheduledSlot?: string, lastRunAt?: string, lastStatus?: string, lastError?: string | null }>} */
     this._state = this._loadState();
     this._running = false;
@@ -183,6 +185,9 @@ export class CronScheduler {
    * @returns {Promise<{ executed: boolean, skippedReason?: string, run?: import('./schema.js').WorkflowRunRecord }>}
    */
   async executeScheduledWorkflow(workflowId, slotDate = new Date()) {
+    if (this._inFlight.has(workflowId)) {
+      return { executed: false, skippedReason: `Workflow "${workflowId}" already has a scheduled run in flight.` };
+    }
     const wf = this._store.get(workflowId);
     if (!wf || !wf.enabled || !wf.schedule || !wf.schedule.enabled) {
       return { executed: false, skippedReason: 'Workflow or schedule is disabled.' };
@@ -228,11 +233,17 @@ export class CronScheduler {
 
     // Narrowly scoped synthetic authContext: strictly the workflow's declared step scopes (never '*')
     const narrowScopes = analysis.requiredScopes.filter((s) => s !== '*');
-    const run = await this._runner.run(wf, {
-      trigger: 'cron',
-      callerScopes: narrowScopes,
-      skipApproval: true,
-    });
+    this._inFlight.add(workflowId);
+    let run;
+    try {
+      run = await this._runner.run(wf, {
+        trigger: 'cron',
+        callerScopes: narrowScopes,
+        skipApproval: true,
+      });
+    } finally {
+      this._inFlight.delete(workflowId);
+    }
 
     this._state[wf.id] = {
       ...(this._state[wf.id] ?? {}),

@@ -150,7 +150,7 @@ function computeRetryDelayMs(rawHeader, attempt) {
       return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, dateMs - Date.now()));
     }
   }
-  return Math.min(MAX_RETRY_DELAY_MS, 250 * 2 ** attempt);
+  return Math.min(MAX_RETRY_DELAY_MS, 250 * 2 ** attempt + Math.floor(Math.random() * 100));
 }
 
 /**
@@ -276,14 +276,16 @@ export class ConnectorHttpClient {
 
       /** @type {Awaited<ReturnType<typeof pinnedFetch>>} */
       let res;
+      const deadline = startedAt + timeoutMs;
       const canRetry = RETRYABLE_METHODS.has(method);
       for (let attempt = 0; ; attempt++) {
+        const remainingMs = Math.max(100, deadline - Date.now());
         res = await this._fetchFn(targetUrl.toString(), {
           method,
           headers: mergedHeaders,
           ...(outboundBody !== undefined ? { body: outboundBody } : {}),
           maxBytes,
-          timeoutMs,
+          timeoutMs: remainingMs,
           signal: req.signal,
           ...(hasQueryApiKey ? { maxRedirects: 0 } : {}),
           allowPrivate: true,
@@ -295,7 +297,9 @@ export class ConnectorHttpClient {
         });
 
         if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < MAX_RETRIES) {
-          const delayMs = computeRetryDelayMs(res.headers?.['retry-after'], attempt);
+          const budgetLeft = deadline - Date.now() - 100;
+          if (budgetLeft <= 0) break;
+          const delayMs = Math.min(computeRetryDelayMs(res.headers?.['retry-after'], attempt), budgetLeft);
           await this._sleepFn(delayMs, req.signal);
           continue;
         }
@@ -306,7 +310,8 @@ export class ConnectorHttpClient {
       if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
         await this._oauth.forceRefresh(conn);
         const refreshed = this._store.get(conn.id) ?? conn;
-        return this.executeRequest({ ...req, conn: refreshed, _retried: true });
+        const remainingForRetry = Math.max(500, deadline - Date.now());
+        return this.executeRequest({ ...req, conn: refreshed, timeoutMs: remainingForRetry, _retried: true });
       }
       if (res.status === 401 && this._authCooldown && authFp) {
         this._authCooldown.recordAuthFailure('connector', conn.id, authFp, 'HTTP 401 Unauthorized');

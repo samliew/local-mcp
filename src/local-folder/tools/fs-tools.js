@@ -1,18 +1,6 @@
 // @ts-check
-import { existsSync } from 'node:fs';
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { applyPatch, createTwoFilesPatch } from 'diff';
 import ignore from 'ignore';
@@ -21,6 +9,22 @@ import { checkSecretGuard } from '../secret-guard.js';
 import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
 import { decodeCursor, encodeCursor } from '../cursor.js';
 import { fileIntelCache } from '../perf.js';
+
+/**
+ * Atomically opens a file for writing with `O_NOFOLLOW` (when supported) to prevent symlink races.
+ *
+ * @param {string} targetPath
+ * @param {string} content
+ */
+async function writeFileNoFollow(targetPath, content) {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0);
+  const fh = await open(targetPath, flags, 0o644);
+  try {
+    await fh.writeFile(content, 'utf8');
+  } finally {
+    await fh.close();
+  }
+}
 
 /**
  * @typedef {Object} FolderToolContext
@@ -1050,7 +1054,7 @@ export function createFsTools() {
           targetAbsPath = revalidated.absPath;
         }
         await mkdir(path.dirname(targetAbsPath), { recursive: true });
-        await writeFile(targetAbsPath, afterContent, 'utf8');
+        await writeFileNoFollow(targetAbsPath, afterContent);
         const snap = ctx.snapshots.record({
           tool: 'write_file',
           mountName: mount.name,
@@ -1136,7 +1140,7 @@ export function createFsTools() {
           const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
           const afterContent = String(item.content ?? '');
           await mkdir(path.dirname(absPath), { recursive: true });
-          await writeFile(absPath, afterContent, 'utf8');
+          await writeFileNoFollow(absPath, afterContent);
           const snap = ctx.snapshots.record({
             tool: 'write_files',
             mountName: mount.name,
@@ -1316,7 +1320,7 @@ export function createFsTools() {
             throw new Error(`File "${relPath}" changed on disk while awaiting approval; edit aborted.`);
           }
         }
-        await writeFile(targetAbsPath, afterContent, 'utf8');
+        await writeFileNoFollow(targetAbsPath, afterContent);
         const snap = ctx.snapshots.record({
           tool: 'edit_file',
           mountName: mount.name,
@@ -1424,7 +1428,7 @@ export function createFsTools() {
             throw new Error(`File "${relPath}" changed on disk while awaiting approval; patch aborted.`);
           }
         }
-        await writeFile(targetAbsPath, patched, 'utf8');
+        await writeFileNoFollow(targetAbsPath, patched);
         const snap = ctx.snapshots.record({
           tool: 'apply_patch',
           mountName: mount.name,

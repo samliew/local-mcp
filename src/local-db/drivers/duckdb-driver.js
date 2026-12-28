@@ -551,6 +551,7 @@ async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) 
       // Ignore interrupt errors on already-closed connections.
     }
   }, boundedTimeout);
+  timer.unref?.();
   let reader;
   try {
     reader =
@@ -594,7 +595,7 @@ export async function testDuckDbConnection(conn) {
   const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   return withDuckDbPathLock(resolvedPath, async () => {
     const { connection } = await acquireDuckDbPool(conn);
-    const res = await runDuckDbQuery(connection, 'SELECT version() AS version');
+    const res = await runDuckDbQuery(connection, 'SELECT version() AS version', [], conn.timeoutMs);
     const ver = res.rows[0]?.version ?? 'unknown';
     return {
       ok: true,
@@ -616,7 +617,9 @@ export async function listDuckDbSchemas(conn) {
     const { connection } = await acquireDuckDbPool(conn);
     const res = await runDuckDbQuery(
       connection,
-      "SELECT table_schema AS schema_name, table_name AS name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END AS type FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog') ORDER BY table_schema, table_name"
+      "SELECT table_schema AS schema_name, table_name AS name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END AS type FROM information_schema.tables WHERE table_schema NOT IN ('information_schema', 'pg_catalog') ORDER BY table_schema, table_name",
+      [],
+      conn.timeoutMs
     );
     return res.rows.map((r) => ({
       schema: String(r.schema_name ?? 'main'),
@@ -641,7 +644,8 @@ export async function describeDuckDbTable(conn, tableName, schemaName = 'main') 
     const exists = await runDuckDbQuery(
       connection,
       'SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_name = ?',
-      [schema, tableName]
+      [schema, tableName],
+      conn.timeoutMs
     );
     if (exists.rows.length === 0) {
       throw new Error(`Table or view "${tableName}" not found in schema "${schema}".`);
@@ -649,7 +653,8 @@ export async function describeDuckDbTable(conn, tableName, schemaName = 'main') 
     const cols = await runDuckDbQuery(
       connection,
       'SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position',
-      [schema, tableName]
+      [schema, tableName],
+      conn.timeoutMs
     );
     return {
       schema,
@@ -688,7 +693,8 @@ export async function queryDuckDb(conn, sql, params, maxRows, opts = {}) {
       allowedPaths: policy.allowedPaths,
     });
     const cleanSql = sql.trim().replace(/;+\s*$/, '');
-    const isSelectLike = /^(?:SELECT|WITH)\b/i.test(cleanSql);
+    const strippedLead = cleanSql.replace(/^(?:\s|--[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)+/, '');
+    const isSelectLike = /^(?:SELECT|WITH)\b/i.test(strippedLead);
     const boundedSql = isSelectLike
       ? `SELECT * FROM (${cleanSql}\n) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`
       : cleanSql;
@@ -740,13 +746,9 @@ export async function executeDuckDbWrite(conn, sql, params = []) {
     const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: false });
     await connection.run('BEGIN TRANSACTION');
     try {
-      const reader =
-        Array.isArray(params) && params.length > 0
-          ? await connection.runAndReadAll(sql, params)
-          : await connection.runAndReadAll(sql);
+      const res = await runDuckDbQuery(connection, sql, params, conn.timeoutMs);
       await connection.run('COMMIT');
-      const rows = typeof reader.getRowObjectsJS === 'function' ? reader.getRowObjectsJS() : [];
-      const firstVal = rows[0] ? Object.values(rows[0])[0] : 0;
+      const firstVal = res.rows[0] ? Object.values(res.rows[0])[0] : 0;
       const changes = typeof firstVal === 'bigint' ? Number(firstVal) : Number(firstVal || 0);
       return {
         changes: Number.isFinite(changes) ? changes : 0,

@@ -5087,7 +5087,9 @@ export class LocalBrowserMcpOrchestrator {
 
       void (async () => {
         try {
+          if (this._stopping) return;
           await this.elevatedHelper.refreshTaskStatus();
+          if (this._stopping) return;
           if (
             !loadedSettings.readOnlyMode &&
             (loadedSettings.services.desktop.allowElevated || loadedSettings.services.terminal.allowElevated)
@@ -5096,10 +5098,11 @@ export class LocalBrowserMcpOrchestrator {
               desktop: loadedSettings.services.desktop.allowElevated,
               terminal: loadedSettings.services.terminal.allowElevated,
             });
+            if (this._stopping) return;
             this.desktopService.allowElevated = Boolean(autoSt.services.desktop);
             this.terminalService.allowElevated = Boolean(autoSt.services.terminal);
           }
-          this._scheduleStateBroadcast();
+          if (!this._stopping) this._scheduleStateBroadcast();
         } catch {
           // Best-effort background refresh/auto-start.
         }

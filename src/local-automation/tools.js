@@ -153,6 +153,7 @@ export function createAutomationTools(deps) {
           trigger: 'mcp',
           callerScopes,
           isRemoteClient: Boolean(ctx?.isRemoteClient),
+          clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
           signal: ctx?.signal,
           onProgress: (info) => {
             (ctx?.reportProgress ?? ctx?.sendProgress)?.(info.progress, info.total, info.message);
@@ -249,6 +250,15 @@ export function createAutomationTools(deps) {
           const latestWf = deps.getStore().get(args.id);
           if (!latestWf || !latestWf.schedule) {
             throw new Error(`Scheduled workflow "${args.id}" is no longer available.`);
+          }
+          if (
+            latestWf.schedule.cron !== wf.schedule.cron ||
+            latestWf.schedule.timezone !== wf.schedule.timezone ||
+            Boolean(latestWf.schedule.allowUnattendedWrite) !== Boolean(wf.schedule.allowUnattendedWrite)
+          ) {
+            throw new Error(
+              `Blocked automation_schedule_toggle: schedule for "${args.id}" changed while awaiting approval.`
+            );
           }
         }
         const updated = deps.getStore().updateSchedule(args.id, { enabled: args.enabled });
@@ -378,6 +388,7 @@ export function buildMacroTools(deps) {
           trigger: 'mcp',
           callerScopes,
           isRemoteClient: Boolean(ctx?.isRemoteClient),
+          clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
           signal: ctx?.signal,
           onProgress: (info) => {
             (ctx?.reportProgress ?? ctx?.sendProgress)?.(info.progress, info.total, info.message);

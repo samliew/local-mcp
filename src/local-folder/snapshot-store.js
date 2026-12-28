@@ -62,6 +62,7 @@ export class SnapshotStore {
         // Ignore on filesystems without POSIX mode bits.
       }
       this._db.exec(`
+        PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS snapshots (
           seq INTEGER PRIMARY KEY AUTOINCREMENT,

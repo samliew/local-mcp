@@ -39,6 +39,44 @@ const DEFAULT_MAX_SESSIONS = 8;
  *
  * @returns {string}
  */
+const BLOCKED_CALLER_ENV_KEYS = new Set([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'BASH_ENV',
+  'ENV',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'PROMPT_COMMAND',
+  'IFS',
+  'PATH',
+  'COMSPEC',
+  'PATHEXT',
+  'SYSTEMROOT',
+]);
+
+/**
+ * Filters caller-supplied environment overrides to block loader/interpreter injection keys.
+ *
+ * @param {Record<string, string> | undefined} callerEnv
+ * @returns {Record<string, string>}
+ */
+function sanitizeCallerEnv(callerEnv) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  if (!callerEnv || typeof callerEnv !== 'object') return out;
+  for (const [k, v] of Object.entries(callerEnv)) {
+    if (typeof v !== 'string') continue;
+    if (BLOCKED_CALLER_ENV_KEYS.has(k.toUpperCase())) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 export function defaultShell() {
   if (process.platform === 'win32') {
     return process.env.COMSPEC || 'powershell.exe';
@@ -583,7 +621,7 @@ export class PtyManager {
             cwd,
             cols,
             rows,
-            env: opts?.env,
+            env: sanitizeCallerEnv(opts?.env),
           });
           if (created) {
             session.backend = created.backend === 'pty' ? 'pty' : 'pipe';
@@ -641,7 +679,7 @@ export class PtyManager {
           cols,
           rows,
           cwd,
-          env: { ...buildScrubbedEnv(), ...(opts.env ?? {}) },
+          env: { ...buildScrubbedEnv(), ...sanitizeCallerEnv(opts.env) },
         });
         startedPty = true;
         session.backend = 'pty';
@@ -685,7 +723,7 @@ export class PtyManager {
       }
       const child = spawn(shell, args, {
         cwd,
-        env: { ...buildScrubbedEnv(), ...(opts.env ?? {}) },
+        env: { ...buildScrubbedEnv(), ...sanitizeCallerEnv(opts.env) },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -936,6 +974,8 @@ export class PtyManager {
       child.stdout?.on('close', () => appendStr(outDecoder.end()));
       child.stderr?.on('close', () => appendStr(errDecoder.end()));
 
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let fallbackTimer = null;
       const timer = setTimeout(() => {
         timedOut = true;
         if (child.pid) {
@@ -947,6 +987,18 @@ export class PtyManager {
             // Already exited.
           }
         }
+        fallbackTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          this._activeOneShotChildren.delete(child);
+          opts.signal?.removeEventListener('abort', onAbort);
+          resolve({
+            exitCode: 124,
+            output: opts.strip === false ? output : stripAnsi(output),
+            timedOut: true,
+          });
+        }, 5000);
+        fallbackTimer.unref?.();
       }, timeoutMs);
 
       const onAbort = () => {
@@ -954,6 +1006,7 @@ export class PtyManager {
         settled = true;
         this._activeOneShotChildren.delete(child);
         clearTimeout(timer);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
         if (child.pid) trackKill(child.pid);
         reject(new Error('Request cancelled.'));
       };
@@ -964,6 +1017,7 @@ export class PtyManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
         opts.signal?.removeEventListener('abort', onAbort);
         reject(err);
       });
@@ -972,6 +1026,7 @@ export class PtyManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
         opts.signal?.removeEventListener('abort', onAbort);
         resolve({
           exitCode: code ?? (timedOut ? 124 : 0),

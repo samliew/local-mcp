@@ -298,9 +298,20 @@ export function createBatchTools() {
           return true;
         };
 
+        const MAX_READ_SLICES_ITEMS = 50;
+        const outlines = Array.isArray(args.outlines) ? args.outlines : [];
+        const totalRequestedItems =
+          outlines.length +
+          (Array.isArray(args.slices) ? args.slices.length : 0) +
+          (Array.isArray(args.lineRanges) ? args.lineRanges.length : 0) +
+          (Array.isArray(args.symbols) ? args.symbols.length : 0);
+        if (totalRequestedItems > MAX_READ_SLICES_ITEMS) {
+          throw new Error(
+            `read_slices accepts at most ${MAX_READ_SLICES_ITEMS} combined items (received ${totalRequestedItems}).`
+          );
+        }
         /** @type {Array<Record<string, unknown>>} */
         const outlinesOut = [];
-        const outlines = Array.isArray(args.outlines) ? args.outlines : [];
         const rawOutlines = await mapWithConcurrency(outlines, BATCH_SEARCH_CONCURRENCY, async (rawPath) => {
           const p = String(rawPath || '');
           try {

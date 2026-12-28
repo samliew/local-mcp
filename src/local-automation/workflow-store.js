@@ -4,6 +4,7 @@
  * (`0o700` dir, `0o600` YAML/JSON files) plus run-history persistence backed by
  * `AuditStore` (`workflow_runs` table, pruned to last 200 redacted runs).
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -161,7 +162,7 @@ export class WorkflowStore {
     const format = opts.format === 'json' ? 'json' : 'yaml';
     const ext = format === 'json' ? '.json' : '.yaml';
     const targetPath = path.join(this._workflowsDir, `${saved.id}${ext}`);
-    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 
     // Remove alternate extension if format changed
     const altPath = path.join(this._workflowsDir, `${saved.id}${format === 'json' ? '.yaml' : '.json'}`);

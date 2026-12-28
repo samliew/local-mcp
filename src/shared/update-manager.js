@@ -1430,224 +1430,233 @@ export async function executeUpdate(opts) {
     logChain = logChain.then(() => appendFile(logPath, entry, { encoding: 'utf8', mode: 0o600 })).catch(() => {});
   };
 
-  logLine(`Starting update to v${opts.release.version} (method=${installMethod}, root=${opts.packageRoot})`);
+  try {
+    logLine(`Starting update to v${opts.release.version} (method=${installMethod}, root=${opts.packageRoot})`);
 
-  const preflight =
-    opts.preflight ??
-    (await runUpdatePreflight({
-      packageRoot: opts.packageRoot,
-      installMethod,
-      release: opts.release,
-      execFileFn,
-    }));
-  if (!preflight.ok) {
-    const errMsg = preflight.message || `Update pre-flight failed (${preflight.reason || 'unknown'})`;
-    logLine(`Pre-flight failed: ${errMsg}`);
-    throw new Error(errMsg);
-  }
-
-  /** @type {string | undefined} */
-  let backupPatchPath;
-
-  const runNpmInstallAndBuild = async (omitDevIfNoBuildScript = false) => {
-    const buildScript = path.join(opts.packageRoot, 'scripts', 'build-assets.mjs');
-    const hasBuildScript = existsSync(buildScript);
-    const npmArgs = ['install', '--no-audit', '--no-fund'];
-    if (omitDevIfNoBuildScript && !hasBuildScript) {
-      npmArgs.push('--omit=dev');
-    }
-    const npmInv = resolveNpmInvocation(npmArgs);
-    logLine(`Running: ${npmInv.bin} ${npmInv.args.join(' ')}`);
-    const installRes = await runStreamingCommand(npmInv.bin, npmInv.args, {
-      cwd: opts.packageRoot,
-      env,
-      logFn: logLine,
-      spawnFn,
-    });
-    if (installRes.exitCode !== 0) {
-      throw new Error(`npm install failed (exit ${installRes.exitCode}): ${installRes.outputTail.slice(-400)}`);
+    const preflight =
+      opts.preflight ??
+      (await runUpdatePreflight({
+        packageRoot: opts.packageRoot,
+        installMethod,
+        release: opts.release,
+        execFileFn,
+      }));
+    if (!preflight.ok) {
+      const errMsg = preflight.message || `Update pre-flight failed (${preflight.reason || 'unknown'})`;
+      logLine(`Pre-flight failed: ${errMsg}`);
+      throw new Error(errMsg);
     }
 
-    if (hasBuildScript) {
-      logLine(`Running asset build: ${process.execPath} ${buildScript}`);
-      const buildRes = await runStreamingCommand(process.execPath, [buildScript], {
+    /** @type {string | undefined} */
+    let backupPatchPath;
+
+    const runNpmInstallAndBuild = async (omitDevIfNoBuildScript = false) => {
+      const buildScript = path.join(opts.packageRoot, 'scripts', 'build-assets.mjs');
+      const hasBuildScript = existsSync(buildScript);
+      const npmArgs = ['install', '--no-audit', '--no-fund'];
+      if (omitDevIfNoBuildScript && !hasBuildScript) {
+        npmArgs.push('--omit=dev');
+      }
+      const npmInv = resolveNpmInvocation(npmArgs);
+      logLine(`Running: ${npmInv.bin} ${npmInv.args.join(' ')}`);
+      const installRes = await runStreamingCommand(npmInv.bin, npmInv.args, {
         cwd: opts.packageRoot,
         env,
         logFn: logLine,
         spawnFn,
       });
-      if (buildRes.exitCode !== 0) {
-        throw new Error(`Asset build failed (exit ${buildRes.exitCode}): ${buildRes.outputTail.slice(-400)}`);
+      if (installRes.exitCode !== 0) {
+        throw new Error(`npm install failed (exit ${installRes.exitCode}): ${installRes.outputTail.slice(-400)}`);
       }
-    }
-  };
 
-  if (installMethod === 'git') {
-    const branch = preflight.branch || 'main';
-    if (preflight.forceCleanGit) {
-      const diffRes = await execFileFn('git', ['diff', 'HEAD'], { cwd: opts.packageRoot, env });
-      const untrackedRes = await execFileFn('git', ['ls-files', '--others', '--exclude-standard'], {
-        cwd: opts.packageRoot,
-        env,
-      });
-      const untrackedFiles = untrackedRes.stdout
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-
-      backupPatchPath = path.join(opts.logsDir, 'pre-update-dirty.patch');
-      const patchContent = [
-        `# Backup created before force-clean update to v${opts.release.version} at ${new Date().toISOString()}`,
-        `# Untracked files (${untrackedFiles.length}):`,
-        ...untrackedFiles.map((f) => `#   ${f}`),
-        '',
-        diffRes.stdout,
-      ].join('\n');
-      await writeFile(backupPatchPath, patchContent, { encoding: 'utf8', mode: 0o600 });
-      logLine(`Saved dirty-git safety backup patch to ${backupPatchPath}`);
-
-      // Copy untracked files (excluding .env*) into a timestamped backup folder so contents are preserved.
-      const filesToBackup = untrackedFiles.filter(
-        (rel) => rel !== '.env' && !rel.startsWith('.env.') && !rel.startsWith('node_modules/')
-      );
-      if (filesToBackup.length > 0) {
-        const tsSlug = new Date().toISOString().replace(/[:.]/g, '-');
-        const backupDir = path.join(opts.logsDir, `pre-update-backup-${tsSlug}`);
-        await mkdir(backupDir, { recursive: true, mode: 0o700 });
-        for (const rel of filesToBackup) {
-          const src = path.resolve(opts.packageRoot, rel);
-          if (!src.startsWith(`${path.resolve(opts.packageRoot)}${path.sep}`)) continue;
-          try {
-            const st = await lstat(src);
-            if (st.isSymbolicLink() || !st.isFile() || st.size > 10 * 1024 * 1024) continue;
-            const dest = path.join(backupDir, rel);
-            await mkdir(path.dirname(dest), { recursive: true });
-            await copyFile(src, dest);
-          } catch {
-            // Skip unreadable untracked files.
-          }
+      if (hasBuildScript) {
+        logLine(`Running asset build: ${process.execPath} ${buildScript}`);
+        const buildRes = await runStreamingCommand(process.execPath, [buildScript], {
+          cwd: opts.packageRoot,
+          env,
+          logFn: logLine,
+          spawnFn,
+        });
+        if (buildRes.exitCode !== 0) {
+          throw new Error(`Asset build failed (exit ${buildRes.exitCode}): ${buildRes.outputTail.slice(-400)}`);
         }
-        logLine(`Copied ${filesToBackup.length} untracked file(s) to ${backupDir}`);
       }
+    };
 
-      const fetchRes = await execFileFn('git', ['fetch', 'origin', branch], { cwd: opts.packageRoot, env });
-      if (fetchRes.exitCode !== 0) {
-        throw new Error(`git fetch failed: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
+    if (installMethod === 'git') {
+      const branch = preflight.branch || 'main';
+      if (preflight.forceCleanGit) {
+        const diffRes = await execFileFn('git', ['diff', 'HEAD'], { cwd: opts.packageRoot, env });
+        const untrackedRes = await execFileFn('git', ['ls-files', '--others', '--exclude-standard'], {
+          cwd: opts.packageRoot,
+          env,
+        });
+        const untrackedFiles = untrackedRes.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        backupPatchPath = path.join(opts.logsDir, 'pre-update-dirty.patch');
+        const patchContent = [
+          `# Backup created before force-clean update to v${opts.release.version} at ${new Date().toISOString()}`,
+          `# Untracked files (${untrackedFiles.length}):`,
+          ...untrackedFiles.map((f) => `#   ${f}`),
+          '',
+          diffRes.stdout,
+        ].join('\n');
+        await writeFile(backupPatchPath, patchContent, { encoding: 'utf8', mode: 0o600 });
+        logLine(`Saved dirty-git safety backup patch to ${backupPatchPath}`);
+
+        // Copy untracked files (excluding .env*) into a timestamped backup folder so contents are preserved.
+        const filesToBackup = untrackedFiles.filter(
+          (rel) => rel !== '.env' && !rel.startsWith('.env.') && !rel.startsWith('node_modules/')
+        );
+        if (filesToBackup.length > 0) {
+          const tsSlug = new Date().toISOString().replace(/[:.]/g, '-');
+          const backupDir = path.join(opts.logsDir, `pre-update-backup-${tsSlug}`);
+          await mkdir(backupDir, { recursive: true, mode: 0o700 });
+          for (const rel of filesToBackup) {
+            const src = path.resolve(opts.packageRoot, rel);
+            if (!src.startsWith(`${path.resolve(opts.packageRoot)}${path.sep}`)) continue;
+            try {
+              const st = await lstat(src);
+              if (st.isSymbolicLink() || !st.isFile() || st.size > 10 * 1024 * 1024) continue;
+              const dest = path.join(backupDir, rel);
+              await mkdir(path.dirname(dest), { recursive: true });
+              await copyFile(src, dest);
+            } catch {
+              // Skip unreadable untracked files.
+            }
+          }
+          logLine(`Copied ${filesToBackup.length} untracked file(s) to ${backupDir}`);
+        }
+
+        const fetchRes = await execFileFn('git', ['fetch', 'origin', branch], { cwd: opts.packageRoot, env });
+        if (fetchRes.exitCode !== 0) {
+          throw new Error(`git fetch failed: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
+        }
+        const resetRes = await execFileFn('git', ['reset', '--hard', `origin/${branch}`], {
+          cwd: opts.packageRoot,
+          env,
+        });
+        if (resetRes.exitCode !== 0) {
+          throw new Error(`git reset --hard failed: ${resetRes.stderr.trim() || resetRes.stdout.trim()}`);
+        }
+        const cleanRes = await execFileFn('git', ['clean', '-fd', '-e', '.env', '-e', '.env.*'], {
+          cwd: opts.packageRoot,
+          env,
+        });
+        if (cleanRes.exitCode !== 0) {
+          throw new Error(`git clean failed: ${cleanRes.stderr.trim() || cleanRes.stdout.trim()}`);
+        }
+      } else {
+        const pullRes = await execFileFn('git', ['pull', '--ff-only', 'origin', branch], {
+          cwd: opts.packageRoot,
+          env,
+        });
+        if (pullRes.exitCode !== 0) {
+          throw new Error(`git pull --ff-only failed: ${pullRes.stderr.trim() || pullRes.stdout.trim()}`);
+        }
       }
-      const resetRes = await execFileFn('git', ['reset', '--hard', `origin/${branch}`], { cwd: opts.packageRoot, env });
-      if (resetRes.exitCode !== 0) {
-        throw new Error(`git reset --hard failed: ${resetRes.stderr.trim() || resetRes.stdout.trim()}`);
-      }
-      const cleanRes = await execFileFn('git', ['clean', '-fd', '-e', '.env', '-e', '.env.*'], {
-        cwd: opts.packageRoot,
+      await runNpmInstallAndBuild(false);
+    } else if (installMethod === 'npm') {
+      const pkgSpec = `${NPM_PACKAGE_NAME}@${opts.release.version}`;
+      const npmArgs = preflight.isGlobalNpm ? ['install', '-g', pkgSpec] : ['install', pkgSpec];
+      const npmCwd = preflight.isGlobalNpm ? opts.packageRoot : path.resolve(opts.packageRoot, '..', '..', '..');
+      const npmInv = resolveNpmInvocation(npmArgs);
+      logLine(`Running npm update: ${npmInv.bin} ${npmInv.args.join(' ')}`);
+      const res = await runStreamingCommand(npmInv.bin, npmInv.args, {
+        cwd: npmCwd,
         env,
+        logFn: logLine,
+        spawnFn,
       });
-      if (cleanRes.exitCode !== 0) {
-        throw new Error(`git clean failed: ${cleanRes.stderr.trim() || cleanRes.stdout.trim()}`);
+      if (res.exitCode !== 0) {
+        throw new Error(`npm update failed (exit ${res.exitCode}): ${res.outputTail.slice(-400)}`);
       }
     } else {
-      const pullRes = await execFileFn('git', ['pull', '--ff-only', 'origin', branch], { cwd: opts.packageRoot, env });
-      if (pullRes.exitCode !== 0) {
-        throw new Error(`git pull --ff-only failed: ${pullRes.stderr.trim() || pullRes.stdout.trim()}`);
+      // manual build: download validated tarball, stage extract, verify, sync, install, build
+      const tarballUrl = opts.release.tarballUrl;
+      if (!tarballUrl || !isAllowedDownloadUrl(tarballUrl)) {
+        throw new Error('No validated release tarball URL available');
       }
-    }
-    await runNpmInstallAndBuild(false);
-  } else if (installMethod === 'npm') {
-    const pkgSpec = `${NPM_PACKAGE_NAME}@${opts.release.version}`;
-    const npmArgs = preflight.isGlobalNpm ? ['install', '-g', pkgSpec] : ['install', pkgSpec];
-    const npmCwd = preflight.isGlobalNpm ? opts.packageRoot : path.resolve(opts.packageRoot, '..', '..', '..');
-    const npmInv = resolveNpmInvocation(npmArgs);
-    logLine(`Running npm update: ${npmInv.bin} ${npmInv.args.join(' ')}`);
-    const res = await runStreamingCommand(npmInv.bin, npmInv.args, {
-      cwd: npmCwd,
-      env,
-      logFn: logLine,
-      spawnFn,
-    });
-    if (res.exitCode !== 0) {
-      throw new Error(`npm update failed (exit ${res.exitCode}): ${res.outputTail.slice(-400)}`);
-    }
-  } else {
-    // manual build: download validated tarball, stage extract, verify, sync, install, build
-    const tarballUrl = opts.release.tarballUrl;
-    if (!tarballUrl || !isAllowedDownloadUrl(tarballUrl)) {
-      throw new Error('No validated release tarball URL available');
-    }
-    const relAny = /** @type {Record<string, any>} */ (opts.release);
-    const optsAny = /** @type {Record<string, any>} */ (opts);
-    const hasSriIntegrity = typeof opts.release.integrity === 'string' && opts.release.integrity.trim().length > 0;
-    const hasSignatureUrls = Boolean(relAny.sha256SumsUrl && relAny.signatureUrl);
-    if (
-      !hasSignatureUrls &&
-      (optsAny.requireSignedUpdates === true || (!hasSriIntegrity && optsAny.requireSignedUpdates !== false))
-    ) {
-      throw new Error(
-        'Refusing unsigned tarball update: release has no verified Ed25519 SHA256SUMS signature or SRI integrity hash.'
-      );
-    }
-    logLine(`Downloading release tarball from ${tarballUrl}`);
-    const gzBuffer = await downloadValidatedTarball(tarballUrl, {
-      fetchFn,
-      currentVersion: opts.currentVersion,
-    });
-    if (opts.release.integrity && !verifySriIntegrity(gzBuffer, opts.release.integrity)) {
-      throw new Error('Downloaded tarball failed SRI integrity verification');
-    }
-    if (hasSignatureUrls) {
-      const [sumsBuf, sigBuf] = await Promise.all([
-        downloadValidatedTarball(String(relAny.sha256SumsUrl), {
-          fetchFn,
-          currentVersion: opts.currentVersion,
-          maxBytes: 64 * 1024,
-        }),
-        downloadValidatedTarball(String(relAny.signatureUrl), {
-          fetchFn,
-          currentVersion: opts.currentVersion,
-          maxBytes: 64 * 1024,
-        }),
-      ]);
-      const sumsText = sumsBuf.toString('utf8');
-      const assetName =
-        typeof relAny.tarballAssetName === 'string' && relAny.tarballAssetName
-          ? relAny.tarballAssetName
-          : path.basename(new URL(tarballUrl).pathname);
-      verifyReleaseSignature({
-        tarballBuffer: gzBuffer,
-        filename: assetName,
-        checksumsText: sumsText,
-        signatureBuffer: sigBuf,
-        publicKeyPem: typeof optsAny.publicKeyPem === 'string' ? optsAny.publicKeyPem : undefined,
-        requireSignedUpdates: true,
-      });
-      logLine(`Verified Ed25519 release signature for ${assetName}`);
-    }
-
-    const stagingDir = await mkdtemp(path.join(os.tmpdir(), 'local-mcp-update-'));
-    try {
-      const extracted = await extractTarGzSafely(gzBuffer, stagingDir, { stripComponents: 1 });
-      logLine(`Extracted ${extracted.extractedFiles} files (${extracted.extractedBytes} bytes) to staging directory`);
+      const relAny = /** @type {Record<string, any>} */ (opts.release);
+      const optsAny = /** @type {Record<string, any>} */ (opts);
+      const hasSriIntegrity = typeof opts.release.integrity === 'string' && opts.release.integrity.trim().length > 0;
+      const hasSignatureUrls = Boolean(relAny.sha256SumsUrl && relAny.signatureUrl);
       if (
-        !existsSync(path.join(stagingDir, 'package.json')) ||
-        !existsSync(path.join(stagingDir, 'bin', 'local-mcp.js'))
+        !hasSignatureUrls &&
+        (optsAny.requireSignedUpdates === true || (!hasSriIntegrity && optsAny.requireSignedUpdates !== false))
       ) {
-        throw new Error('Extracted release archive is missing package.json or bin/local-mcp.js');
+        throw new Error(
+          'Refusing unsigned tarball update: release has no verified Ed25519 SHA256SUMS signature or SRI integrity hash.'
+        );
       }
-      await syncStagedDir(stagingDir, opts.packageRoot, true);
-    } finally {
-      await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-    }
-    await runNpmInstallAndBuild(true);
-  }
+      logLine(`Downloading release tarball from ${tarballUrl}`);
+      const gzBuffer = await downloadValidatedTarball(tarballUrl, {
+        fetchFn,
+        currentVersion: opts.currentVersion,
+      });
+      if (opts.release.integrity && !verifySriIntegrity(gzBuffer, opts.release.integrity)) {
+        throw new Error('Downloaded tarball failed SRI integrity verification');
+      }
+      if (hasSignatureUrls) {
+        const [sumsBuf, sigBuf] = await Promise.all([
+          downloadValidatedTarball(String(relAny.sha256SumsUrl), {
+            fetchFn,
+            currentVersion: opts.currentVersion,
+            maxBytes: 64 * 1024,
+          }),
+          downloadValidatedTarball(String(relAny.signatureUrl), {
+            fetchFn,
+            currentVersion: opts.currentVersion,
+            maxBytes: 64 * 1024,
+          }),
+        ]);
+        const sumsText = sumsBuf.toString('utf8');
+        const assetName =
+          typeof relAny.tarballAssetName === 'string' && relAny.tarballAssetName
+            ? relAny.tarballAssetName
+            : path.basename(new URL(tarballUrl).pathname);
+        verifyReleaseSignature({
+          tarballBuffer: gzBuffer,
+          filename: assetName,
+          checksumsText: sumsText,
+          signatureBuffer: sigBuf,
+          publicKeyPem: typeof optsAny.publicKeyPem === 'string' ? optsAny.publicKeyPem : undefined,
+          requireSignedUpdates: true,
+        });
+        logLine(`Verified Ed25519 release signature for ${assetName}`);
+      }
 
-  await clearLastUpdateError(opts.dataDir);
-  logLine(`Update to v${opts.release.version} completed successfully.`);
-  await logChain;
-  return {
-    ok: true,
-    installMethod,
-    targetVersion: opts.release.version,
-    ...(backupPatchPath ? { backupPatchPath } : {}),
-  };
+      const stagingDir = await mkdtemp(path.join(os.tmpdir(), 'local-mcp-update-'));
+      try {
+        const extracted = await extractTarGzSafely(gzBuffer, stagingDir, { stripComponents: 1 });
+        logLine(`Extracted ${extracted.extractedFiles} files (${extracted.extractedBytes} bytes) to staging directory`);
+        if (
+          !existsSync(path.join(stagingDir, 'package.json')) ||
+          !existsSync(path.join(stagingDir, 'bin', 'local-mcp.js'))
+        ) {
+          throw new Error('Extracted release archive is missing package.json or bin/local-mcp.js');
+        }
+        await syncStagedDir(stagingDir, opts.packageRoot, true);
+      } finally {
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
+      await runNpmInstallAndBuild(true);
+    }
+
+    await clearLastUpdateError(opts.dataDir);
+    logLine(`Update to v${opts.release.version} completed successfully.`);
+    return {
+      ok: true,
+      installMethod,
+      targetVersion: opts.release.version,
+      ...(backupPatchPath ? { backupPatchPath } : {}),
+    };
+  } finally {
+    await logChain;
+  }
 }
 
 /**
@@ -1740,82 +1749,85 @@ export async function executeNightlyGitUpdate(opts) {
     logChain = logChain.then(() => appendFile(logPath, entry, { encoding: 'utf8', mode: 0o600 })).catch(() => {});
   };
 
-  logLine(`Starting nightly git pull & rebuild (root=${opts.packageRoot})`);
+  try {
+    logLine(`Starting nightly git pull & rebuild (root=${opts.packageRoot})`);
 
-  const branchRes = await execFileFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.packageRoot, env });
-  const branch = (branchRes.stdout || '').trim();
-  if (branchRes.exitCode !== 0 || !branch || branch === 'HEAD' || branch.startsWith('-')) {
-    const msg = 'Cannot pull latest commit from a detached HEAD. Switch to a branch (e.g. main) first.';
-    logLine(`Nightly update aborted: ${msg}`);
-    throw new Error(msg);
-  }
+    const branchRes = await execFileFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: opts.packageRoot, env });
+    const branch = (branchRes.stdout || '').trim();
+    if (branchRes.exitCode !== 0 || !branch || branch === 'HEAD' || branch.startsWith('-')) {
+      const msg = 'Cannot pull latest commit from a detached HEAD. Switch to a branch (e.g. main) first.';
+      logLine(`Nightly update aborted: ${msg}`);
+      throw new Error(msg);
+    }
 
-  const statusRes = await execFileFn('git', ['status', '--porcelain'], { cwd: opts.packageRoot, env });
-  if (statusRes.exitCode !== 0) {
-    throw new Error(`git status failed: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`);
-  }
-  if ((statusRes.stdout || '').trim()) {
-    const msg = 'Working tree has uncommitted changes. Commit or stash your changes before pulling latest.';
-    logLine(`Nightly update aborted: ${msg}`);
-    throw new Error(msg);
-  }
+    const statusRes = await execFileFn('git', ['status', '--porcelain'], { cwd: opts.packageRoot, env });
+    if (statusRes.exitCode !== 0) {
+      throw new Error(`git status failed: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`);
+    }
+    if ((statusRes.stdout || '').trim()) {
+      const msg = 'Working tree has uncommitted changes. Commit or stash your changes before pulling latest.';
+      logLine(`Nightly update aborted: ${msg}`);
+      throw new Error(msg);
+    }
 
-  const beforeRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
-  const beforeSha = (beforeRes.stdout || '').trim();
+    const beforeRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
+    const beforeSha = (beforeRes.stdout || '').trim();
 
-  const fetchRes = await execFileFn('git', ['fetch', 'origin', branch], { cwd: opts.packageRoot, env });
-  if (fetchRes.exitCode !== 0) {
-    throw new Error(`git fetch failed: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
-  }
+    const fetchRes = await execFileFn('git', ['fetch', 'origin', branch], { cwd: opts.packageRoot, env });
+    if (fetchRes.exitCode !== 0) {
+      throw new Error(`git fetch failed: ${fetchRes.stderr.trim() || fetchRes.stdout.trim()}`);
+    }
 
-  const pullRes = await execFileFn('git', ['pull', '--ff-only', 'origin', branch], { cwd: opts.packageRoot, env });
-  if (pullRes.exitCode !== 0) {
-    throw new Error(`git pull --ff-only failed: ${pullRes.stderr.trim() || pullRes.stdout.trim()}`);
-  }
+    const pullRes = await execFileFn('git', ['pull', '--ff-only', 'origin', branch], { cwd: opts.packageRoot, env });
+    if (pullRes.exitCode !== 0) {
+      throw new Error(`git pull --ff-only failed: ${pullRes.stderr.trim() || pullRes.stdout.trim()}`);
+    }
 
-  const afterRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
-  const commitSha = (afterRes.stdout || '').trim();
-  const alreadyUpToDate = Boolean(beforeSha && commitSha && beforeSha === commitSha);
-  logLine(
-    alreadyUpToDate
-      ? `Branch ${branch} already at ${commitSha}; rebuilding assets...`
-      : `Pulled ${branch}: ${beforeSha || 'unknown'} -> ${commitSha || 'unknown'}`
-  );
+    const afterRes = await execFileFn('git', ['rev-parse', '--short', 'HEAD'], { cwd: opts.packageRoot, env });
+    const commitSha = (afterRes.stdout || '').trim();
+    const alreadyUpToDate = Boolean(beforeSha && commitSha && beforeSha === commitSha);
+    logLine(
+      alreadyUpToDate
+        ? `Branch ${branch} already at ${commitSha}; rebuilding assets...`
+        : `Pulled ${branch}: ${beforeSha || 'unknown'} -> ${commitSha || 'unknown'}`
+    );
 
-  const buildScript = path.join(opts.packageRoot, 'scripts', 'build-assets.mjs');
-  const npmInv = resolveNpmInvocation(['install', '--no-audit', '--no-fund']);
-  logLine(`Running: ${npmInv.bin} ${npmInv.args.join(' ')}`);
-  const installRes = await runStreamingCommand(npmInv.bin, npmInv.args, {
-    cwd: opts.packageRoot,
-    env,
-    logFn: logLine,
-    spawnFn,
-  });
-  if (installRes.exitCode !== 0) {
-    throw new Error(`npm install failed (exit ${installRes.exitCode}): ${installRes.outputTail.slice(-400)}`);
-  }
-
-  if (existsSync(buildScript)) {
-    logLine(`Running asset build: ${process.execPath} ${buildScript}`);
-    const buildRes = await runStreamingCommand(process.execPath, [buildScript], {
+    const buildScript = path.join(opts.packageRoot, 'scripts', 'build-assets.mjs');
+    const npmInv = resolveNpmInvocation(['install', '--no-audit', '--no-fund']);
+    logLine(`Running: ${npmInv.bin} ${npmInv.args.join(' ')}`);
+    const installRes = await runStreamingCommand(npmInv.bin, npmInv.args, {
       cwd: opts.packageRoot,
       env,
       logFn: logLine,
       spawnFn,
     });
-    if (buildRes.exitCode !== 0) {
-      throw new Error(`Asset build failed (exit ${buildRes.exitCode}): ${buildRes.outputTail.slice(-400)}`);
+    if (installRes.exitCode !== 0) {
+      throw new Error(`npm install failed (exit ${installRes.exitCode}): ${installRes.outputTail.slice(-400)}`);
     }
-  }
 
-  await clearLastUpdateError(opts.dataDir);
-  logLine(`Nightly update completed on ${branch} (${commitSha || 'unknown'}).`);
-  await logChain;
-  return {
-    ok: true,
-    installMethod,
-    branch,
-    commitSha,
-    alreadyUpToDate,
-  };
+    if (existsSync(buildScript)) {
+      logLine(`Running asset build: ${process.execPath} ${buildScript}`);
+      const buildRes = await runStreamingCommand(process.execPath, [buildScript], {
+        cwd: opts.packageRoot,
+        env,
+        logFn: logLine,
+        spawnFn,
+      });
+      if (buildRes.exitCode !== 0) {
+        throw new Error(`Asset build failed (exit ${buildRes.exitCode}): ${buildRes.outputTail.slice(-400)}`);
+      }
+    }
+
+    await clearLastUpdateError(opts.dataDir);
+    logLine(`Nightly update completed on ${branch} (${commitSha || 'unknown'}).`);
+    return {
+      ok: true,
+      installMethod,
+      branch,
+      commitSha,
+      alreadyUpToDate,
+    };
+  } finally {
+    await logChain;
+  }
 }

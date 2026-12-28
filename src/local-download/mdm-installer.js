@@ -533,6 +533,9 @@ export async function installMdmPortable(options) {
   if (!sumsRes.ok) {
     throw new Error(`Failed to fetch MDM checksum list (${sumsRes.status} ${sumsRes.statusText}) from ${sumsUrl}`);
   }
+  if (sumsRes.url && !sumsRes.url.startsWith('https://')) {
+    throw new Error(`Refused insecure redirect while fetching MDM checksum list: ${sumsRes.url}`);
+  }
   const sumsText = await sumsRes.text();
   if (Buffer.byteLength(sumsText, 'utf8') > 512 * 1024) {
     throw new Error(`SHA256SUMS.txt exceeds maximum allowed size (512 KiB) from ${sumsUrl}.`);
@@ -559,6 +562,9 @@ export async function installMdmPortable(options) {
     });
     if (!assetRes.ok) {
       throw new Error(`Failed to download "${asset}" (${assetRes.status} ${assetRes.statusText}) from ${assetUrl}`);
+    }
+    if (assetRes.url && !assetRes.url.startsWith('https://')) {
+      throw new Error(`Refused insecure redirect while downloading "${asset}": ${assetRes.url}`);
     }
 
     const actualSha256 = await streamResponseToFileWithSha256(assetRes, tmpArchive, MAX_ARCHIVE_DOWNLOAD_BYTES);

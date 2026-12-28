@@ -64,6 +64,7 @@ export class TunnelHealthMonitor {
     /** @type {TunnelHealthState} */
     this._state = 'STARTING';
     this._consecutiveFailures = 0;
+    this._startingNullChecks = 0;
     this._totalChecks = 0;
     this._totalRecoveries = 0;
     this._recoveryAttempt = 0;
@@ -97,6 +98,7 @@ export class TunnelHealthMonitor {
     this.stop();
     this._stopped = false;
     this._consecutiveFailures = 0;
+    this._startingNullChecks = 0;
     this._recoveryAttempt = 0;
     this._lastError = null;
     this._setState('STARTING');
@@ -187,7 +189,15 @@ export class TunnelHealthMonitor {
       const baseUrl = this._getProbeUrl();
       if (!baseUrl) {
         this._probeUrl = null;
-        if (this._state !== 'STARTING') {
+        if (this._state === 'STARTING') {
+          this._startingNullChecks += 1;
+          if (this._startingNullChecks >= this.maxConsecutiveFailures * 2) {
+            this._recordFailure('Quick tunnel failed to obtain a public URL during startup.');
+            if (this._consecutiveFailures >= this.maxConsecutiveFailures && !this._stopped) {
+              await this._recover(null);
+            }
+          }
+        } else {
           this._recordFailure('Quick tunnel public URL is unavailable.');
           if (this._consecutiveFailures >= this.maxConsecutiveFailures && !this._stopped) {
             await this._recover(null);
@@ -195,6 +205,7 @@ export class TunnelHealthMonitor {
         }
         return this.getStatus();
       }
+      this._startingNullChecks = 0;
 
       const targetUrl = `${baseUrl.replace(/\/+$/, '')}/.well-known/oauth-authorization-server`;
       this._probeUrl = targetUrl;
@@ -281,6 +292,7 @@ export class TunnelHealthMonitor {
             this._backoffResolve = null;
             resolve(undefined);
           }, waitMs);
+          this._backoffTimer.unref?.();
         });
       }
       if (this._stopped || this._recoveryGen !== myGen) return;

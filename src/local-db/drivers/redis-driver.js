@@ -318,7 +318,9 @@ async function acquireRedisClient(conn) {
     await closeRedisPool(conn.id);
   }
 
-  const connectPromise = (async () => {
+  /** @type {Promise<any> | null} */
+  let connectPromise = null;
+  connectPromise = (async () => {
     let client;
     if (customRedisClientFactory) {
       client = customRedisClientFactory(opts);
@@ -340,6 +342,24 @@ async function acquireRedisClient(conn) {
     }
     if (typeof client.connect === 'function' && client.status === 'wait') {
       await client.connect();
+    }
+    if (inflightRedisConnects.get(conn.id)?.promise !== connectPromise) {
+      if (typeof client.quit === 'function') {
+        void client.quit().catch(() => client.disconnect?.());
+      } else if (typeof client.disconnect === 'function') {
+        client.disconnect();
+      }
+      const newer = redisPools.get(conn.id);
+      if (newer) return newer.client;
+      throw new Error('Redis connection configuration changed during connect.');
+    }
+    const prev = redisPools.get(conn.id);
+    if (prev && prev.client !== client) {
+      if (typeof prev.client.quit === 'function') {
+        void prev.client.quit().catch(() => prev.client.disconnect?.());
+      } else if (typeof prev.client.disconnect === 'function') {
+        prev.client.disconnect();
+      }
     }
     redisPools.set(conn.id, { client, signature: sig });
     return client;

@@ -542,7 +542,9 @@ export async function listArchiveEntries(archivePath, options = {}) {
   } else {
     const execFn = options.execFileFn ?? defaultExecFile;
     const listFlag = format === 'tar.gz' ? '-tvzf' : '-tvf';
-    const { stdout } = await execFn('tar', [listFlag, path.resolve(archivePath)], {
+    const listArgs = [listFlag, path.resolve(archivePath)];
+    if (process.platform === 'linux') listArgs.push('--force-local');
+    const { stdout } = await execFn('tar', listArgs, {
       timeout: TAR_EXEC_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: TAR_MAX_BUFFER,
@@ -863,16 +865,24 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
         let streamedBytes = 0;
         let stderr = '';
         let settled = false;
+        const onAbort = () => fail(new Error('Archive extraction aborted.'));
         const fail = (/** @type {Error} */ err) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          options.signal?.removeEventListener('abort', onAbort);
           src.destroy();
           gunzip.destroy();
           child.kill();
           reject(err);
         };
         const timer = setTimeout(() => fail(new Error('tar extraction timed out.')), TAR_EXEC_TIMEOUT_MS);
+        timer.unref?.();
+        if (options.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        options.signal?.addEventListener('abort', onAbort, { once: true });
         child.stderr?.on('data', (d) => {
           if (stderr.length < 2048) stderr += String(d);
         });
@@ -892,6 +902,7 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          options.signal?.removeEventListener('abort', onAbort);
           if (code === 0) resolve(undefined);
           else reject(new Error(`tar exited with code ${code}: ${stderr.trim()}`));
         });
@@ -901,6 +912,9 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
       const execFn = options.execFileFn ?? defaultExecFile;
       const extractFlag = inspection.format === 'tar.gz' ? '-xzf' : '-xf';
       const args = [extractFlag, path.resolve(archivePath), '-C', stagingDir];
+      if (process.platform === 'linux') {
+        args.push('--force-local');
+      }
       if (process.platform !== 'win32') {
         args.push('--no-same-owner', '--no-same-permissions');
       }

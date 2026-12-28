@@ -878,7 +878,6 @@ async function main() {
         console.log(
           `Successfully rebuilt Local MCP on ${nightlyRes.branch} (${nightlyRes.commitSha || 'latest'}). Starting updated daemon...`
         );
-        await releaseUpdateLock(config.dataDir);
         await spawnFreshDaemon();
         return;
       }
@@ -919,13 +918,11 @@ async function main() {
       });
       await clearLastBuildError(config.dataDir);
       console.log(`Successfully updated Local MCP to v${checkRes.release.version}. Starting updated daemon...`);
-      await releaseUpdateLock(config.dataDir);
       await spawnFreshDaemon();
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await writeLastUpdateError(config.dataDir, { targetVersion, message: msg }).catch(() => {});
-      await releaseUpdateLock(config.dataDir);
       if (stoppedOldInstance) {
         console.error(`Update failed (${msg}). Attempting to restart previous Local MCP daemon...`);
         await spawnFreshDaemon().catch(() => {});

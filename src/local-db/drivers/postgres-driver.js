@@ -1,4 +1,5 @@
 // @ts-check
+import { createHash } from 'node:crypto';
 /**
  * Lazy-loaded PostgreSQL driver (`pg`) with capped pool (`max: 4`),
  * statement timeouts, TLS support, and `BEGIN TRANSACTION READ ONLY` + `ROLLBACK`
@@ -97,7 +98,7 @@ function buildPgConfig(conn) {
 async function getOrCreatePgPool(conn) {
   const pg = await loadPg();
   const cfg = buildPgConfig(conn);
-  const key = JSON.stringify(cfg);
+  const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
   const existing = pgPools.get(conn.id);
   if (existing && existing.key === key) {
     return existing.pool;
@@ -298,6 +299,7 @@ export async function explainPostgres(conn, sql, params) {
 export async function executePostgresWrite(conn, sql, params) {
   const pool = await getOrCreatePgPool(conn);
   const client = await pool.connect();
+  let dirty = false;
   try {
     await client.query('BEGIN');
     try {
@@ -305,10 +307,14 @@ export async function executePostgresWrite(conn, sql, params) {
       await client.query('COMMIT');
       return { changes: Number(res.rowCount ?? 0), lastInsertRowid: null };
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        dirty = true;
+      }
       throw err;
     }
   } finally {
-    client.release();
+    client.release(dirty);
   }
 }

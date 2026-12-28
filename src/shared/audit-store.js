@@ -192,6 +192,7 @@ export class AuditStore {
 
   _initSchema() {
     this._db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS audit_entries (

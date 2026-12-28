@@ -1,4 +1,5 @@
 // @ts-check
+import { createHash } from 'node:crypto';
 /**
  * Lazy-loaded MySQL driver (`mysql2/promise`) with capped pool (`connectionLimit: 4`),
  * query timeouts, TLS support, and `SET TRANSACTION READ ONLY` + `ROLLBACK`
@@ -112,7 +113,7 @@ function buildMysqlConfig(conn) {
 async function getOrCreateMysqlPool(conn) {
   const mysql = await loadMysql();
   const cfg = buildMysqlConfig(conn);
-  const key = JSON.stringify(cfg);
+  const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
   const existing = mysqlPools.get(conn.id);
   if (existing && existing.key === key) {
     return existing.pool;
@@ -313,6 +314,7 @@ export async function executeMysqlWrite(conn, sql, params) {
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
+  let dirty = false;
   try {
     await connection.beginTransaction();
     try {
@@ -327,10 +329,18 @@ export async function executeMysqlWrite(conn, sql, params) {
         lastInsertRowid: res?.insertId !== undefined && res?.insertId !== 0 ? Number(res.insertId) : null,
       };
     } catch (err) {
-      await connection.rollback().catch(() => {});
+      try {
+        await connection.rollback();
+      } catch {
+        dirty = true;
+      }
       throw err;
     }
   } finally {
-    connection.release();
+    if (dirty && typeof connection.destroy === 'function') {
+      connection.destroy();
+    } else {
+      connection.release();
+    }
   }
 }

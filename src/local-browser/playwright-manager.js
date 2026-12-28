@@ -1319,7 +1319,7 @@ export class PlaywrightManager extends EventEmitter {
         await fetchFn(baseUrl, {
           method: 'DELETE',
           headers: { 'mcp-session-id': sessionId },
-          signal: controller.signal,
+          signal: AbortSignal.timeout(3000),
         }).catch(() => {});
       }
       clearTimeout(timer);

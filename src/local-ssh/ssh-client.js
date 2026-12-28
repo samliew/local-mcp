@@ -234,20 +234,33 @@ export class ManagedSshClient {
    * @param {string} credFingerprint
    * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
    * @param {(conn: any) => Promise<T>} fn
-   * @param {{ onReady?: () => void }} [hooks]
+   * @param {{ onReady?: () => void, signal?: AbortSignal }} [hooks]
    * @returns {Promise<T>}
    */
   async _connectAndRun(host, config, credFingerprint, verifierState, fn, hooks = {}) {
+    if (hooks.signal?.aborted) {
+      throw new Error('SSH connection aborted.');
+    }
     const conn = this._clientFactory();
     try {
       await new Promise((resolve, reject) => {
         let settled = false;
+        const onAbort = () => {
+          try {
+            conn.end();
+          } catch {
+            // ignore
+          }
+          done(new Error('SSH connection aborted.'));
+        };
         const done = (/** @type {Error | null} */ err) => {
           if (settled) return;
           settled = true;
+          hooks.signal?.removeEventListener('abort', onAbort);
           if (err) reject(err);
           else resolve(undefined);
         };
+        hooks.signal?.addEventListener('abort', onAbort, { once: true });
         conn.once('ready', () => {
           hooks.onReady?.();
           done(null);
@@ -262,7 +275,15 @@ export class ManagedSshClient {
       });
 
       if (verifierState.pendingPin) {
-        await this._hostStore.pinHostKey(host.hostname, host.port, verifierState.pendingPin.fingerprint, 'ssh');
+        const existingPin = this._hostStore.getKnownHostKey(host.hostname, host.port);
+        if (existingPin && existingPin.fingerprint !== verifierState.pendingPin.fingerprint) {
+          throw new Error(
+            `SSH host key mismatch for ${host.hostname}:${host.port} (concurrently pinned to ${existingPin.fingerprint}).`
+          );
+        }
+        if (!existingPin) {
+          await this._hostStore.pinHostKey(host.hostname, host.port, verifierState.pendingPin.fingerprint, 'ssh');
+        }
       }
       if (this._authCooldown) {
         this._authCooldown.clearTarget('ssh', host.id);

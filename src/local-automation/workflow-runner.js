@@ -697,6 +697,7 @@ export class WorkflowRunner {
       record.status = runController.signal.aborted && !failedByStep ? 'cancelled' : 'failed';
       record.error = msg;
     } finally {
+      if (grantToken) WORKFLOW_APPROVAL_GRANTS.delete(grantToken);
       clearTimeout(totalTimer);
       if (opts.signal) opts.signal.removeEventListener('abort', onCallerAbort);
       this._activeRuns.delete(runId);
