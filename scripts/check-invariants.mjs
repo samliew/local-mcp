@@ -142,6 +142,40 @@ function parseCallArgs(src, openParenIdx) {
 }
 
 /**
+ * Returns `<table ...>` snippets in rendered HTML (outside `<script>` blocks) that lack
+ * an `aria-label`, `aria-labelledby`, or immediate `<caption>` element.
+ *
+ * @param {string} html
+ * @returns {string[]}
+ */
+export function findUnlabeledTables(html) {
+  const htmlNoScripts = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  /** @type {string[]} */
+  const unlabeled = [];
+  const tableRegex = /<table\b([^>]*)>/gi;
+  let m;
+  while ((m = tableRegex.exec(htmlNoScripts)) !== null) {
+    const attrs = m[1] || '';
+    const tail = htmlNoScripts.slice(m.index + m[0].length, m.index + m[0].length + 200);
+    const hasLabel = /\baria-label(?:ledby)?\s*=/i.test(attrs) || /<caption\b/i.test(tail);
+    if (!hasLabel) {
+      unlabeled.push(m[0].slice(0, 80));
+    }
+  }
+  return unlabeled;
+}
+
+/**
+ * Returns true if a test file path uses the discouraged `*-edge.test.js` suffix.
+ *
+ * @param {string} relPath
+ * @returns {boolean}
+ */
+export function isEdgeTestFilename(relPath) {
+  return /-edge\.test\.js$/i.test(relPath);
+}
+
+/**
  * Checks whether a single HTML `class` attribute value contains both standalone `btn` and `sm` tokens.
  *
  * @param {string} rawClassAttr
@@ -656,6 +690,15 @@ export async function checkInvariants() {
         fix: 'Use `class="sec-details"` and `class="section-summary"` for collapsible sections.',
       });
     }
+    for (const tag of findUnlabeledTables(html)) {
+      issues.push({
+        file: viewRel,
+        line: 1,
+        rule: 'dashboard-table-label',
+        message: `Table in ${svcId} view is missing \`aria-label\`, \`aria-labelledby\`, or \`<caption>\`: ${tag}`,
+        fix: 'Add a descriptive `aria-label="..."` attribute or `<caption>` element to every dashboard `<table>`.',
+      });
+    }
     // Check checkboxes outside inline <script> blocks
     const htmlNoScripts = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
     const cbRegex = /<input\b[^>]*\btype=["']checkbox["'][^>]*>/gi;
@@ -686,6 +729,42 @@ export async function checkInvariants() {
     }
   }
 
+  // Shared Dashboard table accessibility check
+  const { renderSharedDashboardView } = await import('../src/shared/shared-dashboard-view.js');
+  const sharedHtml = renderSharedDashboardView({
+    settings: { readOnlyMode: false, notifyEnabled: false, linkMode: 'oauth', dashboardSetupDismissed: false },
+    services: [],
+    tunnel: { provider: 'tailscale', active: false, publicBaseUrl: null, lastError: null, details: {} },
+    linkMode: 'oauth',
+    keys: [],
+    oauthClients: [],
+    pendingOAuth: [],
+    audit: [],
+  });
+  for (const tag of findUnlabeledTables(sharedHtml)) {
+    issues.push({
+      file: 'src/shared/shared-dashboard-view.js',
+      line: 1,
+      rule: 'dashboard-table-label',
+      message: `Table in shared view is missing \`aria-label\`, \`aria-labelledby\`, or \`<caption>\`: ${tag}`,
+      fix: 'Add a descriptive `aria-label="..."` attribute or `<caption>` element to every dashboard `<table>`.',
+    });
+  }
+
+  // Prevent fragmented `*-edge.test.js` files; edge cases belong in the primary module suite
+  const testFiles = await collectFiles(path.join(ROOT, 'tests'), (rel) => rel.endsWith('.test.js'));
+  for (const testRel of testFiles) {
+    if (isEdgeTestFilename(testRel)) {
+      issues.push({
+        file: testRel,
+        line: 1,
+        rule: 'no-edge-test-files',
+        message: `Fragmented \`*-edge.test.js\` file detected: ${testRel}.`,
+        fix: 'Merge edge-case tests into the primary `*.test.js` suite for that module.',
+      });
+    }
+  }
+
   return issues;
 }
 
@@ -701,6 +780,6 @@ if (isMain) {
     process.exit(1);
   }
   console.log(
-    'Invariant check passed (doc budgets, security, UI, CSS vars, btn-sm, service parity, tool groups, .bat, and MCP tool annotations).'
+    'Invariant check passed (doc budgets, security, UI, CSS vars, btn-sm, service parity, table labels, tool groups, test naming, .bat, and MCP tool annotations).'
   );
 }

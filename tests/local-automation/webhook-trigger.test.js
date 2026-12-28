@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 import { handleInboundWebhook, WebhookSecretStore } from '../../src/local-automation/webhook-trigger.js';
 import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { AuditStore } from '../../src/shared/audit-store.js';
@@ -241,8 +242,8 @@ describe('local-automation inbound HMAC-SHA256 webhooks', () => {
     assert.deepEqual(runs[0].opts.inputs, { branch: 'main' });
   });
 
-  it('prevents unauthenticated maxPayloadBytes enumeration, enforces concurrency cap, sync timeout 504, and notifyOn', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wh-adv-'));
+  it('prevents unauthenticated maxPayloadBytes enumeration, enforces concurrency cap, sync timeout 504, and notifyOn', async (t) => {
+    const dir = await createTempDir('lmcp-wh-adv-', t);
     const store = new WebhookSecretStore(path.join(dir, 'webhook-secrets.json'));
     const secret = store.generateSecret('wf-adv');
     const rateLimiter = new RateLimiter({ maxFailures: 50, windowMs: 60_000, lockoutMs: 60_000 });
@@ -362,12 +363,12 @@ describe('local-automation inbound HMAC-SHA256 webhooks', () => {
       auditEntries.some((e) => e.statusCode === 202 && e.outcome === 'allowed'),
       true
     );
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => notifications.length >= 2);
     assert.equal(notifications.length, 2);
   });
 
-  it('derives replay TTL from maxSkewSeconds (capped at 3600s) and persists replays via AuditStore across restarts', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wh-sqlite-'));
+  it('derives replay TTL from maxSkewSeconds (capped at 3600s) and persists replays via AuditStore across restarts', async (t) => {
+    const dir = await createTempDir('lmcp-wh-sqlite-', t);
     const storePath = path.join(dir, 'webhook-secrets.json');
     const auditStore = new AuditStore(':memory:');
     try {

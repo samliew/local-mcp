@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { waitFor } from '../helpers/test-utils.js';
 import {
   extractArchiveSafely,
   listArchiveEntries,
@@ -491,7 +492,7 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
         { ids: [1], delete_files: true },
         { scopes: ['download:write'] }
       );
-      await new Promise((r) => setTimeout(r, 15));
+      await waitFor(() => approvalQueue.getPending().length > 0);
       const pendingList = approvalQueue.getPending();
       assert.equal(pendingList.length, 1);
       assert.equal(pendingList[0].toolName, 'download_remove');
@@ -604,7 +605,7 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
 
       // Extract requires approval
       const extractPromise = svc.callTool('download_extract_archive', { id: 7 }, { scopes: ['download:write'] });
-      await new Promise((r) => setTimeout(r, 15));
+      await waitFor(() => approvalQueue.getPending().length > 0);
       const req1 = approvalQueue.getPending()[0];
       assert.equal(req1.toolName, 'download_extract_archive');
       approvalQueue.decide(req1.id, true);
@@ -618,7 +619,7 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
         { task: 'Inspect archive 7 and report its contents' },
         { scopes: ['download:read', 'download:write'] }
       );
-      await new Promise((r) => setTimeout(r, 15));
+      await waitFor(() => approvalQueue.getPending().length > 0);
       const req2 = approvalQueue.getPending()[0];
       assert.equal(req2.toolName, 'download_run_task');
       approvalQueue.decide(req2.id, true);
@@ -845,18 +846,14 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
       );
 
       // 1. Approve outer download_run_task
-      await new Promise((r) => setTimeout(r, 15));
+      await waitFor(() => approvalQueue.getPending().length > 0);
       const outerReq = approvalQueue.getPending()[0];
       assert.equal(outerReq.toolName, 'download_run_task');
       approvalQueue.decide(outerReq.id, true);
 
       // 2. Step 1 (routine HTTP download_add) auto-approves; Step 2 (magnet:) prompts
-      const waitStart = Date.now();
-      let innerReq = approvalQueue.getPending()[0];
-      while (!innerReq && Date.now() - waitStart < 2_000) {
-        await new Promise((r) => setTimeout(r, 15));
-        innerReq = approvalQueue.getPending()[0];
-      }
+      await waitFor(() => approvalQueue.getPending().length > 0, { timeoutMs: 2_000, intervalMs: 15 });
+      const innerReq = approvalQueue.getPending()[0];
       assert.ok(innerReq, 'Expected inner ApprovalQueue prompt for high-risk magnet: addition');
       assert.equal(innerReq.toolName, 'download_add');
       assert.ok(String(innerReq.argsSummary ?? '').includes('magnet:'));

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 import {
   buildDraftMacroFromAuditCalls,
   renderAutomationDashboardView,
@@ -15,8 +16,8 @@ import { WorkflowStore } from '../../src/local-automation/workflow-store.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../../src/shared/settings-store.js';
 
 describe('Local Automation — CronScheduler & LocalAutomationService', () => {
-  it('blocks unattended cron writes by default and deduplicates same-minute triggers', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-sched-'));
+  it('blocks unattended cron writes by default and deduplicates same-minute triggers', async (t) => {
+    const tmpDir = await createTempDir('lmcp-sched-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       let dispatchedCount = 0;
@@ -289,7 +290,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
       // missedRunPolicy: 'run_once' triggers catch-up on start() when lastRunAt is in the past
       folderReadOnly = false;
       scheduler.start();
-      await new Promise((r) => setTimeout(r, 40));
+      await waitFor(() => dispatched.includes('folder_list'));
       scheduler.stop();
       assert.ok(dispatched.filter((t) => t === 'folder_list').length >= 1);
     } finally {

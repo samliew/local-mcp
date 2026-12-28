@@ -6,22 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { PtyManager } from '../../src/local-terminal/pty-manager.js';
 import { PtySupervisorClient, getSupervisorPaths } from '../../src/local-terminal/pty-supervisor.js';
-import { createTempDir } from '../helpers/test-utils.js';
-
-/**
- * Waits until a predicate returns true or times out.
- *
- * @param {() => boolean} pred
- * @param {number} [timeoutMs]
- */
-async function waitFor(pred, timeoutMs = 4_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (pred()) return;
-    await new Promise((r) => setTimeout(r, 40));
-  }
-  throw new Error('Timed out waiting for condition');
-}
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 
 describe('Phase 6 — Detached Local PTY Supervisor', () => {
   it('survives PtyManager disconnect/reconnect with buffered output intact and rejects bad IPC tokens', async (t) => {

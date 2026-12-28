@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 import { validateWorkflowDefinition } from '../../src/local-automation/schema.js';
 import { WorkflowRunner, verifyWorkflowApprovalGrant } from '../../src/local-automation/workflow-runner.js';
 import { WorkflowStore } from '../../src/local-automation/workflow-store.js';
@@ -87,8 +88,8 @@ describe('Local Automation — WorkflowRunner', () => {
     }
   });
 
-  it('enforces static scope union preflight and TOCTOU Read-Only mode', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-runner-2-'));
+  it('enforces static scope union preflight and TOCTOU Read-Only mode', async (t) => {
+    const tmpDir = await createTempDir('lmcp-runner-2-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       let readOnlyNow = false;
@@ -129,8 +130,8 @@ describe('Local Automation — WorkflowRunner', () => {
     }
   });
 
-  it('requests one aggregated ApprovalQueue prompt and passes verifiable grant token to write steps', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-runner-3-'));
+  it('requests one aggregated ApprovalQueue prompt and passes verifiable grant token to write steps', async (t) => {
+    const tmpDir = await createTempDir('lmcp-runner-3-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       const approvalQueue = new ApprovalQueue();
@@ -173,7 +174,7 @@ describe('Local Automation — WorkflowRunner', () => {
       });
 
       // Approve the single aggregated prompt
-      await new Promise((r) => setTimeout(r, 20));
+      await waitFor(() => approvalQueue.getPending().length > 0);
       const pending = approvalQueue.getPending();
       assert.equal(pending.length, 1);
       assert.ok(String(pending[0].argsSummary || '').includes('dynamic'));
@@ -210,8 +211,8 @@ describe('WorkflowRunner fail-closed unknown tool classification', () => {
     assert.equal(cls.requiredScope, 'folder:write');
   });
 
-  it('propagates clientIp to ApprovalQueue and AuditLog entries', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-runner-ip-'));
+  it('propagates clientIp to ApprovalQueue and AuditLog entries', async (t) => {
+    const tmpDir = await createTempDir('lmcp-runner-ip-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       const approvalQueue = new ApprovalQueue();
@@ -236,7 +237,7 @@ describe('WorkflowRunner fail-closed unknown tool classification', () => {
         clientIp: '203.0.113.42',
       });
 
-      await new Promise((r) => setTimeout(r, 20));
+      await waitFor(() => approvalQueue.getPending().length > 0);
       const pending = approvalQueue.getPending();
       assert.equal(pending.length, 1);
       assert.equal(pending[0].clientIp, '203.0.113.42');
@@ -252,8 +253,8 @@ describe('WorkflowRunner fail-closed unknown tool classification', () => {
     }
   });
 
-  it('redacts inline secrets and truncates oversized step outputs in persisted workflow runs', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-store-scrub-'));
+  it('redacts inline secrets and truncates oversized step outputs in persisted workflow runs', async (t) => {
+    const tmpDir = await createTempDir('lmcp-store-scrub-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       const huge = 'x'.repeat(80 * 1024);
