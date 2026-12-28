@@ -15,6 +15,7 @@ import {
   computeFrameHash,
   physicalToImagePoint,
 } from './capture-helpers.js';
+import { findMatchingUiNodes, queryOsUiTree } from './ui-tree.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1298,6 +1299,98 @@ export function createDesktopTools(providers = {}) {
         }
 
         return { results, succeeded, failed };
+      },
+    },
+    {
+      name: 'desktop_ui_tree',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      readOnlyAllowed: true,
+      description:
+        'Inspect the OS UI Automation / Accessibility tree for the active window (masks password/secure text fields as [REDACTED]).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          windowTitle: { type: 'string', description: 'Optional window title filter.' },
+          maxDepth: { type: 'number', description: 'Max tree traversal depth (1-8, default: 4).' },
+          maxNodes: { type: 'number', description: 'Max total nodes returned (1-500, default: 200).' },
+          includeBounds: { type: 'boolean', description: 'Include screen bounding boxes (default: true).' },
+        },
+      },
+      handler: async (args, ctx) => {
+        return queryOsUiTree({
+          windowTitle: typeof args.windowTitle === 'string' ? args.windowTitle : undefined,
+          maxDepth: args.maxDepth !== undefined ? Number(args.maxDepth) : 4,
+          maxNodes: args.maxNodes !== undefined ? Number(args.maxNodes) : 200,
+          includeBounds: args.includeBounds !== false,
+          signal: ctx?.signal,
+        });
+      },
+    },
+    {
+      name: 'desktop_click_text',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      description:
+        'Find a UI control by visible text via the accessibility tree and click its centre (returns disambiguation candidates if multiple matches exist).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Visible label text to locate and click.' },
+          matchMode: {
+            type: 'string',
+            enum: ['exact', 'contains'],
+            description: 'Text match mode (default: contains).',
+          },
+          button: { type: 'string', enum: ['left', 'right', 'double'], description: 'Click action (default: left).' },
+        },
+        required: ['text'],
+      },
+      handler: async (args, ctx) => {
+        const text = String(args.text || '').trim();
+        if (!text) throw new Error('text is required.');
+        const matchMode = args.matchMode === 'exact' ? 'exact' : 'contains';
+        const button = args.button === 'right' || args.button === 'double' ? args.button : 'left';
+        const tree = await queryOsUiTree({ includeBounds: true, signal: ctx?.signal });
+        if (!tree.supported) {
+          throw new Error(`UI Automation tree unavailable: ${tree.reason || 'unsupported environment'}`);
+        }
+        const matches = findMatchingUiNodes(tree.nodes, text, matchMode);
+        if (matches.length === 0) {
+          return { ok: false, clicked: false, ambiguous: false, matchCount: 0, candidates: [] };
+        }
+        if (matches.length > 1) {
+          return {
+            ok: false,
+            clicked: false,
+            ambiguous: true,
+            matchCount: matches.length,
+            candidates: matches.slice(0, 10),
+          };
+        }
+        const target = matches[0];
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval(
+            'desktop_click_text',
+            `Click "${target.name}" (${target.role}) at (${target.x}, ${target.y})`
+          );
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied desktop_click_text.');
+        }
+        const inputProvider = /** @type {any} */ (providers).input ?? /** @type {any} */ (ctx)?.input;
+        if (!inputProvider) {
+          throw new Error('Desktop input provider is not available.');
+        }
+        const action = button === 'double' ? 'double_click' : 'click';
+        await inputProvider.mouse({
+          action,
+          button: button === 'right' ? 'right' : 'left',
+          x: target.x,
+          y: target.y,
+          coordMode: 'screen',
+        });
+        return { ok: true, clicked: true, ambiguous: false, matchCount: 1, target };
       },
     },
   ];
