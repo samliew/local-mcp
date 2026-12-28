@@ -1920,4 +1920,61 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     });
     assert.match(automationHtml, /id="wf-output-preview"[^>]*data-idiomorph-ignore="true"/);
   });
+
+  it('Phase C remediation: live regions, shared chevron icons, lmcpEmptyTableRow, and consolidated SCSS', async () => {
+    const { renderApiDocsParts } = await import('../../src/shared/dashboard-api-docs.js');
+    const { renderPlaygroundParts } = await import('../../src/shared/dashboard-playground.js');
+    const api = renderApiDocsParts();
+    assert.match(api.scriptHtml, /class="muted apidocs-empty" role="status" aria-live="polite"/);
+
+    const pg = renderPlaygroundParts([]);
+    assert.match(pg.bodyHtml, /id="pg-empty"[^>]*role="status" aria-live="polite"/);
+
+    const terminalHtml = renderTerminalDashboardView({
+      services: [],
+      sessions: [],
+      readOnly: false,
+      approvalRequired: false,
+      maxSessions: 5,
+    });
+    assert.match(terminalHtml, /id="xterm-search-prev"[^>]*><svg class="lmcp-ico"/);
+    assert.match(terminalHtml, /id="xterm-search-next"[^>]*><svg class="lmcp-ico"/);
+    assert.match(terminalHtml, /id="xterm-search-clear"[^>]*><svg class="lmcp-ico"/);
+
+    const shellHtml = renderDashboardShell({
+      title: 'Test',
+      activeId: 'shared',
+      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+      bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
+    });
+    assert.match(shellHtml, /window\.lmcpEmptyTableRow = function/);
+
+    const desktopErrHtml = renderDesktopDashboardView({
+      services: [],
+      readOnly: false,
+      globalReadOnly: false,
+      allowScreenCapture: true,
+      allowClipboardWrite: true,
+      maxImageWidth: 1280,
+      imageQuality: 80,
+      meshcentral: {
+        state: 'stopped',
+        enabled: true,
+        installed: true,
+        port: 4430,
+        lanOnly: false,
+        externalHost: '',
+        lastError: 'Port conflict',
+        pid: null,
+        restartCount: 1,
+        localNodeId: null,
+        agentEnrolled: false,
+        agentOnline: false,
+        baseDir: '/tmp/mc',
+        dataDir: '/tmp/mc/data',
+        loginKeyFile: '/tmp/mc/key.txt',
+      },
+    });
+    assert.match(desktopErrHtml, /class="svc-note svc-note-error" role="alert"/);
+  });
 });

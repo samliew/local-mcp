@@ -280,7 +280,10 @@ function renderDownloadWidgetsScript(opts) {
               : activeState === 'not_installed'
                 ? 'Downloader Plugin is not installed.'
                 : 'Downloader Plugin is not running.';
-          tbody.innerHTML = '<tr><td colspan="6" class="muted">' + esc(emptyMsg) + '</td></tr>';
+          tbody.innerHTML =
+            typeof window.lmcpEmptyTableRow === 'function'
+              ? window.lmcpEmptyTableRow(6, emptyMsg)
+              : '<tr><td colspan="6" class="muted">' + esc(emptyMsg) + '</td></tr>';
           return;
         }
         tbody.innerHTML = list
@@ -957,8 +960,8 @@ export function renderDownloadDashboardView(state) {
             </div>
           </div>
 
-          ${mdm?.configWarning ? `<div class="svc-note svc-note-error"><strong>Download Folder Warning:</strong> ${escapeHtml(mdm.configWarning)}</div>` : ''}
-          ${mdm?.lastError ? `<div class="svc-note svc-note-error"><strong>Plugin Notice:</strong> ${escapeHtml(mdm.lastError)}</div>` : ''}
+          ${mdm?.configWarning ? `<div class="svc-note svc-note-error" role="alert"><strong>Download Folder Warning:</strong> ${escapeHtml(mdm.configWarning)}</div>` : ''}
+          ${mdm?.lastError ? `<div class="svc-note svc-note-error" role="alert"><strong>Plugin Notice:</strong> ${escapeHtml(mdm.lastError)}</div>` : ''}
 
           <div class="row mt-10">
             <div class="field">

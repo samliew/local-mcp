@@ -81,8 +81,7 @@ h3,
 }
 
 p,
-.field-desc,
-.audit-summary-text {
+.field-desc {
   text-wrap: pretty;
 }
 
@@ -323,8 +322,7 @@ a {
 }
 
 .pill.ok,
-.pill.allowed,
-.status-set {
+.pill.allowed {
   background: rgba(34, 197, 94, 0.14);
   border-color: rgba(34, 197, 94, 0.4);
   color: #86efac;
@@ -603,6 +601,7 @@ table {
 .audit-summary-text {
   color: var(--text);
   line-height: 1.4;
+  text-wrap: pretty;
 }
 
 .audit-note-text {
@@ -1903,6 +1902,9 @@ pre.snippet {
   padding: 2px 8px;
   font-size: 12px;
   font-weight: 500;
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #86efac;
 }
 
 input.w-auto,

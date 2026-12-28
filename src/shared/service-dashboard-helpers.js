@@ -34,7 +34,7 @@ export function formatLogTime(iso) {
  */
 export function renderLogLinesHtml(logs, emptyMessage = 'No log entries captured yet.') {
   if (!Array.isArray(logs) || logs.length === 0) {
-    return `<div class="svc-log-empty">${escapeHtml(emptyMessage)}</div>`;
+    return `<div class="svc-log-empty" role="status" aria-live="polite">${escapeHtml(emptyMessage)}</div>`;
   }
   return logs
     .map((entry) => {
@@ -145,7 +145,7 @@ export function renderLogViewerClientScript(opts) {
         const wasNearBottom = wasEmpty || box.scrollHeight - box.scrollTop - box.clientHeight <= 32;
         if (filtered.length === 0) {
           box.innerHTML =
-            '<div class="svc-log-empty">' +
+            '<div class="svc-log-empty" role="status" aria-live="polite">' +
             (selectedLogStream === 'all' ? esc(EMPTY_MSG) : 'No ' + esc(selectedLogStream) + ' log entries captured yet.') +
             '</div>';
           return;
@@ -312,7 +312,7 @@ export function renderScreenshotGallerySectionHtml(opts) {
           <div class="controls mt-0 mb-10">
             <button type="button" id="${idPrefix}btn-clear-shots" class="btn btn-sm" data-tooltip="Clear all captured screenshots from this live gallery.">Clear</button>
           </div>
-          <div id="${idPrefix}shots-empty" class="meta${shots.length > 0 ? ' hidden' : ''}">${escapeHtml(opts.emptyText)}</div>
+          <div id="${idPrefix}shots-empty" class="meta${shots.length > 0 ? ' hidden' : ''}" role="status" aria-live="polite">${escapeHtml(opts.emptyText)}</div>
           <div id="${idPrefix}shots-strip" class="shots-strip"></div>${dataScriptHtml}
         </div>
       </details>
@@ -1204,6 +1204,16 @@ export function renderEmptyTableRowHtml(colspan, message) {
 }
 
 /**
+ * Renders the inline alert banner used inside modal forms.
+ *
+ * @param {string} errorId
+ * @returns {string}
+ */
+export function renderFormModalErrorHtml(errorId) {
+  return `<div id="${escapeHtml(errorId)}" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`;
+}
+
+/**
  * Renders a reusable native `<dialog>` form/configuration modal shell.
  * Opened via `[data-lmcp-modal-open="<id>"]` or `window.lmcpOpenDialog(id)`
  * and closed via `[data-lmcp-modal-close]`, backdrop click, Escape, or `window.lmcpCloseDialog(id)`.
@@ -1226,9 +1236,7 @@ export function renderFormModalHtml(opts) {
   const subtitleHtml = opts.subtitle ? `<p class="lmcp-form-dialog-subtitle">${escapeHtml(opts.subtitle)}</p>` : '';
   const sizeClass = opts.size ? ` lmcp-form-dialog-${escapeHtml(opts.size)}` : '';
   const extraClass = opts.extraClass ? ` ${escapeHtml(opts.extraClass)}` : '';
-  const errorHtml = opts.errorId
-    ? `\n        <div id="${escapeHtml(opts.errorId)}" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`
-    : '';
+  const errorHtml = opts.errorId ? `\n        ${renderFormModalErrorHtml(opts.errorId)}` : '';
   const footerHtml = opts.footerHtml
     ? `\n      <div class="lmcp-form-dialog-footer">\n        ${opts.footerHtml}\n      </div>`
     : '';

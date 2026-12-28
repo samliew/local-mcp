@@ -27,7 +27,7 @@ export function renderPlaygroundParts(tools) {
           <input type="search" id="pg-search" placeholder="Filter tools..." aria-label="Filter tools" />
         </div>
         <div id="pg-tool-list" class="playground-tool-list" role="listbox" aria-label="Available MCP tools"></div>
-        <p id="pg-empty" class="muted hidden">No matching tools.</p>
+        <p id="pg-empty" class="muted hidden" role="status" aria-live="polite">No matching tools.</p>
       </section>
 
       <section class="panel playground-main">

@@ -88,10 +88,11 @@ function renderDesktopWidgetsScript(opts) {
         if (countEl) countEl.textContent = String(list.length);
         if (!tbody) return;
         if (list.length === 0) {
+          const msg = emptyMessage || cachedSharesEmptyMessage || 'No active remote desktop share sessions.';
           tbody.innerHTML =
-            '<tr><td colspan="6" class="muted">' +
-            esc(emptyMessage || cachedSharesEmptyMessage || 'No active remote desktop share sessions.') +
-            '</td></tr>';
+            typeof window.lmcpEmptyTableRow === 'function'
+              ? window.lmcpEmptyTableRow(6, msg)
+              : '<tr><td colspan="6" class="muted">' + esc(msg) + '</td></tr>';
           return;
         }
         tbody.innerHTML = list
@@ -933,7 +934,7 @@ export function renderDesktopDashboardView(state) {
 
           ${
             mc?.lastError && mcState !== 'not_installed'
-              ? `<div class="svc-note svc-note-error"><strong>Last Plugin Error:</strong> ${escapeHtml(mc.lastError)}</div>`
+              ? `<div class="svc-note svc-note-error" role="alert"><strong>Last Plugin Error:</strong> ${escapeHtml(mc.lastError)}</div>`
               : mcState === 'not_installed'
                 ? `<div class="svc-note"><strong>Remote Plugin Not Installed:</strong> Run <span class="mono">npm install</span> to install the Remote Plugin package, then restart Local MCP.</div>`
                 : ''

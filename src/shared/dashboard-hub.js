@@ -147,7 +147,7 @@ export function renderDeveloperHubView(state) {
               `<a class="hub-toc-link${h.level === 3 ? ' hub-toc-h3' : ''}" href="#${escapeHtml(h.id)}">${escapeHtml(h.text)}</a>`
           )
           .join('\n              ')
-      : '<p class="muted hub-toc-empty">No headings found.</p>';
+      : '<p class="muted hub-toc-empty" role="status" aria-live="polite">No headings found.</p>';
 
   const enabledCount = state.runtime.enabledServices.length;
   const totalCount = state.runtime.totalServices;

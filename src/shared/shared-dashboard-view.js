@@ -406,7 +406,7 @@ export function renderSharedDashboardView(state) {
                 <button type="button" id="btn-agent-probe" class="btn" data-action="probe-agent" aria-label="Scan AI" data-tooltip="Scan for local AI apps (Ollama, LM Studio, etc.) and cloud AI providers.">${ICONS.search}<span class="btn-label-hide-sm">Scan AI</span></button>
                 <button type="button" id="btn-agent-test" class="btn" data-action="test-agent" aria-label="Test AI" data-tooltip="Send a quick test prompt to check the active AI provider.">${ICONS.zap}<span class="btn-label-hide-sm">Test AI</span></button>
               </div>
-              <div id="agent-test-result" class="inline-test-result" role="status">
+              <div id="agent-test-result" class="inline-test-result" role="status" aria-live="polite">
                 <span id="agent-test-result-text"></span>
                 <button type="button" id="btn-close-test-result" class="inline-test-close" data-action="close-test-result" aria-label="Dismiss test result">×</button>
               </div>

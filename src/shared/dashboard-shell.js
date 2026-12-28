@@ -1211,6 +1211,16 @@ ${getDateTimeClientScript()}
       };
 ${getAuditClientScript()}
 
+      window.lmcpEmptyTableRow = function (colspan, message) {
+        const cols = Number.isInteger(colspan) && colspan > 0 ? colspan : 1;
+        const safeMsg = String(message ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+        return '<tr><td colspan="' + cols + '" class="muted">' + safeMsg + '</td></tr>';
+      };
+
       window.__lmcpCollapsedSections = window.__lmcpCollapsedSections || {};
       const __lmcpNoToggleBound = new WeakSet();
       const __lmcpCollapseBound = new WeakSet();

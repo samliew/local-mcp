@@ -1,5 +1,6 @@
 // @ts-check
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { ICONS } from '../shared/dashboard-icons.js';
 import {
   formatPresetCommandLine,
   renderAuditSection,
@@ -344,9 +345,9 @@ export function renderTerminalDashboardView(state) {
             <span id="xterm-conn-status" class="muted" role="status" aria-live="polite">Idle</span>
             <div class="xterm-search">
               <input type="search" id="xterm-search-input" placeholder="Find in terminal…" aria-label="Search terminal output" data-no-autosave="true" />
-              <button type="button" id="xterm-search-prev" class="btn btn-icon" data-tooltip="Previous match (Shift+Enter)" aria-label="Previous match"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
-              <button type="button" id="xterm-search-next" class="btn btn-icon" data-tooltip="Next match (Enter)" aria-label="Next match"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
-              <button type="button" id="xterm-search-clear" class="btn btn-icon" data-tooltip="Clear search (Esc)" aria-label="Clear search"><svg class="lmcp-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
+              <button type="button" id="xterm-search-prev" class="btn btn-icon" data-tooltip="Previous match (Shift+Enter)" aria-label="Previous match">${ICONS.chevronUp}</button>
+              <button type="button" id="xterm-search-next" class="btn btn-icon" data-tooltip="Next match (Enter)" aria-label="Next match">${ICONS.chevronDown}</button>
+              <button type="button" id="xterm-search-clear" class="btn btn-icon" data-tooltip="Clear search (Esc)" aria-label="Clear search">${ICONS.x}</button>
             </div>
           </div>
           <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>

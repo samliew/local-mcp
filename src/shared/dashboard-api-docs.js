@@ -346,7 +346,7 @@ export function renderApiDocsParts() {
 
     listEl.innerHTML = '';
     if (visible.length === 0) {
-      listEl.innerHTML = '<p class="muted apidocs-empty">No endpoints match the current filter.</p>';
+      listEl.innerHTML = '<p class="muted apidocs-empty" role="status" aria-live="polite">No endpoints match the current filter.</p>';
       return;
     }
 
