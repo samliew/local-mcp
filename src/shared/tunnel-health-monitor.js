@@ -292,7 +292,6 @@ export class TunnelHealthMonitor {
             this._backoffResolve = null;
             resolve(undefined);
           }, waitMs);
-          this._backoffTimer.unref?.();
         });
       }
       if (this._stopped || this._recoveryGen !== myGen) return;
