@@ -343,6 +343,9 @@ button {
   align-items: center;
   justify-content: center;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   gap: 6px;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
@@ -3616,6 +3619,9 @@ dialog.lmcp-diff-dialog {
   background: var(--surface-2);
   border: 1px solid var(--border);
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 
   .mono {
     overflow: hidden;
@@ -4810,7 +4816,52 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   }
 
   .apidocs-method-group {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .table-wrap {
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 16px), transparent 100%);
+  }
+
+  .col-sm {
+    min-width: 96px;
+  }
+
+  .col-badges {
+    min-width: 112px;
+  }
+
+  .col-md,
+  .col-host,
+  .col-name {
+    min-width: 128px;
+  }
+
+  .col-lg {
+    min-width: 156px;
+  }
+
+  .col-xl {
+    min-width: 184px;
+  }
+
+  .toggle-title {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    min-width: 0;
+  }
+
+  .toolset-profile-control {
+    display: flex;
+    width: 100%;
+  }
+
+  .toolset-profile-select {
+    flex: 1 1 180px;
+    width: 100%;
   }
 
   .diff-split .diff-code {
@@ -4910,6 +4961,8 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
     display: none;
   }
 
+  select,
+  .toolset-profile-select,
   .btn,
   .btn.btn-small,
   .btn.btn-sm,
