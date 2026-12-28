@@ -79,7 +79,7 @@ describe('McpServiceBase toolsetProfile', () => {
     assert.equal(service.toolsetProfile, 'compact');
     assert.deepEqual(
       service.listActiveTools().map((t) => t.name),
-      ['core_list', 'git_diff_essential', 'experimental_batch']
+      ['core_list', 'experimental_batch', 'git_diff_essential']
     );
 
     service.setToolsetProfile('compact');

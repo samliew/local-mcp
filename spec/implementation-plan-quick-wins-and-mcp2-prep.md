@@ -42,9 +42,9 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   2. Link `spec/implementation-plan-quick-wins-and-mcp2-prep.md` under `## Active / Queued Work` in `spec/task.md`.
   3. Run `npm run test:coverage:ci` and log exact line/branch/function percentages for `orchestrator.js`, `browser-proxy.js`, `browser-agent.js`, and `local-desktop/tools.js` into `spec/task.md` so progress toward the `85/85/85` gate is measurable.
 - **Review & Verification Criteria:**
-  - [ ] `spec/implementation-plan-ux-and-performance.md` moved to `spec/done/` with no broken references.
-  - [ ] `npm run check:invariants` passes (including `spec/context.md` byte budget).
-  - [ ] Baseline coverage numbers recorded verbatim from `npm run test:coverage:ci`.
+  - [x] `spec/implementation-plan-ux-and-performance.md` moved to `spec/done/` with no broken references.
+  - [x] `npm run check:invariants` passes (including `spec/context.md` byte budget).
+  - [x] Baseline coverage numbers recorded verbatim from `npm run test:coverage:ci`.
 
 ---
 
@@ -87,9 +87,9 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
     - Verify invalid tool arguments return `isError: true` with field paths.
     - Verify oversized output triggers `resource_link` offload and cleans up on TTL.
 - **Review Acceptance Criteria:**
-  - [ ] All 9 services honour `toolsetProfile` from `settings-store.js`.
-  - [ ] Deterministic `tools/list` ordering verified in unit tests.
-  - [ ] All 9 services emit `outputSchema` on core tools and `isError: true` on input validation failures.
+  - [x] All 9 services honour `toolsetProfile` from `settings-store.js`.
+  - [x] Deterministic `tools/list` ordering verified in unit tests.
+  - [x] All 9 services emit `outputSchema` on core tools and `isError: true` on input validation failures.
 
 ---
 
@@ -124,9 +124,9 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - `tests/shared/keyring-store.test.js`: expired key rejection, `expiresAt` serialisation, per-key rate-limit breach (`429`), usage counter increment & persistence.
   - `tests/shared/oauth-server.test.js`: `/oauth/revoke` (valid + unknown token), `/oauth/introspect` (active + revoked + expired), `client_credentials` happy/unauthorised paths, CIMD valid fetch + SSRF private-IP block + `client_id` mismatch rejection, `iss` parameter presence, and `WWW-Authenticate` `insufficient_scope` header format.
 - **Review Acceptance Criteria:**
-  - [ ] RFC 8414 metadata advertises new endpoints and `client_id_metadata_document_supported`.
-  - [ ] CIMD SSRF and `client_id` mismatch tests pass.
-  - [ ] Key expiry and per-key rate limits enforced at gateway auth boundary.
+  - [x] RFC 8414 metadata advertises new endpoints and `client_id_metadata_document_supported`.
+  - [x] CIMD SSRF and `client_id` mismatch tests pass.
+  - [x] Key expiry and per-key rate limits enforced at gateway auth boundary.
 
 ---
 
@@ -162,8 +162,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - `tests/shared/metrics-exporter.test.js`: `quantile="0.99"`, `lmcp_key_requests_total`, tunnel metrics, label escaping.
   - `tests/shared/otel-tracing.test.js`: `traceparent` propagation across internal calls, zero argument/result leakage, `baggage` stripped before federated outbound calls.
 - **Review Acceptance Criteria:**
-  - [ ] No raw secrets or tool payloads appear in Prometheus metrics, webhooks, or OTel spans.
-  - [ ] Filtered audit export matches `GET /api/audit` query semantics.
+  - [x] No raw secrets or tool payloads appear in Prometheus metrics, webhooks, or OTel spans.
+  - [x] Filtered audit export matches `GET /api/audit` query semantics.
 
 ---
 
@@ -201,8 +201,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - `tests/local-folder/snapshot-archive-tools.test.js`: snapshot record → list → get → dryRun → revert; zip-slip & symlink-escape rejection; zip-bomb byte-cap rejection.
   - `tests/local-folder/git-write-tools.test.js`: temp repo lifecycle (`stage`, `unstage`, `commit`, `checkout -b`, `stash push/list/pop`, `diff_apply --check`, `blame`), read-only blocking, flag-injection rejection (`ref: "--help"`).
 - **Review Acceptance Criteria:**
-  - [ ] All new tools include `outputSchema`, annotations, and `isError: true` validation.
-  - [ ] Zero shell interpolation across all new Git and archive paths.
+  - [x] All new tools include `outputSchema`, annotations, and `isError: true` validation.
+  - [x] Zero shell interpolation across all new Git and archive paths.
 
 ---
 
@@ -237,8 +237,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - `tests/local-terminal/preset-scrollback-tools.test.js`: preset CRUD, scrollback search match caps & secret redaction, asciicast v2 header/event format.
   - `tests/local-db/transaction-saved-query.test.js`: SQLite multi-statement commit + mid-transaction rollback verification, saved query round-trip, Mermaid ER diagram generation, read-only rejection.
 - **Review Acceptance Criteria:**
-  - [ ] `browser_state_export` never leaks raw cookies to remote AI callers.
-  - [ ] `db_transaction` guarantees rollback on failure and rejects unsupported drivers cleanly with `isError: true`.
+  - [x] `browser_state_export` never leaks raw cookies to remote AI callers.
+  - [x] `db_transaction` guarantees rollback on failure and rejects unsupported drivers cleanly with `isError: true`.
 
 ---
 
@@ -265,8 +265,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
 - **Test Plan & Verification:**
   - `tests/local-ssh/tunnels-and-fs.test.js`: mocked SSH client verifying loopback-only bind, max tunnel cap, idle & shutdown teardown, `ssh_remote_fs` root-`rm` rejection, `ssh_read_batch` byte budget cap, and `ssh_sync_dir` `dryRun` + `~/.local-mcp` exclusion.
 - **Review Acceptance Criteria:**
-  - [ ] Tunnels strictly bind `127.0.0.1` and leave zero orphaned listeners on service stop.
-  - [ ] All 6 new tools expose `outputSchema` and respect per-host exposure gates.
+  - [x] Tunnels strictly bind `127.0.0.1` and leave zero orphaned listeners on service stop.
+  - [x] All 6 new tools expose `outputSchema` and respect per-host exposure gates.
 
 ---
 
@@ -290,8 +290,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - `tests/local-connector/openapi-ws-inbound.test.js`: OpenAPI spec parsing + size cap + action cap, WS SSRF private-IP block + timeout, inbound webhook HMAC pass/fail + ring-buffer eviction.
   - `tests/local-download/schedule-throttle-transcribe.test.js`: schedule window transitions, throttle validation, missing-whisper graceful `isError: true` message, event emission on completion/failure.
 - **Review Acceptance Criteria:**
-  - [ ] Inbound webhooks fail closed when HMAC secret is missing or signature mismatches.
-  - [ ] OpenAPI and WebSocket tools enforce `ssrf-guard.js` and byte/time limits.
+  - [x] Inbound webhooks fail closed when HMAC secret is missing or signature mismatches.
+  - [x] OpenAPI and WebSocket tools enforce `ssrf-guard.js` and byte/time limits.
 
 ---
 
@@ -320,8 +320,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
 - **Test Plan & Verification:**
   - `tests/local-automation/event-triggers-and-control-flow.test.js`: `file_watch` debounce & self-loop suppression, `download_complete` trigger firing, unattended write refusal when `allowUnattendedWrite: false`, `onErrorStepId` catch execution, `retryBackoffMs` timing, bounded `forEach` item cap, and authoring CRUD + cycle rejection.
 - **Review Acceptance Criteria:**
-  - [ ] Event-triggered workflows fail closed on write steps unless explicitly opted in.
-  - [ ] `superRefine()` rejects invalid/cyclic `onErrorStepId` references.
+  - [x] Event-triggered workflows fail closed on write steps unless explicitly opted in.
+  - [x] `superRefine()` rejects invalid/cyclic `onErrorStepId` references.
 
 ---
 
@@ -345,8 +345,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
 - **Test Plan & Verification:**
   - `tests/local-desktop/ui-tree-and-click-text.test.js`: mocked Win32/macOS/Linux responses verifying depth/node caps, password-field masking (`[REDACTED]`), permission-denied handling, single-match click dispatch, and multi-match disambiguation output.
 - **Review Acceptance Criteria:**
-  - [ ] Password/secure text fields are always masked.
-  - [ ] Graceful degradation on headless CI runners (Linux/Windows without desktop session).
+  - [x] Password/secure text fields are always masked.
+  - [x] Graceful degradation on headless CI runners (Linux/Windows without desktop session).
 
 ---
 
@@ -372,8 +372,8 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - `tests/shared/startup-installer.test.js`: unit tests for `plist` XML escaping, `systemd` unit escaping (including paths with spaces & quotes), and Windows VBS/Task Scheduler argument generation across all 3 platforms (using injected temp dirs & mock runners).
   - `tests/shared/cli-headless.test.js`: test `keys`, `config get/set/diff`, `audit` filters, `logs`, and `doctor --json` outputs.
 - **Review Acceptance Criteria:**
-  - [ ] `install-startup` works cleanly on `win32`, `darwin`, and `linux` with control-character rejection (`CONTROL_CHAR_RE`).
-  - [ ] Every new CLI command supports `--json` for scripting and never leaks secrets on `--help` or `config diff`.
+  - [x] `install-startup` works cleanly on `win32`, `darwin`, and `linux` with control-character rejection (`CONTROL_CHAR_RE`).
+  - [x] Every new CLI command supports `--json` for scripting and never leaks secrets on `--help` or `config diff`.
 
 ---
 
@@ -404,17 +404,17 @@ Deliver high-impact, transport-agnostic improvements, service power-ups, observa
   - Run `npm run check:invariants` (9-service dashboard parity checks).
   - Verify WCAG AA contrast, `role="status"`/`role="alert"` live regions, `44px` coarse-pointer targets, and zero horizontal overflow at `375px` mobile width.
 - **Review Acceptance Criteria:**
-  - [ ] All 9 services have dedicated `dashboard-view.js` modules.
-  - [ ] All 10 MCP App bundles rebuilt and passing `npm run build:check`.
-  - [ ] Zero `innerHTML` XSS vectors and zero duplicate morph listeners (`WeakSet` guarded).
+  - [x] All 9 services have dedicated `dashboard-view.js` modules.
+  - [x] All 10 MCP App bundles rebuilt and passing `npm run build:check`.
+  - [x] Zero `innerHTML` XSS vectors and zero duplicate morph listeners (`WeakSet` guarded).
 
 ---
 
 ## Final Verification & Rollout Checklist
 
-- [ ] All 12 phases implemented and reviewed against their acceptance criteria.
-- [ ] `npm run build && npm run build:check` passes cleanly.
-- [ ] `npm run check:invariants` passes cleanly (including `spec/context.md` ≤ 12,288 bytes).
-- [ ] `npm run lint`, `npm run format:check`, and `npm run typecheck` pass with zero errors.
-- [ ] `npm run test:coverage:ci` passes (and evaluate ratcheting `75/75/75` → `85/85/85`).
+- [x] All 12 phases implemented and reviewed against their acceptance criteria.
+- [x] `npm run build && npm run build:check` passes cleanly.
+- [x] `npm run check:invariants` passes cleanly (including `spec/context.md` ≤ 12,288 bytes).
+- [x] `npm run lint`, `npm run format:check`, and `npm run typecheck` pass with zero errors.
+- [x] `npm run test:coverage:ci` passes (and evaluate ratcheting `75/75/75` → `85/85/85`).
 - [ ] All 4 GitHub Actions CI matrix jobs (`ubuntu-latest` / `windows-latest` × Node 22 / Node 24) pass before any version bump or GitHub Release.

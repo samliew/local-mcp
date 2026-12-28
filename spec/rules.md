@@ -8,6 +8,9 @@ Automated invariants (doc size caps, `// @ts-check`, JSDoc syntax, forbidden `ta
 - Keep `src/local-browser/mcp-app/inspector.html` ignored in `.prettierignore` and `eslint.config.mjs`, keep `@modelcontextprotocol/ext-apps` and `esbuild` in `devDependencies`, and use a function replacer (`() => safeJs`) when bundling JS into HTML.
 - New MCP tools require `zodSchema`, `inputSchema`, unit tests, and lockstep updates to hardcoded tool-count tests, `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs`.
 - Batch tools (`*_batch`, `*_snapshot`) require bounded concurrency, shared char/byte budgets, optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, and a single batched approval for mutations.
+- **No Cross-Service Imports**: Service directories (`src/local-*/`) must never import from another service directory. Promote reusable primitives into `src/shared/` and re-export from the original path.
+- **MCP 2-Aligned Tool Contracts**: Every MCP tool requires `zodSchema`, `inputSchema`, `outputSchema` (direct or via `src/shared/output-schemas.js`), and all 4 literal boolean `annotations`. `tools/list` is deterministically sorted lexicographically for prompt-cache stability.
+- **CLI Flag Parsing**: Never skip `parseConfig` flag parsing for commands that accept global flags (such as `doctor --no-funnel --data-dir`). Register command-specific flags (`--json`, `--fix`) explicitly in `src/shared/config.js`.
 - **Deterministic vs. Task-Agent Services**: `local-db`, `local-automation`, and `local-ssh` are purely deterministic and intentionally omit LLM Task Agent tools and dashboard settings cards (unlike `browser`, `folder`, `terminal`, `desktop`, `download`, and `connector`).
 
 ## 2. Security Guardrails (Non-Negotiable)
@@ -17,6 +20,7 @@ Automated invariants (doc size caps, `// @ts-check`, JSDoc syntax, forbidden `ta
 - **Zero Secret Leakage**: Never log, print to audit feeds, or persist raw secret tokens or `agentSecrets` in `state.json`. Redact with `redactToken()` / `maskConnectorUrl()`.
 - **Tailscale Coexistence Safety**: Inspect `tailscale funnel status --json` before enabling, refuse to clobber unrelated mounts, and tear down only our `(port, path)` with `off`.
 - **Dashboard Hardening**: Never expose port `8933` via tunnel. Validate `Host` on every request and `Origin` / `Sec-Fetch-Site` on every `POST`.
+- **SSRF Guard Return Contract**: `validateOutboundUrl()` (`src/shared/ssrf-guard.js`) returns `{ ok, reason }` and does not throw; always check `res.ok` explicitly.
 - **Minimal Subprocess Environment & No Shell Injection**: Invoke external binaries with `execFile`/`spawn` (`shell: false`, explicit arg arrays) and a minimal allowlisted env (never raw `process.env`).
 - **Scoped Verification Caching**: Never cache security-sensitive discovery (`resolvePath`, `listDevices`) globally; limit short-TTL caches to within-operation verification.
 - **Local LLM Probing & Secret-Free Recipes**: Probe local runners strictly on `127.0.0.1`, filter non-chat models via `NON_CHAT_MODEL_RE`, and never persist resolved `{{secretKey}}` values in `recipes.json`.

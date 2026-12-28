@@ -720,7 +720,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           getReadOnly: () => false,
           schemaCache: sharedCache,
         });
-        assert.equal(directTools.length, 10);
+        assert.equal(directTools.length, 18);
         const directMap = new Map(directTools.map((t) => [t.name, t]));
         const filtered = await /** @type {any} */ (directMap.get('db_list_schemas')).handler(
           { connectionId: 'c1' },

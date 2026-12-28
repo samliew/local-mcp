@@ -76,6 +76,10 @@ test('createTerminalTools returns expected tools with valid schemas', () => {
     'terminal_run_checks',
     'terminal_read_batch',
     'terminal_exec_batch',
+    'terminal_list_presets',
+    'terminal_delete_preset',
+    'terminal_search_scrollback',
+    'terminal_export_transcript',
   ]);
   for (const t of tools) {
     assert.ok(t.zodSchema);

@@ -621,7 +621,13 @@ export function createTerminalTools(options = {}) {
       readOnlyAllowed: true,
       description: 'List configured terminal command presets and their parameter definitions.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z.object({}).strict(),
       inputSchema: { type: 'object', properties: {} },
+      outputSchema: {
+        type: 'object',
+        properties: { count: { type: 'number' }, presets: { type: 'array' } },
+        required: ['count', 'presets'],
+      },
       handler: async () => {
         const list = (options.getPresets?.() ?? []).map((p) => {
           const params = [];
@@ -643,10 +649,16 @@ export function createTerminalTools(options = {}) {
       requiredScope: 'terminal:write',
       description: 'Delete a configured terminal command preset by ID.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      zodSchema: z.object({ presetId: z.string().min(1) }).strict(),
       inputSchema: {
         type: 'object',
         properties: { presetId: { type: 'string', description: 'ID of the preset to delete.' } },
         required: ['presetId'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' }, presetId: { type: 'string' }, deleted: { type: 'boolean' } },
+        required: ['ok', 'presetId', 'deleted'],
       },
       handler: async (args, ctx) => {
         const presetId = String(args.presetId || '').trim();
@@ -666,6 +678,15 @@ export function createTerminalTools(options = {}) {
       readOnlyAllowed: true,
       description: 'Search a terminal session scrollback buffer with match caps and credential redaction.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          sessionId: z.string().min(1),
+          query: z.string().min(1).max(256),
+          isRegex: z.boolean().optional(),
+          maxMatches: z.number().int().min(1).max(200).optional(),
+          contextLines: z.number().int().min(0).max(5).optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -676,6 +697,11 @@ export function createTerminalTools(options = {}) {
           contextLines: { type: 'number', description: 'Context lines around each match (0-5, default: 0).' },
         },
         required: ['sessionId', 'query'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { sessionId: { type: 'string' }, matchCount: { type: 'number' }, matches: { type: 'array' } },
+        required: ['sessionId', 'matchCount', 'matches'],
       },
       handler: async (args, ctx) => {
         const sessionId = String(args.sessionId || '').trim();
@@ -729,6 +755,13 @@ export function createTerminalTools(options = {}) {
       readOnlyAllowed: true,
       description: 'Export a terminal session scrollback transcript as redacted plain text or asciicast v2 JSONL.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          sessionId: z.string().min(1),
+          format: z.enum(['text', 'asciicast']).optional(),
+          maxBytes: z.number().int().min(1024).max(262144).optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -737,6 +770,16 @@ export function createTerminalTools(options = {}) {
           maxBytes: { type: 'number', description: 'Max transcript bytes (default: 131072, max: 262144).' },
         },
         required: ['sessionId'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          format: { type: 'string' },
+          bytes: { type: 'number' },
+          transcript: { type: 'string' },
+        },
+        required: ['sessionId', 'format', 'bytes', 'transcript'],
       },
       handler: async (args, ctx) => {
         const sessionId = String(args.sessionId || '').trim();

@@ -16,31 +16,32 @@ Guide development, pre-push checks, documentation sync, and commit conventions f
 
 ## Steps
 
-1. **Read contracts before writing code or mocks.** Inspect the exact `@typedef`, security-config property names, and helper signatures in the target service before authoring handlers or unit tests.
-2. **Follow the New MCP Tool Checklist.** Whenever adding a tool:
-
-   - Define all four explicit boolean `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
-   - Add a strict `zodSchema`, matching `inputSchema`, and unit tests covering happy paths, error capture, Read-Only mode, and approvals.
-   - Grep `tests/` for hardcoded tool-count assertions (`tools.length`, `listRegisteredTools`) and update them.
-   - **New Service Checklist:** Wire `orchestrator.js` (with `globalReadOnly`), `dashboard-routes/` + `api-docs-catalog.js`, `#sec-overview` + explicit `renderToolTogglesHtml` groups, `remote-exposure.js` + `SettingsStore.getPublic()` secret redaction, `AGENTS.md`, and `tests/local-<service>/*.test.js` across `test`/`test:coverage`/`test:coverage:ci`.
+1. **Read contracts first.** Inspect exact `@typedef`, security-config keys, and helper signatures before writing handlers or mocks.
+2. **New MCP Tool & Service Checklist:**
+   - Define all 4 explicit boolean `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
+   - Add strict `zodSchema`, matching `inputSchema`, `outputSchema` (inline or `src/shared/output-schemas.js`), and unit tests (happy path, error capture, Read-Only, approvals).
+   - Grep `tests/` for hardcoded tool-count/list assertions (`tools.length`, `listRegisteredTools`, `directTools.length`) and update them.
+   - **New Service:** Wire `orchestrator.js` (`globalReadOnly`), `dashboard-routes/` + `api-docs-catalog.js`, `#sec-overview` + explicit `renderToolTogglesHtml` groups, `remote-exposure.js` + `SettingsStore.getPublic()` secret redaction, `AGENTS.md`, and `tests/local-<service>/*.test.js` in `package.json`.
    - Update `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) in lockstep.
-
-3. **Apply the Batch Tool Standard.** For `*_batch` or `*_snapshot` tools, enforce bounded concurrency, shared character or byte budgets, optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, and a single batched operator approval for mutations.
-4. **Run local pre-push verification.** Run `prettier --check .` and `node --check` on every modified `.js` and `.mjs` file. If Node 22+ is available locally, run `npm run ci`.
-5. **Commit with the 5-digit sequential prefix.** Run `git fetch origin` first (and re-run `next-commit-prefix.mjs` after any rebase so concurrent pushes never collide on prefix numbers), increment the highest 5-digit prefix (`00XXX`), and push to `origin/main` using an ephemeral `GIT_ASKPASS` script (cleaned up via `trap`) and credentials from memory without echoing secrets.
-6. **Verify GitHub Actions.** Poll the CI matrix (`ubuntu-latest` and `windows-latest` on Node 22 and 24) until all jobs pass before concluding.
+3. **Batch Tool Standard:** For `*_batch` / `*_snapshot` tools, enforce bounded concurrency, shared char/byte budgets, optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, and a single batched approval for mutations.
+4. **Full local verification (zero incomplete items):** Never stop at per-phase unit tests — run the full `npm run ci` (`build:check`, `check:invariants`, `eslint .`, `prettier --check .`, `typecheck`, `test:coverage:ci`) on Node 22+ and resolve every failure, lint error, or type mismatch before finishing.
+5. **Commit with 5-digit sequential prefix:** Run `git fetch origin` (and re-run `next-commit-prefix.mjs` after rebasing), increment `00XXX`, and push to `origin/main` via ephemeral `GIT_ASKPASS` (cleaned up via `trap`, never echoing secrets).
+6. **Verify GitHub Actions:** Poll the CI matrix (`ubuntu-latest` + `windows-latest`, Node 22 & 24) until all jobs pass.
 
 ## Gotchas
 
-- **Node 22 timer `.unref()` trap:** Never call `.unref()` on short-lived, `finally`-cleared timers that back an awaited `Promise`. Node 22's `node:test` exits early with `Promise resolution is still pending but the event loop has already resolved`. Reserve `.unref()` strictly for long-lived background intervals and idle-eviction timers.
-- **Windows 8.3 temp paths:** Wrap `mkdtemp(path.join(os.tmpdir(), ...))` in `await realpath(...)` in symlink or `realpathSync` tests so `RUNNER~1` short paths match canonical paths on Windows CI.
-- **Test organization & shared helpers:** Do not create separate `*-branches.test.js` or roadmap-named (`wave2-*`, `v17-*`) test files—add branch/edge-case tests to the primary `<module>.test.js` file. Reuse `createTempDir(prefix, t)` (handles `realpath(mkdtemp)` + `t.after` cleanup), `getFreePort()`, and `waitFor()` (instead of hardcoded `setTimeout` sleeps) from `tests/helpers/test-utils.js`.
-- **Linux desktop `DISPLAY` isolation in elevation tests:** Tests exercising non-interactive `sudo -n` / `manual_elevation_required` paths must temporarily clear `process.env.DISPLAY` and `process.env.WAYLAND_DISPLAY` in a `try/finally` block, otherwise Linux hosts/VMs with X11/Wayland fall through to `pkexec`.
-- **Encode recurring audit bugs as invariants:** When a review or visual test catches a repeatable bug (missing tool categories, raw checkboxes, double carets), add a static/DOM assertion to `tests/` or `scripts/check-invariants.mjs`.
-- **Scoped caching only:** Never cache security-sensitive discovery calls (`resolvePath`, `listDevices`) globally; scope short-TTL caches only to redundant within-operation verification.
-- **Coverage gates & Node 22 2 MiB JSON limit:** Keep overall coverage comfortably above the CI thresholds (`lines >= 75%`, `branches >= 75%`, `functions >= 75%`). Unit tests run via `scripts/run-tests.mjs` with `"--test-coverage-include=src/**"` to measure source coverage accurately and prevent Node 22's built-in coverage collector from truncating JSON at 2 MiB. Node 24 V8 branch coverage can fluctuate ±0.1–0.2% between runs, so batch targeted tests for the lowest-branch modules in one commit, check constructor JSDoc contracts before mocking, run `npm run typecheck` (`tsc --noEmit`) on `// @ts-check` tests, and diff per-file coverage reports when totals stall.
+- **No cross-service imports (`[no-cross-service-import]`):** Move shared helpers (`archive-utils.js`, `secret-guard.js`, `internal-event-bus.js`) into `src/shared/` and re-export from the original service path.
+- **Deterministic `tools/list` & CLI flags:** `tools/list` is sorted lexicographically. Never blanket-skip `parseConfig` flag parsing for commands like `doctor` that combine global flags (`--no-funnel`, `--data-dir`) with subcommand flags (`--json`, `--fix`); register subcommand flags explicitly.
+- **`validateOutboundUrl()` contract:** Returns `{ ok, reason }` without throwing — always check `res.ok`.
+- **Plan naming:** Omit version numbers from plan filenames (`spec/implementation-plan-<topic>.md`) and defer version bumps until CI is green.
+- **Node 22 timer `.unref()` trap:** Never `.unref()` short-lived, `finally`-cleared timers backing an awaited `Promise`; reserve `.unref()` for long-lived intervals.
+- **Windows 8.3 paths & test helpers:** Reuse `createTempDir(prefix, t)` (`realpath(mkdtemp)` + cleanup), `getFreePort()`, and `waitFor()` from `tests/helpers/test-utils.js`. Keep edge/branch tests inside the canonical `<module>.test.js` (no `*-branches.test.js` or `wave2-*`).
+- **Linux `DISPLAY` isolation:** Clear `DISPLAY` and `WAYLAND_DISPLAY` in `try/finally` for non-interactive `sudo -n` / `manual_elevation_required` tests so Linux hosts do not fall through to `pkexec`.
+- **Encode recurring audit bugs as invariants:** Add static/DOM assertions to `tests/` or `scripts/check-invariants.mjs`.
+- **Scoped caching only:** Never cache security-sensitive discovery (`resolvePath`, `listDevices`) globally.
+- **Coverage gates (75/75/75):** Tests run via `scripts/run-tests.mjs` (`--test-coverage-include=src/**`, avoiding Node 22's 2 MiB JSON truncation). Leave headroom for ±0.2% Node 24 branch jitter.
 
 ## Bundled Scripts
 
 - Next 5-digit commit prefix: `node .agents/skills/local-mcp-dev/scripts/next-commit-prefix.mjs`
-- Deterministic invariant check (also part of `npm run ci`): `npm run check:invariants`
+- Deterministic invariant check: `npm run check:invariants`

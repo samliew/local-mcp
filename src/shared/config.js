@@ -620,8 +620,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       command === 'keys' ||
       command === 'config' ||
       command === 'audit' ||
-      command === 'logs' ||
-      command === 'doctor'
+      command === 'logs'
     ) {
       idx = mainArgs.length;
     }
@@ -645,6 +644,9 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     const arg = mainArgs[idx];
     switch (arg) {
       case '-h':
+      case '--json':
+      case '--fix':
+        break;
       case '--help':
         command = 'help';
         break;
