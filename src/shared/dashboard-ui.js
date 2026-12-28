@@ -931,22 +931,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
             roBtn.removeAttribute('title');
             roBtn.setAttribute('data-tooltip', 'Toggle Read-Only mode for Local Browser (blocks clicks, typing, uploads, and page scripts).');
           }
-          const controlsEl = roBtn.parentElement;
-          if (controlsEl) {
-            let lockHint = controlsEl.querySelector('.lock-hint');
-            if (globalRo) {
-              if (!lockHint) {
-                lockHint = document.createElement('span');
-                lockHint.className = 'lock-hint';
-                lockHint.textContent = 'RO';
-                roBtn.insertAdjacentElement('afterend', lockHint);
-              }
-              lockHint.hidden = false;
-              lockHint.setAttribute('data-tooltip', 'Global Read-Only is ON on the Shared Dashboard.');
-            } else if (lockHint) {
-              lockHint.hidden = true;
-            }
-          }
+
         }
         const postureEl = $('browser-sec-posture');
         if (postureEl) {

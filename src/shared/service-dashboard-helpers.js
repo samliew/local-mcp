@@ -1174,13 +1174,10 @@ export function renderSecurityPostureCardHtml(opts) {
     ? 'Global Read-Only is ON on the Shared Dashboard.'
     : 'Read-Only mode cannot be modified in this session.';
   const toggleTip = opts.toggleTooltip || 'Toggle Read-Only mode for this service.';
-  const lockHintHtml = toggleDisabled
-    ? `\n                <span class="lock-hint" data-tooltip="${escapeHtml(lockTitle)}">RO</span>`
-    : '';
   const controlsInner =
     opts.showToggle === false
       ? ''
-      : `<button type="button"${toggleIdAttr} class="btn${effectiveRo ? ' warn' : ''}" aria-pressed="${effectiveRo ? 'true' : 'false'}" data-action="toggle-readonly-btn" data-value="${serviceRo ? 'false' : 'true'}"${toggleDisabled ? ` disabled title="${escapeHtml(lockTitle)}"` : ` data-tooltip="${escapeHtml(toggleTip)}"`}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>${lockHintHtml}`;
+      : `<button type="button"${toggleIdAttr} class="btn${effectiveRo ? ' warn' : ''}" aria-pressed="${effectiveRo ? 'true' : 'false'}" data-action="toggle-readonly-btn" data-value="${serviceRo ? 'false' : 'true'}"${toggleDisabled ? ` disabled title="${escapeHtml(lockTitle)}"` : ` data-tooltip="${escapeHtml(toggleTip)}"`}>Read-Only: ${effectiveRo ? 'ON' : 'OFF'}</button>`;
   const hasControls = Boolean(controlsInner || opts.extraHtml);
   const controlsHtml = hasControls
     ? `\n              <div class="controls">${controlsInner ? `\n                ${controlsInner}` : ''}${opts.extraHtml ? `\n                ${opts.extraHtml}` : ''}\n              </div>`
@@ -3103,7 +3100,7 @@ export function renderToolsetProfileControlHtml(opts) {
   return [
     `<div class="toolset-profile-control" data-service-id="${serviceId}">`,
     `  <label for="${selectId}" class="toolset-profile-label">Toolset Profile</label>`,
-    `  <select id="${selectId}" class="toolset-profile-select" data-toolset-profile-service="${serviceId}" aria-label="Toolset Profile for ${serviceId}" style="min-height:44px"${disabledAttr}>`,
+    `  <select id="${selectId}" class="toolset-profile-select" data-toolset-profile-service="${serviceId}" aria-label="Toolset Profile for ${serviceId}"${disabledAttr}>`,
     `    <option value="full"${current === 'full' ? ' selected' : ''}>Full (all tools)</option>`,
     `    <option value="compact"${current === 'compact' ? ' selected' : ''}>Compact (core tools)</option>`,
     '  </select>',

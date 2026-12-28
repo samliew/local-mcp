@@ -2,6 +2,8 @@
 // All font sizes MUST remain >= 12px for operator readability.
 
 :root {
+  --pct: 0%;
+  --progress: 0%;
   color-scheme: dark;
   --bg: #0b0e14;
   --surface: #131924;
@@ -3001,6 +3003,7 @@ select.w-auto,
 }
 
 .dl-progress-fill {
+  width: var(--progress, 0%);
   height: 100%;
   background: var(--accent);
   transition: width 0.2s ease;
@@ -3225,6 +3228,7 @@ dialog.lmcp-diff-dialog {
 }
 
 .telemetry-bar-fill {
+  width: var(--pct, 0%);
   height: 100%;
   background: var(--accent, #60a5fa);
   border-radius: 4px;
@@ -4827,6 +4831,77 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
       display: none;
     }
   }
+}
+
+.browser-profile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.toolset-profile-control {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  max-width: 100%;
+  margin: 8px 0 12px;
+}
+
+.toolset-profile-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.toolset-profile-select {
+  width: auto;
+  min-width: 180px;
+  max-width: 100%;
+  min-height: 36px;
+}
+
+.telemetry-sparkline-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--surface);
+  margin: 10px 0;
+}
+
+.telemetry-sparkline-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+
+  strong {
+    color: var(--text);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.telemetry-sparkline-canvas {
+  width: 100%;
+  min-width: 0;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 @media (pointer: coarse) {

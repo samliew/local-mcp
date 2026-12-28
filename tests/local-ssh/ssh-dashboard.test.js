@@ -72,7 +72,7 @@ describe('Local SSH Dashboard & Service', () => {
     });
     assert.match(roHtml, /id="ssh-global-allow-cmd"[^>]*disabled/);
     assert.match(roHtml, /id="ssh-global-allow-files"[^>]*disabled/);
-    assert.match(roHtml, /class="lock-hint"/);
+    assert.doesNotMatch(roHtml, /class="lock-hint"/);
     assert.doesNotMatch(roHtml, /Add a host below/);
 
     const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];

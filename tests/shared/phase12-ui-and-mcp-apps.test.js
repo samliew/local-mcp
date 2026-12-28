@@ -36,7 +36,7 @@ test('Phase 12: toolsetProfile selector, telemetry sparklines, and dedicated loc
   });
   assert.ok(ctrl.includes('data-toolset-profile-service="browser"'));
   assert.ok(ctrl.includes('role="status"'));
-  assert.ok(ctrl.includes('min-height:44px'));
+  assert.ok(!ctrl.includes('style="min-height:44px"'), 'touch target height should be styled in common.scss');
   assert.ok(ctrl.includes('value="compact" selected'));
 
   const spark = renderTelemetrySparklineHtml({

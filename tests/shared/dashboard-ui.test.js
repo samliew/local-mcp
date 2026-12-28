@@ -1710,7 +1710,7 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     });
     assert.match(roCard, /class="card overview-card status-warn"/);
     assert.match(roCard, /data-action="toggle-readonly-btn" data-value="false" disabled/);
-    assert.match(roCard, /class="lock-hint"/);
+    assert.doesNotMatch(roCard, /class="lock-hint"/);
 
     assert.equal(
       renderEmptyTableRowHtml(5, 'No <items>'),

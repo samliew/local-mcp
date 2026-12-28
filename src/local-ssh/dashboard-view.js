@@ -387,21 +387,21 @@ export function renderSshDashboardHtml(state) {
           <div class="toggle-list">
             <div class="toggle-field">
               <label class="toggle-row" for="set-ssh-readonly">
-                <span class="toggle-title">Read-Only Mode${globalReadOnly ? ' <span class="lock-hint" data-tooltip="Locked ON by Global Read-Only on the Shared Dashboard.">RO</span>' : ''}</span>
+                <span class="toggle-title">Read-Only Mode</span>
                 <span class="switch"><input id="set-ssh-readonly" type="checkbox" role="switch" data-autosave-key="readOnly"${effectiveReadOnly ? ' checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
               </label>
               <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks remote SSH command execution and SFTP uploads while keeping host listing and read-only inspection available.</div>
             </div>
             <div class="toggle-field${sshCfg.allowAiCommands ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-cmd">
-                <span class="toggle-title">Global Allow AI Commands${effectiveReadOnly ? ` <span class="lock-hint" data-tooltip="${escapeHtml(roLockTitle)}">RO</span>` : ''}</span>
+                <span class="toggle-title">Global Allow AI Commands</span>
                 <span class="switch"><input type="checkbox" role="switch" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
               </label>
               <div class="field-desc">Allows AI clients to run SSH commands on hosts that also have per-host AI Commands enabled.</div>
             </div>
             <div class="toggle-field${sshCfg.allowAiFiles ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-files">
-                <span class="toggle-title">Global Allow AI SFTP File Transfers${effectiveReadOnly ? ` <span class="lock-hint" data-tooltip="${escapeHtml(roLockTitle)}">RO</span>` : ''}</span>
+                <span class="toggle-title">Global Allow AI SFTP File Transfers</span>
                 <span class="switch"><input type="checkbox" role="switch" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
               </label>
               <div class="field-desc">Allows AI clients to read, download, or upload files over SFTP on hosts that also have per-host AI SFTP enabled.</div>

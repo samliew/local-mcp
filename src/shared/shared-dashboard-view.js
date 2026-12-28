@@ -2617,7 +2617,7 @@ export function renderSharedDashboardView(state) {
               '<tr>' +
               '<td class="mono">' + window.escapeHtml(t.toolName) + '</td>' +
               '<td><span class="pill">' + window.escapeHtml(t.service) + '</span></td>' +
-              '<td class="num nowrap"><span class="telemetry-calls-cell"><span class="mono">' + t.calls + '</span><span class="telemetry-bar-track"><span class="telemetry-bar-fill" style="width:' + pct + '%;"></span></span></span></td>' +
+              '<td class="num nowrap"><span class="telemetry-calls-cell"><span class="mono">' + t.calls + '</span><span class="telemetry-bar-track"><span class="telemetry-bar-fill" style="--pct:' + pct + '%;"></span></span></span></td>' +
               '<td' + errCls + '>' + t.errorRate + '%</td>' +
               '<td class="mono num nowrap">' + t.avgMs + '</td>' +
               '<td class="mono num nowrap">' + t.p95Ms + '</td>' +

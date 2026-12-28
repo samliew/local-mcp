@@ -57,7 +57,6 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
       const kind = String(c.kind || 'rest');
       const preset = String(c.presetId || 'custom');
       const enabled = c.enabled !== false;
-      const readOnly = Boolean(c.readOnly);
       const approval = String(c.requireApproval || 'writes');
       const auth = /** @type {Record<string, unknown>} */ (c.auth || { type: 'none' });
       const authType = String(auth.type || 'none');
@@ -95,7 +94,6 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
         <td class="col-badges">
           <div class="chip-wrap">
             ${enabled ? `<span class="pill ok" data-conn-status="${escapeHtml(id)}">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}">Disabled</span>`}
-            ${readOnly ? '<span class="pill warn">RO</span>' : ''}
             ${approval && approval !== 'writes' ? `<span class="pill">${escapeHtml(approval)}</span>` : ''}
             ${actionsCount > 0 ? `<span class="pill">${actionsCount} act</span>` : ''}
           </div>
