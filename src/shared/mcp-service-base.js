@@ -1,4 +1,5 @@
 // @ts-check
+import { getSharedOutputSchema } from './output-schemas.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -695,7 +696,7 @@ export class McpServiceBase {
    * @returns {Record<string, unknown> | undefined}
    */
   _getToolOutputSchema(tool) {
-    return tool.outputSchema;
+    return tool.outputSchema ?? getSharedOutputSchema(tool.name);
   }
 
   /**
@@ -737,6 +738,7 @@ export class McpServiceBase {
         ...(outputSchema ? { outputSchema } : {}),
       });
     }
+    out.sort((a, b) => a.name.localeCompare(b.name, 'en'));
     return out;
   }
 

@@ -1460,6 +1460,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
             ...DYNAMIC_META_TOOLS,
           ];
         }
+        visibleTools = [...visibleTools].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'en'));
         const page = paginate(
           visibleTools,
           typeof params.cursor === 'string' ? params.cursor : undefined,

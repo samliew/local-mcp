@@ -28,7 +28,7 @@ const FAST_BYPASS_TOOL_NAMES = new Set(['download_pause', 'download_status', 'do
  */
 export class LocalDownloadService extends McpServiceBase {
   /**
-   * @param {{ enabled?: boolean, trayEnabled?: boolean, readOnly?: boolean, disabledTools?: string[], auditLog?: import('../shared/audit-log.js').AuditLog | null, approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null, approvalTimeoutMs?: number, llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null, mdmManager?: import('./mdm-manager.js').MdmManager | null, ipcClient?: MdmIpcClient | null, cliClient?: MdmCliClient | null, getDownloadSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings, isGlobalReadOnly?: () => boolean, lookupFn?: import('node:dns/promises').lookup, probeFn?: typeof import('../shared/ssrf-guard.js').pinnedProbe, archiveExecFileFn?: import('./archive.js').ArchiveExecFileFn, platform?: NodeJS.Platform, homeDir?: string }} [options]
+   * @param {{ enabled?: boolean, trayEnabled?: boolean, readOnly?: boolean, toolsetProfile?: 'full' | 'compact', disabledTools?: string[], auditLog?: import('../shared/audit-log.js').AuditLog | null, approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null, approvalTimeoutMs?: number, llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null, mdmManager?: import('./mdm-manager.js').MdmManager | null, ipcClient?: MdmIpcClient | null, cliClient?: MdmCliClient | null, getDownloadSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings, isGlobalReadOnly?: () => boolean, lookupFn?: import('node:dns/promises').lookup, probeFn?: typeof import('../shared/ssrf-guard.js').pinnedProbe, archiveExecFileFn?: import('./archive.js').ArchiveExecFileFn, platform?: NodeJS.Platform, homeDir?: string }} [options]
    */
   constructor(options = {}) {
     super({
@@ -41,6 +41,7 @@ export class LocalDownloadService extends McpServiceBase {
       enabled: options.enabled ?? true,
       trayEnabled: options.trayEnabled ?? false,
       readOnly: options.readOnly ?? false,
+      toolsetProfile: options.toolsetProfile,
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
       approvalQueue: options.approvalQueue ?? null,
