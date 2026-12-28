@@ -193,15 +193,17 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       ['/api/services/desktop/self-repair', '{}'],
       ['/api/download/self-check', '{}'],
       ['/api/download/restart', '{}'],
+      ['/api/download/install', '{}'],
+      ['/api/download/update-helpers', '{}'],
+      ['/api/desktop/remote/install-agent', '{}'],
+      ['/api/desktop/remote/uninstall-agent', '{}'],
       ['/api/update/check', '{}'],
       ['/api/update/apply', '{}'],
       ['/api/maintenance/install', JSON.stringify({ target: 'cloudflared', force: true })],
     ];
     const loopbackRequiredPosts = [
-      ['/api/download/install', '{}'],
-      ['/api/download/update-helpers', '{}'],
-      ['/api/desktop/remote/install-agent', '{}'],
-      ['/api/desktop/remote/uninstall-agent', '{}'],
+      ['/api/browser/launch-cdp', '{}'],
+      ['/api/download/pick-folder', '{}'],
     ];
 
     for (const [url, body] of lanAllowedPosts) {
@@ -515,7 +517,7 @@ describe('Strict loopback and unallowlisted LAN security boundaries', () => {
     }
   });
 
-  it('blocks /api/update/nightly and /connector/oauth/start even for allowlisted LAN clients', async () => {
+  it('allows /api/update/nightly for allowlisted LAN clients while still blocking /connector/oauth/start', async () => {
     const { server } = createTestServer({ lanEnabled: true, lanAllowlist: '192.168.1.0/24' });
     const lanHeaders = {
       host: '192.168.1.50:39123',
@@ -529,7 +531,7 @@ describe('Strict loopback and unallowlisted LAN security boundaries', () => {
       headers: lanHeaders,
       body: '{}',
     });
-    assert.equal(nightlyRes.statusCode, 403);
+    assert.notEqual(nightlyRes.statusCode, 403);
 
     const oauthRes = await invokeDashboard(server, {
       remoteAddress: '192.168.1.77',

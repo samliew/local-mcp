@@ -258,7 +258,7 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
     const browserHtml = renderDashboardHtml();
     const fnMatch = browserHtml.match(/async function saveSettingPatch\(patch, successMsg\) \{[\s\S]*?\n {6}\}/);
     assert.ok(fnMatch, 'saveSettingPatch must exist in Browser dashboard view');
-    assert.match(fnMatch[0], /if \(!data \|\| !data\.status\)/);
+    assert.match(fnMatch[0], /if \(data && data\.status\)/);
 
     let loadInitialCalls = 0;
     let renderStateCalls = 0;
@@ -267,7 +267,8 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
     /** @type {(url: string, patch: any) => Promise<any>} */
     let apiPostImpl = async () => ({ status: { ok: true } });
 
-    const saveSettingPatch = vm.runInNewContext(`(${fnMatch[0]})`, {
+    const sandbox = {
+      state: null,
       apiPost: (/** @type {string} */ url, /** @type {any} */ patch) => apiPostImpl(url, patch),
       loadInitial: async () => {
         loadInitialCalls += 1;
@@ -278,11 +279,14 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
       showToast: (/** @type {string} */ msg, /** @type {{ type?: string }} */ opts) => {
         patchToasts.push({ msg, type: opts?.type });
       },
-    });
+    };
+    const saveSettingPatch = vm.runInNewContext(`(${fnMatch[0]})`, sandbox);
 
-    // 1. data.status present -> no fallback loadInitial, returns true
+    // 1. data.status present -> applies returned status and redraws without fallback loadInitial
     assert.equal(await saveSettingPatch({ readOnly: true }, 'Saved OK'), true);
     assert.equal(loadInitialCalls, 0);
+    assert.equal(renderStateCalls, 1);
+    assert.deepEqual(sandbox.state, { ok: true });
     assert.equal(patchToasts.at(-1)?.type, 'success');
 
     // 2. data.status missing -> calls loadInitial() fallback, returns true
@@ -295,7 +299,7 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
       throw new Error('HTTP 500');
     };
     assert.equal(await saveSettingPatch({ readOnly: true }, 'Saved'), false);
-    assert.equal(renderStateCalls, 1);
+    assert.equal(renderStateCalls, 2);
     assert.equal(patchToasts.at(-1)?.type, 'error');
     assert.match(patchToasts.at(-1)?.msg || '', /HTTP 500/);
   });

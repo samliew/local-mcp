@@ -2913,13 +2913,13 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/browser/launch-cdp') {
-        if (!this._controller.launchLocalChromeCdp) {
-          sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
-          return;
-        }
         const isLoopback = isSameMachineRequest(req);
         if (!isLoopback) {
           sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
+          return;
+        }
+        if (!this._controller.launchLocalChromeCdp) {
+          sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
           return;
         }
         const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
