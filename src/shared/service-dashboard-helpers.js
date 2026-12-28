@@ -2774,6 +2774,85 @@ export function renderServiceClientScript(opts) {
       wireToolsetProfileControls();
       window.addEventListener('lmcp:view-refreshed', wireToolsetProfileControls);
 
+      const hydratedSparklines = new WeakMap();
+      function lmcpInitSparklines() {
+        document.querySelectorAll('.telemetry-sparkline-card[data-sparkline-id]').forEach((card) => {
+          if (!(card instanceof HTMLElement)) return;
+          const raw = card.getAttribute('data-sparkline-values') || '[]';
+          const prevRaw = hydratedSparklines.get(card);
+          if (prevRaw === raw) return;
+          hydratedSparklines.set(card, raw);
+          const canvas = card.querySelector('.telemetry-sparkline-canvas');
+          if (!(canvas instanceof HTMLElement)) return;
+          let vals = [];
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) vals = parsed.filter((n) => typeof n === 'number' && Number.isFinite(n));
+          } catch {
+            vals = [];
+          }
+          if (vals.length === 0) {
+            canvas.removeAttribute('role');
+            canvas.setAttribute('aria-hidden', 'true');
+            canvas.innerHTML = '<span class="meta">No data yet</span>';
+            return;
+          }
+          const title = (card.querySelector('.telemetry-sparkline-title')?.textContent || 'Telemetry').trim();
+          const latest = (card.querySelector('.telemetry-sparkline-latest')?.textContent || '').trim();
+          canvas.setAttribute('role', 'img');
+          canvas.removeAttribute('aria-hidden');
+          canvas.setAttribute('aria-label', title + ' sparkline (' + latest + ')');
+          canvas.innerHTML = '';
+          const uPlotCtor = /** @type {any} */ (window).uPlot;
+          if (typeof uPlotCtor === 'function' && vals.length >= 2) {
+            const xs = vals.map((_, i) => i);
+            const width = Math.max(160, Math.floor(canvas.clientWidth || 240));
+            const plot = new uPlotCtor(
+              {
+                width,
+                height: 56,
+                legend: { show: false },
+                cursor: { show: false },
+                axes: [{ show: false }, { show: false }],
+                series: [{}, { stroke: 'currentColor', width: 2 }],
+              },
+              [xs, vals],
+              canvas
+            );
+            if (typeof ResizeObserver === 'function') {
+              const ro = new ResizeObserver(() => {
+                if (!document.contains(canvas)) {
+                  ro.disconnect();
+                  return;
+                }
+                const nextW = Math.max(160, Math.floor(canvas.clientWidth || 240));
+                plot.setSize({ width: nextW, height: 56 });
+              });
+              ro.observe(canvas);
+            }
+            return;
+          }
+          const min = Math.min(...vals);
+          const max = Math.max(...vals);
+          const span = max - min || 1;
+          const pts = vals
+            .map((v, i) => {
+              const x = vals.length === 1 ? 120 : Math.round((i / (vals.length - 1)) * 236) + 2;
+              const y = Math.round(52 - ((v - min) / span) * 46);
+              return x + ',' + y;
+            })
+            .join(' ');
+          canvas.innerHTML =
+            '<svg viewBox="0 0 240 56" width="100%" height="56" preserveAspectRatio="none" aria-hidden="true">' +
+            '<polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="' +
+            pts +
+            '"/></svg>';
+        });
+      }
+      window.lmcpInitSparklines = lmcpInitSparklines;
+      lmcpInitSparklines();
+      window.addEventListener('lmcp:view-refreshed', lmcpInitSparklines);
+
       window.lmcpRefreshView = refreshView;
       window.lmcpRunConfirmToggle = async function lmcpRunConfirmToggle(opts) {
         const el = opts && opts.el;
@@ -3207,13 +3286,16 @@ export function renderTelemetrySparklineHtml(opts) {
   const nums = Array.isArray(opts.values) ? opts.values.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
   const latest = nums.length > 0 ? `${nums[nums.length - 1]}${safeUnit}` : '—';
   const dataJson = escapeHtml(JSON.stringify(nums.slice(-60)));
+  const canvasA11y =
+    nums.length > 0 ? `role="img" aria-label="${safeTitle} sparkline (${latest})"` : 'aria-hidden="true"';
+  const emptyFallback = nums.length > 0 ? '' : '<span class="meta">No data yet</span>';
   return [
     `<div class="telemetry-sparkline-card" data-sparkline-id="${safeId}" data-sparkline-values="${dataJson}" data-sparkline-unit="${safeUnit}">`,
     '  <div class="telemetry-sparkline-head">',
     `    <span class="telemetry-sparkline-title">${safeTitle}</span>`,
     `    <strong class="telemetry-sparkline-latest">${latest}</strong>`,
     '  </div>',
-    `  <div id="sparkline-${safeId}" class="telemetry-sparkline-canvas" role="img" aria-label="${safeTitle} sparkline (${latest})"></div>`,
+    `  <div id="sparkline-${safeId}" class="telemetry-sparkline-canvas" ${canvasA11y}>${emptyFallback}</div>`,
     '</div>',
   ].join('\n');
 }

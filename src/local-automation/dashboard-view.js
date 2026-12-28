@@ -444,7 +444,15 @@ export function renderAutomationDashboardView(data) {
       ],
       topTools: Array.isArray(tel.topTools) ? tel.topTools : [],
     })}
-    ${renderTelemetrySparklineHtml({ id: 'automation-run-duration', title: 'Workflow Duration', unit: ' ms', values: [] })}
+    ${renderTelemetrySparklineHtml({
+      id: 'automation-run-duration',
+      title: 'Workflow Duration',
+      unit: ' ms',
+      values: (Array.isArray(data.runs) ? data.runs : [])
+        .map((r) => Number(/** @type {any} */ (r)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
+    })}
 
     <div id="sec-automation-workflows" class="card section">
       <details class="sec-details" data-section-id="sec-automation-workflows"${sectionOpenAttr(collapsed, 'sec-automation-workflows')}>

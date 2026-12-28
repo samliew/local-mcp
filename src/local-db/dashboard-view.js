@@ -467,7 +467,15 @@ export function renderDbDashboardView(data) {
       ],
       topTools: tel.topTools,
     })}
-    ${renderTelemetrySparklineHtml({ id: 'db-query-latency', title: 'Query Latency', unit: ' ms', values: [] })}
+    ${renderTelemetrySparklineHtml({
+      id: 'db-query-latency',
+      title: 'Query Latency',
+      unit: ' ms',
+      values: (Array.isArray(data.audit) ? data.audit : [])
+        .map((a) => Number(/** @type {any} */ (a)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
+    })}
 
     <div id="sec-db-connections" class="card section">
       <details class="sec-details" data-section-id="sec-db-connections"${sectionOpenAttr(collapsed, 'sec-db-connections')}>

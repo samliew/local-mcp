@@ -773,7 +773,7 @@ export function renderDownloadDashboardView(state) {
       ],
       topTools: tel.topTools,
     })}
-    ${renderTelemetrySparklineHtml({ id: 'download-throughput', title: 'Download Throughput', unit: ' KB/s', values: [] })}
+    ${renderTelemetrySparklineHtml({ id: 'download-throughput', title: 'Download Throughput', unit: ' KB/s', values: Array.isArray(/** @type {any} */ (state.telemetry)?.recentThroughputKbps) ? /** @type {any} */ (state.telemetry).recentThroughputKbps : typeof state.speed === 'number' && state.speed > 0 ? [Math.round(state.speed / 1024)] : [] })}
 
     <div id="sec-download-queue" class="card section">
       <details class="sec-details" data-section-id="sec-download-queue"${sectionOpenAttr(collapsed, 'sec-download-queue')}>

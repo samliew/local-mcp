@@ -82,3 +82,18 @@ test('Phase 4 parity: all 9 service dashboard views wire renderToolsetProfileCon
     assert.ok(src.includes('renderToolsetProfileControlHtml'), `${fp} should render toolsetProfile control`);
   }
 });
+
+test('Phase 5 a11y: empty telemetry sparkline omits role="img" and sets aria-hidden="true"', () => {
+  const empty = renderTelemetrySparklineHtml({ id: 'empty-test', title: 'Latency', unit: ' ms', values: [] });
+  assert.ok(!empty.includes('role="img"'), 'empty sparkline should omit role="img"');
+  assert.ok(empty.includes('aria-hidden="true"'), 'empty sparkline should set aria-hidden="true"');
+
+  const populated = renderTelemetrySparklineHtml({
+    id: 'pop-test',
+    title: 'Latency',
+    unit: ' ms',
+    values: [12, 24, 18],
+  });
+  assert.ok(populated.includes('role="img"'), 'populated sparkline should include role="img"');
+  assert.ok(populated.includes('aria-label="Latency sparkline (18 ms)"'));
+});
