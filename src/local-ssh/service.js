@@ -5,6 +5,7 @@ import { formatApprovalArgsSummary } from '../shared/audit-log.js';
 import { DEFAULT_SSH_SETTINGS, SshHostStore } from './host-store.js';
 import { ManagedSshClient } from './ssh-client.js';
 import { createSshTools } from './tools.js';
+import { SshTunnelManager } from './tunnel-manager.js';
 
 export const MCP_APP_SSH_PANEL_URI = 'ui://local-ssh/panel.html';
 
@@ -26,6 +27,7 @@ export class LocalSshService extends McpServiceBase {
    *   settingsStore?: import('../shared/settings-store.js').SettingsStore | null,
    *   hostStore?: SshHostStore | null,
    *   sshClient?: ManagedSshClient | null,
+   *   tunnelManager?: SshTunnelManager | null,
    *   getSshSettings?: () => import('./host-store.js').SshServiceSettings,
    *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
    *   getFolderReadOnly?: () => boolean,
@@ -97,6 +99,8 @@ export class LocalSshService extends McpServiceBase {
             onChanged: notifyChange,
           }));
 
+    this._tunnelManager = options.tunnelManager ?? new SshTunnelManager();
+
     this._sshClient =
       options.sshClient ??
       new ManagedSshClient({
@@ -107,6 +111,7 @@ export class LocalSshService extends McpServiceBase {
     for (const t of createSshTools({
       getHostStore: () => this._hostStore,
       getClient: () => this._sshClient,
+      getTunnelManager: () => this._tunnelManager,
       getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
       isEnforceRemoteTargetOptIn: () => this._isEnforceRemoteTargetOptIn(),
       getFolderMounts: this._getFolderMounts,
@@ -235,6 +240,7 @@ export class LocalSshService extends McpServiceBase {
   }
 
   async stop() {
+    await this._tunnelManager.closeAll();
     this.state = 'stopped';
   }
 

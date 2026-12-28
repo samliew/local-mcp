@@ -1,6 +1,7 @@
 // @ts-check
 import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises';
+import { checkSecretGuard } from '../shared/secret-guard.js';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
@@ -89,11 +90,39 @@ async function assertNotInsideLocalMcpDataDir(absPath) {
 }
 
 /**
+ * POSIX single-quote shell escaping for remote SSH arguments.
+ *
+ * @param {string} val
+ * @returns {string}
+ */
+function shQuote(val) {
+  return `'${String(val).replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Validates a remote POSIX path, rejecting NUL/control characters and empty strings.
+ *
+ * @param {string} raw
+ * @param {{ forbidRoot?: boolean }} [opts]
+ * @returns {string}
+ */
+function validateRemotePath(raw, opts = {}) {
+  const p = String(raw || '').trim();
+  if (!p) throw new Error('remotePath is required.');
+  if (/[\r\n\0]/.test(p)) throw new Error('remotePath contains forbidden control characters.');
+  if (opts.forbidRoot && (p === '/' || p === '/*' || /^\/+$/.test(p))) {
+    throw new Error('Refusing destructive operation on remote root "/".');
+  }
+  return p;
+}
+
+/**
  * Creates the 7 MCP tools for `LocalSshService`.
  *
  * @param {{
  *   getHostStore: () => import('./host-store.js').SshHostStore,
  *   getClient: () => import('./ssh-client.js').ManagedSshClient,
+ *   getTunnelManager?: () => import('./tunnel-manager.js').SshTunnelManager,
  *   getReadOnly: () => boolean,
  *   isEnforceRemoteTargetOptIn: () => boolean,
  *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
@@ -102,6 +131,7 @@ async function assertNotInsideLocalMcpDataDir(absPath) {
  * }} options
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
+
 export function createSshTools(options) {
   const onMetric = options.onMetric ?? (() => {});
 
@@ -479,6 +509,316 @@ export function createSshTools(options) {
           localPath: args.localPath,
           bytesWritten: fetched.bytesRead,
           truncated: false,
+        };
+      },
+    },
+    {
+      name: 'ssh_tunnel_open',
+      category: 'write',
+      requiredScope: 'ssh:write',
+      description: 'Open a strictly loopback-only (127.0.0.1) local port-forwarding tunnel to an SSH host.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' },
+          remoteHost: { type: 'string', description: 'Target host on the remote side (default: 127.0.0.1).' },
+          remotePort: { type: 'number', description: 'Target port on the remote side (1-65535).' },
+          localPort: { type: 'number', description: 'Local loopback port (0 = ephemeral, default: 0).' },
+          idleTimeoutMs: { type: 'number', description: 'Idle timeout in ms before auto-closing.' },
+        },
+        required: ['host', 'remotePort'],
+      },
+      handler: async (args, ctx) => {
+        if (options.getReadOnly()) throw new Error('Read-Only Mode is active. ssh_tunnel_open is blocked.');
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'commands');
+        const tm = options.getTunnelManager?.();
+        if (!tm) throw new Error('SSH tunnel manager is not configured.');
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval(
+            'ssh_tunnel_open',
+            `${host.name} -> ${args.remoteHost || '127.0.0.1'}:${args.remotePort}`
+          );
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied ssh_tunnel_open.');
+        }
+        return tm.openTunnel({
+          hostId: host.id,
+          hostName: host.name,
+          remoteHost: typeof args.remoteHost === 'string' ? args.remoteHost : '127.0.0.1',
+          remotePort: Number(args.remotePort),
+          localPort: args.localPort !== undefined ? Number(args.localPort) : 0,
+          idleTimeoutMs: args.idleTimeoutMs !== undefined ? Number(args.idleTimeoutMs) : undefined,
+        });
+      },
+    },
+    {
+      name: 'ssh_tunnel_list',
+      category: 'read',
+      requiredScope: 'ssh:read',
+      readOnlyAllowed: true,
+      description: 'List active loopback SSH port-forwarding tunnels with byte counters and age.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => {
+        const tm = options.getTunnelManager?.();
+        const tunnels = tm ? tm.listTunnels() : [];
+        return { count: tunnels.length, tunnels };
+      },
+    },
+    {
+      name: 'ssh_tunnel_close',
+      category: 'write',
+      requiredScope: 'ssh:write',
+      description: 'Close an active SSH port-forwarding tunnel by tunnelId.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: { tunnelId: { type: 'string' } },
+        required: ['tunnelId'],
+      },
+      handler: async (args) => {
+        const tm = options.getTunnelManager?.();
+        const tunnelId = String(args.tunnelId || '').trim();
+        if (!tunnelId) throw new Error('tunnelId is required.');
+        const closed = tm ? await tm.closeTunnel(tunnelId) : false;
+        return { ok: true, tunnelId, closed };
+      },
+    },
+    {
+      name: 'ssh_remote_fs',
+      category: 'write',
+      requiredScope: 'ssh:write',
+      description: 'Perform remote filesystem operations (stat, tail, mkdir, rm, rename) with safety and size bounds.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' },
+          action: { type: 'string', enum: ['stat', 'tail', 'mkdir', 'rm', 'rename'] },
+          remotePath: { type: 'string' },
+          destPath: { type: 'string', description: 'Destination path (required for rename).' },
+          lines: { type: 'number', description: 'Tail line count (1-500, default: 50).' },
+        },
+        required: ['host', 'action', 'remotePath'],
+      },
+      handler: async (args, ctx) => {
+        const action = String(args.action || '').trim();
+        if (!['stat', 'tail', 'mkdir', 'rm', 'rename'].includes(action)) {
+          throw new Error('action must be stat, tail, mkdir, rm, or rename.');
+        }
+        const isWrite = action === 'mkdir' || action === 'rm' || action === 'rename';
+        if (isWrite && options.getReadOnly()) {
+          throw new Error(`Read-Only Mode is active. ssh_remote_fs ${action} is blocked.`);
+        }
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, isWrite ? 'files' : 'read');
+        const remotePath = validateRemotePath(String(args.remotePath || ''), { forbidRoot: action === 'rm' });
+        let cmd;
+        if (action === 'stat') {
+          cmd = `stat -- ${shQuote(remotePath)}`;
+        } else if (action === 'tail') {
+          const lines = Math.min(500, Math.max(1, Math.floor(Number(args.lines) || 50)));
+          cmd = `tail -n ${lines} -- ${shQuote(remotePath)}`;
+        } else if (action === 'mkdir') {
+          cmd = `mkdir -p -- ${shQuote(remotePath)}`;
+        } else if (action === 'rm') {
+          cmd = `rm -rf -- ${shQuote(remotePath)}`;
+        } else {
+          const destPath = validateRemotePath(String(args.destPath || ''));
+          cmd = `mv -- ${shQuote(remotePath)} ${shQuote(destPath)}`;
+        }
+        if (isWrite && ctx?.requestApproval) {
+          const dec = await ctx.requestApproval('ssh_remote_fs', `${host.name}: ${action} ${remotePath}`);
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied ssh_remote_fs.');
+        }
+        const res = await options.getClient().execCommand(host, cmd, { timeoutMs: 15_000 });
+        onMetric(isWrite ? 'sftpWrite' : 'sftpRead');
+        return {
+          ok: res.exitCode === 0,
+          hostId: host.id,
+          action,
+          remotePath,
+          exitCode: res.exitCode,
+          output: String(res.stdout || '').slice(0, 256 * 1024),
+          stderr: String(res.stderr || '').slice(0, 8 * 1024),
+        };
+      },
+    },
+    {
+      name: 'ssh_read_batch',
+      category: 'read',
+      requiredScope: 'ssh:read',
+      readOnlyAllowed: true,
+      description: 'Read up to 20 remote files concurrently over SFTP with a shared total byte budget (max 512 KiB).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          maxTotalBytes: {
+            type: 'number',
+            description: 'Total byte cap across all files (default: 262144, max: 524288).',
+          },
+        },
+        required: ['host', 'paths'],
+      },
+      handler: async (args, ctx) => {
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
+        const paths = Array.isArray(args.paths)
+          ? args.paths.map((p) => validateRemotePath(String(p || ''))).slice(0, 20)
+          : [];
+        if (paths.length === 0) throw new Error('paths must be a non-empty array.');
+        const maxTotalBytes = Math.min(
+          512 * 1024,
+          Math.max(1024, Math.floor(Number(args.maxTotalBytes) || 256 * 1024))
+        );
+        let remaining = maxTotalBytes;
+        /** @type {Array<{ path: string, ok: boolean, bytes?: number, content?: string, error?: string }>} */
+        const files = [];
+        await runWithConcurrency(
+          paths,
+          4,
+          async (remotePath) => {
+            if (remaining <= 0) {
+              files.push({ path: remotePath, ok: false, error: 'Total byte budget exhausted.' });
+              return;
+            }
+            try {
+              const fetched = await options.getClient().sftpReadFile(host, remotePath, { maxBytes: remaining });
+              const text = String(fetched.content ?? '');
+              const used = Math.min(remaining, fetched.bytesRead);
+              remaining -= used;
+              onMetric('sftpRead');
+              files.push({ path: remotePath, ok: true, bytes: used, content: text.slice(0, used) });
+            } catch (err) {
+              files.push({ path: remotePath, ok: false, error: err instanceof Error ? err.message : String(err) });
+            }
+          },
+          { signal: ctx?.signal }
+        );
+        return {
+          ok: true,
+          hostId: host.id,
+          count: files.length,
+          totalBytes: maxTotalBytes - remaining,
+          files,
+        };
+      },
+    },
+    {
+      name: 'ssh_sync_dir',
+      category: 'write',
+      requiredScope: 'ssh:write',
+      description:
+        'Bounded directory sync (upload or download) between a mounted folder and remote SSH host with dryRun & Secret Guard.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' },
+          mount: { type: 'string' },
+          localDir: { type: 'string' },
+          remoteDir: { type: 'string' },
+          direction: { type: 'string', enum: ['upload', 'download'] },
+          dryRun: { type: 'boolean' },
+          maxFiles: { type: 'number', description: 'Max files to sync (1-200, default: 100).' },
+          maxTotalBytes: { type: 'number', description: 'Max total bytes (default: 50 MiB).' },
+        },
+        required: ['host', 'mount', 'localDir', 'remoteDir', 'direction'],
+      },
+      handler: async (args, ctx) => {
+        const dryRun = Boolean(args.dryRun);
+        if (!dryRun && options.getReadOnly()) {
+          throw new Error('Read-Only Mode is active. ssh_sync_dir is blocked.');
+        }
+        const direction = args.direction === 'download' ? 'download' : 'upload';
+        const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
+        const remoteDir = validateRemotePath(String(args.remoteDir || ''));
+        const mounts = options.getFolderMounts?.();
+        if (!mounts) throw new Error('Local Folder mounts are required for ssh_sync_dir.');
+        const { absPath: localAbs, mount } = await mounts.resolvePath({
+          mount: String(args.mount || ''),
+          path: String(args.localDir || ''),
+        });
+        await assertNotInsideLocalMcpDataDir(localAbs);
+        if (direction === 'download' && (mount.readOnly || options.getFolderReadOnly?.())) {
+          throw new Error('Local Folder mount is read-only; cannot sync download.');
+        }
+        const maxFiles = Math.min(200, Math.max(1, Math.floor(Number(args.maxFiles) || 100)));
+        const maxTotalBytes = Math.min(
+          50 * 1024 * 1024,
+          Math.max(1024, Math.floor(Number(args.maxTotalBytes) || 50 * 1024 * 1024))
+        );
+
+        /** @type {Array<{ relPath: string, absPath: string, size: number }>} */
+        const planned = [];
+        /** @type {string[]} */
+        const skippedSecrets = [];
+        let totalBytes = 0;
+
+        if (direction === 'upload') {
+          const walk = async (/** @type {string} */ cur) => {
+            const entries = await readdir(cur, { withFileTypes: true });
+            for (const entry of entries) {
+              if (entry.name === '.git' || entry.name === 'node_modules') continue;
+              const full = path.join(cur, entry.name);
+              const lst = await lstat(full);
+              if (lst.isSymbolicLink()) continue;
+              const rel = path.relative(localAbs, full).replace(/\\/g, '/');
+              if (checkSecretGuard(rel).blocked) {
+                skippedSecrets.push(rel);
+                continue;
+              }
+              if (lst.isDirectory()) {
+                await walk(full);
+              } else if (lst.isFile()) {
+                if (planned.length >= maxFiles || totalBytes + lst.size > maxTotalBytes) continue;
+                totalBytes += lst.size;
+                planned.push({ relPath: rel, absPath: full, size: lst.size });
+              }
+            }
+          };
+          await walk(localAbs);
+        }
+
+        if (dryRun) {
+          return {
+            ok: true,
+            dryRun: true,
+            hostId: host.id,
+            direction,
+            fileCount: planned.length,
+            totalBytes,
+            files: planned.map((p) => p.relPath),
+            skippedSecrets,
+          };
+        }
+
+        if (ctx?.requestApproval) {
+          const dec = await ctx.requestApproval(
+            'ssh_sync_dir',
+            `${direction} ${planned.length} file(s) (${host.name}:${remoteDir})`
+          );
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied ssh_sync_dir.');
+        }
+
+        let transferred = 0;
+        if (direction === 'upload') {
+          for (const item of planned) {
+            const data = await readFile(item.absPath);
+            await options.getClient().sftpWriteFile(host, `${remoteDir.replace(/\/+$/, '')}/${item.relPath}`, data);
+            transferred += 1;
+            onMetric('sftpWrite');
+          }
+        }
+        return {
+          ok: true,
+          dryRun: false,
+          hostId: host.id,
+          direction,
+          fileCount: transferred,
+          totalBytes,
+          skippedSecrets,
         };
       },
     },
