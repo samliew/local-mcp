@@ -457,3 +457,363 @@ export async function uninstallElevatedWorkerTask(options = {}) {
     ...(res.stderr ? { stderr: res.stderr } : {}),
   };
 }
+
+/**
+ * Escapes XML special characters for safe inclusion in macOS LaunchAgent `.plist` files.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Escapes an argument for safe inclusion in a systemd `ExecStart=` directive.
+ * Wraps arguments containing spaces, quotes, or backslashes in double quotes with backslash escaping.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function escapeSystemdArg(value) {
+  const str = String(value);
+  if (CONTROL_CHAR_RE.test(str)) {
+    throw new Error('Startup launcher arguments must not contain newline or NUL characters.');
+  }
+  if (str === '') return '""';
+  if (!/[\s"'\\$`%]/.test(str)) return str;
+  const escaped = str.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%');
+  return `"${escaped}"`;
+}
+
+/**
+ * Resolves the macOS per-user LaunchAgent `.plist` path.
+ *
+ * @param {string} [homeDir]
+ * @returns {string}
+ */
+export function getMacosLaunchAgentPath(homeDir = os.homedir()) {
+  return path.join(homeDir, 'Library', 'LaunchAgents', 'com.samliew.local-mcp.plist');
+}
+
+/**
+ * Resolves the Linux per-user systemd unit path.
+ *
+ * @param {string} [homeDir]
+ * @returns {string}
+ */
+export function getLinuxSystemdUnitPath(homeDir = os.homedir()) {
+  return path.join(homeDir, '.config', 'systemd', 'user', 'local-mcp.service');
+}
+
+/**
+ * Generates a valid macOS LaunchAgent XML `.plist` for `local-mcp`.
+ *
+ * @param {{
+ *   nodeBin: string,
+ *   cliScript: string,
+ *   extraArgs?: string[],
+ *   logsDir?: string,
+ *   label?: string,
+ * }} options
+ * @returns {string}
+ */
+export function buildMacosLaunchAgentPlist(options) {
+  const extraArgs = options.extraArgs ?? [];
+  const label = options.label || 'com.samliew.local-mcp';
+  const logsDir = options.logsDir || path.join(os.homedir(), '.local-mcp', 'logs');
+  const allVals = [options.nodeBin, options.cliScript, label, logsDir, ...extraArgs];
+  for (const val of allVals) {
+    if (CONTROL_CHAR_RE.test(val)) {
+      throw new Error('Startup launcher arguments must not contain newline or NUL characters.');
+    }
+  }
+  const programArgs = [options.nodeBin, options.cliScript, 'start', '--daemon-child', ...extraArgs];
+  const argLines = programArgs.map((a) => `    <string>${escapeXml(a)}</string>`).join('\n');
+  const stdoutPath = path.join(logsDir, 'launchd.out.log');
+  const stderrPath = path.join(logsDir, 'launchd.err.log');
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>Label</key>',
+    `  <string>${escapeXml(label)}</string>`,
+    '  <key>ProgramArguments</key>',
+    '  <array>',
+    argLines,
+    '  </array>',
+    '  <key>RunAtLoad</key>',
+    '  <true/>',
+    '  <key>KeepAlive</key>',
+    '  <true/>',
+    '  <key>StandardOutPath</key>',
+    `  <string>${escapeXml(stdoutPath)}</string>`,
+    '  <key>StandardErrorPath</key>',
+    `  <string>${escapeXml(stderrPath)}</string>`,
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Generates a Linux `systemd --user` service unit file for `local-mcp`.
+ *
+ * @param {{
+ *   nodeBin: string,
+ *   cliScript: string,
+ *   extraArgs?: string[],
+ *   workingDir?: string,
+ * }} options
+ * @returns {string}
+ */
+export function buildLinuxSystemdUnit(options) {
+  const extraArgs = options.extraArgs ?? [];
+  const workingDir = options.workingDir || path.dirname(options.cliScript);
+  for (const val of [options.nodeBin, options.cliScript, workingDir, ...extraArgs]) {
+    if (CONTROL_CHAR_RE.test(val)) {
+      throw new Error('Startup launcher arguments must not contain newline or NUL characters.');
+    }
+  }
+  const execParts = [options.nodeBin, options.cliScript, 'start', '--daemon-child', ...extraArgs].map(escapeSystemdArg);
+  return [
+    '[Unit]',
+    'Description=Local MCP Multi-Service Gateway',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `WorkingDirectory=${escapeSystemdArg(workingDir)}`,
+    `ExecStart=${execParts.join(' ')}`,
+    'Restart=on-failure',
+    'RestartSec=5',
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Builds argv for `schtasks.exe /Create` to register a per-user Windows login Scheduled Task.
+ *
+ * @param {{
+ *   nodeBin: string,
+ *   cliScript: string,
+ *   extraArgs?: string[],
+ *   taskName?: string,
+ * }} options
+ * @returns {string[]}
+ */
+export function buildWindowsSchedulerArgs(options) {
+  const extraArgs = options.extraArgs ?? [];
+  const taskName = options.taskName || 'LocalMCP-LoginStartup';
+  for (const val of [options.nodeBin, options.cliScript, taskName, ...extraArgs]) {
+    if (CONTROL_CHAR_RE.test(val)) {
+      throw new Error('Startup launcher arguments must not contain newline or NUL characters.');
+    }
+  }
+  /** @param {string} v */
+  const q = (v) => `"${v.replace(/"/g, '\\"')}"`;
+  const tr = [q(options.nodeBin), q(options.cliScript), 'start', '--daemon', ...extraArgs.map(q)].join(' ');
+  return ['/Create', '/TN', taskName, '/TR', tr, '/SC', 'ONLOGON', '/F'];
+}
+
+/**
+ * Installs a macOS LaunchAgent `.plist` and loads it via `launchctl`.
+ *
+ * @param {{
+ *   cliScript: string,
+ *   nodeBin?: string,
+ *   extraArgs?: string[],
+ *   plistPath?: string,
+ *   logsDir?: string,
+ *   execFileFn?: StartupExecFn,
+ * }} options
+ * @returns {Promise<{ scriptPath: string, loaded: boolean }>}
+ */
+export async function installMacosStartup(options) {
+  const plistPath = options.plistPath ?? getMacosLaunchAgentPath();
+  await mkdir(path.dirname(plistPath), { recursive: true });
+  const content = buildMacosLaunchAgentPlist({
+    nodeBin: options.nodeBin ?? process.execPath,
+    cliScript: path.resolve(options.cliScript),
+    extraArgs: options.extraArgs ?? [],
+    logsDir: options.logsDir,
+  });
+  await writeFile(plistPath, content, 'utf8');
+  const execFn = options.execFileFn ?? defaultExecFile;
+  let loaded = false;
+  try {
+    await execFn('launchctl', ['load', '-w', plistPath], { timeout: 10_000 });
+    loaded = true;
+  } catch {
+    // launchctl unavailable or session not loaded
+  }
+  return { scriptPath: plistPath, loaded };
+}
+
+/**
+ * Unloads and removes the macOS LaunchAgent `.plist`.
+ *
+ * @param {{ plistPath?: string, execFileFn?: StartupExecFn }} [options]
+ * @returns {Promise<{ removed: boolean, scriptPath: string }>}
+ */
+export async function uninstallMacosStartup(options = {}) {
+  const plistPath = options.plistPath ?? getMacosLaunchAgentPath();
+  const execFn = options.execFileFn ?? defaultExecFile;
+  if (!existsSync(plistPath)) {
+    return { removed: false, scriptPath: plistPath };
+  }
+  await execFn('launchctl', ['unload', '-w', plistPath], { timeout: 10_000 }).catch(() => {});
+  await unlink(plistPath);
+  return { removed: true, scriptPath: plistPath };
+}
+
+/**
+ * Installs a Linux `systemd --user` service unit and enables it.
+ *
+ * @param {{
+ *   cliScript: string,
+ *   nodeBin?: string,
+ *   extraArgs?: string[],
+ *   unitPath?: string,
+ *   execFileFn?: StartupExecFn,
+ * }} options
+ * @returns {Promise<{ scriptPath: string, enabled: boolean }>}
+ */
+export async function installLinuxStartup(options) {
+  const unitPath = options.unitPath ?? getLinuxSystemdUnitPath();
+  await mkdir(path.dirname(unitPath), { recursive: true });
+  const content = buildLinuxSystemdUnit({
+    nodeBin: options.nodeBin ?? process.execPath,
+    cliScript: path.resolve(options.cliScript),
+    extraArgs: options.extraArgs ?? [],
+  });
+  await writeFile(unitPath, content, 'utf8');
+  const execFn = options.execFileFn ?? defaultExecFile;
+  let enabled = false;
+  try {
+    await execFn('systemctl', ['--user', 'daemon-reload'], { timeout: 10_000 });
+    await execFn('systemctl', ['--user', 'enable', '--now', 'local-mcp.service'], { timeout: 10_000 });
+    enabled = true;
+  } catch {
+    // systemd user bus unavailable
+  }
+  return { scriptPath: unitPath, enabled };
+}
+
+/**
+ * Disables and removes the Linux `systemd --user` service unit.
+ *
+ * @param {{ unitPath?: string, execFileFn?: StartupExecFn }} [options]
+ * @returns {Promise<{ removed: boolean, scriptPath: string }>}
+ */
+export async function uninstallLinuxStartup(options = {}) {
+  const unitPath = options.unitPath ?? getLinuxSystemdUnitPath();
+  const execFn = options.execFileFn ?? defaultExecFile;
+  if (!existsSync(unitPath)) {
+    return { removed: false, scriptPath: unitPath };
+  }
+  await execFn('systemctl', ['--user', 'disable', '--now', 'local-mcp.service'], { timeout: 10_000 }).catch(() => {});
+  await unlink(unitPath);
+  await execFn('systemctl', ['--user', 'daemon-reload'], { timeout: 10_000 }).catch(() => {});
+  return { removed: true, scriptPath: unitPath };
+}
+
+/**
+ * Installs per-user autostart across Windows (VBS or Task Scheduler `--scheduler`), macOS (`launchd`), and Linux (`systemd --user`).
+ *
+ * @param {{
+ *   cliScript: string,
+ *   nodeBin?: string,
+ *   extraArgs?: string[],
+ *   platform?: NodeJS.Platform,
+ *   scheduler?: boolean,
+ *   startupDir?: string,
+ *   plistPath?: string,
+ *   unitPath?: string,
+ *   logsDir?: string,
+ *   taskName?: string,
+ *   execFileFn?: StartupExecFn,
+ * }} options
+ * @returns {Promise<{ platform: string, method: string, scriptPath: string }>}
+ */
+export async function installStartup(options) {
+  const platform = options.platform ?? process.platform;
+  if (platform === 'darwin') {
+    const res = await installMacosStartup(options);
+    return { platform: 'darwin', method: 'launchd', scriptPath: res.scriptPath };
+  }
+  if (platform === 'linux') {
+    const res = await installLinuxStartup(options);
+    return { platform: 'linux', method: 'systemd-user', scriptPath: res.scriptPath };
+  }
+  if (platform === 'win32') {
+    if (options.scheduler) {
+      const taskName = options.taskName || 'LocalMCP-LoginStartup';
+      const args = buildWindowsSchedulerArgs({
+        nodeBin: options.nodeBin ?? process.execPath,
+        cliScript: path.resolve(options.cliScript),
+        extraArgs: options.extraArgs ?? [],
+        taskName,
+      });
+      const execFn = options.execFileFn ?? defaultExecFile;
+      await execFn('schtasks.exe', args, { timeout: 15_000 });
+      return { platform: 'win32', method: 'schtasks', scriptPath: taskName };
+    }
+    const res = await installWindowsStartup(options);
+    return { platform: 'win32', method: 'vbs', scriptPath: res.scriptPath };
+  }
+  throw new Error(`install-startup is not supported on platform "${platform}".`);
+}
+
+/**
+ * Removes per-user autostart across Windows, macOS, and Linux.
+ *
+ * @param {{
+ *   platform?: NodeJS.Platform,
+ *   scheduler?: boolean,
+ *   startupDir?: string,
+ *   plistPath?: string,
+ *   unitPath?: string,
+ *   taskName?: string,
+ *   execFileFn?: StartupExecFn,
+ * }} [options]
+ * @returns {Promise<{ platform: string, removed: boolean, scriptPath: string }>}
+ */
+export async function uninstallStartup(options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform === 'darwin') {
+    const res = await uninstallMacosStartup(options);
+    return { platform: 'darwin', ...res };
+  }
+  if (platform === 'linux') {
+    const res = await uninstallLinuxStartup(options);
+    return { platform: 'linux', ...res };
+  }
+  if (platform === 'win32') {
+    if (options.scheduler) {
+      const taskName = options.taskName || 'LocalMCP-LoginStartup';
+      if (CONTROL_CHAR_RE.test(taskName)) {
+        throw new Error('Invalid control character in task name.');
+      }
+      const execFn = options.execFileFn ?? defaultExecFile;
+      try {
+        await execFn('schtasks.exe', ['/Delete', '/TN', taskName, '/F'], { timeout: 15_000 });
+        return { platform: 'win32', removed: true, scriptPath: taskName };
+      } catch {
+        return { platform: 'win32', removed: false, scriptPath: taskName };
+      }
+    }
+    const res = await uninstallWindowsStartup(options);
+    return { platform: 'win32', ...res };
+  }
+  throw new Error(`uninstall-startup is not supported on platform "${platform}".`);
+}

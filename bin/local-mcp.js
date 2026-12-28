@@ -6,7 +6,13 @@ import { mkdir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
-import { formatDoctorReport, runDoctor } from '../src/shared/doctor.js';
+import {
+  runAuditCommand,
+  runConfigCommand,
+  runDoctorCommand,
+  runKeysCommand,
+  runLogsCommand,
+} from '../src/shared/cli-headless.js';
 import { runClientConfigCommand } from '../src/shared/client-config-generator.js';
 import { runInitWizard } from '../src/shared/init-wizard.js';
 import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
@@ -27,9 +33,9 @@ import {
 import {
   getElevatedWorkerTaskStatus,
   installElevatedWorkerTask,
-  installWindowsStartup,
+  installStartup,
   uninstallElevatedWorkerTask,
-  uninstallWindowsStartup,
+  uninstallStartup,
 } from '../src/shared/startup-installer.js';
 import { TailscaleManager } from '../src/shared/tailscale-manager.js';
 import { KeyringStore, redactToken } from '../src/shared/keyring-store.js';
@@ -390,10 +396,34 @@ async function main() {
     return;
   }
 
+  if (config.command === 'keys') {
+    const res = await runKeysCommand(rawArgv, { keysFile: config.keysFile });
+    console.log(res.output);
+    return;
+  }
+
+  if (config.command === 'config') {
+    const res = await runConfigCommand(rawArgv, { configFile: config.configFile });
+    console.log(res.output);
+    return;
+  }
+
+  if (config.command === 'audit') {
+    const res = await runAuditCommand(rawArgv, { logsDir: config.logsDir });
+    console.log(res.output);
+    return;
+  }
+
+  if (config.command === 'logs') {
+    const res = await runLogsCommand(rawArgv, { logsDir: config.logsDir });
+    console.log(res.output);
+    return;
+  }
+
   if (config.command === 'doctor') {
-    const report = await runDoctor(config);
-    console.log(formatDoctorReport(report));
-    if (!report.ok) {
+    const res = await runDoctorCommand(rawArgv, config);
+    console.log(res.output);
+    if (!res.ok) {
       process.exit(1);
     }
     return;
@@ -403,11 +433,18 @@ async function main() {
     const cliScript = fileURLToPath(import.meta.url);
     const installWorker = rawArgv.includes('--elevated-worker');
     const allowElevatedTerminal = rawArgv.includes('--allow-elevated-terminal');
+    const useScheduler = rawArgv.includes('--scheduler');
     const extraArgs = rawArgv.filter(
-      (a) => a !== 'install-startup' && a !== '--elevated-worker' && a !== '--allow-elevated-terminal'
+      (a) =>
+        a !== 'install-startup' && a !== '--elevated-worker' && a !== '--allow-elevated-terminal' && a !== '--scheduler'
     );
-    const { scriptPath } = await installWindowsStartup({ cliScript, extraArgs });
-    console.log(`Installed Windows login autostart launcher: ${scriptPath}`);
+    const { platform, method, scriptPath } = await installStartup({
+      cliScript,
+      extraArgs,
+      scheduler: useScheduler,
+      logsDir: config.logsDir,
+    });
+    console.log(`Installed ${platform} (${method}) autostart launcher: ${scriptPath}`);
     console.log('Mode: background --daemon (Tailscale Funnel ON by default; pass --no-funnel to keep local-only).');
     if (installWorker) {
       const workerScriptPath = path.resolve(path.dirname(cliScript), '../src/shared/elevated-worker.js');
@@ -433,11 +470,12 @@ async function main() {
   }
 
   if (config.command === 'uninstall-startup') {
-    const { removed, scriptPath } = await uninstallWindowsStartup();
+    const useScheduler = rawArgv.includes('--scheduler');
+    const { platform, removed, scriptPath } = await uninstallStartup({ scheduler: useScheduler });
     console.log(
       removed
-        ? `Removed Windows login autostart launcher: ${scriptPath}`
-        : `No Windows login autostart launcher found at: ${scriptPath}`
+        ? `Removed ${platform} autostart launcher: ${scriptPath}`
+        : `No ${platform} autostart launcher found at: ${scriptPath}`
     );
     const removeWorkerRequested = rawArgv.includes('--elevated-worker');
     const taskStatus = await getElevatedWorkerTaskStatus().catch(() => ({ installed: false }));

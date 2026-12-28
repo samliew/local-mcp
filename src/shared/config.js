@@ -28,7 +28,7 @@ export const PACKAGE_VERSION = (() => {
 })();
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'backup' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'backup' | 'keys' | 'config' | 'audit' | 'logs' | 'help'} CliCommand
  */
 
 /**
@@ -179,6 +179,10 @@ const VALID_COMMANDS = new Set([
   'client-config',
   'connect',
   'backup',
+  'keys',
+  'config',
+  'audit',
+  'logs',
   'help',
 ]);
 /**
@@ -611,7 +615,14 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     } else if (command === 'client-config' && mainArgs[1] && !mainArgs[1].startsWith('-')) {
       clientConfigTarget = mainArgs[1];
       idx = 2;
-    } else if (command === 'backup') {
+    } else if (
+      command === 'backup' ||
+      command === 'keys' ||
+      command === 'config' ||
+      command === 'audit' ||
+      command === 'logs' ||
+      command === 'doctor'
+    ) {
       idx = mainArgs.length;
     }
   }
@@ -1113,6 +1124,10 @@ export function formatHelpText() {
     '  init               Interactive onboarding wizard to configure services, mounts, and tunnels',
     '  client-config [id] Print or merge MCP config for claude-desktop, cursor, windsurf, vscode, antigravity',
     '  backup <subcmd>    Export, inspect, or restore AES-256-GCM encrypted backups (export|inspect|restore)',
+    '  keys <subcmd>      Manage API keys headlessly (list|create|revoke) [--json]',
+    '  config <subcmd>    Read/update settings headlessly (get|set|diff|profile) [--json]',
+    '  audit [filters]    Query and export audit logs (--since|--until|--service|--outcome|--tool|--format)',
+    '  logs [options]     Tail daemon or service logs (--service|--lines|--json)',
     '  help               Show this help message',
     '',
     'Options:',
