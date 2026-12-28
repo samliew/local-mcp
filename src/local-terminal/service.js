@@ -104,6 +104,13 @@ export class LocalTerminalService extends McpServiceBase {
           }
           this.notifyToolsListChanged();
         },
+        deletePreset: async (id) => {
+          const idx = this.presets.findIndex((p) => p.id === id);
+          if (idx === -1) return false;
+          this.presets.splice(idx, 1);
+          this.notifyToolsListChanged();
+          return true;
+        },
       }),
       ...createTerminalTaskAgentTools({
         getLlmRouter: () => this._llmRouter,

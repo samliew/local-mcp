@@ -1,6 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { runWithConcurrency } from '../shared/mcp-service-base.js';
 import { resolvePresetArgs, runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
@@ -115,7 +116,7 @@ const terminalRunChecksSchema = z.object({
 /**
  * Creates the MCP tool definitions for `LocalTerminalService`.
  *
- * @param {{ getPresets?: () => TerminalPreset[], addPreset?: (preset: TerminalPreset) => Promise<void> | void }} [options]
+ * @param {{ getPresets?: () => TerminalPreset[], addPreset?: (preset: TerminalPreset) => Promise<void> | void, deletePreset?: (id: string) => Promise<boolean> | boolean }} [options]
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createTerminalTools(options = {}) {
@@ -611,6 +612,153 @@ export function createTerminalTools(options = {}) {
           failed,
           stoppedEarly,
         };
+      },
+    },
+    {
+      name: 'terminal_list_presets',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      readOnlyAllowed: true,
+      description: 'List configured terminal command presets and their parameter definitions.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: { type: 'object', properties: {} },
+      handler: async () => {
+        const list = (options.getPresets?.() ?? []).map((p) => {
+          const params = [];
+          const re = /\{\{([a-zA-Z0-9_]+)(?::([^}]*))?\}\}/g;
+          for (const arg of p.args ?? []) {
+            let m;
+            while ((m = re.exec(String(arg))) !== null) {
+              params.push({ name: m[1], defaultValue: m[2] ?? null });
+            }
+          }
+          return { id: p.id, name: p.name, command: p.command, args: p.args, params };
+        });
+        return { count: list.length, presets: list };
+      },
+    },
+    {
+      name: 'terminal_delete_preset',
+      category: 'write',
+      requiredScope: 'terminal:write',
+      description: 'Delete a configured terminal command preset by ID.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: { presetId: { type: 'string', description: 'ID of the preset to delete.' } },
+        required: ['presetId'],
+      },
+      handler: async (args, ctx) => {
+        const presetId = String(args.presetId || '').trim();
+        if (!presetId) throw new Error('presetId is required.');
+        if (ctx.requestApproval) {
+          const dec = await ctx.requestApproval('terminal_delete_preset', `Delete preset "${presetId}"`);
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied terminal_delete_preset.');
+        }
+        const deleted = options.deletePreset ? Boolean(await options.deletePreset(presetId)) : false;
+        return { ok: true, presetId, deleted };
+      },
+    },
+    {
+      name: 'terminal_search_scrollback',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      readOnlyAllowed: true,
+      description: 'Search a terminal session scrollback buffer with match caps and credential redaction.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          query: { type: 'string' },
+          isRegex: { type: 'boolean' },
+          maxMatches: { type: 'number', description: 'Max matching lines to return (1-200, default: 50).' },
+          contextLines: { type: 'number', description: 'Context lines around each match (0-5, default: 0).' },
+        },
+        required: ['sessionId', 'query'],
+      },
+      handler: async (args, ctx) => {
+        const sessionId = String(args.sessionId || '').trim();
+        const query = String(args.query || '');
+        if (!sessionId || !query) throw new Error('sessionId and query are required.');
+        if (query.length > 256) throw new Error('Search query exceeds 256 characters.');
+        const isRegex = Boolean(args.isRegex);
+        const maxMatches = Math.min(200, Math.max(1, Math.floor(Number(args.maxMatches) || 50)));
+        const contextLines = Math.min(5, Math.max(0, Math.floor(Number(args.contextLines) || 0)));
+        /** @type {RegExp | null} */
+        let regex = null;
+        if (isRegex) {
+          if (/(\([^)]*[+*][^)]*\)[+*]|\\[1-9])/.test(query)) {
+            throw new Error('Potentially unsafe regex pattern rejected.');
+          }
+          regex = new RegExp(query, 'i');
+        }
+        const readRes = ctx.pty.readSession(sessionId, { offset: 0, maxChars: 256_000, stripAnsi: true });
+        const lines = String(readRes.output ?? '').split(/\r?\n/);
+        /** @type {Array<{ lineNumber: number, text: string, before?: string[], after?: string[] }>} */
+        const matches = [];
+        const needle = query.toLowerCase();
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const hit = regex ? regex.test(line) : line.toLowerCase().includes(needle);
+          if (!hit) continue;
+          const redacted = redactInlineCredentials(line);
+          /** @type {{ lineNumber: number, text: string, before?: string[], after?: string[] }} */
+          const item = { lineNumber: i + 1, text: redacted };
+          if (contextLines > 0) {
+            item.before = lines.slice(Math.max(0, i - contextLines), i).map((l) => redactInlineCredentials(l));
+            item.after = lines.slice(i + 1, i + 1 + contextLines).map((l) => redactInlineCredentials(l));
+          }
+          matches.push(item);
+          if (matches.length >= maxMatches) break;
+        }
+        return {
+          sessionId,
+          query,
+          isRegex,
+          matchCount: matches.length,
+          truncated: matches.length >= maxMatches,
+          matches,
+        };
+      },
+    },
+    {
+      name: 'terminal_export_transcript',
+      category: 'read',
+      requiredScope: 'terminal:read',
+      readOnlyAllowed: true,
+      description: 'Export a terminal session scrollback transcript as redacted plain text or asciicast v2 JSONL.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string' },
+          format: { type: 'string', enum: ['text', 'asciicast'], description: 'Export format (default: text).' },
+          maxBytes: { type: 'number', description: 'Max transcript bytes (default: 131072, max: 262144).' },
+        },
+        required: ['sessionId'],
+      },
+      handler: async (args, ctx) => {
+        const sessionId = String(args.sessionId || '').trim();
+        if (!sessionId) throw new Error('sessionId is required.');
+        const format = args.format === 'asciicast' ? 'asciicast' : 'text';
+        const maxBytes = Math.min(262_144, Math.max(1024, Math.floor(Number(args.maxBytes) || 131_072)));
+        const readRes = ctx.pty.readSession(sessionId, { offset: 0, maxChars: maxBytes, stripAnsi: format === 'text' });
+        const clean = redactInlineCredentials(String(readRes.output ?? '')).slice(0, maxBytes);
+        if (format === 'asciicast') {
+          const info = ctx.pty.listSessions().find((/** @type {{ id: string }} */ s) => s.id === sessionId);
+          const header = JSON.stringify({
+            version: 2,
+            width: info?.cols ?? 120,
+            height: info?.rows ?? 30,
+            timestamp: Math.floor(Date.now() / 1000),
+            title: `local-terminal:${sessionId}`,
+          });
+          const event = JSON.stringify([0.0, 'o', clean]);
+          const transcript = `${header}\n${event}\n`;
+          return { sessionId, format, bytes: Buffer.byteLength(transcript, 'utf8'), transcript };
+        }
+        return { sessionId, format, bytes: Buffer.byteLength(clean, 'utf8'), transcript: clean };
       },
     },
   ];

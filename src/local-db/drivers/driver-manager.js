@@ -1,4 +1,5 @@
 // @ts-check
+import { DatabaseSync } from 'node:sqlite';
 import { computeCredentialFingerprint, isDbAuthFailureError } from '../../shared/auth-cooldown.js';
 import { classifySql, extractSqlIdentifiers, validateReadOnlySql } from '../../shared/sql-guard.js';
 import {
@@ -411,6 +412,99 @@ export async function executeRedisDbCommand(conn, command, args = []) {
     throw new Error(`Connection "${conn.id}" uses driver "${conn.driver}", not redis.`);
   }
   return executeRedisCommand(conn, command, args);
+}
+
+/**
+ * Executes an atomic multi-statement SQL transaction (`BEGIN` / `COMMIT` / `ROLLBACK`).
+ * Rejects Redis connections cleanly. Supports `dryRun: true` (executes then rolls back).
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {Array<{ sql: string, params?: unknown[] }>} statements
+ * @param {{ dryRun?: boolean }} [opts]
+ * @returns {Promise<{ committed: boolean, dryRun: boolean, statementCount: number, results: Array<{ index: number, changes?: number, rows?: number }> }>}
+ */
+export async function executeDbTransaction(conn, statements, opts = {}) {
+  if (conn.driver === 'redis') {
+    throw new Error('Transactions are not supported for Redis connections; use db_redis_command.');
+  }
+  if (!Array.isArray(statements) || statements.length === 0) {
+    throw new Error('Transaction requires at least one SQL statement.');
+  }
+  if (statements.length > 50) {
+    throw new Error('Transaction exceeds maximum of 50 statements.');
+  }
+  for (const st of statements) {
+    if (!st || typeof st.sql !== 'string' || !st.sql.trim()) {
+      throw new Error('Every transaction statement must have a non-empty sql string.');
+    }
+    assertNoBlockedTablesInSql(st.sql, conn.blockedTables, conn.driver);
+  }
+  const dryRun = Boolean(opts.dryRun);
+
+  if (conn.driver === 'sqlite') {
+    const db = new DatabaseSync(conn.filePath);
+    /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
+    const results = [];
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      for (let i = 0; i < statements.length; i++) {
+        const st = statements[i];
+        const params = Array.isArray(st.params) ? st.params : [];
+        const prepared = db.prepare(st.sql);
+        const cls = classifySql(st.sql, { dialect: 'sqlite' });
+        if (cls.kind === 'read' || cls.kind === 'explain') {
+          const rows = prepared.all(.../** @type {any[]} */ (params));
+          results.push({ index: i, rows: rows.length });
+        } else {
+          const info = prepared.run(.../** @type {any[]} */ (params));
+          results.push({ index: i, changes: Number(info.changes ?? 0) });
+        }
+      }
+      if (dryRun) {
+        db.exec('ROLLBACK');
+      } else {
+        db.exec('COMMIT');
+      }
+      return { committed: !dryRun, dryRun, statementCount: statements.length, results };
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure if not in active transaction
+      }
+      throw err;
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+
+  // Fallback transactional wrapper for DuckDB / Postgres / MySQL via existing driver helpers.
+  /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
+  const results = [];
+  await executeDbWrite(conn, 'BEGIN', []);
+  try {
+    for (let i = 0; i < statements.length; i++) {
+      const st = statements[i];
+      const params = Array.isArray(st.params) ? st.params : [];
+      const cls = classifySql(st.sql, { dialect: conn.driver });
+      if (cls.kind === 'read' || cls.kind === 'explain') {
+        const r = await queryDb(conn, st.sql, { params, maxRows: conn.maxRows });
+        results.push({ index: i, rows: r.rows.length });
+      } else {
+        const r = await executeDbWrite(conn, st.sql, params);
+        results.push({ index: i, changes: Number(r.changes ?? 0) });
+      }
+    }
+    await executeDbWrite(conn, dryRun ? 'ROLLBACK' : 'COMMIT', []);
+    return { committed: !dryRun, dryRun, statementCount: statements.length, results };
+  } catch (err) {
+    await executeDbWrite(conn, 'ROLLBACK', []).catch(() => {});
+    throw err;
+  }
 }
 
 export { classifyRedisCommand };

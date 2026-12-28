@@ -11,6 +11,7 @@ import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
   classifyRedisCommand,
   describeDbTable,
+  executeDbTransaction,
   executeDbWrite,
   executeRedisDbCommand,
   explainDb,
@@ -92,6 +93,8 @@ function requireEnabledConnection(store, connectionId, ctx = undefined, enforceR
  */
 export function createDbTools(deps) {
   const schemaCache = deps.schemaCache ?? createTtlCache({ max: 64, ttlMs: 15_000 });
+  /** @type {Map<string, { id: string, connectionId: string, name: string, sql: string, description: string, updatedAt: string }>} */
+  const savedQueries = new Map();
   const {
     getStore,
     getReadOnly,
@@ -859,6 +862,386 @@ export function createDbTools(deps) {
         store.recordUse(conn.id);
         onMetric('query');
         return { connectionId: conn.id, driver: conn.driver, ...res };
+      },
+    },
+    {
+      name: 'db_transaction',
+      title: 'Execute Database Transaction',
+      category: 'write',
+      requiredScope: 'db:write',
+      description:
+        'Execute multiple SQL statements atomically inside BEGIN/COMMIT with automatic ROLLBACK on error (supports dryRun). Rejects Redis connections.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string' },
+          statements: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                sql: { type: 'string' },
+                params: { type: 'array' },
+              },
+              required: ['sql'],
+            },
+          },
+          dryRun: { type: 'boolean', description: 'Execute statements then ROLLBACK without committing.' },
+        },
+        required: ['connectionId', 'statements'],
+      },
+      handler: async (args, ctx) => {
+        const dryRun = Boolean(args.dryRun);
+        if (!dryRun && getReadOnly()) {
+          onMetric('writeBlocked');
+          throw new Error('Read-Only Mode is active. db_transaction is blocked.');
+        }
+        const store = getStore();
+        const conn = requireEnabledConnection(
+          store,
+          String(args.connectionId || ''),
+          ctx,
+          isEnforceRemoteTargetOptIn()
+        );
+        if (conn.driver === 'redis') {
+          throw new Error('Transactions are not supported for Redis connections; use db_redis_command.');
+        }
+        if (!dryRun && !conn.allowWrites) {
+          onMetric('writeBlocked');
+          throw new Error(`Writes are disabled on database connection "${conn.id}".`);
+        }
+        const statements = Array.isArray(args.statements)
+          ? /** @type {Array<{ sql: string, params?: unknown[] }>} */ (args.statements)
+          : [];
+        if (!dryRun && ctx?.requestApproval) {
+          onMetric('approvalRequested');
+          const dec = await ctx.requestApproval('db_transaction', `${conn.id}: ${statements.length} statement(s)`, {
+            scopeKey: `db_write:${conn.id}`,
+          });
+          if (!dec.approved) {
+            onMetric('writeBlocked');
+            throw new Error(dec.reason || 'Operator denied db_transaction.');
+          }
+        }
+        const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          executeDbTransaction(conn, statements, { dryRun })
+        );
+        store.recordUse(conn.id);
+        onMetric(dryRun ? 'query' : 'write');
+        return { connectionId: conn.id, driver: conn.driver, ...res };
+      },
+    },
+    {
+      name: 'db_saved_query_list',
+      title: 'List Saved Database Queries',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description: 'List saved parameterised SQL queries, optionally filtered by connectionId.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: { connectionId: { type: 'string' } },
+      },
+      handler: async (args) => {
+        const connFilter = typeof args.connectionId === 'string' ? args.connectionId.trim() : '';
+        const list = [...savedQueries.values()].filter((q) => !connFilter || q.connectionId === connFilter);
+        return { count: list.length, queries: list };
+      },
+    },
+    {
+      name: 'db_saved_query_save',
+      title: 'Save Database Query',
+      category: 'write',
+      requiredScope: 'db:write',
+      description: 'Save or update a named parameterised SQL query for a database connection.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Optional saved query slug ID.' },
+          connectionId: { type: 'string' },
+          name: { type: 'string' },
+          sql: { type: 'string' },
+          description: { type: 'string' },
+        },
+        required: ['connectionId', 'name', 'sql'],
+      },
+      handler: async (args, ctx) => {
+        if (getReadOnly()) throw new Error('Read-Only Mode is active. db_saved_query_save is blocked.');
+        const store = getStore();
+        const conn = requireEnabledConnection(
+          store,
+          String(args.connectionId || ''),
+          ctx,
+          isEnforceRemoteTargetOptIn()
+        );
+        const name = String(args.name || '')
+          .trim()
+          .slice(0, 120);
+        const sql = String(args.sql || '').trim();
+        if (!name || !sql) throw new Error('name and sql are required.');
+        const id =
+          typeof args.id === 'string' && args.id.trim()
+            ? args.id
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]/g, '-')
+                .slice(0, 48)
+            : `q_${crypto.randomBytes(4).toString('hex')}`;
+        const rec = {
+          id,
+          connectionId: conn.id,
+          name,
+          sql,
+          description: typeof args.description === 'string' ? args.description.trim().slice(0, 240) : '',
+          updatedAt: new Date().toISOString(),
+        };
+        savedQueries.set(id, rec);
+        return { ok: true, query: rec };
+      },
+    },
+    {
+      name: 'db_saved_query_delete',
+      title: 'Delete Saved Database Query',
+      category: 'write',
+      requiredScope: 'db:write',
+      description: 'Delete a saved SQL query by ID.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+      handler: async (args) => {
+        if (getReadOnly()) throw new Error('Read-Only Mode is active. db_saved_query_delete is blocked.');
+        const id = String(args.id || '').trim();
+        const deleted = savedQueries.delete(id);
+        return { ok: true, id, deleted };
+      },
+    },
+    {
+      name: 'db_saved_query_run',
+      title: 'Run Saved Database Query',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description: 'Execute a saved SQL query with optional bound parameters (enforces write/read-only guards).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          params: { type: 'array' },
+        },
+        required: ['id'],
+      },
+      handler: async (args, ctx) => {
+        const id = String(args.id || '').trim();
+        const saved = savedQueries.get(id);
+        if (!saved) throw new Error(`Saved query "${id}" not found.`);
+        const store = getStore();
+        const conn = requireEnabledConnection(store, saved.connectionId, ctx, isEnforceRemoteTargetOptIn());
+        const params = Array.isArray(args.params) ? args.params : [];
+        const cls = classifySql(saved.sql, { dialect: conn.driver });
+        if (cls.kind !== 'read' && cls.kind !== 'explain') {
+          if (getReadOnly() || !conn.allowWrites) {
+            throw new Error(`Saved query "${id}" is a write query and writes are blocked.`);
+          }
+          if (ctx?.requestApproval) {
+            const dec = await ctx.requestApproval('db_saved_query_run', `${conn.id}: ${saved.name}`, {
+              scopeKey: `db_write:${conn.id}`,
+            });
+            if (!dec.approved) throw new Error(dec.reason || 'Operator denied db_saved_query_run.');
+          }
+          const res = await withDbAuthCooldown(conn, getAuthCooldown(), () => executeDbWrite(conn, saved.sql, params));
+          store.recordUse(conn.id);
+          onMetric('write');
+          return { ok: true, id, connectionId: conn.id, readOnly: false, ...res };
+        }
+        const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
+          queryDb(conn, saved.sql, { params, maxRows: conn.maxRows })
+        );
+        store.recordUse(conn.id);
+        onMetric('query');
+        return { ok: true, id, connectionId: conn.id, readOnly: true, ...res };
+      },
+    },
+    {
+      name: 'db_schema_diff',
+      title: 'Schema Diff & ER Diagram',
+      category: 'read',
+      requiredScope: 'db:read',
+      readOnlyAllowed: true,
+      description:
+        'Introspect one database connection (or diff two connections) and return structured table/column diffs plus a Mermaid erDiagram.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: { type: 'string', description: 'Primary database connection ID.' },
+          compareConnectionId: { type: 'string', description: 'Optional second connection ID to diff against.' },
+        },
+        required: ['connectionId'],
+      },
+      handler: async (args, ctx) => {
+        const store = getStore();
+        const connA = requireEnabledConnection(
+          store,
+          String(args.connectionId || ''),
+          ctx,
+          isEnforceRemoteTargetOptIn()
+        );
+        const introspect = async (/** @type {import('../shared/settings-store.js').DbConnection} */ c) => {
+          const schemas = await withDbAuthCooldown(c, getAuthCooldown(), () => listDbSchemas(c));
+          /** @type {Record<string, Array<{ name: string, type: string, primaryKey: boolean }>>} */
+          const tables = {};
+          /** @type {Array<{ from: string, to: string, label: string }>} */
+          const relations = [];
+          const blocked = new Set((c.blockedTables ?? []).map((t) => t.toLowerCase()));
+          for (const t of schemas.slice(0, 60)) {
+            if (isTableBlocked(blocked, t.name, t.schema)) continue;
+            const desc = await withDbAuthCooldown(c, getAuthCooldown(), () => describeDbTable(c, t.name, t.schema));
+            tables[t.name] = (desc.columns ?? []).map((/** @type {any} */ col) => ({
+              name: String(col.name),
+              type: String(col.type || 'TEXT').replace(/\s+/g, '_'),
+              primaryKey: Boolean(col.primaryKey),
+            }));
+            for (const fk of /** @type {any[]} */ (/** @type {any} */ (desc).foreignKeys ?? [])) {
+              if (fk.refTable) {
+                relations.push({ from: t.name, to: String(fk.refTable), label: String(fk.column || 'fk') });
+              }
+            }
+          }
+          return { tables, relations };
+        };
+
+        const snapA = await introspect(connA);
+        const erLines = ['erDiagram'];
+        for (const [tbl, cols] of Object.entries(snapA.tables)) {
+          const safeTbl = tbl.replace(/[^A-Za-z0-9_]/g, '_');
+          erLines.push(`  ${safeTbl} {`);
+          for (const col of cols.slice(0, 30)) {
+            const safeType = col.type.replace(/[^A-Za-z0-9_]/g, '_') || 'TEXT';
+            const safeCol = col.name.replace(/[^A-Za-z0-9_]/g, '_');
+            erLines.push(`    ${safeType} ${safeCol}${col.primaryKey ? ' PK' : ''}`);
+          }
+          erLines.push('  }');
+        }
+        for (const rel of snapA.relations) {
+          const a = rel.from.replace(/[^A-Za-z0-9_]/g, '_');
+          const b = rel.to.replace(/[^A-Za-z0-9_]/g, '_');
+          erLines.push(`  ${a} }o--|| ${b} : ${rel.label.replace(/[^A-Za-z0-9_]/g, '_')}`);
+        }
+        const mermaid = erLines.join('\n');
+
+        if (!args.compareConnectionId) {
+          return {
+            connectionId: connA.id,
+            tableCount: Object.keys(snapA.tables).length,
+            tables: snapA.tables,
+            mermaid,
+          };
+        }
+
+        const connB = requireEnabledConnection(
+          store,
+          String(args.compareConnectionId),
+          ctx,
+          isEnforceRemoteTargetOptIn()
+        );
+        const snapB = await introspect(connB);
+        const namesA = new Set(Object.keys(snapA.tables));
+        const namesB = new Set(Object.keys(snapB.tables));
+        const addedTables = [...namesB].filter((n) => !namesA.has(n));
+        const removedTables = [...namesA].filter((n) => !namesB.has(n));
+        /** @type {Array<{ table: string, addedColumns: string[], removedColumns: string[] }>} */
+        const modifiedTables = [];
+        for (const name of namesA) {
+          if (!namesB.has(name)) continue;
+          const colsA = new Set(snapA.tables[name].map((c) => c.name));
+          const colsB = new Set(snapB.tables[name].map((c) => c.name));
+          const addedColumns = [...colsB].filter((c) => !colsA.has(c));
+          const removedColumns = [...colsA].filter((c) => !colsB.has(c));
+          if (addedColumns.length > 0 || removedColumns.length > 0) {
+            modifiedTables.push({ table: name, addedColumns, removedColumns });
+          }
+        }
+        return {
+          connectionId: connA.id,
+          compareConnectionId: connB.id,
+          addedTables,
+          removedTables,
+          modifiedTables,
+          mermaid,
+        };
+      },
+    },
+    {
+      name: 'db_connection_add',
+      title: 'Add Database Connection',
+      category: 'write',
+      requiredScope: 'db:write',
+      description: 'Register or update a database connection (loopback/approval gated; never returns credentials).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          driver: { type: 'string', enum: ['sqlite', 'postgres', 'mysql', 'duckdb', 'redis'] },
+          filePath: { type: 'string' },
+          host: { type: 'string' },
+          port: { type: 'number' },
+          database: { type: 'string' },
+          username: { type: 'string' },
+          allowWrites: { type: 'boolean' },
+        },
+        required: ['id', 'driver'],
+      },
+      handler: async (args, ctx) => {
+        if (getReadOnly()) throw new Error('Read-Only Mode is active. db_connection_add is blocked.');
+        if (ctx?.isRemoteClient) {
+          throw new Error('db_connection_add is restricted to local loopback callers.');
+        }
+        if (ctx?.requestApproval) {
+          onMetric('approvalRequested');
+          const dec = await ctx.requestApproval('db_connection_add', `Add DB connection "${args.id}" (${args.driver})`);
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied db_connection_add.');
+        }
+        const store = getStore();
+        const saved = await store.upsert(args);
+        return { ok: true, connection: saved };
+      },
+    },
+    {
+      name: 'db_connection_delete',
+      title: 'Delete Database Connection',
+      category: 'write',
+      requiredScope: 'db:write',
+      description: 'Remove a configured database connection by ID (loopback/approval gated).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+      handler: async (args, ctx) => {
+        if (getReadOnly()) throw new Error('Read-Only Mode is active. db_connection_delete is blocked.');
+        if (ctx?.isRemoteClient) {
+          throw new Error('db_connection_delete is restricted to local loopback callers.');
+        }
+        const id = String(args.id || '').trim();
+        if (!id) throw new Error('Connection id is required.');
+        if (ctx?.requestApproval) {
+          onMetric('approvalRequested');
+          const dec = await ctx.requestApproval('db_connection_delete', `Delete DB connection "${id}"`);
+          if (!dec.approved) throw new Error(dec.reason || 'Operator denied db_connection_delete.');
+        }
+        const store = getStore();
+        const deleted = (await store.delete(id)).deleted;
+        return { ok: true, id, deleted };
       },
     },
   ];
