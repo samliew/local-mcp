@@ -2497,7 +2497,7 @@ export class DashboardServer {
               ? gatewayObj.port
               : 8932;
         const publicBaseUrl = tunnelObj?.publicBaseUrl ?? tunnelObj?.publicUrl ?? null;
-        const activeToken = isSameMachineRequest(req)
+        const activeToken = this._isTrustedLocalRequest(req)
           ? typeof this._controller.getActiveGatewayToken === 'function'
             ? this._controller.getActiveGatewayToken()
             : typeof gatewayObj?.token === 'string'
@@ -2510,7 +2510,7 @@ export class DashboardServer {
             service,
             gatewayPort,
             token: activeToken || undefined,
-            reveal: reveal && isSameMachineRequest(req),
+            reveal: reveal && this._isTrustedLocalRequest(req),
             publicBaseUrl,
           });
           const targetPath = getDefaultClientConfigPath(client, client === 'cursor' ? { global: true } : undefined);
@@ -3145,7 +3145,7 @@ export class DashboardServer {
         }
         const clientIp = normalizeIp(req.socket.remoteAddress || '');
         const result = await this._controller.runServiceSelfRepair(serviceId, {
-          isLoopback: isSameMachineRequest(req),
+          isLoopback: this._isTrustedLocalRequest(req),
           clientIp,
           forceKillPortConflict,
           switchPort: body.switchPort === true,
@@ -3892,7 +3892,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isTrustedLocalRequest(req);
         const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const { statusCode: _statusCode, ...payload } = result;
@@ -3916,7 +3916,7 @@ export class DashboardServer {
           return;
         }
         await readJsonBody(req);
-        const isLoopback = isSameMachineRequest(req);
+        const isLoopback = this._isTrustedLocalRequest(req);
         const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
         const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
         const payload = { ...result };
@@ -3980,6 +3980,7 @@ export class DashboardServer {
         sendCompressedJson,
         formatSafeErrorMessage,
         isSameMachineRequest,
+        isTrustedLocalRequest: (r) => this._isTrustedLocalRequest(r),
         isMaintenanceAuthorized: (r) => this._isMaintenanceAuthorized(r),
         redactForRequest: (r, p) => this._redactForRequest(r, p),
         normalizeIp,
@@ -4012,7 +4013,7 @@ export class DashboardServer {
         const serviceId =
           typeof body.serviceId === 'string' && body.serviceId.trim() ? body.serviceId.trim() : undefined;
         const result = await this._controller.runSelfRepair({
-          isLoopback: isSameMachineRequest(req),
+          isLoopback: this._isTrustedLocalRequest(req),
           clientIp,
           forceKillPortConflict,
           switchPort: body.switchPort === true,
@@ -4177,8 +4178,8 @@ export class DashboardServer {
       }
 
       if (method === 'POST' && pathname === '/api/update/nightly') {
-        if (!isSameMachineRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: nightly git updates require a loopback request from this machine.' });
+        if (!this._isTrustedLocalRequest(req)) {
+          sendJson(res, 403, { error: 'Forbidden: nightly git updates require loopback or an allowlisted LAN IP.' });
           return;
         }
         if (!this._controller.requestNightlyUpdate) {

@@ -32,7 +32,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
  *   presets: import('./tools/preset-shell-tools.js').CommandPreset[],
  *   readOnly: boolean,
  *   globalReadOnly?: boolean,
- *   isSameMachine?: boolean,
+ *   isSameMachine?: boolean, isLoopback?: boolean,
  *   secretGuardEnabled?: boolean,
  *   requireWriteApproval?: boolean,
  *   shellEnabled: boolean,
@@ -402,7 +402,7 @@ export function renderFolderDashboardView(state) {
             <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
             <label for="manual-mount-ro" class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" role="switch" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount</button>
-            ${state.isSameMachine === false ? '' : '<button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>'}
+            ${state.isLoopback === false || state.isSameMachine === false ? '' : '<button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>'}
           </div>
         </div>
       </details>

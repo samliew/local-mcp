@@ -514,7 +514,7 @@ export function renderConnectorDashboardView(state) {
       ? /** @type {any} */ (state.urls).openApiUrl
       : null;
   const availableCount = tools.filter((t) => t.active !== false).length;
-  const isSameMachine = state.isSameMachine !== false;
+  const isSameMachine = state.isLoopback !== undefined ? Boolean(state.isLoopback) : state.isSameMachine !== false;
 
   const pageMetaJson = JSON.stringify({
     connections,

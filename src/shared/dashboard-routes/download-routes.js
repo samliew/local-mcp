@@ -22,10 +22,12 @@ export async function handleDownloadRoutes(ctx) {
     sendJson,
     formatSafeErrorMessage,
     isSameMachineRequest,
+    isTrustedLocalRequest,
     redactForRequest,
     normalizeIp,
   } = ctx;
   const redact = redactForRequest ?? ((_r, p) => p);
+  const isTrustedLocal = isTrustedLocalRequest ?? isSameMachineRequest;
   const statusFromErr = (/** @type {unknown} */ err) => {
     const code =
       err && typeof err === 'object' && 'statusCode' in err ? /** @type {any} */ (err).statusCode : undefined;
@@ -98,7 +100,7 @@ export async function handleDownloadRoutes(ctx) {
 
   if (method === 'POST' && pathname === '/api/download/install') {
     req.setTimeout?.(0);
-    if (!isSameMachineRequest(req)) {
+    if (!isTrustedLocal(req)) {
       sendJson(res, 403, { ok: false, error: 'Forbidden: sidecar installation requires loopback or allowlisted LAN.' });
       return true;
     }
@@ -108,7 +110,7 @@ export async function handleDownloadRoutes(ctx) {
     }
     try {
       const body = await readJsonBody(req);
-      const isLoopback = isSameMachineRequest(req);
+      const isLoopback = isTrustedLocal(req);
       const version = typeof body.version === 'string' ? body.version : undefined;
       const result = await controller.installMdmSidecar({ isLoopback, version });
       const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
@@ -149,7 +151,7 @@ export async function handleDownloadRoutes(ctx) {
     }
     try {
       await readJsonBody(req);
-      const isLoopback = isSameMachineRequest(req);
+      const isLoopback = isTrustedLocal(req);
       const result = await controller.updateMdmHelpers({ isLoopback });
       const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
       const payload = { ...result };
