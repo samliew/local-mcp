@@ -343,7 +343,8 @@ async function acquireRedisClient(conn) {
     if (typeof client.connect === 'function' && client.status === 'wait') {
       await client.connect();
     }
-    if (inflightRedisConnects.get(conn.id)?.promise !== connectPromise) {
+    const activeInflight = inflightRedisConnects.get(conn.id);
+    if (activeInflight && activeInflight.promise !== connectPromise) {
       if (typeof client.quit === 'function') {
         void client.quit().catch(() => client.disconnect?.());
       } else if (typeof client.disconnect === 'function') {
