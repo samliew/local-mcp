@@ -368,6 +368,7 @@ function renderDesktopWidgetsScript(opts) {
       window.addEventListener('lmcp:view-refreshed', () => {
         lastDevicesSig = '';
         syncMcMetaFromDom();
+        void loadRemoteDevices();
         if (Array.isArray(cachedShares)) {
           renderSharesTable(cachedShares, cachedSharesEmptyMessage);
         } else {

@@ -471,7 +471,7 @@ export function renderAutomationDashboardView(data) {
               </tbody>
             </table>
           </div>
-          <pre id="wf-output-preview" class="snippet mt-10">Dry-run and execution results will appear here.</pre>
+          <pre id="wf-output-preview" class="snippet mt-10" data-idiomorph-ignore="true">Dry-run and execution results will appear here.</pre>
 
           ${renderFormModalHtml({
             errorId: 'wf-editor-error',
@@ -659,7 +659,6 @@ export function renderAutomationDashboardView(data) {
       'sec-overview',
       'sec-automation-telemetry',
       'sec-automation-workflows',
-      'sec-automation-workflows-table',
       'sec-automation-audit-macro',
       'sec-automation-schedules',
       'sec-automation-runs',

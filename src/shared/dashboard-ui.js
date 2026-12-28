@@ -857,7 +857,11 @@ export function renderDashboardHtml(navItems, opts = {}) {
               });
               return;
             }
-            void saveSettingPatch(patchFn(), null);
+            const prevDisabled = Boolean(el.disabled);
+            el.disabled = true;
+            void saveSettingPatch(patchFn(), null).finally(() => {
+              el.disabled = prevDisabled;
+            });
           });
         });
         root.querySelectorAll('input[type="text"], input[type="number"]').forEach((el) => {
@@ -1228,27 +1232,35 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
             if (tn) toolNames.push(tn);
           }
           const grpLabel = target.getAttribute('data-group') || 'group';
+          const prevTargetDisabled = target.disabled;
+          target.disabled = true;
+          for (const cb of childCbs) cb.disabled = true;
           toolToggleChain = toolToggleChain.then(async () => {
-            const baseDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
-              ? [...state.settings.services.browser.disabledTools]
-              : [];
-            const nextSet = new Set(baseDisabled);
-            for (const tn of toolNames) {
-              if (nextChecked) nextSet.delete(tn);
-              else nextSet.add(tn);
-            }
-            const nextDisabled = Array.from(nextSet);
-            const ok = await saveSettingPatch(
-              { services: { browser: { disabledTools: nextDisabled } } },
-              (nextChecked ? 'Enabled all ' : 'Disabled all ') + grpLabel + ' tools'
-            );
-            if (ok) {
-              if (state?.settings?.services?.browser) {
-                state.settings.services.browser.disabledTools = nextDisabled;
+            try {
+              const baseDisabled = Array.isArray(state?.settings?.services?.browser?.disabledTools)
+                ? [...state.settings.services.browser.disabledTools]
+                : [];
+              const nextSet = new Set(baseDisabled);
+              for (const tn of toolNames) {
+                if (nextChecked) nextSet.delete(tn);
+                else nextSet.add(tn);
               }
-            } else {
-              lastBrowserToolsKey = '';
-              renderBrowserToolToggles();
+              const nextDisabled = Array.from(nextSet);
+              const ok = await saveSettingPatch(
+                { services: { browser: { disabledTools: nextDisabled } } },
+                (nextChecked ? 'Enabled all ' : 'Disabled all ') + grpLabel + ' tools'
+              );
+              if (ok) {
+                if (state?.settings?.services?.browser) {
+                  state.settings.services.browser.disabledTools = nextDisabled;
+                }
+              } else {
+                lastBrowserToolsKey = '';
+                renderBrowserToolToggles();
+              }
+            } finally {
+              target.disabled = prevTargetDisabled;
+              for (const cb of childCbs) cb.disabled = false;
             }
           });
         }
@@ -1437,7 +1449,7 @@ ${TASK_AGENT_FALLBACK_CLIENT_JS}
               prevWriteStates.push({ cb, disabled: cb.disabled, checked: cb.checked, indeterminate: cb.indeterminate, item, itemDisabled: item ? item.classList.contains('disabled') : false });
               cb.disabled = Boolean(next);
               if (next) cb.checked = false;
-              if (item && next) item.classList.add('disabled');
+              if (item) item.classList.toggle('disabled', Boolean(next));
             }
           });
         }

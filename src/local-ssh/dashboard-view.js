@@ -532,10 +532,11 @@ export function renderSshDashboardHtml(state) {
         setSshModalError('ssh-import-error', '');
       }
 
+      const sshCloseBound = new WeakSet();
       function bindSshModalListeners() {
         const secretModal = document.getElementById('ssh-secret-modal');
-        if (secretModal && !secretModal.dataset.lmcpCloseBound) {
-          secretModal.dataset.lmcpCloseBound = '1';
+        if (secretModal && !sshCloseBound.has(secretModal)) {
+          sshCloseBound.add(secretModal);
           secretModal.addEventListener('close', () => {
             resetSecretModalFields();
             const idEl = document.getElementById('ssh-secret-host-id');
@@ -545,15 +546,15 @@ export function renderSshDashboardHtml(state) {
           });
         }
         const addModal = document.getElementById('ssh-add-host-modal');
-        if (addModal && !addModal.dataset.lmcpCloseBound) {
-          addModal.dataset.lmcpCloseBound = '1';
+        if (addModal && !sshCloseBound.has(addModal)) {
+          sshCloseBound.add(addModal);
           addModal.addEventListener('close', () => {
             setSshModalError('ssh-add-host-error', '');
           });
         }
         const importModal = document.getElementById('ssh-import-hosts-modal');
-        if (importModal && !importModal.dataset.lmcpCloseBound) {
-          importModal.dataset.lmcpCloseBound = '1';
+        if (importModal && !sshCloseBound.has(importModal)) {
+          sshCloseBound.add(importModal);
           importModal.addEventListener('close', () => {
             setSshModalError('ssh-import-error', '');
           });

@@ -351,6 +351,7 @@ function renderConnectorWidgetsScript(opts) {
         show('conn-oauth-fields', isApi && authType === 'oauth2');
       }
 
+      const connCloseBound = new WeakSet();
       function bindFormListeners() {
         syncConnMetaFromDom();
         const kindEl = document.getElementById('conn-kind');
@@ -358,22 +359,22 @@ function renderConnectorWidgetsScript(opts) {
         if (kindEl) kindEl.onchange = updateAuthVisibility;
         if (authEl) authEl.onchange = updateAuthVisibility;
         const editorModal = document.getElementById('conn-editor-modal');
-        if (editorModal && !editorModal.dataset.lmcpCloseBound) {
-          editorModal.dataset.lmcpCloseBound = '1';
+        if (editorModal && !connCloseBound.has(editorModal)) {
+          connCloseBound.add(editorModal);
           editorModal.addEventListener('close', () => {
             setModalError('conn-editor-error', '');
           });
         }
         const secretsModal = document.getElementById('conn-secrets-modal');
-        if (secretsModal && !secretsModal.dataset.lmcpCloseBound) {
-          secretsModal.dataset.lmcpCloseBound = '1';
+        if (secretsModal && !connCloseBound.has(secretsModal)) {
+          connCloseBound.add(secretsModal);
           secretsModal.addEventListener('close', () => {
             clearSecretFields();
           });
         }
         const actionsModal = document.getElementById('conn-actions-modal');
-        if (actionsModal && !actionsModal.dataset.lmcpCloseBound) {
-          actionsModal.dataset.lmcpCloseBound = '1';
+        if (actionsModal && !connCloseBound.has(actionsModal)) {
+          connCloseBound.add(actionsModal);
           actionsModal.addEventListener('close', () => {
             setModalError('conn-actions-error', '');
           });

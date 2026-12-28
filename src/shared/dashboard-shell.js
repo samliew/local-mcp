@@ -1212,14 +1212,16 @@ ${getDateTimeClientScript()}
 ${getAuditClientScript()}
 
       window.__lmcpCollapsedSections = window.__lmcpCollapsedSections || {};
+      const __lmcpNoToggleBound = new WeakSet();
+      const __lmcpCollapseBound = new WeakSet();
 
       window.lmcpInitCollapsibleSections = function (initialMap) {
         if (initialMap && typeof initialMap === 'object') {
           window.__lmcpCollapsedSections = Object.assign({}, window.__lmcpCollapsedSections, initialMap);
         }
         document.querySelectorAll('details.sec-details > summary.section-summary').forEach((summary) => {
-          if (summary.getAttribute('data-no-toggle-bound') === '1') return;
-          summary.setAttribute('data-no-toggle-bound', '1');
+          if (__lmcpNoToggleBound.has(summary)) return;
+          __lmcpNoToggleBound.add(summary);
           summary.addEventListener('click', (ev) => {
             if (ev.target instanceof Element && ev.target.closest('.no-toggle')) {
               if (!ev.target.closest('a[href]')) ev.preventDefault();
@@ -1232,8 +1234,8 @@ ${getAuditClientScript()}
           if (Object.prototype.hasOwnProperty.call(window.__lmcpCollapsedSections, secId)) {
             details.open = !window.__lmcpCollapsedSections[secId];
           }
-          if (details.getAttribute('data-collapse-bound') === '1') return;
-          details.setAttribute('data-collapse-bound', '1');
+          if (__lmcpCollapseBound.has(details)) return;
+          __lmcpCollapseBound.add(details);
           details.addEventListener('toggle', () => {
             const nextCollapsed = !details.open;
             if (Boolean(window.__lmcpCollapsedSections[secId]) === nextCollapsed) return;

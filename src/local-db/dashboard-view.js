@@ -251,23 +251,25 @@ function renderDbWidgetsScript(defaults) {
         if (pw instanceof HTMLElement) pw.focus();
       }
 
+      const dbBound = new WeakSet();
+      const dbCloseBound = new WeakSet();
       function bindFormListeners() {
         const drvEl = document.getElementById('db-driver');
-        if (drvEl && !drvEl.dataset.lmcpBound) {
-          drvEl.dataset.lmcpBound = '1';
+        if (drvEl && !dbBound.has(drvEl)) {
+          dbBound.add(drvEl);
           drvEl.addEventListener('change', toggleDriverFields);
         }
         const editorModal = document.getElementById('db-editor-modal');
-        if (editorModal && !editorModal.dataset.lmcpCloseBound) {
-          editorModal.dataset.lmcpCloseBound = '1';
+        if (editorModal && !dbCloseBound.has(editorModal)) {
+          dbCloseBound.add(editorModal);
           editorModal.addEventListener('close', () => {
             clearEditorSecrets();
             setModalError('db-editor-error', '');
           });
         }
         const secretsModal = document.getElementById('db-secrets-modal');
-        if (secretsModal && !secretsModal.dataset.lmcpCloseBound) {
-          secretsModal.dataset.lmcpCloseBound = '1';
+        if (secretsModal && !dbCloseBound.has(secretsModal)) {
+          dbCloseBound.add(secretsModal);
           secretsModal.addEventListener('close', () => {
             clearSecretFields(true);
           });

@@ -1883,4 +1883,41 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     assert.match(css, /\.audit-payload-link/);
     assert.match(css, /\.lmcp-dag-node:focus-visible/);
   });
+
+  it('Phase B remediation: toggle redraws, RO write-tool gating, WeakSet morph guards, and Idiomorph ignore', () => {
+    const browserHtml = renderDashboardHtml();
+    assert.match(browserHtml, /if \(item\) item\.classList\.toggle\('disabled', Boolean\(next\)\);/);
+
+    const shellHtml = renderDashboardShell({
+      title: 'Test',
+      activeId: 'shared',
+      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+      bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
+    });
+    assert.match(shellHtml, /const __lmcpNoToggleBound = new WeakSet\(\);/);
+    assert.match(shellHtml, /const __lmcpCollapseBound = new WeakSet\(\);/);
+    assert.doesNotMatch(shellHtml, /data-collapse-bound/);
+
+    const sharedHtml = renderSharedDashboardView({
+      services: [],
+      tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
+      linkMode: 'token',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+      settings: {},
+    });
+    assert.match(sharedHtml, /const providerToggleInFlight = new Set\(\);/);
+    assert.doesNotMatch(sharedHtml, /'sec-tunnel-link'/);
+
+    const automationHtml = renderAutomationDashboardView({
+      services: [],
+      workflows: [],
+      runs: [],
+      recentCalls: [],
+      audit: [],
+      readOnly: false,
+    });
+    assert.match(automationHtml, /id="wf-output-preview"[^>]*data-idiomorph-ignore="true"/);
+  });
 });

@@ -498,8 +498,15 @@ function renderDownloadWidgetsScript(opts) {
           }
           return;
         }
-        if (el instanceof HTMLInputElement && PROTECTIVE_OFF_DANGER.has(el.id)) {
-          const field = el.closest('.toggle-field');
+        if (el instanceof HTMLInputElement && (PROTECTIVE_OFF_DANGER.has(el.id) || OPT_IN_ON_DANGER.has(el.id))) {
+          syncDownloadDangerVisual(el);
+        }
+      });
+
+      function syncDownloadDangerVisual(el) {
+        if (!(el instanceof HTMLInputElement)) return;
+        const field = el.closest('.toggle-field');
+        if (PROTECTIVE_OFF_DANGER.has(el.id)) {
           if (field) field.classList.toggle('danger-state', !el.checked);
           if (el.id === 'set-dl-ssrf') {
             const titleEl = field ? field.querySelector('.toggle-title') : null;
@@ -517,9 +524,15 @@ function renderDownloadWidgetsScript(opts) {
                 : 'Require Download Approval (OFF — Auto-Add)';
             }
           }
-        } else if (el instanceof HTMLInputElement && OPT_IN_ON_DANGER.has(el.id)) {
-          const field = el.closest('.toggle-field');
+        } else if (OPT_IN_ON_DANGER.has(el.id)) {
           if (field) field.classList.toggle('danger-state', el.checked);
+        }
+      }
+
+      window.addEventListener('lmcp:view-refreshed', () => {
+        for (const id of [...PROTECTIVE_OFF_DANGER, ...OPT_IN_ON_DANGER]) {
+          const el = document.getElementById(id);
+          if (el instanceof HTMLInputElement) syncDownloadDangerVisual(el);
         }
       });
 

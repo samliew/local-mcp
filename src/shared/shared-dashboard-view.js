@@ -955,7 +955,6 @@ export function renderSharedDashboardView(state) {
           if (typeof window.lmcpInitCollapsibleSections === 'function') {
             window.lmcpInitCollapsibleSections();
           }
-          window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
           if (ids.includes('sec-shared-providers')) {
             lastLocalGridKey = '';
             lastCloudGridKey = '';
@@ -964,6 +963,7 @@ export function renderSharedDashboardView(state) {
           if (ids.includes('sec-shared-connector')) {
             renderSharedConnector();
           }
+          window.dispatchEvent(new CustomEvent('lmcp:view-refreshed'));
           const telemetryDetails = document.querySelector('#sec-shared-telemetry details');
           if (telemetryDetails instanceof HTMLDetailsElement && telemetryDetails.open) {
             void loadTelemetry();
@@ -1620,14 +1620,24 @@ export function renderSharedDashboardView(state) {
                 await refreshSharedView(['sec-services']);
               } else if (action === 'toggle-pause') {
                 const paused = el.getAttribute('data-paused') === 'true';
-                await window.lmcpPostJson('/api/pause', { paused });
-                window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
-                await refreshSharedView(['sec-overview', 'sec-services']);
+                const pausedBanner = document.getElementById('global-paused-banner');
+                const prevBannerHidden = pausedBanner ? pausedBanner.classList.contains('hidden') : null;
+                if (pausedBanner) pausedBanner.classList.toggle('hidden', !paused);
+                try {
+                  await window.lmcpPostJson('/api/pause', { paused });
+                  window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
+                  await refreshSharedView(['sec-overview', 'sec-services']);
+                } catch (pauseErr) {
+                  if (pausedBanner && prevBannerHidden !== null) {
+                    pausedBanner.classList.toggle('hidden', prevBannerHidden);
+                  }
+                  throw pauseErr;
+                }
               } else if (action === 'toggle-funnel') {
                 const enabled = el.getAttribute('data-enabled') === 'true';
                 await window.lmcpPostJson('/api/funnel', { enabled });
                 window.showToast(enabled ? 'Public Access enabled' : 'Public Access disabled');
-                await refreshSharedView(['sec-overview', 'sec-setup', 'sec-tunnel-link', 'sec-shared-connector', 'sec-shared-settings']);
+                await refreshSharedView(['sec-overview', 'sec-setup', 'sec-shared-connector', 'sec-shared-settings']);
               } else if (action === 'regenerate-tunnel') {
                 await window.lmcpPostJson('/api/tunnel/regenerate', {});
                 window.showToast('Quick Tunnel regenerated');
@@ -1645,6 +1655,13 @@ export function renderSharedDashboardView(state) {
                 const prevAriaPressed = el.getAttribute('aria-pressed') || '';
                 const prevSpanText = roSpan ? roSpan.textContent : null;
                 const prevGlobalRo = Boolean(sharedSettingsState && sharedSettingsState.readOnlyMode);
+                const prevElevStates =
+                  key === 'readOnlyMode'
+                    ? Array.from(document.querySelectorAll('button[data-action="toggle-elevated"]')).map((b) => ({
+                        btn: b,
+                        disabled: b instanceof HTMLButtonElement ? b.disabled : false,
+                      }))
+                    : [];
                 if (key === 'readOnlyMode') {
                   if (postureEl) postureEl.textContent = value ? 'READ-ONLY' : 'STANDARD';
                   if (postureCard) {
@@ -1655,6 +1672,11 @@ export function renderSharedDashboardView(state) {
                   el.setAttribute('data-value', value ? 'false' : 'true');
                   el.setAttribute('aria-pressed', value ? 'true' : 'false');
                   if (roSpan) roSpan.textContent = 'Global Read-Only: ' + (value ? 'ON' : 'OFF');
+                  for (const { btn: eb } of prevElevStates) {
+                    if (eb instanceof HTMLButtonElement) {
+                      eb.disabled = Boolean(value) || eb.getAttribute('data-loopback-locked') === 'true';
+                    }
+                  }
                   syncElevatedTaskControls(value);
                 }
                 try {
@@ -1669,6 +1691,9 @@ export function renderSharedDashboardView(state) {
                     el.setAttribute('data-value', prevDataValue);
                     if (prevAriaPressed) el.setAttribute('aria-pressed', prevAriaPressed);
                     if (roSpan && prevSpanText !== null) roSpan.textContent = prevSpanText;
+                    for (const { btn: eb, disabled: wasDisabled } of prevElevStates) {
+                      if (eb instanceof HTMLButtonElement) eb.disabled = wasDisabled;
+                    }
                     syncElevatedTaskControls(prevGlobalRo);
                   }
                   throw err;
@@ -1976,6 +2001,7 @@ export function renderSharedDashboardView(state) {
             await refreshSharedView();
           } else if (el.id === 'set-startup' && el instanceof HTMLInputElement) {
             const next = el.checked;
+            const prevDisabled = el.disabled;
             el.disabled = true;
             try {
               await window.lmcpPostJson('/api/startup', { enabled: next });
@@ -1985,7 +2011,7 @@ export function renderSharedDashboardView(state) {
               el.checked = !next;
               throw startupErr;
             } finally {
-              el.disabled = false;
+              el.disabled = prevDisabled;
             }
           } else if (el.hasAttribute('data-shared-setting')) {
             const key = el.getAttribute('data-shared-setting') || '';
@@ -2010,7 +2036,7 @@ export function renderSharedDashboardView(state) {
                 }
               }
             } else if (el instanceof HTMLInputElement && el.type === 'number') {
-              prevVal = el.defaultValue || '';
+              prevVal = el.dataset.prevValue !== undefined ? el.dataset.prevValue : el.defaultValue || '';
               if (el.value.trim() === '') return;
               const minVal = el.min !== '' ? Number(el.min) : 1;
               const maxVal = el.max !== '' ? Number(el.max) : 365;
@@ -2019,7 +2045,7 @@ export function renderSharedDashboardView(state) {
               value = Math.max(minVal, Math.min(maxVal, raw));
               el.value = String(value);
             } else if (el instanceof HTMLInputElement && el.type === 'text') {
-              prevVal = el.defaultValue || '';
+              prevVal = el.dataset.prevValue !== undefined ? el.dataset.prevValue : el.defaultValue || '';
               value = el.value.trim();
               el.value = value;
             } else {
@@ -2029,6 +2055,10 @@ export function renderSharedDashboardView(state) {
             if (el instanceof HTMLInputElement) el.disabled = true;
             try {
               await window.lmcpPostJson('/api/shared/settings', { [key]: value });
+              if (el instanceof HTMLInputElement && el.type !== 'checkbox') {
+                el.dataset.prevValue = String(value);
+                el.defaultValue = String(value);
+              }
               window.showToast('Shared setting saved');
               await refreshSharedView();
             } catch (settingErr) {
@@ -2756,7 +2786,10 @@ export function renderSharedDashboardView(state) {
           '</table></div>';
       }
 
+      const providerToggleInFlight = new Set();
       async function toggleProviderEnabled(providerId, enabled) {
+        if (providerToggleInFlight.has(providerId)) return;
+        providerToggleInFlight.add(providerId);
         const prevDisabled = Array.isArray(sharedSettingsState?.agentDisabledProviders)
           ? [...sharedSettingsState.agentDisabledProviders]
           : [];
@@ -2781,6 +2814,8 @@ export function renderSharedDashboardView(state) {
           }
           renderSharedProviderGrids();
           window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          providerToggleInFlight.delete(providerId);
         }
       }
 

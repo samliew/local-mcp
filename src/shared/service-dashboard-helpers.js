@@ -964,8 +964,9 @@ export function renderToolTogglesHtml(
           }
           const tooltip = desc && reason ? desc + ' ' + reason : reason || desc;
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
+          const roAllowedAttr = g.key === 'read' || t.readOnlyAllowed ? ' data-ro-allowed="true"' : '';
           return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}" data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}" data-tool="${escapeHtml(t.name)}"${roAllowedAttr} ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
@@ -1641,6 +1642,7 @@ export function renderTaskAgentClientScript(opts) {
       });
 
       window.addEventListener('lmcp:view-refreshed', () => {
+        if (currentTa) syncTaskAgentInputs(currentTa, false);
         updateTaskAgentStatus();
         renderTaskAgentOrders();
       });
@@ -1995,6 +1997,22 @@ export function renderServiceClientScript(opts) {
           btn.textContent = 'Read-Only: ' + (val ? 'ON' : 'OFF');
           btn.classList.toggle('warn', val);
         }
+        const prevWriteToolStates = [];
+        document.querySelectorAll('input[data-action="toggle-tool"]:not([data-ro-allowed="true"])').forEach((cb) => {
+          if (cb instanceof HTMLInputElement) {
+            const item = cb.closest('.tool-toggle-item');
+            prevWriteToolStates.push({
+              cb,
+              disabled: cb.disabled,
+              checked: cb.checked,
+              item,
+              itemDisabled: item ? item.classList.contains('disabled') : false,
+            });
+            cb.disabled = Boolean(val);
+            if (val) cb.checked = false;
+            if (item) item.classList.toggle('disabled', Boolean(val) || !cb.checked);
+          }
+        });
         if (card) {
           card.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
           card.classList.add(val ? 'status-warn' : 'status-info');
@@ -2007,6 +2025,11 @@ export function renderServiceClientScript(opts) {
             else btn.setAttribute('aria-pressed', prevAriaPressed);
             if (prevBtnText !== null) btn.textContent = prevBtnText;
             btn.classList.toggle('warn', prevBtnWarn);
+          }
+          for (const st of prevWriteToolStates) {
+            st.cb.disabled = st.disabled;
+            st.cb.checked = st.checked;
+            if (st.item) st.item.classList.toggle('disabled', st.itemDisabled);
           }
           if (card && prevCardClass !== null) card.className = prevCardClass;
           if (metricEl && prevMetricText !== null) metricEl.textContent = prevMetricText;
@@ -2328,8 +2351,13 @@ export function renderServiceClientScript(opts) {
             (cb) => cb instanceof HTMLInputElement && !cb.disabled
           );
           if (childCbs.length === 0) return;
-          const prevStates = childCbs.map((cb) => ({ cb, checked: cb.checked, tool: cb.getAttribute('data-tool') || '' }));
-          const prevDisabledSnapshot = new Set(currentDisabledTools);
+          const prevStates = childCbs.map((cb) => ({
+            cb,
+            checked: cb.checked,
+            disabled: cb.disabled,
+            tool: cb.getAttribute('data-tool') || '',
+          }));
+          const prevTargetDisabled = target.disabled;
           for (const { cb, tool } of prevStates) {
             cb.checked = nextChecked;
             const pill = cb.closest('.tool-toggle-item');
@@ -2343,14 +2371,17 @@ export function renderServiceClientScript(opts) {
           target.disabled = true;
           for (const { cb } of prevStates) cb.disabled = true;
           void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
-            target.disabled = false;
-            for (const { cb } of prevStates) cb.disabled = false;
+            target.disabled = prevTargetDisabled;
+            for (const { cb, disabled: wasDisabled } of prevStates) cb.disabled = wasDisabled;
             if (!ok) {
-              currentDisabledTools = prevDisabledSnapshot;
-              for (const { cb, checked } of prevStates) {
+              for (const { cb, checked, tool } of prevStates) {
                 cb.checked = checked;
                 const pill = cb.closest('.tool-toggle-item');
                 if (pill) pill.classList.toggle('disabled', !checked);
+                if (tool) {
+                  if (checked) currentDisabledTools.delete(tool);
+                  else currentDisabledTools.add(tool);
+                }
               }
               syncToolGroupCheckboxes(panel);
             }
@@ -2368,9 +2399,10 @@ export function renderServiceClientScript(opts) {
           const prevTitleText = titleEl ? titleEl.textContent : null;
           const rollbackRo = isRoToggle ? applyReadOnlyOverviewState(target.checked) : null;
           const patchPayload = collectAutoSavePatch();
+          const prevDisabled = isCheckbox ? target.disabled : false;
           if (isCheckbox) target.disabled = true;
           void saveSettings(patchPayload).then((ok) => {
-            if (isCheckbox) target.disabled = false;
+            if (isCheckbox) target.disabled = prevDisabled;
             if (!ok) {
               if (rollbackRo) rollbackRo();
               if (isCheckbox && prevChecked !== null) {
@@ -2490,6 +2522,7 @@ export function renderServiceClientScript(opts) {
           const prevRoCb = roCb instanceof HTMLInputElement ? roCb.checked : null;
           if (roCb instanceof HTMLInputElement) roCb.checked = val;
           const rollback = applyReadOnlyOverviewState(val);
+          const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             const ok = await saveSettings({ readOnly: val });
@@ -2498,7 +2531,7 @@ export function renderServiceClientScript(opts) {
               rollback();
             }
           } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
           }
           return;
         }
@@ -2546,6 +2579,7 @@ export function renderServiceClientScript(opts) {
           const statusCard = metricEl ? metricEl.closest('.overview-card') : btn.closest('.overview-card');
           const prevCardClass = statusCard ? statusCard.className : null;
           const prevDanger = btn.classList.contains('danger');
+          const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           setToggleBtnState(enabled);
           if (metricEl && prevMetricText !== 'STOPPED') {
@@ -2593,7 +2627,7 @@ export function renderServiceClientScript(opts) {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }
           } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
           }
           return;
         }
@@ -2655,6 +2689,8 @@ export function renderServiceClientScript(opts) {
           const pageId = (secSetup && secSetup.getAttribute('data-setup-page')) || SERVICE_ID;
           const prevSecHidden = secSetup ? secSetup.classList.contains('hidden') : null;
           const prevBtnHidden = reopenBtn ? reopenBtn.classList.contains('hidden') : null;
+          const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
           if (secSetup) secSetup.classList.toggle('hidden', dismissed);
           if (reopenBtn) reopenBtn.classList.toggle('hidden', !dismissed);
           try {
@@ -2668,6 +2704,8 @@ export function renderServiceClientScript(opts) {
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
           }
           return;
         }
@@ -2675,6 +2713,8 @@ export function renderServiceClientScript(opts) {
           const stepId = btn.getAttribute('data-step-id');
           const stepVal = btn.getAttribute('data-step-val') || 'done';
           if (!stepId) return;
+          const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             await window.lmcpPostJson('/api/settings', { dashboardSetupSteps: { [stepId]: stepVal } });
             await refreshView();
@@ -2682,6 +2722,8 @@ export function renderServiceClientScript(opts) {
             if (typeof window.showToast === 'function') {
               window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
             }
+          } finally {
+            if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
           }
           return;
         }
