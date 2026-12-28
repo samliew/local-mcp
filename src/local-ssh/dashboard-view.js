@@ -9,6 +9,7 @@ import {
   renderEmptyTableRowHtml,
   renderFormModalHtml,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -408,6 +409,7 @@ export function renderSshDashboardHtml(state) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'ssh', enableOpenApi: Boolean(state.openApiEnabled), openApiUrl })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'ssh', currentProfile: /** @type {any} */ (state).toolsetProfile || /** @type {any} */ (state.settings)?.services?.ssh?.toolsetProfile, disabled: effectiveReadOnly })}
           ${renderToolTogglesHtml(
             tools,
             disabledTools,

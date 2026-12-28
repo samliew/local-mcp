@@ -2735,6 +2735,45 @@ export function renderServiceClientScript(opts) {
         ${opts.extraActionsJs ?? ''}
       });
 
+      const wiredToolsetProfiles = new WeakSet();
+      function wireToolsetProfileControls() {
+        document.querySelectorAll('select[data-toolset-profile-service]').forEach((sel) => {
+          if (!(sel instanceof HTMLSelectElement) || wiredToolsetProfiles.has(sel)) return;
+          wiredToolsetProfiles.add(sel);
+          let inFlight = false;
+          let prevVal = sel.value;
+          sel.addEventListener('change', async () => {
+            if (inFlight) {
+              sel.value = prevVal;
+              return;
+            }
+            const nextVal = sel.value;
+            const svcId = sel.getAttribute('data-toolset-profile-service') || SERVICE_ID;
+            const statusEl = document.getElementById('toolset-profile-status-' + svcId);
+            const prevDisabled = Boolean(sel.disabled);
+            inFlight = true;
+            sel.disabled = true;
+            if (statusEl) statusEl.textContent = 'Updating toolset profile...';
+            try {
+              await window.lmcpPostJson('/api/settings', { services: { [svcId]: { toolsetProfile: nextVal } } });
+              prevVal = nextVal;
+              if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
+              window.showToast('Toolset profile updated to ' + nextVal, { type: 'success' });
+              await refreshView();
+            } catch (err) {
+              sel.value = prevVal;
+              if (statusEl) statusEl.textContent = 'Failed to update toolset profile.';
+              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            } finally {
+              inFlight = false;
+              sel.disabled = prevDisabled;
+            }
+          });
+        });
+      }
+      wireToolsetProfileControls();
+      window.addEventListener('lmcp:view-refreshed', wireToolsetProfileControls);
+
       window.lmcpRefreshView = refreshView;
       window.lmcpRunConfirmToggle = async function lmcpRunConfirmToggle(opts) {
         const el = opts && opts.el;

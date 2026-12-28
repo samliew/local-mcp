@@ -7,6 +7,7 @@ import {
   renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderPresetEditorClientJs,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
@@ -287,6 +288,7 @@ export function renderTerminalDashboardView(state) {
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'terminal', currentProfile: /** @type {any} */ (state).toolsetProfile || /** @type {any} */ (state.settings)?.services?.terminal?.toolsetProfile, disabled: effectiveRo })}
           ${renderToolTogglesHtml(
             state.registeredTools ?? [],
             state.disabledTools ?? [],

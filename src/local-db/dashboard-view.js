@@ -17,6 +17,7 @@ import {
   renderExtraToolsCardHtml,
   renderFormModalHtml,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -693,6 +694,7 @@ export function renderDbDashboardView(data) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'db', enableOpenApi, openApiUrl })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'db', currentProfile: /** @type {any} */ (data).toolsetProfile || /** @type {any} */ (data.settings)?.services?.db?.toolsetProfile, disabled: effectiveReadOnly })}
           ${renderToolTogglesHtml(
             tools,
             disabledTools,

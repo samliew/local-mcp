@@ -1,6 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 import { startAutoRefresh } from '../../src/shared/mcp-app-shell.js';
 import {
   renderTelemetrySparklineHtml,
@@ -58,4 +63,22 @@ test('Phase 12: toolsetProfile selector, telemetry sparklines, and dedicated loc
   assert.ok(html.includes('data-browser-dedicated-view="true"'));
   assert.ok(html.includes('new WeakSet()'));
   assert.ok(html.includes('data-toolset-profile-service="browser"'));
+});
+
+test('Phase 4 parity: all 9 service dashboard views wire renderToolsetProfileControlHtml', async () => {
+  const serviceFiles = [
+    'src/local-browser/dashboard-view.js',
+    'src/local-folder/dashboard-view.js',
+    'src/local-terminal/dashboard-view.js',
+    'src/local-desktop/dashboard-view.js',
+    'src/local-download/dashboard-view.js',
+    'src/local-connector/dashboard-view.js',
+    'src/local-db/dashboard-view.js',
+    'src/local-automation/dashboard-view.js',
+    'src/local-ssh/dashboard-view.js',
+  ];
+  for (const fp of serviceFiles) {
+    const src = await fs.readFile(path.join(ROOT, fp), 'utf8');
+    assert.ok(src.includes('renderToolsetProfileControlHtml'), `${fp} should render toolsetProfile control`);
+  }
 });

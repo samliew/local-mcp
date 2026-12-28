@@ -24,6 +24,7 @@ import {
   renderLogLinesHtml,
   renderLogViewerClientScript,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -922,6 +923,7 @@ export function renderDownloadDashboardView(state) {
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'download', currentProfile: /** @type {any} */ (state).toolsetProfile || /** @type {any} */ (state.settings)?.services?.download?.toolsetProfile, disabled: effectiveRo })}
           ${renderToolTogglesHtml(
             allRegistered,
             state.disabledTools ?? [],

@@ -17,6 +17,7 @@ import {
   renderTaskAgentSectionHtml,
   renderTelemetrySection,
   renderToolTogglesHtml,
+  renderToolsetProfileControlHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
 import { resolvePageSetupDismissed } from '../shared/settings-store.js';
@@ -268,7 +269,8 @@ export function renderFolderDashboardView(state) {
   const toolTogglesHtml =
     toolCatalog.length === 0
       ? ''
-      : renderToolTogglesHtml(toolCatalog, state.disabledTools ?? [], false, blockedFolderTools, toolGroupsMeta, {
+      : `${renderToolsetProfileControlHtml({ serviceId: 'folder', currentProfile: /** @type {any} */ (state).toolsetProfile || /** @type {any} */ (state.settings)?.services?.folder?.toolsetProfile, disabled: Boolean(state.readOnly || state.globalReadOnly) })}\n` +
+        renderToolTogglesHtml(toolCatalog, state.disabledTools ?? [], false, blockedFolderTools, toolGroupsMeta, {
           globalReadOnly: Boolean(state.globalReadOnly),
           blockedReasons: folderBlockedReasons,
           descriptions: TOOL_LAYMAN_DESCRIPTIONS,

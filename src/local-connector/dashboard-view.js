@@ -16,6 +16,7 @@ import {
   renderExtraToolsCardHtml,
   renderFormModalHtml,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -1069,6 +1070,7 @@ export function renderConnectorDashboardView(state) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'connector', currentProfile: /** @type {any} */ (state).toolsetProfile || /** @type {any} */ (state.settings)?.services?.connector?.toolsetProfile, disabled: effectiveRo })}
           ${renderToolTogglesHtml(
             tools,
             disabledTools,

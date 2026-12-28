@@ -15,6 +15,7 @@ import {
   renderLogLinesHtml,
   renderLogViewerClientScript,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderReopenSetupButton,
   renderScreenshotGalleryClientScript,
   renderScreenshotGallerySectionHtml,
@@ -886,6 +887,7 @@ export function renderDesktopDashboardView(state) {
             openApiUrl: state.urls?.openApiUrl ?? null,
             useAutosaveKey: true,
           })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'desktop', currentProfile: /** @type {any} */ (state).toolsetProfile || /** @type {any} */ (state.settings)?.services?.desktop?.toolsetProfile, disabled: effectiveRo })}
           ${renderToolTogglesHtml(
             standardTools,
             state.disabledTools ?? [],

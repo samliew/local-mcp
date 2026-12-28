@@ -18,6 +18,7 @@ import {
   renderExtraToolsCardHtml,
   renderFormModalHtml,
   renderOpenApiToggleHtml,
+  renderToolsetProfileControlHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -624,6 +625,7 @@ export function renderAutomationDashboardView(data) {
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'automation', enableOpenApi, openApiUrl })}
+          ${renderToolsetProfileControlHtml({ serviceId: 'automation', currentProfile: /** @type {any} */ (data).toolsetProfile || /** @type {any} */ (data.settings)?.services?.automation?.toolsetProfile, disabled: effectiveReadOnly })}
           ${renderToolTogglesHtml(
             tools,
             disabledTools,
