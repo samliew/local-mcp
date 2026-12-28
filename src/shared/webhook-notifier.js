@@ -2,19 +2,28 @@
 import crypto from 'node:crypto';
 import { pinnedFetch } from './ssrf-guard.js';
 
-export const VALID_WEBHOOK_TYPES = /** @type {const} */ (['ntfy', 'discord', 'telegram', 'generic']);
-export const VALID_WEBHOOK_EVENTS = /** @type {const} */ (['approval_requested', 'tunnel_failed', 'job_completed']);
+export const VALID_WEBHOOK_TYPES = /** @type {const} */ (['ntfy', 'discord', 'telegram', 'slack', 'generic']);
+export const VALID_WEBHOOK_EVENTS = /** @type {const} */ ([
+  'approval_requested',
+  'tunnel_failed',
+  'job_completed',
+  'service_crashed',
+  'rate_limited',
+  'auth_failed',
+  'token_rotated',
+  'update_available',
+]);
 
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000;
 const DEFAULT_WEBHOOK_COOLDOWN_MS = 10_000;
 const MAX_WEBHOOK_RESPONSE_BYTES = 64 * 1024;
 
 /**
- * @typedef {'ntfy' | 'discord' | 'telegram' | 'generic'} WebhookTargetType
+ * @typedef {'ntfy' | 'discord' | 'telegram' | 'slack' | 'generic'} WebhookTargetType
  */
 
 /**
- * @typedef {'approval_requested' | 'tunnel_failed' | 'job_completed' | 'test'} WebhookEventName
+ * @typedef {'approval_requested' | 'tunnel_failed' | 'job_completed' | 'service_crashed' | 'rate_limited' | 'auth_failed' | 'token_rotated' | 'update_available' | 'test'} WebhookEventName
  */
 
 /**
@@ -30,7 +39,7 @@ const MAX_WEBHOOK_RESPONSE_BYTES = 64 * 1024;
 /**
  * @typedef {Object} WebhookNotifierSettings
  * @property {boolean} enabled
- * @property {Array<'approval_requested' | 'tunnel_failed' | 'job_completed'>} events
+ * @property {Array<(typeof VALID_WEBHOOK_EVENTS)[number]>} events
  * @property {WebhookTargetConfig[]} targets
  */
 
@@ -111,6 +120,36 @@ export function buildWebhookRequest(target, alert) {
       headers.authorization = `Bearer ${target.secret.trim()}`;
     }
     return { url, headers, body: message || title };
+  }
+
+  if (target.type === 'slack') {
+    const url = String(target.url || '').trim();
+    if (!url) throw new Error('Slack target requires a webhook URL.');
+    const body = JSON.stringify({
+      text: message
+        ? `*${title}*
+${message}`
+        : `*${title}*`,
+      blocks: [
+        {
+          type: 'section',
+          text: {
+            type: 'mrkdwn',
+            text: message
+              ? `*${title}*
+${message}
+_Event: \`${alert.event}\` • ${timestamp}_`
+              : `*${title}*
+_Event: \`${alert.event}\` • ${timestamp}_`,
+          },
+        },
+      ],
+    });
+    return {
+      url,
+      headers: { 'content-type': 'application/json' },
+      body,
+    };
   }
 
   if (target.type === 'discord') {

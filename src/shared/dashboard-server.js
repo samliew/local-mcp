@@ -2550,7 +2550,21 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/api/audit/export') {
         const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
-        const body = this._auditLog.exportEntries(format);
+        /** @type {import('./audit-store.js').AuditQueryFilter} */
+        const exportFilter = {};
+        const from = parsedUrl.searchParams.get('from') || parsedUrl.searchParams.get('since');
+        const to = parsedUrl.searchParams.get('to') || parsedUrl.searchParams.get('until');
+        const service = parsedUrl.searchParams.get('service');
+        const outcome = parsedUrl.searchParams.get('outcome');
+        const tool = parsedUrl.searchParams.get('tool');
+        const q = parsedUrl.searchParams.get('q');
+        if (from) exportFilter.from = from;
+        if (to) exportFilter.to = to;
+        if (service) exportFilter.service = service;
+        if (outcome) exportFilter.outcome = outcome;
+        if (tool) exportFilter.tool = tool;
+        if (q) exportFilter.q = q;
+        const body = this._auditLog.exportEntries(format, exportFilter);
         const filename = `local-mcp-audit.${format}`;
         res.writeHead(200, {
           'content-type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',

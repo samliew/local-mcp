@@ -664,16 +664,22 @@ export class AuditLog extends EventEmitter {
   }
 
   /**
-   * Exports stored audit entries as JSONL or CSV for dashboard download.
+   * Exports stored audit entries as JSONL or CSV for dashboard download, with optional filters.
    *
    * @param {'jsonl' | 'csv'} format
+   * @param {import('./audit-store.js').AuditQueryFilter} [filter]
    * @returns {string}
    */
-  exportEntries(format) {
+  exportEntries(format, filter) {
+    const hasFilter =
+      filter &&
+      typeof filter === 'object' &&
+      Object.values(filter).some((v) => v !== undefined && v !== null && v !== '');
+    const entries = hasFilter ? this.query({ ...filter, limit: filter.limit ?? 50_000 }).entries : this._entries;
     if (format === 'csv') {
       const header =
         'id,timestamp,outcome,statusCode,clientIp,httpMethod,transport,path,rpcMethod,toolName,argsSummary,durationMs,note';
-      const rows = this._entries.map((e) =>
+      const rows = entries.map((e) =>
         [
           e.id,
           e.timestamp,
@@ -694,7 +700,7 @@ export class AuditLog extends EventEmitter {
       );
       return rows.length ? `${header}\n${rows.join('\n')}\n` : `${header}\n`;
     }
-    return `${this._entries.map((e) => JSON.stringify(e)).join('\n')}${this._entries.length ? '\n' : ''}`;
+    return `${entries.map((e) => JSON.stringify(e)).join('\n')}${entries.length ? '\n' : ''}`;
   }
 
   /**

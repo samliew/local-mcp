@@ -139,6 +139,9 @@ export function formatPrometheusMetrics(snapshot, processStats = {}) {
   for (const { service, tel } of telEntries) {
     sample('lmcp_latency_ms', tel.p50Ms, { service, quantile: '0.5' });
     sample('lmcp_latency_ms', tel.p95Ms, { service, quantile: '0.95' });
+    if (tel.p99Ms !== undefined) {
+      sample('lmcp_latency_ms', tel.p99Ms, { service, quantile: '0.99' });
+    }
   }
 
   header(
@@ -183,6 +186,30 @@ export function formatPrometheusMetrics(snapshot, processStats = {}) {
   }
   header('lmcp_active_sse_sessions', 'gauge', 'Number of currently active SSE/MCP sessions.');
   sample('lmcp_active_sse_sessions', activeSse);
+
+  // Per-key usage counters (non-secret key_id only)
+  const rawKeys = Array.isArray(s.keys) ? s.keys : [];
+  if (rawKeys.length > 0) {
+    header('lmcp_key_requests_total', 'counter', 'Total MCP requests per API key ID and outcome.');
+    for (const k of rawKeys) {
+      if (!k || typeof k !== 'object') continue;
+      const keyRec = /** @type {Record<string, unknown>} */ (k);
+      const keyId = String(keyRec.id ?? 'unknown');
+      const usage =
+        keyRec.usage && typeof keyRec.usage === 'object' ? /** @type {Record<string, unknown>} */ (keyRec.usage) : {};
+      sample('lmcp_key_requests_total', usage.requests, { key_id: keyId, outcome: 'total' });
+      sample('lmcp_key_requests_total', usage.errors, { key_id: keyId, outcome: 'error' });
+      sample('lmcp_key_requests_total', usage.rateLimited, { key_id: keyId, outcome: 'rate_limited' });
+    }
+  }
+
+  // Tunnel health state
+  if (s.tunnel && typeof s.tunnel === 'object') {
+    const tun = /** @type {Record<string, unknown>} */ (s.tunnel);
+    const provider = String(tun.provider ?? 'tailscale');
+    header('lmcp_tunnel_active', 'gauge', 'Whether the configured remote tunnel is active (1) or inactive (0).');
+    sample('lmcp_tunnel_active', tun.active || tun.enabled ? 1 : 0, { provider });
+  }
 
   return `${lines.join('\n')}\n`;
 }
