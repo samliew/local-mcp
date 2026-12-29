@@ -16,6 +16,7 @@ import {
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderToolTogglesHtml,
   renderToolsetProfileControlHtml,
   sectionOpenAttr,
@@ -392,6 +393,15 @@ export function renderFolderDashboardView(state) {
       ],
       topTools: tel.topTools,
     })}
+    ${renderTelemetrySparklineHtml({
+      id: 'folder-tool-latency',
+      title: 'Tool Latency',
+      unit: ' ms',
+      values: (Array.isArray(state.audit) ? state.audit : [])
+        .map((a) => Number(/** @type {any} */ (a)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
+    })}
 
     <div id="sec-folder-mounts" class="card section">
       <details class="sec-details" data-section-id="sec-folder-mounts"${secOpen('sec-folder-mounts')}>
@@ -679,6 +689,8 @@ export function renderFolderDashboardView(state) {
         const embeddingsMode = modeEl && 'value' in modeEl ? String(modeEl.value) : 'none';
         const embeddingModel = modelEl && 'value' in modelEl ? String(modelEl.value).trim() : '';
         void (async () => {
+          const prevModeDisabled = modeEl instanceof HTMLSelectElement ? Boolean(modeEl.disabled) : false;
+          const prevModelDisabled = modelEl instanceof HTMLInputElement ? Boolean(modelEl.disabled) : false;
           if (modeEl instanceof HTMLSelectElement) modeEl.disabled = true;
           if (modelEl instanceof HTMLInputElement) modelEl.disabled = true;
           try {
@@ -697,8 +709,8 @@ export function renderFolderDashboardView(state) {
             if (modelEl instanceof HTMLInputElement) modelEl.value = prevModel;
             window.showToast('Failed to save search settings: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           } finally {
-            if (modeEl instanceof HTMLSelectElement) modeEl.disabled = false;
-            if (modelEl instanceof HTMLInputElement) modelEl.disabled = false;
+            if (modeEl instanceof HTMLSelectElement) modeEl.disabled = prevModeDisabled;
+            if (modelEl instanceof HTMLInputElement) modelEl.disabled = prevModelDisabled;
           }
         })();
         return;

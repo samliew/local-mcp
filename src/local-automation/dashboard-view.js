@@ -1123,24 +1123,19 @@ export function renderAutomationDashboardView(data) {
           danger: true,
         });
         if (!ok) return;
-        if (btn instanceof HTMLButtonElement) btn.disabled = true;
-        try {
-          const resp = await fetch('/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret', {
-            method: 'DELETE',
-            headers: { 'content-type': 'application/json', 'x-lmcp-csrf': '1' },
-            body: '{}',
-          });
-          if (!resp.ok) {
-            const errJson = await resp.json().catch(() => ({}));
-            throw new Error(errJson.error || 'HTTP ' + resp.status);
+        await window.lmcpWithButtonLock(btn instanceof HTMLButtonElement ? btn : null, async () => {
+          try {
+            await window.lmcpPostJson(
+              '/api/automation/workflows/' + encodeURIComponent(wfId) + '/webhook-secret',
+              {},
+              { method: 'DELETE', headers: { 'x-lmcp-csrf': '1' } }
+            );
+            window.showToast('Revoked webhook secret for ' + wfId, { type: 'success' });
+            await refreshView();
+          } catch (err) {
+            window.showToast('Revoke secret failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
-          window.showToast('Revoked webhook secret for ' + wfId, { type: 'success' });
-          await refreshView();
-        } catch (err) {
-          window.showToast('Revoke secret failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
-        }
+        });
         return;
       }
       if (action === 'wf-delete') {

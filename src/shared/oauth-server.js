@@ -5,7 +5,7 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { escapeHtml } from './audit-formatter.js';
 import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
-import { extractClientIp, RateLimiter } from './rate-limiter.js';
+import { extractClientIp, isLoopbackAddress, RateLimiter } from './rate-limiter.js';
 
 /**
  * @typedef {Object} OAuthClientRecord
@@ -872,10 +872,13 @@ export class OAuthServer {
       }
       if (originHeader) {
         const expectedHost = String(req.headers.host || '').toLowerCase();
-        const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
-          .split(',')[0]
-          .trim()
-          .toLowerCase();
+        const trustForwardedProto = isLoopbackAddress(req.socket?.remoteAddress || '');
+        const forwardedProto = trustForwardedProto
+          ? String(req.headers['x-forwarded-proto'] || '')
+              .split(',')[0]
+              .trim()
+              .toLowerCase()
+          : '';
         let originMatches = false;
         try {
           const parsedOrigin = new URL(originHeader);

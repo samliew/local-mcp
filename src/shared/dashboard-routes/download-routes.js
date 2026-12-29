@@ -79,6 +79,10 @@ export async function handleDownloadRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/download/settings') {
+    if (!isTrustedLocal(req)) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: download settings require loopback or allowlisted LAN.' });
+      return true;
+    }
     if (!controller.updateDownloadSettings) {
       sendJson(res, 501, { ok: false, error: 'Local Download service is not enabled.' });
       return true;
@@ -145,6 +149,10 @@ export async function handleDownloadRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/download/update-helpers') {
+    if (!isTrustedLocal(req)) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: helper updates require loopback or allowlisted LAN.' });
+      return true;
+    }
     if (!controller.updateMdmHelpers) {
       sendJson(res, 501, { ok: false, error: 'Local Download service is not enabled.' });
       return true;
@@ -164,6 +172,10 @@ export async function handleDownloadRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/download/restart') {
+    if (!isTrustedLocal(req)) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: sidecar restart requires loopback or allowlisted LAN.' });
+      return true;
+    }
     if (!controller.restartMdmSidecar) {
       sendJson(res, 501, { ok: false, error: 'Local Download service is not enabled.' });
       return true;
@@ -186,6 +198,13 @@ export async function handleDownloadRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/download/pick-folder') {
+    if (!isSameMachineRequest(req)) {
+      sendJson(res, 403, {
+        ok: false,
+        error: 'Forbidden: folder picker is restricted to same-machine loopback access.',
+      });
+      return true;
+    }
     if (!controller.pickDownloadFolder) {
       sendJson(res, 501, { ok: false, error: 'Local Download service is not enabled.' });
       return true;

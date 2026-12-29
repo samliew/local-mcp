@@ -50,12 +50,7 @@ export function renderBrowserDashboardView(navItems, state = {}) {
         sel.disabled = true;
         if (statusEl) statusEl.textContent = 'Updating toolset profile...';
         try {
-          const res = await fetch('/api/settings', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ services: { [svcId]: { toolsetProfile: nextVal } } }),
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
+          await window.lmcpPostJson('/api/settings', { services: { [svcId]: { toolsetProfile: nextVal } } });
           prevVal = nextVal;
           if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
           if (typeof window.lmcpRefreshBrowserStatus === 'function') {
@@ -78,8 +73,18 @@ export function renderBrowserDashboardView(navItems, state = {}) {
 })();
 </script>`;
   const injectedBanner = `<div class="browser-profile-bar" data-browser-dedicated-view="true" aria-label="${escapeHtml('Local Browser Toolset Profile')}">${profileControl}</div>`;
-  if (baseHtml.includes('</main>')) {
-    return baseHtml.replace('</main>', `${injectedBanner}\n</main>\n${enhancementScript}`);
+  const secAccessMarker =
+    '<div class="subpanel">\n            <div class="subpanel-title">Access &amp; Network Safety</div>';
+  let outHtml = baseHtml;
+  if (outHtml.includes(secAccessMarker)) {
+    outHtml = outHtml.replace(secAccessMarker, `${injectedBanner}\n          ${secAccessMarker}`);
+  } else if (outHtml.includes('</main>')) {
+    outHtml = outHtml.replace('</main>', `${injectedBanner}\n</main>`);
+  } else {
+    outHtml = `${outHtml}\n${injectedBanner}`;
   }
-  return `${baseHtml}\n${injectedBanner}\n${enhancementScript}`;
+  if (outHtml.includes('</main>')) {
+    return outHtml.replace('</main>', `</main>\n${enhancementScript}`);
+  }
+  return `${outHtml}\n${enhancementScript}`;
 }

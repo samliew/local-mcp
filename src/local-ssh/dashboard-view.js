@@ -16,6 +16,7 @@ import {
   renderServiceStatusCardHtml,
   renderSetupSection,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
@@ -206,6 +207,15 @@ export function renderSshDashboardHtml(state) {
         },
       ],
       topTools: Array.isArray(telemetry.topTools) ? telemetry.topTools : [],
+    })}
+    ${renderTelemetrySparklineHtml({
+      id: 'ssh-command-latency',
+      title: 'SSH Latency',
+      unit: ' ms',
+      values: auditEntries
+        .map((a) => Number(/** @type {any} */ (a)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
     })}
 
     <div id="sec-ssh-hosts" class="card section">
@@ -630,19 +640,16 @@ export function renderSshDashboardHtml(state) {
       document.addEventListener('change', handleModalInputClear);
 
       async function fetchJsonWithTimeout(url, body, timeoutMs) {
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), timeoutMs);
         try {
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: ac.signal,
-          });
-          const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
-          return { ok: res.ok, status: res.status, data };
-        } finally {
-          clearTimeout(timer);
+          const data = await window.lmcpPostJson(url, body, timeoutMs);
+          return { ok: true, status: 200, data };
+        } catch (err) {
+          if (err && typeof err === 'object' && 'status' in err) {
+            const status = Number(err.status) || 500;
+            const data = err.data && typeof err.data === 'object' ? err.data : { ok: false, error: err.message || ('HTTP ' + status) };
+            return { ok: false, status, data };
+          }
+          throw err;
         }
       }
 

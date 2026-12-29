@@ -457,6 +457,7 @@ function renderDownloadWidgetsScript(opts) {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean);
+          const prevDisabled = Boolean(el.disabled);
           el.disabled = true;
           try {
             await window.lmcpPostJson('/api/download/settings', { allowedDownloadDirs: dirs });
@@ -472,7 +473,7 @@ function renderDownloadWidgetsScript(opts) {
               window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
             }
           } finally {
-            el.disabled = false;
+            el.disabled = prevDisabled;
           }
           return;
         }
@@ -484,6 +485,7 @@ function renderDownloadWidgetsScript(opts) {
             el.value = prevVal;
             return;
           }
+          const prevDisabled = Boolean(el.disabled);
           el.disabled = true;
           try {
             await window.lmcpPostJson('/api/download/settings', { minFreeDiskBytes: mib * 1024 * 1024 });
@@ -499,7 +501,7 @@ function renderDownloadWidgetsScript(opts) {
               window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
             }
           } finally {
-            el.disabled = false;
+            el.disabled = prevDisabled;
           }
           return;
         }

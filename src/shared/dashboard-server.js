@@ -572,15 +572,36 @@ export function getLanDashboardUrls(port) {
 }
 
 /**
+ * Returns true if `ip` matches any local host network interface address.
+ *
+ * @param {string} ip
+ * @returns {boolean}
+ */
+function isLocalHostInterfaceIp(ip) {
+  const normalizedTarget = normalizeIp(ip);
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (info.address && normalizeIp(info.address) === normalizedTarget) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Validates that the HTTP `Host` header targets loopback (or an allowed LAN host
  * when `lanEnabled` is true) on the bound dashboard port, defending against DNS rebinding.
  *
  * @param {string | undefined} hostHeader
  * @param {number} boundPort
  * @param {boolean} [lanEnabled]
+ * @param {string} [lanAllowlist]
  * @returns {boolean}
  */
-export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false) {
+export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false, lanAllowlist = '') {
   if (!hostHeader) return false;
   const normalized = hostHeader.trim().toLowerCase();
   if (
@@ -595,12 +616,17 @@ export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false
   const portSuffix = `:${boundPort}`;
   if (!normalized.endsWith(portSuffix)) return false;
   const hostPart = normalized.slice(0, -portSuffix.length);
+  const hasAllowlist = hasExplicitLanAllowlist(lanAllowlist);
   if (hostPart.startsWith('[') && hostPart.endsWith(']')) {
     const inner = normalizeIp(hostPart.slice(1, -1));
-    return net.isIPv6(inner) && isPrivateLanIp(inner);
+    if (!net.isIPv6(inner) || !isPrivateLanIp(inner)) return false;
+    return !hasAllowlist || isAllowedDashboardClientIp(inner, true, lanAllowlist) || isLocalHostInterfaceIp(inner);
   }
   if (net.isIPv4(hostPart)) {
-    return isPrivateLanIp(hostPart);
+    if (!isPrivateLanIp(hostPart)) return false;
+    return (
+      !hasAllowlist || isAllowedDashboardClientIp(hostPart, true, lanAllowlist) || isLocalHostInterfaceIp(hostPart)
+    );
   }
   const machineHost = os.hostname().trim().toLowerCase();
   return Boolean(machineHost) && (hostPart === machineHost || hostPart === `${machineHost}.local`);
@@ -615,6 +641,7 @@ export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false
  * @param {boolean} [isMutation]
  * @param {boolean} [lanEnabled]
  * @param {boolean} [requireJsonContentType]
+ * @param {string} [lanAllowlist]
  * @returns {boolean}
  */
 export function isAllowedMutationOrigin(
@@ -622,7 +649,8 @@ export function isAllowedMutationOrigin(
   boundPort,
   isMutation = true,
   lanEnabled = false,
-  requireJsonContentType = true
+  requireJsonContentType = true,
+  lanAllowlist = ''
 ) {
   const fetchSite = headers['sec-fetch-site'];
   if (typeof fetchSite === 'string') {
@@ -640,7 +668,9 @@ export function isAllowedMutationOrigin(
       normalized === `http://[::1]:${boundPort}`;
     const hostHeader = typeof headers.host === 'string' ? headers.host.trim().toLowerCase() : '';
     const isSameLanOrigin =
-      lanEnabled && isAllowedDashboardHost(hostHeader, boundPort, true) && normalized === `http://${hostHeader}`;
+      lanEnabled &&
+      isAllowedDashboardHost(hostHeader, boundPort, true, lanAllowlist) &&
+      normalized === `http://${hostHeader}`;
     if (!isLoopbackOrigin && !isSameLanOrigin) {
       return false;
     }
@@ -1453,7 +1483,7 @@ export class DashboardServer {
       return;
     }
     const boundPort = this.getPort();
-    if (!isAllowedDashboardHost(req.headers.host, boundPort, this.lanEnabled)) {
+    if (!isAllowedDashboardHost(req.headers.host, boundPort, this.lanEnabled, this.lanAllowlist)) {
       sendJson(res, 403, { error: 'Forbidden: invalid Host header for dashboard.' });
       return;
     }
@@ -1482,7 +1512,16 @@ export class DashboardServer {
           method === 'DELETE' &&
           !req.headers['transfer-encoding'] &&
           (!Number.isFinite(contentLength) || contentLength === 0);
-        if (!isAllowedMutationOrigin(req.headers, boundPort, isMutation, this.lanEnabled, !isBodylessDelete)) {
+        if (
+          !isAllowedMutationOrigin(
+            req.headers,
+            boundPort,
+            isMutation,
+            this.lanEnabled,
+            !isBodylessDelete,
+            this.lanAllowlist
+          )
+        ) {
           sendJson(res, 403, { error: 'Forbidden: cross-origin or non-JSON API request blocked.' });
           return;
         }
@@ -1611,7 +1650,10 @@ export class DashboardServer {
 
       if (method === 'GET' && pathname === '/metrics') {
         if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Prometheus /metrics endpoint is restricted to loopback requests only.' });
+          sendJson(res, 403, {
+            error:
+              'Prometheus /metrics endpoint is restricted to same-machine loopback or allowlisted LAN IP requests.',
+          });
           return;
         }
         const status = this._controller.getMetricsSnapshot
@@ -4219,7 +4261,9 @@ export class DashboardServer {
 
       if (method === 'POST' && pathname === '/api/shutdown') {
         if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: shutdown is restricted to same-machine loopback access.' });
+          sendJson(res, 403, {
+            error: 'Forbidden: shutdown is restricted to same-machine loopback or allowlisted LAN IP access.',
+          });
           return;
         }
         sendJson(res, 200, { ok: true, message: 'Shutting down gracefully.' });

@@ -1,12 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { createFakeChildProcess } from '../helpers/test-utils.js';
 import { MdmCliClient, MdmIpcClient } from '../../src/local-download/mdm-client.js';
 import {
   DEFAULT_MDM_VERSION,
@@ -82,20 +81,7 @@ async function startFakeMdmServer(token, hooks = {}) {
  * @param {number} pid
  */
 function createFakeChild(pid) {
-  const child = Object.assign(new EventEmitter(), {
-    pid,
-    exitCode: /** @type {number | null} */ (null),
-    signalCode: /** @type {NodeJS.Signals | null} */ (null),
-    stdout: new PassThrough(),
-    stderr: new PassThrough(),
-    triggerExit(/** @type {number | null} */ code = 0, /** @type {NodeJS.Signals | null} */ signal = null) {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      child.exitCode = code;
-      child.signalCode = signal;
-      child.emit('exit', code, signal);
-    },
-  });
-  return child;
+  return createFakeChildProcess({ pid, streamPipes: true });
 }
 
 describe('redactMdmLog', () => {

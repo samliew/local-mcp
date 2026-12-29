@@ -15,8 +15,10 @@ import { createMockRes } from '../helpers/test-utils.js';
  *   pathname: string,
  *   query?: string,
  *   body?: Record<string, unknown>,
+ *   readJsonBodyError?: Error,
  *   controller?: Record<string, any>,
  *   isSameMachine?: boolean,
+ *   isTrustedLocal?: boolean,
  *   isMaintenanceAuthorized?: boolean,
  * }} opts
  */
@@ -42,7 +44,10 @@ function makeCtx(opts) {
     parsedUrl: new URL(fullUrl),
     controller: opts.controller ?? {},
     broadcastState: (snap) => broadcasts.push(snap),
-    readJsonBody: async () => opts.body ?? {},
+    readJsonBody: async () => {
+      if (opts.readJsonBodyError) throw opts.readJsonBodyError;
+      return opts.body ?? {};
+    },
     sendJson: (_r, status, payload) => {
       sent.push({ status, payload });
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -55,6 +60,8 @@ function makeCtx(opts) {
     },
     formatSafeErrorMessage: (err) => (err instanceof Error ? err.message : String(err)),
     isSameMachineRequest: () => opts.isSameMachine !== false,
+    isTrustedLocalRequest: () =>
+      opts.isTrustedLocal !== undefined ? opts.isTrustedLocal : opts.isSameMachine !== false,
     isMaintenanceAuthorized: () =>
       opts.isMaintenanceAuthorized !== undefined ? opts.isMaintenanceAuthorized : opts.isSameMachine !== false,
     normalizeIp: (ip) => ip,
@@ -155,5 +162,106 @@ describe('Dashboard route handlers (automation, db, connector, download)', () =>
     assert.equal(await handleDownloadRoutes(installOk.ctx), true);
     assert.equal(installOk.sent[0].status, 200);
     assert.equal(installOk.broadcasts.length, 1);
+  });
+
+  it('handleDownloadRoutes enforces 403 trust guards on all mutating endpoints and propagates 400 body errors', async () => {
+    const guardedRoutes = [
+      '/api/download/settings',
+      '/api/download/install',
+      '/api/download/update-helpers',
+      '/api/download/restart',
+      '/api/download/pick-folder',
+    ];
+    for (const pathname of guardedRoutes) {
+      let called = false;
+      const untrusted = makeCtx({
+        method: 'POST',
+        pathname,
+        isSameMachine: false,
+        isTrustedLocal: false,
+        controller: {
+          updateDownloadSettings: async () => {
+            called = true;
+            return { ok: true };
+          },
+          installMdmSidecar: async () => {
+            called = true;
+            return { ok: true };
+          },
+          updateMdmHelpers: async () => {
+            called = true;
+            return { ok: true };
+          },
+          restartMdmSidecar: async () => {
+            called = true;
+            return { ok: true };
+          },
+          pickDownloadFolder: async () => {
+            called = true;
+            return { ok: true };
+          },
+        },
+      });
+      assert.equal(await handleDownloadRoutes(untrusted.ctx), true, `${pathname} should be handled`);
+      assert.equal(untrusted.sent[0].status, 403, `${pathname} must return 403 for untrusted LAN`);
+      assert.equal(called, false, `${pathname} must not invoke controller when 403`);
+    }
+
+    const badJsonErr = Object.assign(new Error('Invalid JSON body'), { statusCode: 400 });
+    const badBody = makeCtx({
+      method: 'POST',
+      pathname: '/api/download/settings',
+      readJsonBodyError: badJsonErr,
+      controller: { updateDownloadSettings: async () => ({ ok: true }) },
+    });
+    assert.equal(await handleDownloadRoutes(badBody.ctx), true);
+    assert.equal(badBody.sent[0].status, 400);
+    assert.match(String(/** @type {any} */ (badBody.sent[0].payload).error), /Invalid JSON body/);
+  });
+
+  it('propagates controller statusCode and 500 errors across automation, db, and connector routes', async () => {
+    const badCron = makeCtx({ method: 'GET', pathname: '/api/automation/cron-preview', query: 'expr=not+a+cron' });
+    assert.equal(await handleAutomationRoutes(badCron.ctx), true);
+    assert.equal(badCron.sent[0].status, 200);
+    assert.equal(/** @type {any} */ (badCron.sent[0].payload).valid, false);
+
+    const autoErr = makeCtx({
+      method: 'POST',
+      pathname: '/api/automation/settings',
+      controller: {
+        updateAutomationSettings: async () => {
+          throw Object.assign(new Error('Invalid maxSteps'), { statusCode: 400 });
+        },
+      },
+    });
+    assert.equal(await handleAutomationRoutes(autoErr.ctx), true);
+    assert.equal(autoErr.sent[0].status, 400);
+    assert.equal(/** @type {any} */ (autoErr.sent[0].payload).error, 'Invalid maxSteps');
+
+    const dbErr = makeCtx({
+      method: 'POST',
+      pathname: '/api/db/settings',
+      controller: {
+        updateDbSettings: async () => {
+          throw Object.assign(new Error('Invalid maxRows'), { statusCode: 400 });
+        },
+      },
+    });
+    assert.equal(await handleDbRoutes(dbErr.ctx), true);
+    assert.equal(dbErr.sent[0].status, 400);
+    assert.equal(/** @type {any} */ (dbErr.sent[0].payload).error, 'Invalid maxRows');
+
+    const connErr = makeCtx({
+      method: 'POST',
+      pathname: '/api/connector/settings',
+      controller: {
+        updateConnectorSettings: async () => {
+          throw new Error('Disk full');
+        },
+      },
+    });
+    assert.equal(await handleConnectorRoutes(connErr.ctx), true);
+    assert.equal(connErr.sent[0].status, 400);
+    assert.equal(/** @type {any} */ (connErr.sent[0].payload).error, 'Disk full');
   });
 });

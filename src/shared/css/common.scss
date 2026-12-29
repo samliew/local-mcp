@@ -75,6 +75,10 @@ h6 {
   font-weight: 500;
 }
 
+summary::-webkit-details-marker {
+  display: none;
+}
+
 h1,
 h2,
 h3,
@@ -975,10 +979,6 @@ details.sec-details {
     align-items: center;
     justify-content: space-between;
     user-select: none;
-
-    &::-webkit-details-marker {
-      display: none;
-    }
   }
 
   .chevron {
@@ -2317,10 +2317,6 @@ select.w-auto,
   font-size: 13px;
   flex-wrap: wrap;
 
-  &::-webkit-details-marker {
-    display: none;
-  }
-
   &:hover {
     background: var(--surface-2);
   }
@@ -3582,10 +3578,6 @@ dialog.lmcp-diff-dialog {
     gap: 10px;
     cursor: pointer;
     user-select: none;
-
-    &::-webkit-details-marker {
-      display: none;
-    }
   }
 
   &[open] > summary.setup-compact-summary .chevron {
@@ -4558,6 +4550,11 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
     gap: 8px;
   }
 
+  .summary-left {
+    font-size: 12.5px;
+    letter-spacing: 0.03em;
+  }
+
   .setup-compact-left {
     flex: 1 1 auto;
     min-width: 0;
@@ -4565,8 +4562,6 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
     flex-wrap: nowrap;
 
     .summary-left {
-      font-size: 12.5px;
-      letter-spacing: 0.03em;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -4582,11 +4577,6 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   .section-summary {
     min-height: 36px;
     gap: 6px;
-
-    .summary-left {
-      font-size: 12.5px;
-      letter-spacing: 0.03em;
-    }
   }
 
   .sec-body {
@@ -4873,14 +4863,6 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
 @media (max-width: 420px) {
   .hub-quick-links {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .sse-pill.warn {
-    padding: 5px 7px;
-
-    .sse-label-text {
-      display: none;
-    }
   }
 }
 

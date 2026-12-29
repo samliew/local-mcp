@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { redactToken } from '../shared/keyring-store.js';
 import { processRegistry } from '../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
@@ -945,23 +946,24 @@ export class PlaywrightManager extends EventEmitter {
       ...(spawnEnv ? { env: spawnEnv } : {}),
     };
 
+    const safePwArgsText = redactInlineCredentials(pwArgs.join(' '));
     if (customCmd) {
       if (customCmd.endsWith('.js') || customCmd.endsWith('.mjs')) {
-        this._appendLog('system', `Starting custom Playwright script: node ${customCmd} ${pwArgs.join(' ')}`);
+        this._appendLog('system', `Starting custom Playwright script: node ${customCmd} ${safePwArgsText}`);
         child = spawn(process.execPath, [customCmd, ...pwArgs], {
           ...baseSpawnOpts,
           windowsHide: true,
         });
       } else if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(customCmd)) {
         const innerCmd = [customCmd, ...pwArgs].map(quoteWindowsCmdArg).join(' ');
-        this._appendLog('system', `Starting custom Playwright command: ${innerCmd}`);
+        this._appendLog('system', `Starting custom Playwright command: ${redactInlineCredentials(innerCmd)}`);
         child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${innerCmd}"`], {
           ...baseSpawnOpts,
           windowsHide: true,
           windowsVerbatimArguments: true,
         });
       } else {
-        this._appendLog('system', `Starting custom Playwright command: ${customCmd} ${pwArgs.join(' ')}`);
+        this._appendLog('system', `Starting custom Playwright command: ${customCmd} ${safePwArgsText}`);
         child = spawn(customCmd, pwArgs, {
           ...baseSpawnOpts,
           windowsHide: true,
@@ -970,10 +972,7 @@ export class PlaywrightManager extends EventEmitter {
     } else {
       const localBin = resolveLocalPlaywrightMcpBin();
       if (localBin) {
-        this._appendLog(
-          'system',
-          `Starting local @playwright/mcp: node ${path.basename(localBin)} ${pwArgs.join(' ')}`
-        );
+        this._appendLog('system', `Starting local @playwright/mcp: node ${path.basename(localBin)} ${safePwArgsText}`);
         child = spawn(process.execPath, [localBin, ...pwArgs], {
           ...baseSpawnOpts,
           windowsHide: true,
@@ -984,7 +983,7 @@ export class PlaywrightManager extends EventEmitter {
           const fullArgs = [npxCli, '--yes', '@playwright/mcp@latest', ...pwArgs];
           this._appendLog(
             'system',
-            `Starting Playwright MCP: node npx-cli.js --yes @playwright/mcp@latest ${pwArgs.join(' ')}`
+            `Starting Playwright MCP: node npx-cli.js --yes @playwright/mcp@latest ${safePwArgsText}`
           );
           child = spawn(process.execPath, fullArgs, {
             ...baseSpawnOpts,
@@ -992,7 +991,7 @@ export class PlaywrightManager extends EventEmitter {
           });
         } else {
           const innerCmd = ['npx', '--yes', '@playwright/mcp@latest', ...pwArgs].map(quoteWindowsCmdArg).join(' ');
-          this._appendLog('system', `Starting Playwright MCP: ${innerCmd}`);
+          this._appendLog('system', `Starting Playwright MCP: ${redactInlineCredentials(innerCmd)}`);
           child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${innerCmd}"`], {
             ...baseSpawnOpts,
             windowsHide: true,
@@ -1001,7 +1000,7 @@ export class PlaywrightManager extends EventEmitter {
         }
       } else {
         const fullArgs = ['--yes', '@playwright/mcp@latest', ...pwArgs];
-        this._appendLog('system', `Starting Playwright MCP: npx ${fullArgs.join(' ')}`);
+        this._appendLog('system', `Starting Playwright MCP: npx ${redactInlineCredentials(fullArgs.join(' '))}`);
         child = spawn('npx', fullArgs, baseSpawnOpts);
       }
     }

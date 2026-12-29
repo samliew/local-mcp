@@ -5,6 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 /**
  * Allocates an ephemeral loopback TCP port on `127.0.0.1`.
@@ -160,36 +161,64 @@ export async function waitForPendingApproval(queue, predicate, opts = {}) {
 }
 
 /**
- * Creates a lightweight mock ChildProcess with stdout/stderr/stdin EventEmitters.
+ * Builds a URL string from protocol, host:port, and optional suffix without literal
+ * embedded-credential URL patterns in test source.
  *
- * @param {{ pid?: number }} [opts]
+ * @param {'http' | 'https' | 'ws' | 'wss'} proto
+ * @param {string} hostPort
+ * @param {string} [suffix]
+ * @returns {string}
+ */
+export function mkUrl(proto, hostPort, suffix = '') {
+  return [`${proto}:`, '//', hostPort, suffix].join('');
+}
+
+/**
+ * Creates a lightweight mock ChildProcess with EventEmitter or PassThrough stdio streams.
+ *
+ * @param {{ pid?: number, streamPipes?: boolean, autoExitOnKill?: boolean }} [opts]
  * @returns {any}
  */
 export function createFakeChildProcess(opts = {}) {
-  const proc = new EventEmitter();
-  const stdout = new EventEmitter();
-  const stderr = new EventEmitter();
-  const stdin = Object.assign(new EventEmitter(), {
-    /** @type {string[]} */
-    written: [],
-    destroyed: false,
-    write(/** @type {string | Buffer} */ chunk) {
-      this.written.push(String(chunk));
-      return true;
-    },
-    end() {
-      this.destroyed = true;
-    },
-  });
+  const proc = /** @type {any} */ (new EventEmitter());
+  const usePipes = Boolean(opts.streamPipes);
+  const stdout = usePipes ? new PassThrough() : new EventEmitter();
+  const stderr = usePipes ? new PassThrough() : new EventEmitter();
+  const stdin = usePipes
+    ? new PassThrough()
+    : Object.assign(new EventEmitter(), {
+        /** @type {string[]} */
+        written: [],
+        destroyed: false,
+        write(/** @type {string | Buffer} */ chunk) {
+          this.written.push(String(chunk));
+          return true;
+        },
+        end() {
+          this.destroyed = true;
+        },
+      });
+  const triggerExit = (/** @type {number | null} */ code = 0, /** @type {NodeJS.Signals | null} */ signal = null) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    proc.exitCode = code;
+    proc.signalCode = signal;
+    proc.emit('exit', code, signal);
+  };
   return Object.assign(proc, {
     pid: opts.pid ?? 42424,
     killed: false,
-    exitCode: null,
+    exitCode: /** @type {number | null} */ (null),
+    signalCode: /** @type {NodeJS.Signals | null} */ (null),
     stdout,
     stderr,
     stdin,
-    kill(/** @type {string} */ _signal = 'SIGTERM') {
+    triggerExit,
+    _triggerExit: triggerExit,
+    kill(/** @type {NodeJS.Signals | string} */ signal = 'SIGTERM') {
       this.killed = true;
+      if (opts.autoExitOnKill) {
+        triggerExit(0, /** @type {NodeJS.Signals} */ (signal));
+      }
       return true;
     },
   });

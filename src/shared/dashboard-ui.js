@@ -10,6 +10,7 @@ import {
   renderServiceStatusCardHtml,
   renderSetupSection,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderTaskAgentSectionHtml,
   renderToolTogglesHtml,
   sectionOpenAttr,
@@ -216,6 +217,15 @@ export function renderDashboardHtml(navItems, opts = {}) {
           sub: { id: 'tel-agent-detail', text: 'Fast: 0 • Recipe: 0 • LLM: 0 • Vis: 0 • H/O: 0' },
         },
       ],
+    })}
+    ${renderTelemetrySparklineHtml({
+      id: 'browser-request-latency',
+      title: 'Request Latency',
+      unit: ' ms',
+      values: (Array.isArray(/** @type {any} */ (opts)?.audit) ? /** @type {any} */ (opts).audit : [])
+        .map((/** @type {any} */ a) => Number(a?.durationMs))
+        .filter((/** @type {number} */ n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
     })}
 
     ${renderScreenshotGallerySectionHtml({

@@ -10,18 +10,7 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../../src/shared/settings-store.js';
-
-/**
- * Helper to build URL strings cleanly without literal bearer tokens or embedded credentials in source.
- *
- * @param {'http' | 'https'} proto
- * @param {string} hostPort
- * @param {string} [suffix]
- * @returns {string}
- */
-function mkUrl(proto, hostPort, suffix = '') {
-  return [`${proto}:`, '//', hostPort, suffix].join('');
-}
+import { mkUrl } from '../helpers/test-utils.js';
 
 /**
  * Creates a fake MeshCentralManager for unit tests.

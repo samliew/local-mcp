@@ -20,6 +20,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+import { killProcessTree } from './force-stop.js';
 import { runCpuTask } from './worker-pool.js';
 
 const execFileAsync = promisify(execFile);
@@ -86,7 +87,7 @@ const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
  * @typedef {(
  *   file: string,
  *   args: string[],
- *   options: { timeout?: number, windowsHide?: boolean, maxBuffer?: number }
+ *   options: { timeout?: number, windowsHide?: boolean, maxBuffer?: number, env?: NodeJS.ProcessEnv }
  * ) => Promise<{ stdout: string, stderr: string }>} ArchiveExecFileFn
  */
 
@@ -548,6 +549,7 @@ export async function listArchiveEntries(archivePath, options = {}) {
       timeout: TAR_EXEC_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: TAR_MAX_BUFFER,
+      env: { ...process.env, LC_ALL: 'C' },
     });
     for (const line of stdout.split('\n')) {
       const parsed = parseTarVerboseLine(line);
@@ -859,7 +861,11 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
       }
       const streamByteLimit = maxTotalBytes + Math.min(maxTotalBytes, 64 * 1024 * 1024);
       await new Promise((resolve, reject) => {
-        const child = spawn('tar', tarArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+        const child = spawn('tar', tarArgs, {
+          windowsHide: true,
+          stdio: ['pipe', 'ignore', 'pipe'],
+          env: { ...process.env, LC_ALL: 'C' },
+        });
         const src = createReadStream(path.resolve(archivePath));
         const gunzip = zlib.createGunzip({ maxOutputLength: streamByteLimit });
         let streamedBytes = 0;
@@ -873,7 +879,17 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
           options.signal?.removeEventListener('abort', onAbort);
           src.destroy();
           gunzip.destroy();
-          child.kill();
+          if (typeof child.pid === 'number' && child.pid > 0) {
+            void killProcessTree(child.pid).catch(() => {
+              try {
+                child.kill();
+              } catch {
+                // Ignore if already exited.
+              }
+            });
+          } else {
+            child.kill();
+          }
           reject(err);
         };
         const timer = setTimeout(() => fail(new Error('tar extraction timed out.')), TAR_EXEC_TIMEOUT_MS);
@@ -922,6 +938,7 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
         timeout: TAR_EXEC_TIMEOUT_MS,
         windowsHide: true,
         maxBuffer: TAR_MAX_BUFFER,
+        env: { ...process.env, LC_ALL: 'C' },
       });
     }
 

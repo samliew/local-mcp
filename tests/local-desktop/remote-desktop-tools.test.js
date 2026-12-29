@@ -23,18 +23,7 @@ import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
 import { renderToolTogglesHtml } from '../../src/shared/service-dashboard-helpers.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS } from '../../src/shared/settings-store.js';
 import { createDesktopTaskAgentTools } from '../../src/local-desktop/task-agent.js';
-
-/**
- * Helper to assemble test URLs without literal tokens in source.
- *
- * @param {'http' | 'https'} proto
- * @param {string} hostPort
- * @param {string} [suffix]
- * @returns {string}
- */
-function mkUrl(proto, hostPort, suffix = '') {
-  return [`${proto}:`, '//', hostPort, suffix].join('');
-}
+import { mkUrl } from '../helpers/test-utils.js';
 
 /**
  * Creates a lightweight fake MeshCentralManager snapshot provider for unit tests.

@@ -247,7 +247,7 @@ describe('Trusted LAN / Tailscale management authorisation', () => {
       body: {},
     });
     assert.equal(pickRes.statusCode, 403);
-    assert.equal(calls.pickDownloadFolder?.isLoopback, false);
+    assert.equal(calls.pickDownloadFolder, undefined);
 
     const cdpRes = await invokeDashboard(server, {
       url: '/api/browser/launch-cdp',

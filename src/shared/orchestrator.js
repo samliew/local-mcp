@@ -5360,6 +5360,9 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<void>}
    */
   async _writeStateFileNow() {
+    if (this._stopping) {
+      return;
+    }
     const stateDir = path.dirname(this.config.stateFile);
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await chmod(stateDir, 0o700).catch(() => {});
@@ -5385,6 +5388,10 @@ export class LocalBrowserMcpOrchestrator {
     const tmpFile = `${this.config.stateFile}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     try {
       await writeFile(tmpFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      if (this._stopping) {
+        await unlink(tmpFile).catch(() => {});
+        return;
+      }
       for (let attempt = 1; ; attempt += 1) {
         try {
           await rename(tmpFile, this.config.stateFile);
@@ -5488,6 +5495,10 @@ export class LocalBrowserMcpOrchestrator {
     });
     await safeStop('pinnedFetchPool', () => closePinnedFetchAgent());
     await safeStop('workerPool', () => destroyWorkerPool());
+
+    if (this._stateWriteQueue) {
+      await this._stateWriteQueue.catch(() => {});
+    }
 
     try {
       await unlink(this.config.stateFile);

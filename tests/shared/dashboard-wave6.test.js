@@ -10,6 +10,7 @@ import { escapeHtml } from '../../src/shared/dashboard-shell.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderServiceClientScript } from '../../src/shared/service-dashboard-helpers.js';
 import { createDomHarness, FakeElement } from '../helpers/dom-harness.js';
+import { waitFor } from '../helpers/test-utils.js';
 
 describe('Wave 1–3 security, secret redaction & injection regressions', () => {
   it('redactLanStatusPayload scrubs nested secrets, webhook URLs, openapi.json URLs, and handles non-cloneable/circular values', () => {
@@ -135,8 +136,8 @@ describe('Wave 1–3 security, secret redaction & injection regressions', () => 
 });
 
 describe('MCP App shell callTool() error handling', () => {
-  it('throws on isError: true with structured error message', async () => {
-    const { connectApp, extractToolError } = await import('../../src/shared/mcp-app-shell.js');
+  it('extracts structured, text, and fallback errors cleanly from MCP CallToolResult payloads', async () => {
+    const { connectApp, extractStructured, extractToolError } = await import('../../src/shared/mcp-app-shell.js');
     assert.equal(typeof connectApp, 'function');
     assert.equal(typeof extractToolError, 'function');
     assert.equal(
@@ -144,12 +145,20 @@ describe('MCP App shell callTool() error handling', () => {
       'Permission denied'
     );
     assert.equal(
+      extractToolError({ isError: true, structuredContent: { message: 'Validation failed' } }),
+      'Validation failed'
+    );
+    assert.equal(extractToolError({ isError: true, structuredContent: { reason: 'Rate limited' } }), 'Rate limited');
+    assert.equal(
       extractToolError({ isError: true, content: [{ type: 'text', text: 'Failed to run tool' }] }),
       'Failed to run tool'
     );
-    const fs = await import('node:fs/promises');
-    const src = await fs.readFile('src/shared/mcp-app-shell.js', 'utf8');
-    assert.match(src, /if \(res\?\.isError\)\s*\{\s*throw new Error\(extractToolError\(res\)\);/);
+    assert.equal(extractToolError({ isError: true }), 'Tool call failed');
+    assert.deepEqual(extractStructured({ structuredContent: { ok: true, count: 3 } }), { ok: true, count: 3 });
+    assert.deepEqual(extractStructured({ content: [{ type: 'text', text: '{"ok":true}' }] }), { ok: true });
+    assert.deepEqual(extractStructured({ content: [{ type: 'text', text: 'plain output' }] }), {
+      text: 'plain output',
+    });
   });
 });
 
@@ -204,22 +213,26 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
       // Dispatch lmcp:reconnected -> triggers fetch refresh
       const beforeCalls = harness.fetchCalls.length;
       harness.window.dispatchEvent(new harness.context.CustomEvent('lmcp:reconnected'));
-      await new Promise((r) => setTimeout(r, 20));
-      assert.ok(harness.fetchCalls.length > beforeCalls, `${serviceId} must refresh on lmcp:reconnected`);
+      await waitFor(() => harness.fetchCalls.length > beforeCalls, {
+        intervalMs: 2,
+        message: `${serviceId} must refresh on lmcp:reconnected`,
+      });
 
       // Non-OK refresh surfaces error toast
       failFetch = true;
       harness.window.dispatchEvent(new harness.context.CustomEvent('lmcp:reconnected'));
-      await new Promise((r) => setTimeout(r, 20));
-      assert.ok(
-        harness.toasts.some((t) => /error/i.test(t.opts?.type || '') || /failed|500|refresh/i.test(t.msg)),
-        `${serviceId} must surface error toast on non-OK refreshView()`
+      await waitFor(
+        () => harness.toasts.some((t) => /error/i.test(t.opts?.type || '') || /failed|500|refresh/i.test(t.msg)),
+        {
+          intervalMs: 2,
+          message: `${serviceId} must surface error toast on non-OK refreshView()`,
+        }
       );
     });
   }
 
-  it('collectAutoSavePatch skips disabled non-checkbox inputs and empty number inputs', () => {
-    const script = renderServiceClientScript({
+  it('collectAutoSavePatch skips disabled inputs and empty number inputs in live VM execution', () => {
+    const rawScript = renderServiceClientScript({
       serviceId: 'folder',
       serviceLabel: 'Local Folder',
       snippetServerName: 'local-folder',
@@ -229,8 +242,54 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
       auditEntries: [],
       refreshSectionIds: ['sec-folder-overview'],
     });
-    assert.match(script, /if \('disabled' in el && el\.disabled\) return;/);
-    assert.match(script, /if \(el\.value\.trim\(\) === ''\) return;/);
+    const fnMatch = rawScript.match(
+      /function setNestedPatchValue\(target, dottedKey, value\) \{[\s\S]*?\n {6}\}\s*function collectAutoSavePatch\(\) \{[\s\S]*?\n {6}\}/
+    );
+    assert.ok(fnMatch, 'collectAutoSavePatch helper must be present in renderServiceClientScript');
+
+    const disabledText = new FakeElement({
+      tagName: 'input',
+      type: 'text',
+      value: 'should-skip',
+      disabled: true,
+      attrs: { 'data-autosave-key': 'nested.disabledField' },
+    });
+    const emptyNum = new FakeElement({
+      tagName: 'input',
+      type: 'number',
+      value: '   ',
+      disabled: false,
+      attrs: { 'data-autosave-key': 'limits.emptyCount' },
+    });
+    const validNum = new FakeElement({
+      tagName: 'input',
+      type: 'number',
+      value: '42',
+      disabled: false,
+      attrs: { 'data-autosave-key': 'limits.maxFiles' },
+    });
+    const enabledCb = new FakeElement({
+      tagName: 'input',
+      type: 'checkbox',
+      checked: true,
+      disabled: false,
+      attrs: { 'data-autosave-key': 'readOnly' },
+    });
+    const disabledCb = new FakeElement({
+      tagName: 'input',
+      type: 'checkbox',
+      checked: true,
+      disabled: true,
+      attrs: { 'data-autosave-key': 'lockedFlag' },
+    });
+
+    const patch = vm.runInNewContext(`${fnMatch[0]}\ncollectAutoSavePatch();`, {
+      document: {
+        querySelectorAll: (/** @type {string} */ sel) =>
+          sel === '[data-autosave-key]' ? [disabledText, emptyNum, validNum, enabledCb, disabledCb] : [],
+      },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(patch)), { limits: { maxFiles: 42 }, readOnly: true });
   });
 
   it('Hub update toggles disable in-flight and roll back on error; Browser saveSettingPatch handles missing data.status and error rollback', async () => {

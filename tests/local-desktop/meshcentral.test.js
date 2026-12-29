@@ -1,12 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough, Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { ensureMeshCentralBootstrapped, resolveMeshCentralPaths } from '../../scripts/setup-meshcentral.mjs';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
@@ -23,6 +22,7 @@ import {
   rewriteShareUrl,
 } from '../../src/local-desktop/meshctrl-client.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
+import { createFakeChildProcess, mkUrl } from '../helpers/test-utils.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { parseConfig } from '../../src/shared/config.js';
@@ -34,18 +34,6 @@ import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
 import { mergeMeshCentralSettings } from '../../src/shared/settings-store.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
-
-/**
- * Helper to build URL strings cleanly for test assertions.
- *
- * @param {'http' | 'https'} proto
- * @param {string} hostPort
- * @param {string} [suffix]
- * @returns {string}
- */
-function mkUrl(proto, hostPort, suffix = '') {
-  return [`${proto}:`, '//', hostPort, suffix].join('');
-}
 
 /**
  * Issues a raw HTTP request to loopback on `port`.
@@ -121,24 +109,7 @@ async function invokeDashboardRequest(dashboard, opts) {
  * @param {number} [pid]
  */
 function createFakeChild(pid = 54321) {
-  const ee = /** @type {any} */ (new EventEmitter());
-  ee.pid = pid;
-  ee.stdin = new PassThrough();
-  ee.stdout = new PassThrough();
-  ee.stderr = new PassThrough();
-  ee.exitCode = null;
-  ee.signalCode = null;
-  ee.kill = () => {
-    ee._triggerExit(0, 'SIGTERM');
-    return true;
-  };
-  ee._triggerExit = (/** @type {number | null} */ code = 0, /** @type {NodeJS.Signals | null} */ signal = null) => {
-    if (ee.exitCode !== null || ee.signalCode !== null) return;
-    ee.exitCode = code;
-    ee.signalCode = signal;
-    ee.emit('exit', code, signal);
-  };
-  return ee;
+  return createFakeChildProcess({ pid, streamPipes: true, autoExitOnKill: true });
 }
 
 describe('MeshCentral Phase 5: End-to-End Integration, Security & Lifecycle Verification', () => {

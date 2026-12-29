@@ -406,9 +406,17 @@ export function renderDashboardShell(options) {
             }, timeoutMs)
           : null;
         try {
+          const reqMethod =
+            timeoutMsOrOpts && typeof timeoutMsOrOpts === 'object' && typeof timeoutMsOrOpts.method === 'string'
+              ? timeoutMsOrOpts.method.toUpperCase()
+              : 'POST';
+          const extraHeaders =
+            timeoutMsOrOpts && typeof timeoutMsOrOpts === 'object' && timeoutMsOrOpts.headers && typeof timeoutMsOrOpts.headers === 'object'
+              ? timeoutMsOrOpts.headers
+              : {};
           const fetchOpts = {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            method: reqMethod,
+            headers: Object.assign({ 'content-type': 'application/json' }, extraHeaders),
             body: JSON.stringify(body || {}),
           };
           if (ctrl) fetchOpts.signal = ctrl.signal;
@@ -441,6 +449,68 @@ export function renderDashboardShell(options) {
           return data;
         } finally {
           if (timer !== null) clearTimeout(timer);
+        }
+      };
+
+      window.lmcpGetJson = async function (url, timeoutMsOrOpts) {
+        const timeoutMs =
+          typeof timeoutMsOrOpts === 'number' && timeoutMsOrOpts > 0
+            ? timeoutMsOrOpts
+            : timeoutMsOrOpts && typeof timeoutMsOrOpts.timeoutMs === 'number' && timeoutMsOrOpts.timeoutMs > 0
+              ? timeoutMsOrOpts.timeoutMs
+              : 15000;
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ctrl
+          ? setTimeout(() => {
+              ctrl.abort(
+                typeof DOMException === 'function'
+                  ? new DOMException('Request timed out after ' + Math.round(timeoutMs / 1000) + 's', 'TimeoutError')
+                  : undefined
+              );
+            }, timeoutMs)
+          : null;
+        try {
+          const fetchOpts = {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          };
+          if (timeoutMsOrOpts && typeof timeoutMsOrOpts === 'object' && timeoutMsOrOpts.headers) {
+            fetchOpts.headers = timeoutMsOrOpts.headers;
+          }
+          if (ctrl) fetchOpts.signal = ctrl.signal;
+          const res = await fetch(url, fetchOpts);
+          const text = await res.text();
+          let data = {};
+          if (text) {
+            try {
+              data = JSON.parse(text);
+            } catch {
+              data = { raw: text };
+            }
+          }
+          if (!res.ok) {
+            const jsonErr = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : '';
+            const snippet = !jsonErr && text ? text.replace(/\\s+/g, ' ').trim().slice(0, 200) : '';
+            const err = new Error(jsonErr || snippet || ('HTTP ' + res.status));
+            err.status = res.status;
+            err.data = data;
+            throw err;
+          }
+          return data;
+        } finally {
+          if (timer !== null) clearTimeout(timer);
+        }
+      };
+
+      window.lmcpWithButtonLock = async function (btn, asyncFn) {
+        const hasDisabled = Boolean(btn && typeof btn === 'object' && 'disabled' in btn);
+        const prevDisabled = hasDisabled ? Boolean(btn.disabled) : false;
+        if (hasDisabled) btn.disabled = true;
+        try {
+          return await asyncFn();
+        } finally {
+          if (hasDisabled) btn.disabled = prevDisabled;
         }
       };
 

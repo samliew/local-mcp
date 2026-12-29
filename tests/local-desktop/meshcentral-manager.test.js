@@ -1,11 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { createFakeChildProcess } from '../helpers/test-utils.js';
 import {
   buildManualAgentCommand,
   buildWindowsElevatedCommand,
@@ -35,24 +34,7 @@ import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
  * @returns {import('node:child_process').ChildProcess & { _triggerExit: (code?: number | null, signal?: NodeJS.Signals | null) => void }}
  */
 function createFakeChild(pid = 42424) {
-  const ee = /** @type {any} */ (new EventEmitter());
-  ee.pid = pid;
-  ee.stdin = new PassThrough();
-  ee.stdout = new PassThrough();
-  ee.stderr = new PassThrough();
-  ee.exitCode = null;
-  ee.signalCode = null;
-  ee.kill = () => {
-    ee._triggerExit(0, 'SIGTERM');
-    return true;
-  };
-  ee._triggerExit = (/** @type {number | null} */ code = 0, /** @type {NodeJS.Signals | null} */ signal = null) => {
-    if (ee.exitCode !== null || ee.signalCode !== null) return;
-    ee.exitCode = code;
-    ee.signalCode = signal;
-    ee.emit('exit', code, signal);
-  };
-  return ee;
+  return createFakeChildProcess({ pid, streamPipes: true, autoExitOnKill: true });
 }
 
 describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchestrator wiring', () => {

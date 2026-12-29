@@ -17,6 +17,7 @@ import {
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
@@ -230,6 +231,15 @@ export function renderTerminalDashboardView(state) {
       ],
       topTools: tel.topTools,
     })}
+    ${renderTelemetrySparklineHtml({
+      id: 'terminal-command-latency',
+      title: 'Command Latency',
+      unit: ' ms',
+      values: (Array.isArray(state.audit) ? state.audit : [])
+        .map((a) => Number(/** @type {any} */ (a)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
+    })}
 
     <div id="sec-terminal-security" class="card section">
       <details class="sec-details" data-section-id="sec-terminal-security"${sectionOpenAttr(collapsed, 'sec-terminal-security')}>
@@ -333,7 +343,7 @@ export function renderTerminalDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-terminal-live" class="card section">
+    <div id="sec-terminal-live" class="card section" data-idiomorph-ignore>
       <details class="sec-details" data-section-id="sec-terminal-live"${sectionOpenAttr(collapsed, 'sec-terminal-live')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Live Terminal</span>
@@ -853,6 +863,7 @@ export function renderTerminalDashboardView(state) {
         return;
       }
     }
+    const prevDisabled = Boolean(el.disabled);
     el.disabled = true;
     try {
       await window.lmcpPostJson('/api/terminal/settings', { approvalRequired: !skipApproval });
@@ -870,7 +881,7 @@ export function renderTerminalDashboardView(state) {
       el.checked = !skipApproval;
       window.showToast(err instanceof Error ? err.message : String(err), { type: 'error' });
     } finally {
-      el.disabled = false;
+      el.disabled = prevDisabled;
     }
   });
   function fmtGb(bytes) {

@@ -25,6 +25,7 @@ import {
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
@@ -612,6 +613,15 @@ export function renderConnectorDashboardView(state) {
       ],
       topTools: tel.topTools,
     })}
+    ${renderTelemetrySparklineHtml({
+      id: 'connector-request-latency',
+      title: 'API Latency',
+      unit: ' ms',
+      values: (Array.isArray(state.audit) ? state.audit : [])
+        .map((a) => Number(/** @type {any} */ (a)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
+    })}
 
     <div id="sec-connector-connections" class="card section">
       <details class="sec-details" data-section-id="sec-connector-connections"${sectionOpenAttr(collapsed, 'sec-connector-connections')}>
@@ -724,7 +734,7 @@ export function renderConnectorDashboardView(state) {
                   <div class="field">
                     <label for="conn-oauth-grant">Grant Type</label>
                     <select id="conn-oauth-grant" data-no-autosave="true">
-                      <option value="authorization_code">Authorization Code + PKCE</option>
+                      <option value="authorization_code">Authorization Code + PKCE (recommended for user sign-in)</option>
                       <option value="client_credentials">Client Credentials</option>
                     </select>
                   </div>

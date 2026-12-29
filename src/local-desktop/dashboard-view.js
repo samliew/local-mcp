@@ -26,6 +26,7 @@ import {
   renderTaskAgentClientScript,
   renderTaskAgentSectionHtml,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderToolTogglesHtml,
   sectionOpenAttr,
 } from '../shared/service-dashboard-helpers.js';
@@ -705,7 +706,22 @@ export function renderDesktopDashboardView(state) {
               readOnly: effectiveRo,
               serviceReadOnly: Boolean(state.readOnly),
               globalReadOnly: Boolean(state.globalReadOnly),
-              detailText: `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${state.inputBackend ? ` (${state.inputBackend})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Tools: ${availableCount}`,
+              detailText: (() => {
+                const rawBackend = String(state.inputBackend || '').toLowerCase();
+                const backendLabel =
+                  rawBackend.includes('sendinput') || rawBackend.includes('win')
+                    ? 'Windows native input'
+                    : rawBackend.includes('coregraphics') ||
+                        rawBackend.includes('cgevent') ||
+                        rawBackend.includes('macos')
+                      ? 'macOS CoreGraphics'
+                      : rawBackend.includes('wayland') || rawBackend.includes('ydotool')
+                        ? 'Linux Wayland'
+                        : rawBackend.includes('x11') || rawBackend.includes('xdotool')
+                          ? 'Linux X11'
+                          : state.inputBackend || '';
+                return `Capture: ${state.allowScreenCapture ? 'ON' : 'OFF'} • Input: ${state.allowDesktopInput ? 'ON' : 'OFF'}${backendLabel ? ` (${backendLabel})` : ''}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Tools: ${availableCount}`;
+              })(),
               toggleTooltip: 'Toggle Read-Only mode for Local Desktop (blocks clipboard writes and input).',
               extraHtml: isWin
                 ? `<button type="button" class="btn${state.allowElevated ? ' warn' : ''}" data-action="toggle-elevated" data-service="desktop" data-enabled="${state.allowElevated ? 'false' : 'true'}" data-label-prefix="Elevated Access"${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : state.isSameMachine === false ? ' title="Loopback only: open this dashboard on localhost to toggle Elevated Access."' : ' data-tooltip="Toggle Elevated (Administrator) Access for desktop input on UAC/Admin windows."'}>Elevated Access: ${state.allowElevated ? 'ON' : 'OFF'}</button>`
@@ -755,6 +771,15 @@ export function renderDesktopDashboardView(state) {
         { label: 'Remote Sessions', value: tel.remoteSessionsCreated ?? 0 },
       ],
       topTools: tel.topTools,
+    })}
+    ${renderTelemetrySparklineHtml({
+      id: 'desktop-action-latency',
+      title: 'Action Latency',
+      unit: ' ms',
+      values: (Array.isArray(state.audit) ? state.audit : [])
+        .map((a) => Number(/** @type {any} */ (a)?.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .slice(-30),
     })}
 
     ${renderScreenshotGallerySectionHtml({
