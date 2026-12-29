@@ -78,7 +78,7 @@ export class App {
     this.onerror = undefined;
 
     this._onMessage = (/** @type {MessageEvent} */ event) => {
-      if (this._targetWindow && event.source && event.source !== this._targetWindow) {
+      if (this._targetWindow && event.source !== this._targetWindow) {
         return;
       }
       const msg = event.data;
