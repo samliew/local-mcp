@@ -2,8 +2,13 @@
 import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
-// @ts-expect-error ssh2 does not ship bundled TypeScript declarations
-import { Client as Ssh2Client } from 'ssh2';
+/** @type {Promise<any> | null} */
+let _ssh2Promise = null;
+async function loadSsh2Client() {
+  // @ts-expect-error ssh2 does not ship bundled TypeScript declarations
+  const mod = await (_ssh2Promise ??= import('ssh2'));
+  return mod.Client ?? mod.default?.Client;
+}
 import { computeCredentialFingerprint } from '../shared/auth-cooldown.js';
 import { expandHomePath } from '../shared/subprocess-runner.js';
 
@@ -51,7 +56,7 @@ export class ManagedSshClient {
   constructor(options) {
     this._hostStore = options.hostStore;
     this._authCooldown = options.authCooldown ?? null;
-    this._clientFactory = options.clientFactory ?? (() => new Ssh2Client());
+    this._clientFactory = options.clientFactory ?? (async () => new (await loadSsh2Client())());
   }
 
   /**
@@ -241,7 +246,7 @@ export class ManagedSshClient {
     if (hooks.signal?.aborted) {
       throw new Error('SSH connection aborted.');
     }
-    const conn = this._clientFactory();
+    const conn = await this._clientFactory();
     try {
       await new Promise((resolve, reject) => {
         let settled = false;

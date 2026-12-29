@@ -78,6 +78,7 @@ describe('Local SSH Dashboard & Service', () => {
     const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
     assert.ok(scripts.length >= 1, 'must include inline script');
     for (let i = 0; i < scripts.length; i += 1) {
+      if (/type="application\/json"/i.test(scripts[i][0])) continue;
       assert.doesNotThrow(
         () => new vm.Script(scripts[i][1], { filename: `ssh-dashboard-script-${i}.js` }),
         `inline script #${i} must compile`

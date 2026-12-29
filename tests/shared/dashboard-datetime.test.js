@@ -10,6 +10,7 @@ import {
 import { renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderLogLinesHtml } from '../../src/shared/service-dashboard-helpers.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 /**
  * Computes expected local `YYYY-MM-DD`, `HH:MM`, `HH:MM:SS`, and full tooltip
@@ -276,8 +277,9 @@ describe('dashboard views integration', () => {
       navItems: [{ id: 'shared', label: 'Local MCP Dashboard', href: '/' }],
       bodyHtml: '<p>Hi</p>',
     });
-    assert.match(html, /window\.lmcpFormatLocalDateTime\s*=/);
-    assert.match(html, /window\.lmcpLocalizeTimestamps\s*=/);
+    const expanded = expandDashboardClientBundles(html);
+    assert.match(expanded, /window\.lmcpFormatLocalDateTime\s*=/);
+    assert.match(expanded, /window\.lmcpLocalizeTimestamps\s*=/);
   });
 
   it('shared dashboard OAuth Last Used cell carries data-local-ts and uses shared formatter', () => {
@@ -307,7 +309,7 @@ describe('dashboard views integration', () => {
     });
     assert.match(html, /data-local-ts="2026-02-03T14:25:00\.000Z"/);
     assert.match(html, /data-local-ts-mode="datetime"/);
-    assert.match(html, /window\.lmcpFormatLocalDateTime/);
+    assert.match(expandDashboardClientBundles(html), /window\.lmcpFormatLocalDateTime/);
   });
 
   it('renderLogLinesHtml emits data-local-ts with time mode', () => {

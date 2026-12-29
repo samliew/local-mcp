@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import clipboard from 'clipboardy';
-import sharp from 'sharp';
+/** @type {Promise<typeof import('sharp')> | null} */
+let _sharpModPromise = null;
+async function loadSharp() {
+  return (await (_sharpModPromise ??= import('sharp'))).default;
+}
 import { z } from 'zod';
 import { createTtlCache } from '../shared/cache.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
@@ -16,6 +20,7 @@ import {
   physicalToImagePoint,
 } from './capture-helpers.js';
 import { findMatchingUiNodes, queryOsUiTree } from './ui-tree.js';
+import { focusWindowWin32, listWindowsWin32, queryActiveWindowWin32, resizeWindowWin32 } from './win32-window.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,6 +34,8 @@ export async function queryActiveWindow(signal) {
   try {
     if (signal?.aborted) return { supported: false };
     if (process.platform === 'win32') {
+      const fastWin32 = await queryActiveWindowWin32();
+      if (fastWin32) return fastWin32;
       const ps = [
         'Add-Type -TypeDefinition @"',
         'using System; using System.Runtime.InteropServices; using System.Text;',
@@ -101,12 +108,100 @@ export async function queryActiveWindow(signal) {
  *
  * @returns {Promise<{ capture: (opts?: Record<string, unknown>) => Promise<Buffer>, listDisplays: () => Promise<unknown[]> }>}
  */
+const DISPLAY_CACHE_TTL_MS = 5_000;
+
+/**
+ * Wraps a `listDisplays()` function with a short TTL cache to avoid repeated OS display enumeration.
+ *
+ * @param {() => Promise<unknown[]>} rawListDisplays
+ * @returns {(() => Promise<unknown[]>) & { invalidate: () => void }}
+ */
+function withDisplayCache(rawListDisplays) {
+  /** @type {{ ts: number, value: unknown[] } | null} */
+  let cached = null;
+  const fn = async () => {
+    const now = Date.now();
+    if (cached && now - cached.ts < DISPLAY_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    try {
+      const list = await rawListDisplays();
+      cached = { ts: Date.now(), value: Array.isArray(list) ? list : [] };
+      return cached.value;
+    } catch (err) {
+      cached = null;
+      throw err;
+    }
+  };
+  fn.invalidate = () => {
+    cached = null;
+  };
+  return fn;
+}
+
 async function loadScreenshotDesktop() {
+  try {
+    const nodeScreenshotsPkg = 'node-screenshots';
+    const ns = /** @type {any} */ (await import(nodeScreenshotsPkg));
+    const Monitor = ns.Monitor ?? ns.default?.Monitor;
+    if (Monitor && typeof Monitor.all === 'function') {
+      const listDisplays = withDisplayCache(async () => {
+        const monitors = Monitor.all();
+        return monitors.map((/** @type {any} */ m, /** @type {number} */ idx) => ({
+          id: String(typeof m.id === 'function' ? m.id() : (m.id ?? idx)),
+          name: String(typeof m.name === 'function' ? m.name() : (m.name ?? `Display ${idx + 1}`)),
+          left: Number(typeof m.x === 'function' ? m.x() : (m.x ?? 0)) || 0,
+          top: Number(typeof m.y === 'function' ? m.y() : (m.y ?? 0)) || 0,
+          width: Number(typeof m.width === 'function' ? m.width() : (m.width ?? 0)) || 0,
+          height: Number(typeof m.height === 'function' ? m.height() : (m.height ?? 0)) || 0,
+          scaleFactor: Number(typeof m.scaleFactor === 'function' ? m.scaleFactor() : (m.scaleFactor ?? 1)) || 1,
+        }));
+      });
+      return {
+        capture: async (/** @type {Record<string, unknown>} */ opts = {}) => {
+          try {
+            const monitors = Monitor.all();
+            if (!Array.isArray(monitors) || monitors.length === 0) {
+              throw new Error('No displays detected by node-screenshots.');
+            }
+            const target =
+              opts.screen !== undefined
+                ? (monitors.find(
+                    (/** @type {any} */ m, /** @type {number} */ idx) =>
+                      String(typeof m.id === 'function' ? m.id() : (m.id ?? idx)) === String(opts.screen)
+                  ) ?? monitors[0])
+                : (monitors.find((/** @type {any} */ m) =>
+                    typeof m.isPrimary === 'function' ? m.isPrimary() : m.isPrimary
+                  ) ?? monitors[0]);
+            const img =
+              typeof target.captureImage === 'function' ? await target.captureImage() : target.captureImageSync();
+            return Buffer.from(await img.toPng());
+          } catch (err) {
+            listDisplays.invalidate();
+            throw err;
+          }
+        },
+        listDisplays,
+      };
+    }
+  } catch {
+    // Fall back to screenshot-desktop when native binding is unavailable or unsupported.
+  }
+
   const mod = await import('screenshot-desktop');
   const fn = /** @type {any} */ (mod.default ?? mod);
+  const rawList = () => (typeof fn.listDisplays === 'function' ? fn.listDisplays() : Promise.resolve([]));
+  const cachedList = withDisplayCache(rawList);
   return {
-    capture: (opts) => fn(opts),
-    listDisplays: () => (typeof fn.listDisplays === 'function' ? fn.listDisplays() : Promise.resolve([])),
+    capture: async (/** @type {Record<string, unknown>} */ opts = {}) => {
+      try {
+        return await fn(opts);
+      } catch (err) {
+        cachedList.invalidate();
+        throw err;
+      }
+    },
+    listDisplays: cachedList,
   };
 }
 
@@ -130,6 +225,8 @@ async function loadScreenshotDesktop() {
 export async function listDesktopWindows(signal) {
   try {
     if (process.platform === 'win32') {
+      const nativeList = await listWindowsWin32();
+      if (nativeList) return nativeList;
       const ps = [
         'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |',
         'Select-Object @{n="id";e={[string]$_.MainWindowHandle}},@{n="title";e={$_.MainWindowTitle}},@{n="processName";e={$_.ProcessName}} |',
@@ -208,6 +305,8 @@ export async function focusDesktopWindow(target) {
       }
       useId = true;
     }
+    const nativeFocus = await focusWindowWin32(target);
+    if (nativeFocus) return nativeFocus;
     const ps = [
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
@@ -293,6 +392,8 @@ export async function resizeDesktopWindow(target) {
       }
       useId = true;
     }
+    const nativeResize = await resizeWindowWin32(target);
+    if (nativeResize) return nativeResize;
     const ps = [
       'Add-Type -TypeDefinition @"',
       'using System; using System.Runtime.InteropServices;',
@@ -674,7 +775,7 @@ export function createDesktopTools(providers = {}) {
           // Optional display bounds enrichment; never fail screen_capture.
         }
 
-        const rawMeta = await sharp(rawBuf).metadata();
+        const rawMeta = await (await loadSharp())(rawBuf).metadata();
         const rawWidth = Math.max(1, Number(rawMeta.width) || 1);
         const rawHeight = Math.max(1, Number(rawMeta.height) || 1);
 
@@ -707,7 +808,7 @@ export function createDesktopTools(providers = {}) {
           }
         }
 
-        let basePipeline = sharp(rawBuf);
+        let basePipeline = (await loadSharp())(rawBuf);
         if (cropRegion) {
           basePipeline = basePipeline.extract(cropRegion);
         }
@@ -762,7 +863,7 @@ export function createDesktopTools(providers = {}) {
           }
         }
 
-        let finalPipeline = sharp(rawPixels, {
+        let finalPipeline = (await loadSharp())(rawPixels, {
           raw: {
             width: resizedInfo.width,
             height: resizedInfo.height,

@@ -19,6 +19,7 @@ import { extractClientIp } from '../../src/shared/rate-limiter.js';
 import { runLlmToolLoop } from '../../src/shared/task-agent-runner.js';
 import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
 import { parseResourceUri } from '../../src/local-folder/resources.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 describe('Code Review Hardening Regressions', () => {
   it('blocks non-canonical IPv6 private/loopback/embedded addresses in isPrivateIpv6', () => {
@@ -164,8 +165,9 @@ describe('Code Review Hardening Regressions', () => {
       navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
       bodyHtml: '<p>ok</p>',
     });
-    assert.match(shellHtml, /\/api\/approvals\/'\s*\+\s*encodeURIComponent\(approvalId\)\s*\+\s*'\/decide/);
-    assert.match(shellHtml, /\{\s*approved:\s*approve\s*\}/);
+    const expandedShell = expandDashboardClientBundles(shellHtml);
+    assert.match(expandedShell, /\/api\/approvals\/'\s*\+\s*encodeURIComponent\(approvalId\)\s*\+\s*'\/decide/);
+    assert.match(expandedShell, /\{\s*approved:\s*approve\s*\}/);
 
     const sharedHtml = renderSharedDashboardView({
       services: [],
@@ -183,7 +185,7 @@ describe('Code Review Hardening Regressions', () => {
       },
       audit: [],
     });
-    assert.match(sharedHtml, /res\.result\?\.secret/);
+    assert.match(expandDashboardClientBundles(sharedHtml), /res\.result\?\.secret/);
   });
 
   it('validates {{secret}} startUrl in policy-engine, binary snapshot safety, move_file guards, and overlapping lineEdits', async () => {

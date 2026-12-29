@@ -6,6 +6,7 @@ import { AuditLog } from '../../src/shared/audit-log.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 import { McpServiceBase } from '../../src/shared/mcp-service-base.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 describe('Wave 3: Tool Playground & Live Terminal Dashboard', () => {
   /** @type {DashboardServer} */
@@ -121,7 +122,7 @@ describe('Wave 3: Tool Playground & Live Terminal Dashboard', () => {
     assert.ok(termHtml.includes('id="xterm-search-next"'));
     assert.ok(termHtml.includes('openSafeWebLink'));
     assert.ok(termHtml.includes('onContextLoss'));
-    assert.ok(termHtml.includes('window.Idiomorph.morph'));
+    assert.ok(expandDashboardClientBundles(termHtml).includes('window.Idiomorph.morph'));
   });
 
   it('supports PtyManager.subscribe() and /api/terminal/input + /resize', async () => {

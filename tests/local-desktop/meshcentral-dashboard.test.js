@@ -24,6 +24,7 @@ import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-vie
 import { createFakeChildProcess, mkUrl } from '../helpers/test-utils.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 import { renderOverviewView } from '../../src/shared/tui/views/overview.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 /**
  * Issues a raw HTTP request to loopback dashboard with explicit Host/Origin headers.
@@ -659,7 +660,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
     assert.match(mcChunk, /data-action="refresh-mc-logs"/);
     assert.match(mcChunk, /data-action="copy-mc-logs"/);
     assert.match(html, /dashboardSetupSteps:\s*\{\s*'desktop-meshagent':\s*'done'\s*\}/);
-    assert.match(html, /location\.reload\(\)/);
+    assert.match(expandDashboardClientBundles(html), /location\.reload\(\)/);
 
     // 5. Popup-safe blank-tab launch + syntax-check all inline <script> blocks
     assert.match(html, /window\.open\('about:blank', '_blank'\)/);

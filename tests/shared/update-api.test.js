@@ -6,6 +6,7 @@ import { AuditLog } from '../../src/shared/audit-log.js';
 import { parseConfig } from '../../src/shared/config.js';
 import { renderDeveloperHubView } from '../../src/shared/dashboard-hub.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 /**
  * Issues an HTTP request to the local dashboard server.
@@ -220,12 +221,13 @@ describe('Update API (/api/update/*), CLI flags, Developer Hub System tab, and G
     assert.ok(!hubRes.body.includes('esc(updateStatus'));
     assert.ok(!hubRes.body.includes('esc(msg)'));
     assert.ok(!hubRes.body.includes('banner-card-head'));
-    assert.ok(hubRes.body.includes('window.escapeHtml(updateStatus.latestVersion)'));
-    assert.ok(hubRes.body.includes('nav-status-wrap'));
+    const expandedHub = expandDashboardClientBundles(hubRes.body);
+    assert.ok(expandedHub.includes('window.escapeHtml(updateStatus.latestVersion)'));
+    assert.ok(expandedHub.includes('nav-status-wrap'));
 
     // 3. Command Palette includes System & Software Updates and Check for Updates
-    assert.ok(hubRes.body.includes("id: 'nav-hub-system'"));
-    assert.ok(hubRes.body.includes("id: 'op-check-updates'"));
+    assert.ok(expandedHub.includes("id: 'nav-hub-system'"));
+    assert.ok(expandedHub.includes("id: 'op-check-updates'"));
 
     // 4. Non-loopback (LAN) renders disabled Apply Update button with data-loopback-locked="true"
     const lanHtml = renderDeveloperHubView({

@@ -8,6 +8,7 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { renderTerminalDashboardView } from '../../src/local-terminal/dashboard-view.js';
 import { LocalTerminalService, MCP_APP_TERMINAL_PANEL_URI } from '../../src/local-terminal/service.js';
 import { createTerminalTaskAgentTools } from '../../src/local-terminal/task-agent.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 /**
  * Starts LocalTerminalService behind an HTTP server and connects the official MCP SDK client.
@@ -151,7 +152,7 @@ test('renderTerminalDashboardView renders Security Posture, Active PTY Sessions,
   assert.match(html, /id="terminal-local-fallback-order"/);
   assert.match(html, /id="terminal-cloud-fallback-order"/);
   assert.match(html, /lmcp:view-refreshed/);
-  assert.match(html, /el\.children\.length > 0/);
+  assert.match(expandDashboardClientBundles(html), /el\.children\.length > 0/);
   assert.equal(/<style\b/i.test(html), false);
   assert.equal(/>Save</i.test(html), false);
 });
@@ -463,7 +464,7 @@ test('renderTerminalDashboardView covers paused, disabled, read-only, approval-o
   assert.match(htmlDisabled, /btn-term-stop-persistent/);
   assert.match(htmlDisabled, /\/api\/terminal\/persistent\/stop-all/);
   assert.match(htmlDisabled, /let inputChain = Promise\.resolve\(\)/);
-  assert.equal((htmlDisabled.match(/addEventListener\('beforeunload'/g) || []).length, 1);
+  assert.equal((expandDashboardClientBundles(htmlDisabled).match(/addEventListener\('beforeunload'/g) || []).length, 1);
   assert.match(htmlDisabled, /clearInterval\(metricsTimer\)/);
 
   const htmlDefault = renderTerminalDashboardView({

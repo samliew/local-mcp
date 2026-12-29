@@ -19,7 +19,7 @@ export default [
   },
   js.configs.recommended,
   {
-    files: ['src/**/mcp-app/**/*.js', 'src/shared/mcp-app-shell.js'],
+    files: ['src/**/mcp-app/**/*.js', 'src/shared/mcp-app-shell.js', 'src/shared/client/**/*.js'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',

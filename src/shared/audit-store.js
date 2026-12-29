@@ -178,6 +178,26 @@ export class AuditStore {
         // Ignore on filesystems without POSIX mode bits.
       }
     }
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._getRecentStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._pruneAuditStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._pruneRollupStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._saveWorkflowRunStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._pruneWorkflowRunsStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._listWorkflowRunsAllStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._listWorkflowRunsByWfStmt = null;
+    /** @type {Array<{ auditArgs: Array<string | number | null>, rollupArgs: Array<string | number> }>} */
+    this._pendingBatch = [];
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._batchTimer = null;
+    this._batchFlushMs = 50;
+    this._batchMaxSize = 50;
     this._initSchema();
   }
 
@@ -195,6 +215,8 @@ export class AuditStore {
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -16384;
       CREATE TABLE IF NOT EXISTS audit_entries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp TEXT NOT NULL,
@@ -337,6 +359,41 @@ export class AuditStore {
     } catch {
       this._ftsEnabled = false;
     }
+
+    try {
+      this._db.exec('PRAGMA mmap_size = 67108864;');
+    } catch {
+      // Ignore on restricted filesystems.
+    }
+
+    this._getRecentStmt = this._db.prepare(
+      `SELECT id, timestamp, service, client_ip AS clientIp, http_method AS httpMethod,
+              transport, path, rpc_method AS rpcMethod, tool_name AS toolName,
+              args_summary AS argsSummary, args_payload AS argsPayload,
+              status_code AS statusCode, duration_ms AS durationMs, outcome, note
+       FROM audit_entries
+       ORDER BY id DESC
+       LIMIT ?`
+    );
+    this._pruneAuditStmt = this._db.prepare('DELETE FROM audit_entries WHERE timestamp < ?');
+    this._pruneRollupStmt = this._db.prepare('DELETE FROM telemetry_rollups WHERE bucket < ?');
+    this._saveWorkflowRunStmt = this._db.prepare(
+      `INSERT OR REPLACE INTO workflow_runs (
+        run_id, workflow_id, workflow_name, trigger, status, started_at, finished_at, duration_ms, record_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    this._pruneWorkflowRunsStmt = this._db.prepare(
+      `DELETE FROM workflow_runs
+       WHERE run_id NOT IN (
+         SELECT run_id FROM workflow_runs ORDER BY started_at DESC LIMIT ?
+       )`
+    );
+    this._listWorkflowRunsAllStmt = this._db.prepare(
+      'SELECT record_json FROM workflow_runs ORDER BY started_at DESC LIMIT ?'
+    );
+    this._listWorkflowRunsByWfStmt = this._db.prepare(
+      'SELECT record_json FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?'
+    );
   }
 
   /**
@@ -351,23 +408,6 @@ export class AuditStore {
     const durationMs = Number(entry.durationMs ?? 0);
     const outcome = String(entry.outcome || 'allowed');
 
-    this._insertAuditStmt?.run(
-      timestamp,
-      service,
-      String(entry.clientIp || ''),
-      String(entry.httpMethod || 'POST'),
-      String(entry.transport || 'mcp'),
-      String(entry.path || ''),
-      entry.rpcMethod ?? null,
-      entry.toolName ?? null,
-      entry.argsSummary ?? null,
-      entry.argsPayload ?? null,
-      statusCode,
-      durationMs,
-      outcome,
-      entry.note ?? null
-    );
-
     const bucket = timestamp.slice(0, 13) + ':00:00Z';
     const isErr =
       statusCode >= 400 ||
@@ -378,9 +418,98 @@ export class AuditStore {
       outcome === 'error'
         ? 1
         : 0;
-    this._upsertTelemetryStmt?.run(bucket, service, isErr, durationMs, durationMs);
+
+    this._pendingBatch.push({
+      auditArgs: [
+        timestamp,
+        service,
+        String(entry.clientIp || ''),
+        String(entry.httpMethod || 'POST'),
+        String(entry.transport || 'mcp'),
+        String(entry.path || ''),
+        entry.rpcMethod ?? null,
+        entry.toolName ?? null,
+        entry.argsSummary ?? null,
+        entry.argsPayload ?? null,
+        statusCode,
+        durationMs,
+        outcome,
+        entry.note ?? null,
+      ],
+      rollupArgs: [bucket, service, isErr, durationMs, durationMs],
+    });
+
+    if (this._pendingBatch.length >= this._batchMaxSize) {
+      this.flush();
+    } else if (!this._batchTimer) {
+      this._batchTimer = setTimeout(() => {
+        this._batchTimer = null;
+        try {
+          this.flush();
+        } catch {
+          // Ignore flush errors on closed DB.
+        }
+      }, this._batchFlushMs);
+      this._batchTimer.unref?.();
+    }
   }
 
+  /**
+   * Flushes any queued audit inserts atomically inside a single SQLite transaction.
+   */
+  flush() {
+    if (this._batchTimer) {
+      clearTimeout(this._batchTimer);
+      this._batchTimer = null;
+    }
+    if (this._pendingBatch.length === 0) return;
+    const batch = this._pendingBatch.splice(0, this._pendingBatch.length);
+    this._db.exec('BEGIN IMMEDIATE');
+    try {
+      for (let i = 0; i < batch.length; i += 1) {
+        const item = batch[i];
+        this._insertAuditStmt?.run(...item.auditArgs);
+        this._upsertTelemetryStmt?.run(...item.rollupArgs);
+      }
+      this._db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this._db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure.
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Returns the most recent `limit` audit entries in chronological order (oldest first).
+   *
+   * @param {number} [limit]
+   * @returns {Array<import('./audit-log.js').AuditEntry & { service: string }>}
+   */
+  getRecent(limit = 500) {
+    this.flush();
+    const safeLimit = clampInt(limit, 1, 5000, 500);
+    const rows = /** @type {Array<Record<string, unknown>>} */ (this._getRecentStmt?.all(safeLimit) ?? []);
+    return rows.reverse().map((r) => ({
+      id: Number(r.id),
+      timestamp: String(r.timestamp),
+      service: String(r.service),
+      clientIp: String(r.clientIp || ''),
+      httpMethod: String(r.httpMethod || 'POST'),
+      transport: /** @type {'mcp' | 'sse' | 'messages' | 'rest'} */ (String(r.transport || 'mcp')),
+      path: String(r.path || ''),
+      rpcMethod: r.rpcMethod === null || r.rpcMethod === undefined ? null : String(r.rpcMethod),
+      toolName: r.toolName === null || r.toolName === undefined ? null : String(r.toolName),
+      argsSummary: r.argsSummary === null || r.argsSummary === undefined ? null : String(r.argsSummary),
+      argsPayload: r.argsPayload === null || r.argsPayload === undefined ? null : String(r.argsPayload),
+      statusCode: Number(r.statusCode ?? 200),
+      durationMs: Number(r.durationMs ?? 0),
+      outcome: /** @type {import('./audit-log.js').AuditOutcome} */ (String(r.outcome || 'allowed')),
+      note: r.note === null || r.note === undefined ? null : String(r.note),
+    }));
+  }
   /**
    * Queries audit entries with optional faceted filters.
    *
@@ -388,6 +517,7 @@ export class AuditStore {
    * @returns {{ entries: Array<import('./audit-log.js').AuditEntry & { service: string }>, total: number }}
    */
   query(filter = {}) {
+    this.flush();
     /** @type {string[]} */
     const clauses = [];
     /** @type {Array<string | number>} */
@@ -481,6 +611,7 @@ export class AuditStore {
    * @returns {TelemetryRollupRow[]}
    */
   queryTelemetryHistory(hours = 24, service) {
+    this.flush();
     const safeHours = Number.isFinite(hours) ? Math.max(1, hours) : 24;
     const cutoff = new Date(Date.now() - safeHours * 3_600_000).toISOString().slice(0, 13) + ':00:00Z';
     const clauses = ['bucket >= ?'];
@@ -520,6 +651,7 @@ export class AuditStore {
    * @returns {ToolTelemetryResult}
    */
   queryToolTelemetry(options = {}) {
+    this.flush();
     const rawHours = Number(options.hours ?? 24);
     const hours = Number.isFinite(rawHours) ? Math.min(720, Math.max(1, rawHours)) : 24;
     const limit = clampInt(options.limit, 1, 100, 15);
@@ -566,13 +698,36 @@ export class AuditStore {
         .all(...params, limit)
     );
 
-    const durStmt = this._db.prepare(
-      `SELECT duration_ms AS durationMs
-       FROM audit_entries
-       WHERE timestamp >= ? AND service = ? AND tool_name = ?
-       ORDER BY id DESC
-       LIMIT 200`
-    );
+    /** @type {Map<string, number[]>} */
+    const dursByTool = new Map();
+    if (rows.length > 0) {
+      const windowRows = /** @type {Array<{ service: string, toolName: string, durationMs: number }>} */ (
+        this._db
+          .prepare(
+            `SELECT service, toolName, durationMs
+             FROM (
+               SELECT service,
+                      tool_name AS toolName,
+                      duration_ms AS durationMs,
+                      ROW_NUMBER() OVER (PARTITION BY service, tool_name ORDER BY id DESC) AS rn
+               FROM audit_entries
+               WHERE ${where}
+             )
+             WHERE rn <= 200`
+          )
+          .all(...params)
+      );
+      for (let i = 0; i < windowRows.length; i += 1) {
+        const wr = windowRows[i];
+        const key = `${wr.service}\0${wr.toolName}`;
+        let list = dursByTool.get(key);
+        if (!list) {
+          list = [];
+          dursByTool.set(key, list);
+        }
+        list.push(Number(wr.durationMs ?? 0));
+      }
+    }
 
     /** @type {ToolTelemetryRow[]} */
     const tools = rows.map((r) => {
@@ -580,8 +735,7 @@ export class AuditStore {
       const toolName = String(r.toolName);
       const calls = Number(r.calls ?? 0);
       const errors = Number(r.errors ?? 0);
-      const durRows = /** @type {Array<{ durationMs: number }>} */ (durStmt.all(cutoff, svc, toolName));
-      const durs = durRows.map((d) => Number(d.durationMs ?? 0)).sort((a, b) => a - b);
+      const durs = (dursByTool.get(`${svc}\0${toolName}`) ?? []).sort((a, b) => a - b);
       const p95Idx = durs.length > 0 ? Math.min(durs.length - 1, Math.floor(0.95 * (durs.length - 1))) : 0;
       const p95Ms = durs.length > 0 ? Math.round(durs[p95Idx] * 100) / 100 : 0;
       const errorRate = calls > 0 ? Math.round((errors / calls) * 1000) / 10 : 0;
@@ -612,14 +766,16 @@ export class AuditStore {
    * @param {number} retentionDays
    */
   prune(retentionDays) {
+    this.flush();
     const safeDays = Number.isFinite(retentionDays) ? Math.max(1, retentionDays) : 1;
     const cutoff = new Date(Date.now() - safeDays * 86_400_000).toISOString();
-    this._db.prepare('DELETE FROM audit_entries WHERE timestamp < ?').run(cutoff);
-    this._db.prepare('DELETE FROM telemetry_rollups WHERE bucket < ?').run(cutoff.slice(0, 13) + ':00:00Z');
+    this._pruneAuditStmt?.run(cutoff);
+    this._pruneRollupStmt?.run(cutoff.slice(0, 13) + ':00:00Z');
   }
 
   /** Clears all rows from the SQLite audit store. */
   clear() {
+    this.flush();
     this._db.exec('DELETE FROM audit_entries; DELETE FROM telemetry_rollups; DELETE FROM workflow_runs;');
   }
 
@@ -631,32 +787,19 @@ export class AuditStore {
    */
   saveWorkflowRun(record, maxRows = 200) {
     const scrubbed = scrubSecretsDeep(record, null, { redactInline: true });
-    this._db
-      .prepare(
-        `INSERT OR REPLACE INTO workflow_runs (
-          run_id, workflow_id, workflow_name, trigger, status, started_at, finished_at, duration_ms, record_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        String(record.runId),
-        String(record.workflowId),
-        String(record.workflowName),
-        String(record.trigger),
-        String(record.status),
-        String(record.startedAt),
-        record.finishedAt ? String(record.finishedAt) : null,
-        Number(record.durationMs ?? 0),
-        JSON.stringify(scrubbed)
-      );
+    this._saveWorkflowRunStmt?.run(
+      String(record.runId),
+      String(record.workflowId),
+      String(record.workflowName),
+      String(record.trigger),
+      String(record.status),
+      String(record.startedAt),
+      record.finishedAt ? String(record.finishedAt) : null,
+      Number(record.durationMs ?? 0),
+      JSON.stringify(scrubbed)
+    );
     const keep = clampInt(maxRows, 10, 1000, 200);
-    this._db
-      .prepare(
-        `DELETE FROM workflow_runs
-         WHERE run_id NOT IN (
-           SELECT run_id FROM workflow_runs ORDER BY started_at DESC LIMIT ?
-         )`
-      )
-      .run(keep);
+    this._pruneWorkflowRunsStmt?.run(keep);
   }
 
   /**
@@ -669,13 +812,9 @@ export class AuditStore {
     const limit = clampInt(opts.limit, 1, 200, 50);
     const rows = opts.workflowId
       ? /** @type {Array<{ record_json: string }>} */ (
-          this._db
-            .prepare('SELECT record_json FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?')
-            .all(opts.workflowId, limit)
+          this._listWorkflowRunsByWfStmt?.all(opts.workflowId, limit) ?? []
         )
-      : /** @type {Array<{ record_json: string }>} */ (
-          this._db.prepare('SELECT record_json FROM workflow_runs ORDER BY started_at DESC LIMIT ?').all(limit)
-        );
+      : /** @type {Array<{ record_json: string }>} */ (this._listWorkflowRunsAllStmt?.all(limit) ?? []);
     /** @type {import('../local-automation/schema.js').WorkflowRunRecord[]} */
     const out = [];
     for (const r of rows) {
@@ -740,6 +879,7 @@ export class AuditStore {
    * @returns {{ count: number, p50: number, p95: number, p99: number, avg: number, max: number }}
    */
   getLatencyPercentiles(opts = {}) {
+    this.flush();
     if (!this._db) return { count: 0, p50: 0, p95: 0, p99: 0, avg: 0, max: 0 };
     /** @type {string[]} */
     const where = ['duration_ms >= 0'];
@@ -779,6 +919,7 @@ export class AuditStore {
 
   /** Closes the SQLite database connection cleanly. */
   close() {
+    this.flush();
     try {
       this._db.close();
     } catch {

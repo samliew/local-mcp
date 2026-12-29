@@ -1,5 +1,9 @@
 // @ts-check
-import notifier from 'node-notifier';
+/** @type {Promise<any> | null} */
+let _notifierPromise = null;
+function loadNotifier() {
+  return (_notifierPromise ??= import('node-notifier').then((m) => m.default ?? m));
+}
 
 /**
  * @typedef {Object} DesktopNotifierOptions
@@ -19,7 +23,13 @@ export class DesktopNotifier {
   constructor(options) {
     this.enabled = options.enabled;
     this.cooldownMs = options.cooldownMs ?? 5_000;
-    this._sendFn = options.sendFn ?? ((payload, callback) => notifier.notify(payload, callback));
+    this._sendFn =
+      options.sendFn ??
+      ((payload, callback) => {
+        loadNotifier()
+          .then((n) => n.notify(payload, callback))
+          .catch(() => callback());
+      });
     /** @type {Map<string, number>} */
     this._lastSentByKey = new Map();
   }

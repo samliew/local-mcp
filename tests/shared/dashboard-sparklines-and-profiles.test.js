@@ -14,7 +14,7 @@ import {
   renderTelemetrySparklineHtml,
   renderToolsetProfileControlHtml,
 } from '../../src/shared/service-dashboard-helpers.js';
-import { createDomHarness } from '../helpers/dom-harness.js';
+import { createDomHarness, expandDashboardClientBundles, SERVICE_DASHBOARD_CLIENT_JS } from '../helpers/dom-harness.js';
 import { renderBrowserDashboardView } from '../../src/local-browser/dashboard-view.js';
 
 test('Phase 12: startAutoRefresh guards overlapping calls and stops cleanly', async () => {
@@ -121,14 +121,16 @@ test('all 9 service dashboard views wire renderTelemetrySparklineHtml', async ()
 });
 
 test('window.lmcpWithButtonLock preserves prevDisabled on success and error, and lmcpGetJson handles 200 and errors', async () => {
-  const shellHtml = renderDashboardShell({
-    title: 'Test',
-    activeId: 'shared',
-    navItems: [],
-    bodyHtml: '<main></main>',
-  });
-  const lockMatch = shellHtml.match(/window\.lmcpWithButtonLock = async function \(btn, asyncFn\) \{[\s\S]*?\n {6}\};/);
-  const getMatch = shellHtml.match(/window\.lmcpGetJson = async function \(url, timeoutMsOrOpts\) \{[\s\S]*?\n {6}\};/);
+  const shellHtml = expandDashboardClientBundles(
+    renderDashboardShell({
+      title: 'Test',
+      activeId: 'shared',
+      navItems: [],
+      bodyHtml: '<main></main>',
+    })
+  );
+  const lockMatch = shellHtml.match(/window\.lmcpWithButtonLock = async function \(btn, asyncFn\) \{[\s\S]*?\n {2}\};/);
+  const getMatch = shellHtml.match(/window\.lmcpGetJson = async function \(url, timeoutMsOrOpts\) \{[\s\S]*?\n {2}\};/);
   assert.ok(lockMatch, 'window.lmcpWithButtonLock must be defined in dashboard-shell');
   assert.ok(getMatch, 'window.lmcpGetJson must be defined in dashboard-shell');
 
@@ -205,7 +207,7 @@ test('window.lmcpInitSparklines renders SVG polyline fallback without uPlot and 
     refreshSectionIds: [],
   });
   const script = rawScript.replace(/^\s*<script[^>]*>/i, '').replace(/<\/script>\s*$/i, '');
-  vm.runInNewContext(script, harness.context);
+  vm.runInNewContext(SERVICE_DASHBOARD_CLIENT_JS + '\n' + script, harness.context);
 
   assert.equal(typeof (/** @type {any} */ (harness.window).lmcpInitSparklines), 'function');
   assert.ok(populatedCanvas.innerHTML.includes('<svg'), 'populated sparkline should render SVG fallback');

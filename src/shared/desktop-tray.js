@@ -1,7 +1,6 @@
 // @ts-check
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import SysTrayPkg from 'systray2';
 
 const execFileAsync = promisify(execFile);
 
@@ -243,10 +242,9 @@ export class DesktopTray {
     this._syncMenuLabels();
 
     try {
+      const SysTrayMod = /** @type {any} */ (await import('systray2'));
       const SysTrayCtor = /** @type {typeof import('systray2').default} */ (
-        /** @type {unknown} */ (
-          /** @type {{ default?: unknown }} */ (/** @type {unknown} */ (SysTrayPkg)).default ?? SysTrayPkg
-        )
+        SysTrayMod?.default?.default ?? SysTrayMod?.default ?? SysTrayMod
       );
       const isDarkTheme = process.platform === 'win32' ? await detectWindowsDarkTheme() : false;
       if (this._stopped) return;

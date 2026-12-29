@@ -1,8 +1,10 @@
 // @ts-check
-import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import {
   $,
+  App,
   appendKv,
+  applyDocumentTheme,
+  applyHostStyleVariables,
   canMutate,
   disablePanelActions,
   extractStructured,
@@ -578,7 +580,7 @@ $('btn-attach-ctx')?.addEventListener('click', async () => {
 async function main() {
   try {
     await app.connect();
-    const ctx = app.getHostContext();
+    const ctx = /** @type {any} */ (app.getHostContext());
     applySafeTheme(ctx?.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 

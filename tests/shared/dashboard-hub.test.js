@@ -4,6 +4,7 @@ import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 /**
  * Issues a loopback HTTP request without following redirects.
@@ -102,8 +103,9 @@ describe('Developer Hub (/hub) — Tabs, Navigation, Documentation & Redirects',
     assert.ok(res.body.includes(`${repo}/blob/main/LICENCE`));
     assert.ok(res.body.includes('https://modelcontextprotocol.io'));
     assert.ok(res.body.includes('id="hub-copy-sysinfo"'));
-    assert.ok(res.body.includes('window.lmcpCopyText'));
-    assert.ok(res.body.includes('execCommand'));
+    const expandedHub = expandDashboardClientBundles(res.body);
+    assert.ok(expandedHub.includes('window.lmcpCopyText'));
+    assert.ok(expandedHub.includes('execCommand'));
     assert.ok(res.body.includes(':8932'));
     assert.ok(res.body.includes(process.version));
 

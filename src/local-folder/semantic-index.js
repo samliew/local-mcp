@@ -128,6 +128,9 @@ const ORAMA_SCHEMA = /** @type {const} */ ({
  * @property {string} mountHash
  * @property {any} db
  * @property {Map<string, string[]>} fileChunkIds
+ * @property {Map<string, IndexedChunk>} docById
+ * @property {{ ids: string[], matrix: Float32Array, dims: number } | null} [_packedMatrix]
+ * @property {boolean} [_packedDirty]
  * @property {Map<string, number>} fileMtimes
  * @property {Map<string, Float32Array>} vectors
  * @property {number} vectorDims
@@ -283,6 +286,68 @@ export function cosineSimilarity(a, b) {
 }
 
 /**
+ * Returns a unit-normalised Float32Array copy (or zero vector if norm is 0).
+ *
+ * @param {ArrayLike<number>} vec
+ * @returns {Float32Array}
+ */
+export function normalizeUnitVector(vec) {
+  const len = vec.length;
+  const out = new Float32Array(len);
+  let normSq = 0;
+  for (let i = 0; i < len; i += 1) {
+    const v = vec[i];
+    out[i] = v;
+    normSq += v * v;
+  }
+  if (normSq > 0) {
+    const inv = 1 / Math.sqrt(normSq);
+    for (let i = 0; i < len; i += 1) {
+      out[i] *= inv;
+    }
+  }
+  return out;
+}
+
+/**
+ * Packs a mount's unit-normalised vectors into a single contiguous Float32Array matrix.
+ *
+ * @param {MountIndexState} state
+ * @returns {{ ids: string[], matrix: Float32Array, dims: number }}
+ */
+function ensurePackedMatrix(state) {
+  if (state._packedMatrix && !state._packedDirty && state._packedMatrix.dims === state.vectorDims) {
+    return state._packedMatrix;
+  }
+  const dims = state.vectorDims;
+  const count = state.vectors.size;
+  /** @type {string[]} */
+  const ids = new Array(count);
+  const matrix = new Float32Array(count * dims);
+  let idx = 0;
+  for (const [id, vec] of state.vectors.entries()) {
+    ids[idx] = id;
+    const base = idx * dims;
+    let normSq = 0;
+    for (let j = 0; j < dims; j += 1) {
+      const v = vec[j] || 0;
+      matrix[base + j] = v;
+      normSq += v * v;
+    }
+    if (normSq > 0 && Math.abs(normSq - 1) > 1e-4) {
+      const inv = 1 / Math.sqrt(normSq);
+      for (let j = 0; j < dims; j += 1) {
+        matrix[base + j] *= inv;
+      }
+    }
+    idx += 1;
+  }
+  state._packedMatrix = { ids, matrix, dims };
+  state._packedDirty = false;
+  return state._packedMatrix;
+}
+
+/**
  * Converts a simple glob pattern (* and **) into a RegExp.
  *
  * @param {string} glob
@@ -372,13 +437,14 @@ export function parseVectorSidecar(buf, expected) {
   const dataSlice = buf.subarray(headerEnd);
   if (dataSlice.length !== expectedBytes) return null;
 
+  const contiguousBytes = new Uint8Array(expectedBytes);
+  dataSlice.copy(contiguousBytes, 0, 0, expectedBytes);
+  const contiguous = new Float32Array(contiguousBytes.buffer);
   /** @type {Map<string, Float32Array>} */
   const vectors = new Map();
   for (let i = 0; i < header.ids.length; i += 1) {
-    const byteOffset = i * header.dims * 4;
-    const copy = new Uint8Array(header.dims * 4);
-    dataSlice.copy(copy, 0, byteOffset, byteOffset + header.dims * 4);
-    vectors.set(String(header.ids[i]), new Float32Array(copy.buffer));
+    const start = i * header.dims;
+    vectors.set(String(header.ids[i]), contiguous.subarray(start, start + header.dims));
   }
   return { dims: header.dims, vectors };
 }
@@ -607,6 +673,9 @@ export class MountSemanticIndex {
       mountHash: computeMountHash(mount.rootPath),
       db,
       fileChunkIds: new Map(),
+      docById: new Map(),
+      _packedMatrix: null,
+      _packedDirty: true,
       fileMtimes: new Map(),
       vectors: new Map(),
       vectorDims: 0,
@@ -817,24 +886,52 @@ export class MountSemanticIndex {
       }
     }
 
-    // 2. Vector cosine similarity search
+    // 2. Vector cosine similarity search (unit-normalised contiguous Float32Array + worker offload)
     if (queryVec && (modeUsed === 'vector' || modeUsed === 'hybrid')) {
+      const normQuery = normalizeUnitVector(queryVec);
+      const topK = Math.max(limit * 4, 40);
       /** @type {Array<{ id: string, state: MountIndexState, sim: number }>} */
       const scored = [];
       for (const state of states) {
-        if (state.vectorDims !== queryVec.length) continue;
-        for (const [id, vec] of state.vectors.entries()) {
-          const sim = cosineSimilarity(queryVec, vec);
-          if (sim > 0) {
-            scored.push({ id, state, sim });
+        if (state.vectorDims !== normQuery.length || state.vectors.size === 0) continue;
+        const packed = ensurePackedMatrix(state);
+        const dims = packed.dims;
+        const count = packed.ids.length;
+        if (count >= 2000) {
+          try {
+            const workerRes = /** @type {{ indices: number[], scores: number[] }} */ (
+              await runCpuTask('scoreVectors', {
+                query: normQuery,
+                matrix: packed.matrix,
+                dims,
+                topK,
+              })
+            );
+            for (let i = 0; i < workerRes.indices.length; i += 1) {
+              const id = packed.ids[workerRes.indices[i]];
+              if (id) scored.push({ id, state, sim: workerRes.scores[i] });
+            }
+            continue;
+          } catch {
+            // Fall back to in-process contiguous dot product if worker pool is unavailable.
+          }
+        }
+        const mat = packed.matrix;
+        for (let i = 0; i < count; i += 1) {
+          const base = i * dims;
+          let dot = 0;
+          for (let j = 0; j < dims; j += 1) {
+            dot += normQuery[j] * mat[base + j];
+          }
+          if (dot > 0) {
+            scored.push({ id: packed.ids[i], state, sim: dot });
           }
         }
       }
       scored.sort((a, b) => b.sim - a.sim);
-      const topVec = scored.slice(0, Math.max(limit * 4, 40));
+      const topVec = scored.slice(0, topK);
       let rank = 1;
       for (const item of topVec) {
-        // Resolve document from Orama
         const existing = combined.get(item.id);
         if (existing) {
           existing.vecRank = rank;
@@ -842,13 +939,17 @@ export class MountSemanticIndex {
           rank += 1;
           continue;
         }
-        const lookup = await oramaSearch(item.state.db, {
-          term: item.id,
-          properties: ['id'],
-          exact: true,
-          limit: 1,
-        });
-        const doc = /** @type {IndexedChunk | undefined} */ (lookup.hits[0]?.document);
+        let doc = item.state.docById.get(item.id);
+        if (!doc) {
+          const lookup = await oramaSearch(item.state.db, {
+            term: item.id,
+            properties: ['id'],
+            exact: true,
+            limit: 1,
+          });
+          doc = /** @type {IndexedChunk | undefined} */ (lookup.hits[0]?.document);
+          if (doc) item.state.docById.set(item.id, doc);
+        }
         if (!doc) continue;
         if (checkSecretGuard(doc.relPath, { enabled: sgEnabled }).blocked) continue;
         if (globRe && !globRe.test(doc.relPath)) continue;
@@ -948,6 +1049,8 @@ export class MountSemanticIndex {
     }
     for (const id of oldIds) {
       state.vectors.delete(id);
+      state.docById.delete(id);
+      state._packedDirty = true;
     }
     state.fileChunkIds.delete(relPath);
     state.fileMtimes.delete(relPath);
@@ -1014,6 +1117,9 @@ export class MountSemanticIndex {
     }
 
     await insertMultiple(state.db, chunks);
+    for (let i = 0; i < chunks.length; i += 1) {
+      state.docById.set(chunks[i].id, chunks[i]);
+    }
     state.fileChunkIds.set(
       relPath,
       chunks.map((c) => c.id)
@@ -1037,7 +1143,8 @@ export class MountSemanticIndex {
           }
           if (state.vectorDims === res.dims) {
             for (let i = 0; i < toEmbed.length; i += 1) {
-              state.vectors.set(toEmbed[i].id, new Float32Array(res.vectors[i]));
+              state.vectors.set(toEmbed[i].id, normalizeUnitVector(res.vectors[i]));
+              state._packedDirty = true;
             }
           }
         }
@@ -1194,6 +1301,9 @@ export class MountSemanticIndex {
       mountHash,
       db,
       fileChunkIds: new Map(Array.isArray(parsed.fileChunkIds) ? parsed.fileChunkIds : []),
+      docById: new Map(),
+      _packedMatrix: null,
+      _packedDirty: true,
       fileMtimes: new Map(Array.isArray(parsed.fileMtimes) ? parsed.fileMtimes : []),
       vectors,
       vectorDims,

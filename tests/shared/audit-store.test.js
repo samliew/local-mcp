@@ -377,3 +377,51 @@ describe('AuditStore Wave 2 hardening', () => {
     }
   });
 });
+
+describe('AuditStore P0 SQLite micro-batching & ROW_NUMBER telemetry', () => {
+  it('micro-batches inserts and flushes synchronously on read and close', async (t) => {
+    const dir = await createTempDir('lmcp-audit-p0-', t);
+    const dbPath = path.join(dir, 'audit.db');
+    const store = new AuditStore(dbPath);
+    const now = Date.now();
+    for (let i = 1; i <= 25; i += 1) {
+      store.insert(
+        /** @type {any} */ ({
+          timestamp: new Date(now - (25 - i) * 1000).toISOString(),
+          service: 'folder',
+          toolName: 'read_file',
+          durationMs: i * 10,
+          outcome: i % 5 === 0 ? 'error' : 'allowed',
+        })
+      );
+    }
+    // Reading must flush pending micro-batch automatically
+    const res = store.query({ service: 'folder', limit: 50 });
+    assert.equal(res.total, 25);
+
+    const tel = store.queryToolTelemetry({ hours: 1, service: 'folder', limit: 10 });
+    assert.equal(tel.tools.length, 1);
+    assert.equal(tel.tools[0].calls, 25);
+    assert.equal(tel.tools[0].errors, 5);
+    assert.equal(tel.tools[0].p95Ms, 230);
+
+    // Insert one more without reading, then close() must flush it to disk
+    store.insert(
+      /** @type {any} */ ({
+        timestamp: new Date(now + 1000).toISOString(),
+        service: 'folder',
+        toolName: 'read_file',
+        durationMs: 99,
+        outcome: 'allowed',
+      })
+    );
+    store.close();
+
+    const reopened = new AuditStore(dbPath);
+    try {
+      assert.equal(reopened.query({ service: 'folder', limit: 50 }).total, 26);
+    } finally {
+      reopened.close();
+    }
+  });
+});

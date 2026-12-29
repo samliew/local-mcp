@@ -4,7 +4,11 @@ import { EventEmitter } from 'node:events';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import sharp from 'sharp';
+/** @type {Promise<typeof import('sharp')> | null} */
+let _sharpModPromise = null;
+async function loadSharp() {
+  return (await (_sharpModPromise ??= import('sharp'))).default;
+}
 import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 
 /**
@@ -373,7 +377,7 @@ export async function optimizeScreenshotBuffer(inputBuf, inputMime, options) {
   }
 
   try {
-    let pipeline = sharp(inputBuf, { failOn: 'none' }).resize({
+    let pipeline = (await loadSharp())(inputBuf, { failOn: 'none' }).resize({
       width: Math.max(320, options.maxWidth),
       withoutEnlargement: true,
     });

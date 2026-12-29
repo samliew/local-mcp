@@ -13,6 +13,7 @@ import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 import {
   createAstTools,
   extractAstOutline,
@@ -358,7 +359,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /2\. Review Security &amp; Presets/);
   assert.match(html, /3\. Connect AI Services/);
   assert.match(html, /href="\/#sec-shared-connector"/);
-  assert.match(html, /dashboardSetupDismissedPages/);
+  assert.match(expandDashboardClientBundles(html), /dashboardSetupDismissedPages/);
   assert.match(html, /id="sec-overview"/);
   assert.match(html, /id="folder-svc-status">RUNNING</);
   assert.match(html, /id="folder-mounts-count">1</);

@@ -4,43 +4,19 @@ import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import { mkdir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { enableCompileCache } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { formatHelpText, parseConfig } from '../src/shared/config.js';
-import {
-  runAuditCommand,
-  runConfigCommand,
-  runDoctorCommand,
-  runKeysCommand,
-  runLogsCommand,
-} from '../src/shared/cli-headless.js';
-import { runClientConfigCommand } from '../src/shared/client-config-generator.js';
-import { runInitWizard } from '../src/shared/init-wizard.js';
-import { runTunnelSetup } from '../src/shared/tunnel-setup.js';
 import { forceKillPidIfNameMatches, forceKillPort } from '../src/shared/force-stop.js';
-import { LocalBrowserMcpOrchestrator } from '../src/shared/orchestrator.js';
-import { clearLastBuildError, writeLastBuildError } from '../src/shared/self-repair.js';
-import {
-  acquireUpdateLock,
-  checkForLatestRelease,
-  detectInstallMethod,
-  executeNightlyGitUpdate,
-  runNightlyUpdatePreflight,
-  executeUpdate,
-  releaseUpdateLock,
-  runUpdatePreflight,
-  writeLastUpdateError,
-} from '../src/shared/update-manager.js';
-import {
-  getElevatedWorkerTaskStatus,
-  installElevatedWorkerTask,
-  installStartup,
-  uninstallElevatedWorkerTask,
-  uninstallStartup,
-} from '../src/shared/startup-installer.js';
-import { TailscaleManager } from '../src/shared/tailscale-manager.js';
 import { KeyringStore, redactToken } from '../src/shared/keyring-store.js';
+import { clearLastBuildError, writeLastBuildError } from '../src/shared/self-repair.js';
 import { SettingsStore } from '../src/shared/settings-store.js';
-import { runFolderPickerTui, runTui } from '../src/shared/tui/index.js';
+
+try {
+  enableCompileCache?.();
+} catch {
+  // Ignore on read-only filesystems or restricted containers.
+}
 
 /**
  * Reads runtime state metadata if an instance is running.
@@ -344,6 +320,7 @@ async function main() {
 
   if (config.command === 'init') {
     const store = new SettingsStore(config.configFile);
+    const { runInitWizard } = await import('../src/shared/init-wizard.js');
     await runInitWizard({
       config,
       settingsStore: store,
@@ -357,6 +334,7 @@ async function main() {
   if (config.command === 'client-config' || config.command === 'connect') {
     const keyring = new KeyringStore(config.keysFile);
     const { activeKey } = await keyring.ensure();
+    const { runClientConfigCommand } = await import('../src/shared/client-config-generator.js');
     const res = await runClientConfigCommand({
       client: config.clientConfigTarget ?? 'generic',
       service: config.clientConfigService,
@@ -376,6 +354,7 @@ async function main() {
 
   if (config.command === 'tunnel') {
     if (config.tunnelSubcommand === 'setup') {
+      const { runTunnelSetup } = await import('../src/shared/tunnel-setup.js');
       await runTunnelSetup({ config });
       return;
     }
@@ -392,35 +371,41 @@ async function main() {
       );
       process.exit(1);
     }
+    const { runTui } = await import('../src/shared/tui/index.js');
     await runTui({ port: dashPort });
     return;
   }
 
   if (config.command === 'keys') {
+    const { runKeysCommand } = await import('../src/shared/cli-headless.js');
     const res = await runKeysCommand(rawArgv, { keysFile: config.keysFile });
     console.log(res.output);
     return;
   }
 
   if (config.command === 'config') {
+    const { runConfigCommand } = await import('../src/shared/cli-headless.js');
     const res = await runConfigCommand(rawArgv, { configFile: config.configFile });
     console.log(res.output);
     return;
   }
 
   if (config.command === 'audit') {
+    const { runAuditCommand } = await import('../src/shared/cli-headless.js');
     const res = await runAuditCommand(rawArgv, { logsDir: config.logsDir });
     console.log(res.output);
     return;
   }
 
   if (config.command === 'logs') {
+    const { runLogsCommand } = await import('../src/shared/cli-headless.js');
     const res = await runLogsCommand(rawArgv, { logsDir: config.logsDir });
     console.log(res.output);
     return;
   }
 
   if (config.command === 'doctor') {
+    const { runDoctorCommand } = await import('../src/shared/cli-headless.js');
     const res = await runDoctorCommand(rawArgv, config);
     console.log(res.output);
     if (!res.ok) {
@@ -438,6 +423,7 @@ async function main() {
       (a) =>
         a !== 'install-startup' && a !== '--elevated-worker' && a !== '--allow-elevated-terminal' && a !== '--scheduler'
     );
+    const { installElevatedWorkerTask, installStartup } = await import('../src/shared/startup-installer.js');
     const { platform, method, scriptPath } = await installStartup({
       cliScript,
       extraArgs,
@@ -471,6 +457,8 @@ async function main() {
 
   if (config.command === 'uninstall-startup') {
     const useScheduler = rawArgv.includes('--scheduler');
+    const { getElevatedWorkerTaskStatus, uninstallElevatedWorkerTask, uninstallStartup } =
+      await import('../src/shared/startup-installer.js');
     const { platform, removed, scriptPath } = await uninstallStartup({ scheduler: useScheduler });
     console.log(
       removed
@@ -588,6 +576,8 @@ async function main() {
       }
       return;
     }
+
+    const { TailscaleManager } = await import('../src/shared/tailscale-manager.js');
 
     const ts = new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
@@ -717,6 +707,7 @@ async function main() {
         }
         console.log(`Force-killed PID(s): ${[...new Set(killed)].join(', ')}`);
         try {
+          const { TailscaleManager } = await import('../src/shared/tailscale-manager.js');
           const ts = new TailscaleManager({
             tailscaleBin: config.tailscaleBin,
             proxyPort: state?.proxyPort ?? config.proxyPort,
@@ -771,6 +762,8 @@ async function main() {
         console.log(`Cleaned up lingering subprocess PID(s): ${[...new Set(swept)].join(', ')}`);
       }
     }
+
+    const { TailscaleManager } = await import('../src/shared/tailscale-manager.js');
 
     const ts = new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
@@ -852,6 +845,17 @@ async function main() {
     } catch {
       // Fallback to 0.0.0.
     }
+    const {
+      acquireUpdateLock,
+      checkForLatestRelease,
+      detectInstallMethod,
+      executeNightlyGitUpdate,
+      runNightlyUpdatePreflight,
+      executeUpdate,
+      releaseUpdateLock,
+      runUpdatePreflight,
+      writeLastUpdateError,
+    } = await import('../src/shared/update-manager.js');
     const lock = await acquireUpdateLock(config.dataDir);
     if (!lock.acquired) {
       throw new Error(`Another update is already running (PID ${lock.existingPid ?? 'unknown'}).`);
@@ -1001,6 +1005,7 @@ async function main() {
   }
 
   if (config.pickFolder && !config.daemon && !config.daemonChild) {
+    const { runFolderPickerTui } = await import('../src/shared/tui/index.js');
     const picked = await runFolderPickerTui({ initialMounts: config.services.folder.mounts });
     if (picked) {
       const normalized = picked.map((m) => ({
@@ -1016,6 +1021,7 @@ async function main() {
   }
 
   // Default: start
+  const { LocalBrowserMcpOrchestrator } = await import('../src/shared/orchestrator.js');
   const orchestrator = new LocalBrowserMcpOrchestrator({ config });
 
   let exiting = false;
@@ -1058,6 +1064,7 @@ async function main() {
     throw err;
   }
   if (config.tui && !config.daemon && !config.daemonChild && process.stdout.isTTY) {
+    const { runTui } = await import('../src/shared/tui/index.js');
     await runTui({
       port: orchestrator.dashboard.getPort(),
       onQuit: () => handleShutdown('TUI quit', 0),

@@ -1,5 +1,6 @@
 // @ts-check
 import { z } from 'zod';
+import { invalidateUiTreeCache } from './ui-tree.js';
 import { sleepAbortable } from '../shared/mcp-service-base.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 import { MAX_SCROLL_NOTCHES, MAX_TYPE_CHARS, MAX_TYPE_DELAY_MS, validateBatchSteps } from './input-adapter.js';
@@ -306,6 +307,7 @@ export function createDesktopInputTools(options) {
         const adapter = getAdapter();
         const approvedElevated = adapter.isElevated;
         await enforceDesktopInputGate('desktop_mouse', args, ctx, approvedElevated, adapter);
+        invalidateUiTreeCache();
         return adapter.mouse({
           allowElevated: approvedElevated,
           action: /** @type {any} */ (args.action),
@@ -336,6 +338,7 @@ export function createDesktopInputTools(options) {
         const adapter = getAdapter();
         const approvedElevated = adapter.isElevated;
         await enforceDesktopInputGate('desktop_keyboard', args, ctx, approvedElevated, adapter);
+        invalidateUiTreeCache();
         return adapter.keyboard({
           allowElevated: approvedElevated,
           action: /** @type {any} */ (args.action),
@@ -377,6 +380,7 @@ export function createDesktopInputTools(options) {
         /** @type {{ x: number, y: number } | null} */
         let lastExpectedPos = null;
 
+        invalidateUiTreeCache();
         await adapter.runBatch(
           async (batchApi) => {
             for (let i = 0; i < steps.length; i += 1) {

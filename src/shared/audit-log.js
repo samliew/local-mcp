@@ -507,10 +507,22 @@ export class AuditLog extends EventEmitter {
 
     const kept = await this._pruneOldDailyFiles();
 
-    // Hydrate from the last 2 daily files using a bounded tail buffer
-    const recentFiles = kept.slice(-2);
+    // Fast path: hydrate from indexed SQLite audit_entries instead of scanning JSONL files.
     /** @type {AuditEntry[]} */
-    const tail = [];
+    let tail = [];
+    if (this._store && typeof this._store.getRecent === 'function') {
+      try {
+        const fromStore = this._store.getRecent(this.maxEntries);
+        if (fromStore.length > 0) {
+          tail = fromStore;
+        }
+      } catch {
+        // Fall back to JSONL tailing if SQLite hydration fails.
+      }
+    }
+
+    // Fallback: hydrate from the last 2 daily files using a bounded tail buffer
+    const recentFiles = tail.length === 0 ? kept.slice(-2) : [];
     for (const file of recentFiles) {
       try {
         const rl = createInterface({
@@ -647,6 +659,11 @@ export class AuditLog extends EventEmitter {
   async flush() {
     this._flushScheduled = false;
     this._drainPendingToQueue();
+    try {
+      this._store?.flush?.();
+    } catch {
+      // Ignore flush error on closed store.
+    }
     await this._writeQueue;
   }
 

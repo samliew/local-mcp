@@ -9,7 +9,12 @@ import { redactLanStatusPayload } from '../../src/shared/dashboard-server.js';
 import { escapeHtml } from '../../src/shared/dashboard-shell.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
 import { renderServiceClientScript } from '../../src/shared/service-dashboard-helpers.js';
-import { createDomHarness, FakeElement } from '../helpers/dom-harness.js';
+import {
+  createDomHarness,
+  expandDashboardClientBundles,
+  FakeElement,
+  SERVICE_DASHBOARD_CLIENT_JS,
+} from '../helpers/dom-harness.js';
 import { waitFor } from '../helpers/test-utils.js';
 
 describe('Wave 1–3 security, secret redaction & injection regressions', () => {
@@ -208,7 +213,7 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
         refreshSectionIds: [overviewId],
       });
       const script = rawScript.replace(/^\s*<script[^>]*>/i, '').replace(/<\/script>\s*$/i, '');
-      vm.runInNewContext(script, harness.context);
+      vm.runInNewContext(SERVICE_DASHBOARD_CLIENT_JS + '\n' + script, harness.context);
 
       // Dispatch lmcp:reconnected -> triggers fetch refresh
       const beforeCalls = harness.fetchCalls.length;
@@ -232,7 +237,7 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
   }
 
   it('collectAutoSavePatch skips disabled inputs and empty number inputs in live VM execution', () => {
-    const rawScript = renderServiceClientScript({
+    const _rawScript = renderServiceClientScript({
       serviceId: 'folder',
       serviceLabel: 'Local Folder',
       snippetServerName: 'local-folder',
@@ -242,8 +247,8 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
       auditEntries: [],
       refreshSectionIds: ['sec-folder-overview'],
     });
-    const fnMatch = rawScript.match(
-      /function setNestedPatchValue\(target, dottedKey, value\) \{[\s\S]*?\n {6}\}\s*function collectAutoSavePatch\(\) \{[\s\S]*?\n {6}\}/
+    const fnMatch = SERVICE_DASHBOARD_CLIENT_JS.match(
+      /function setNestedPatchValue\(target, dottedKey, value\) \{[\s\S]*?\n {2}\}\s*function collectAutoSavePatch\(\) \{[\s\S]*?\n {2}\}/
     );
     assert.ok(fnMatch, 'collectAutoSavePatch helper must be present in renderServiceClientScript');
 
@@ -314,8 +319,8 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
     assert.match(hubHtml, /toggle-auto-update-enabled/);
     assert.match(hubHtml, /finally\s*\{[\s\S]*?\.disabled\s*=/);
 
-    const browserHtml = renderDashboardHtml();
-    const fnMatch = browserHtml.match(/async function saveSettingPatch\(patch, successMsg\) \{[\s\S]*?\n {6}\}/);
+    const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
+    const fnMatch = browserHtml.match(/async function saveSettingPatch\(patch, successMsg\) \{[\s\S]*?\n {2}\}/);
     assert.ok(fnMatch, 'saveSettingPatch must exist in Browser dashboard view');
     assert.match(fnMatch[0], /if \(data && data\.status\)/);
 
@@ -365,12 +370,14 @@ describe('renderServiceClientScript() behavioral harness tests', () => {
 
   it('dashboard-shell hoists hasOpenedOnce outside connectEventSource so EventSource.CLOSED reconnect fires lmcp:reconnected', async () => {
     const { renderDashboardShell } = await import('../../src/shared/dashboard-shell.js');
-    const shellHtml = renderDashboardShell({
-      title: 'Test',
-      activeId: 'shared',
-      navItems: [],
-      bodyHtml: '<main></main>',
-    });
+    const shellHtml = expandDashboardClientBundles(
+      renderDashboardShell({
+        title: 'Test',
+        activeId: 'shared',
+        navItems: [],
+        bodyHtml: '<main></main>',
+      })
+    );
     const hasOpenedIdx = shellHtml.indexOf('let hasOpenedOnce = false;');
     const connectIdx = shellHtml.indexOf('const connectEventSource = () => {');
     assert.ok(hasOpenedIdx !== -1, 'hasOpenedOnce must be declared in shell script');

@@ -1,5 +1,366 @@
 // @ts-check
-import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
+
+const MCP_APP_PROTOCOL_VERSION = '2026-01-26';
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * Applies the host's color theme (`light` or `dark`) to the document root.
+ *
+ * @param {'light' | 'dark'} theme
+ */
+export function applyDocumentTheme(theme) {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const root = document.documentElement;
+  root.setAttribute('data-theme', theme);
+  root.style.colorScheme = theme;
+}
+
+/**
+ * Applies host CSS custom properties (`--*`) to the target element (defaults to `document.documentElement`).
+ *
+ * @param {Record<string, string | undefined>} variables
+ * @param {HTMLElement} [target]
+ */
+export function applyHostStyleVariables(variables, target) {
+  const elTarget = target ?? (typeof document !== 'undefined' ? document.documentElement : null);
+  if (!elTarget || !variables || typeof variables !== 'object') return;
+  for (const [key, value] of Object.entries(variables)) {
+    if (value !== undefined) {
+      elTarget.style.setProperty(key, String(value));
+    }
+  }
+}
+
+/**
+ * Zero-dependency JSON-RPC 2.0 `postMessage` MCP Apps client compatible with
+ * `@modelcontextprotocol/ext-apps` host implementations (`ui/initialize`, `tools/call`,
+ * `ui/update-model-context`, `ui/notifications/*`, and auto-resize notifications).
+ */
+export class App {
+  /**
+   * @param {{ name: string, version: string }} appInfo
+   * @param {Record<string, unknown>} [appCapabilities]
+   * @param {{ autoResize?: boolean, requestTimeoutMs?: number, targetWindow?: Window | null }} [options]
+   */
+  constructor(appInfo, appCapabilities = {}, options = {}) {
+    this._appInfo = appInfo;
+    this._appCapabilities = appCapabilities;
+    this.options = { autoResize: true, ...options };
+    /** @type {Record<string, unknown> | undefined} */
+    this._hostCapabilities = undefined;
+    /** @type {Record<string, unknown> | undefined} */
+    this._hostInfo = undefined;
+    /** @type {Record<string, unknown> | undefined} */
+    this._hostContext = undefined;
+    this._connected = false;
+    this._closed = false;
+    this._nextId = 1;
+    /** @type {Map<number | string, { resolve: (val: any) => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> | null }>} */
+    this._pending = new Map();
+    /** @type {(() => void) | null} */
+    this._stopResize = null;
+    /** @type {Window | null} */
+    this._targetWindow = null;
+
+    /** @type {((ctx: Record<string, unknown>) => void) | undefined} */
+    this.onhostcontextchanged = undefined;
+    /** @type {((params: Record<string, unknown>) => void) | undefined} */
+    this.ontoolinput = undefined;
+    /** @type {((params: Record<string, unknown>) => void) | undefined} */
+    this.ontoolinputpartial = undefined;
+    /** @type {((result: Record<string, unknown>) => void) | undefined} */
+    this.ontoolresult = undefined;
+    /** @type {((params: Record<string, unknown>) => void) | undefined} */
+    this.ontoolcancelled = undefined;
+    /** @type {(() => void) | undefined} */
+    this.onclose = undefined;
+    /** @type {((err: Error) => void) | undefined} */
+    this.onerror = undefined;
+
+    this._onMessage = (/** @type {MessageEvent} */ event) => {
+      if (this._targetWindow && event.source && event.source !== this._targetWindow) {
+        return;
+      }
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
+        return;
+      }
+
+      // Response to an outbound request
+      if (msg.id !== undefined && msg.method === undefined) {
+        const pending = this._pending.get(msg.id);
+        if (!pending) return;
+        this._pending.delete(msg.id);
+        if (pending.timer) clearTimeout(pending.timer);
+        if (msg.error) {
+          const errMsg = typeof msg.error?.message === 'string' ? msg.error.message : 'JSON-RPC error';
+          pending.reject(new Error(errMsg));
+        } else {
+          pending.resolve(msg.result);
+        }
+        return;
+      }
+
+      // Inbound request from host
+      if (typeof msg.method === 'string' && msg.id !== undefined) {
+        if (msg.method === 'ping') {
+          this._post({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'ui/resource-teardown') {
+          this._post({ jsonrpc: '2.0', id: msg.id, result: {} });
+          this.close();
+        } else {
+          this._post({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32601, message: `Method not found: ${msg.method}` },
+          });
+        }
+        return;
+      }
+
+      // Inbound notification from host
+      if (typeof msg.method === 'string') {
+        const params = /** @type {Record<string, unknown>} */ (
+          msg.params && typeof msg.params === 'object' ? msg.params : {}
+        );
+        switch (msg.method) {
+          case 'ui/notifications/host-context-changed':
+            this._hostContext = { ...(this._hostContext ?? {}), ...params };
+            this.onhostcontextchanged?.(params);
+            break;
+          case 'ui/notifications/tool-input':
+            this.ontoolinput?.(params);
+            break;
+          case 'ui/notifications/tool-input-partial':
+            this.ontoolinputpartial?.(params);
+            break;
+          case 'ui/notifications/tool-result':
+            this.ontoolresult?.(params);
+            break;
+          case 'ui/notifications/tool-cancelled':
+            this.ontoolcancelled?.(params);
+            break;
+          default:
+            break;
+        }
+      }
+    };
+  }
+
+  /**
+   * @param {Record<string, unknown>} payload
+   */
+  _post(payload) {
+    if (!this._targetWindow) {
+      throw new Error('MCP App host window is not available');
+    }
+    this._targetWindow.postMessage(payload, '*');
+  }
+
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @returns {Promise<any>}
+   */
+  request(method, params) {
+    const id = this._nextId++;
+    const timeoutMs = this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    return new Promise((resolve, reject) => {
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              this._pending.delete(id);
+              reject(new Error(`MCP App request "${method}" timed out after ${timeoutMs}ms`));
+            }, timeoutMs)
+          : null;
+      this._pending.set(id, { resolve, reject, timer });
+      try {
+        this._post({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) });
+      } catch (err) {
+        this._pending.delete(id);
+        if (timer) clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   */
+  notification(method, params) {
+    this._post({ jsonrpc: '2.0', method, ...(params !== undefined ? { params } : {}) });
+  }
+
+  /**
+   * @returns {Record<string, unknown> | undefined}
+   */
+  getHostContext() {
+    return this._hostContext;
+  }
+
+  /**
+   * @returns {Record<string, unknown> | undefined}
+   */
+  getHostCapabilities() {
+    return this._hostCapabilities;
+  }
+
+  /**
+   * @returns {Record<string, unknown> | undefined}
+   */
+  getHostVersion() {
+    return this._hostInfo;
+  }
+
+  /**
+   * @param {{ width: number, height: number }} dims
+   */
+  sendSizeChanged(dims) {
+    this.notification('ui/notifications/size-changed', dims);
+  }
+
+  setupSizeChangedNotifications() {
+    if (typeof ResizeObserver === 'undefined' || typeof document === 'undefined' || typeof window === 'undefined') {
+      return () => {};
+    }
+    let scheduled = false;
+    let lastW = 0;
+    let lastH = 0;
+    const measure = () => {
+      if (scheduled || this._closed) return;
+      scheduled = true;
+      const raf =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame
+          : (/** @type {() => void} */ fn) => setTimeout(fn, 16);
+      raf(() => {
+        scheduled = false;
+        if (this._closed) return;
+        const root = document.documentElement;
+        const prevHeight = root.style.height;
+        root.style.height = 'max-content';
+        const h = Math.ceil(root.getBoundingClientRect().height);
+        root.style.height = prevHeight;
+        const w = Math.ceil(window.innerWidth);
+        if (w !== lastW || h !== lastH) {
+          lastW = w;
+          lastH = h;
+          try {
+            this.sendSizeChanged({ width: w, height: h });
+          } catch {
+            // Host may have closed
+          }
+        }
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    if (document.documentElement) observer.observe(document.documentElement);
+    if (document.body) observer.observe(document.body);
+    return () => observer.disconnect();
+  }
+
+  /**
+   * Performs the `ui/initialize` handshake with the parent host window.
+   */
+  async connect() {
+    if (this._connected) {
+      throw new Error('App is already connected. Call close() before connecting again.');
+    }
+    this._closed = false;
+    this._targetWindow = this.options.targetWindow ?? (typeof window !== 'undefined' ? window.parent : null);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('message', this._onMessage);
+    }
+    try {
+      const initResult = await this.request('ui/initialize', {
+        appCapabilities: this._appCapabilities,
+        appInfo: this._appInfo,
+        protocolVersion: MCP_APP_PROTOCOL_VERSION,
+      });
+      if (!initResult || typeof initResult !== 'object') {
+        throw new Error(`Server sent invalid initialize result: ${String(initResult)}`);
+      }
+      this._hostCapabilities = initResult.hostCapabilities;
+      this._hostInfo = initResult.hostInfo;
+      this._hostContext = initResult.hostContext;
+      this.notification('ui/notifications/initialized');
+      this._connected = true;
+      if (this.options.autoResize) {
+        this._stopResize = this.setupSizeChangedNotifications();
+      }
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+  }
+
+  /**
+   * @param {{ name: string, arguments?: Record<string, unknown> }} params
+   * @returns {Promise<any>}
+   */
+  async callServerTool(params) {
+    if (typeof params === 'string') {
+      throw new Error(`callServerTool() expects { name, arguments }, received string "${params}"`);
+    }
+    return this.request('tools/call', params);
+  }
+
+  /**
+   * @param {Record<string, unknown>} params
+   * @returns {Promise<any>}
+   */
+  /**
+   * @param {{ url: string }} params
+   * @returns {Promise<any>}
+   */
+  async openLink(params) {
+    return this.request('ui/open-link', params);
+  }
+
+  /**
+   * @param {Record<string, unknown>} params
+   * @returns {Promise<any>}
+   */
+  async sendMessage(params) {
+    return this.request('ui/message', params);
+  }
+
+  /**
+   * @param {{ level?: string, logger?: string, data: unknown }} params
+   */
+  sendLog(params) {
+    this.notification('notifications/message', params);
+  }
+
+  /**
+   * @param {Record<string, unknown>} params
+   * @returns {Promise<any>}
+   */
+  async updateModelContext(params) {
+    return this.request('ui/update-model-context', params);
+  }
+
+  close() {
+    if (this._closed) return;
+    this._closed = true;
+    this._connected = false;
+    if (this._stopResize) {
+      this._stopResize();
+      this._stopResize = null;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('message', this._onMessage);
+    }
+    for (const [, pending] of this._pending) {
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.reject(new Error('MCP App connection closed'));
+    }
+    this._pending.clear();
+    this.onclose?.();
+  }
+}
 
 /**
  * Queries an element by ID.
@@ -294,7 +655,7 @@ export function disablePanelActions(keepEnabledIds = []) {
 }
 
 /**
- * Connects an `@modelcontextprotocol/ext-apps` App instance, binds host theme & CSS variables,
+ * Connects a lightweight MCP App client instance, binds host theme & CSS variables,
  * and returns a typed `callTool` helper.
  *
  * @param {{
@@ -316,16 +677,14 @@ export async function connectApp(opts) {
     if (ctx.theme === 'dark' || ctx.theme === 'light') {
       applyDocumentTheme(ctx.theme);
     }
-    const styles = /** @type {{ variables?: Parameters<typeof applyHostStyleVariables>[0] } | undefined} */ (
-      ctx.styles
-    );
+    const styles = /** @type {{ variables?: Record<string, string | undefined> } | undefined} */ (ctx.styles);
     if (styles?.variables) {
       applyHostStyleVariables(styles.variables);
     }
     if (opts.onHostContext) opts.onHostContext(ctx);
   }
 
-  app.onhostcontextchanged = (ctx) => applyHostContext(/** @type {Record<string, unknown>} */ (ctx));
+  app.onhostcontextchanged = (ctx) => applyHostContext(ctx);
   app.ontoolresult = (result) => {
     if (opts.onToolResult) opts.onToolResult(extractStructured(result), result);
   };
@@ -337,7 +696,7 @@ export async function connectApp(opts) {
   };
 
   await app.connect();
-  applyHostContext(/** @type {Record<string, unknown> | undefined} */ (app.getHostContext?.()));
+  applyHostContext(app.getHostContext());
 
   /**
    * @param {string} name

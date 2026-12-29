@@ -14,6 +14,7 @@ import {
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { TrayManager } from '../../src/shared/tray-manager.js';
 import { DesktopTray } from '../../src/shared/desktop-tray.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 test('Unified dashboard renders H1 service-selector dropdown for Shared and Local Folder views', () => {
   const services = [
@@ -136,7 +137,7 @@ test('All three dashboards place Security Posture first, simplify titles, and in
   assert.match(sharedHtml, /<span class="chevron">▾<\/span>Overview</);
   assert.match(sharedHtml, /<span class="chevron">▾<\/span>Audit Log</);
 
-  const browserHtml = renderDashboardHtml();
+  const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
   assert.ok(
     browserHtml.indexOf('<h2>Security Posture</h2>') < browserHtml.indexOf('<h2>Service Status</h2>'),
     'Browser Overview must place Security Posture before Service Status'
@@ -290,9 +291,9 @@ test('DesktopTray separates service-specific items from Global items and syncs p
 });
 
 test('Service Status Disable/Enable toggle updates status text and button immediately with rollback', async () => {
+  const { readFileSync } = await import('node:fs');
   const { renderServiceClientScript } = await import('../../src/shared/service-dashboard-helpers.js');
-
-  const svcScript = renderServiceClientScript({
+  const svcBoot = renderServiceClientScript({
     serviceId: 'terminal',
     serviceLabel: 'Local Terminal',
     snippetServerName: 'local-mcp',
@@ -302,42 +303,49 @@ test('Service Status Disable/Enable toggle updates status text and button immedi
     auditEntries: [],
     refreshSectionIds: ['sec-overview'],
   });
+  assert.match(svcBoot, /lmcpInitServiceDashboard/);
+  const svcScript = readFileSync(
+    new URL('../../src/shared/client/service-dashboard-client.js', import.meta.url),
+    'utf8'
+  );
   assert.match(svcScript, /metricEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(svcScript, /targetSpan\.textContent = labelText/);
   assert.match(svcScript, /btn\.classList\.toggle\('danger', isOn\)/);
   assert.match(svcScript, /if \(metricEl && prevMetricText !== null\) metricEl\.textContent = prevMetricText/);
 
-  const browserHtml = renderDashboardHtml();
+  const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
   assert.match(browserHtml, /svcStatusEl\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(browserHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
   assert.match(browserHtml, /btn\.classList\.toggle\('btn-danger-hover', enabled\)/);
   assert.match(browserHtml, /if \(svcStatusEl && prevStatusText !== null\) svcStatusEl\.textContent = prevStatusText/);
 
-  const sharedHtml = renderSharedDashboardView({
-    services: [
-      {
-        id: 'terminal',
-        name: 'Local Terminal',
-        enabled: true,
-        state: /** @type {'running'} */ ('running'),
-        port: null,
-        routePrefix: '/terminal',
-        dashboardPath: '/terminal',
-        trayEnabled: true,
+  const sharedHtml = expandDashboardClientBundles(
+    renderSharedDashboardView({
+      services: [
+        {
+          id: 'terminal',
+          name: 'Local Terminal',
+          enabled: true,
+          state: /** @type {'running'} */ ('running'),
+          port: null,
+          routePrefix: '/terminal',
+          dashboardPath: '/terminal',
+          trayEnabled: true,
+        },
+      ],
+      tunnel: {
+        provider: 'none',
+        active: false,
+        publicBaseUrl: null,
+        lastError: null,
+        details: {},
       },
-    ],
-    tunnel: {
-      provider: 'none',
-      active: false,
-      publicBaseUrl: null,
-      lastError: null,
-      details: {},
-    },
-    linkMode: 'oauth',
-    keys: [],
-    pendingOAuth: [],
-    oauthClients: [],
-  });
+      linkMode: 'oauth',
+      keys: [],
+      pendingOAuth: [],
+      oauthClients: [],
+    })
+  );
   assert.match(sharedHtml, /pill\.textContent = enabled \? 'RUNNING' : 'DISABLED'/);
   assert.match(sharedHtml, /if \(labelSpan\) labelSpan\.textContent = nextVerb/);
   assert.match(sharedHtml, /el\.classList\.toggle\('btn-danger-hover', enabled\)/);

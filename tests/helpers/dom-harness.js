@@ -597,3 +597,38 @@ export function createDomHarness(opts = {}) {
     FakeHTMLElement,
   };
 }
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const __DH_DIR = path.dirname(fileURLToPath(import.meta.url));
+const __CLIENT_DIR = path.resolve(__DH_DIR, '..', '..', 'src', 'shared', 'client');
+
+export const DASHBOARD_SHELL_CLIENT_JS = readFileSync(path.join(__CLIENT_DIR, 'dashboard-shell-client.js'), 'utf8');
+export const SHARED_DASHBOARD_CLIENT_JS = readFileSync(path.join(__CLIENT_DIR, 'shared-dashboard-client.js'), 'utf8');
+export const BROWSER_DASHBOARD_CLIENT_JS = readFileSync(path.join(__CLIENT_DIR, 'browser-dashboard-client.js'), 'utf8');
+export const SERVICE_DASHBOARD_CLIENT_JS = readFileSync(path.join(__CLIENT_DIR, 'service-dashboard-client.js'), 'utf8');
+
+/** @type {Record<string, string>} */
+const CLIENT_BUNDLE_MAP = {
+  '/assets/dashboard-shell.bundle.js': DASHBOARD_SHELL_CLIENT_JS,
+  '/assets/shared-dashboard.bundle.js': SHARED_DASHBOARD_CLIENT_JS,
+  '/assets/browser-dashboard.bundle.js': BROWSER_DASHBOARD_CLIENT_JS,
+  '/assets/service-dashboard.bundle.js': SERVICE_DASHBOARD_CLIENT_JS,
+};
+
+/**
+ * Replaces external `/assets/*-dashboard.bundle.js` and `/assets/dashboard-shell.bundle.js`
+ * `<script src="...">` tags with inline `<script>` blocks containing their extracted client source
+ * for unit tests that inspect or execute dashboard client scripts in `node:vm`.
+ *
+ * @param {string} html
+ * @returns {string}
+ */
+export function expandDashboardClientBundles(html) {
+  return String(html).replace(
+    /<script\s+src="(\/assets\/(?:dashboard-shell|shared-dashboard|browser-dashboard|service-dashboard)\.bundle\.js)"[^>]*><\/script>/gi,
+    (_m, url) => `<script>\n${CLIENT_BUNDLE_MAP[url] || ''}\n</script>`
+  );
+}

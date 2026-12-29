@@ -1,4 +1,6 @@
 // @ts-check
+import fs from 'node:fs';
+// @ts-check
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -206,5 +208,34 @@ describe('SettingsStore and config.json precedence', () => {
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('SettingsStore P0 zero-clone hot reads', () => {
+  it('getReadOnly() returns a deeply frozen snapshot and getPublic() caches until update()', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-settings-p0-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const store = new SettingsStore(path.join(dir, 'settings.json'));
+    store.load();
+
+    const ro1 = store.getReadOnly();
+    const ro2 = store.getReadOnly();
+    assert.strictEqual(ro1, ro2, 'getReadOnly() should return cached frozen snapshot');
+    assert.ok(Object.isFrozen(ro1));
+    assert.ok(Object.isFrozen(ro1.services));
+    assert.throws(() => {
+      /** @type {any} */ (ro1).readOnlyMode = true;
+    }, TypeError);
+
+    const pub1 = store.getPublic();
+    const pub2 = store.getPublic();
+    assert.deepEqual(pub1, pub2);
+    assert.strictEqual(pub1, pub2, 'getPublic() returns cached redacted view');
+
+    store.update({ readOnlyMode: true });
+    const ro3 = store.getReadOnly();
+    assert.notStrictEqual(ro3, ro1, 'update() invalidates frozen snapshot');
+    assert.equal(ro3.readOnlyMode, true);
+    assert.equal(store.getPublic().readOnlyMode, true);
   });
 });

@@ -16,6 +16,7 @@ import { API_ENDPOINTS } from '../../src/shared/api-docs-catalog.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 import { escapeHtml, renderDashboardShell } from '../../src/shared/dashboard-shell.js';
 import { renderDashboardHtml } from '../../src/shared/dashboard-ui.js';
+import { expandDashboardClientBundles, SERVICE_DASHBOARD_CLIENT_JS } from '../helpers/dom-harness.js';
 import { renderFormModalHtml, renderTaskAgentSectionHtml } from '../../src/shared/service-dashboard-helpers.js';
 import {
   renderExtraToolsCardHtml,
@@ -26,7 +27,7 @@ import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-vie
 
 describe('Dashboard UI markup and inline script contract', () => {
   it('renders valid HTML with syntax-checked inline JavaScript and required operator controls', () => {
-    const html = renderDashboardHtml();
+    const html = expandDashboardClientBundles(renderDashboardHtml());
     assert.match(html, /^<!DOCTYPE html>/i);
 
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
@@ -223,7 +224,7 @@ describe('Dashboard UI markup and inline script contract', () => {
   });
 
   it('executes inline dashboard script safely across auto-save, loadInitial errors, and SSE reconnect/malformed frames', async () => {
-    const html = renderDashboardHtml();
+    const html = expandDashboardClientBundles(renderDashboardHtml());
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptMatches.length >= 2);
     const scriptSrc = scriptMatches[scriptMatches.length - 1][1];
@@ -710,7 +711,7 @@ describe('Dashboard UI markup and inline script contract', () => {
   });
 
   it('renders Extra Tools as a table without Injected labels, pills, or Panel/Control tools across dashboards', () => {
-    const browserHtml = renderDashboardHtml();
+    const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
     assert.match(browserHtml, /<h2>Extra Tools<\/h2>/);
     assert.doesNotMatch(browserHtml, /synthetic-tools-count/);
     assert.doesNotMatch(browserHtml, /synthetic-tools-meta/);
@@ -806,7 +807,7 @@ describe('Dashboard UI markup and inline script contract', () => {
       state: /** @type {'running'} */ ('running'),
     });
 
-    const browserHtml = renderDashboardHtml();
+    const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
     assert.match(browserHtml, /data-action="self-repair-service"\s+data-service="browser"/);
 
     const desktopErrHtml = renderDesktopDashboardView({
@@ -977,21 +978,26 @@ describe('Dashboard UI markup and inline script contract', () => {
       auditEntries: [],
       refreshSectionIds: ['sec-folder-overview'],
     });
-    assert.match(svcScript, /action === 'self-repair-service'/);
-    assert.match(svcScript, /window\.lmcpRunSelfRepair\(/);
-    assert.match(svcScript, /lmcp:service-repaired/);
+    assert.match(SERVICE_DASHBOARD_CLIENT_JS, /action === 'self-repair-service'/);
+    assert.match(SERVICE_DASHBOARD_CLIENT_JS, /window\.lmcpRunSelfRepair\(/);
+    assert.match(SERVICE_DASHBOARD_CLIENT_JS, /lmcp:service-repaired/);
     const svcScriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(svcScript);
     assert.ok(svcScriptMatch);
     assert.doesNotThrow(() => new vm.Script(svcScriptMatch[1], { filename: 'service-helper.inline.js' }));
 
-    const sharedHtml = renderSharedDashboardView({
-      services: [mkSvc('desktop', 'Local Desktop', 8935), { ...mkSvc('folder', 'Local Folder', 8932), state: 'error' }],
-      tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
-      linkMode: 'oauth',
-      keys: [],
-      pendingOAuth: [],
-      oauthClients: [],
-    });
+    const sharedHtml = expandDashboardClientBundles(
+      renderSharedDashboardView({
+        services: [
+          mkSvc('desktop', 'Local Desktop', 8935),
+          { ...mkSvc('folder', 'Local Folder', 8932), state: 'error' },
+        ],
+        tunnel: { provider: 'none', active: false, publicBaseUrl: null, lastError: null, details: {} },
+        linkMode: 'oauth',
+        keys: [],
+        pendingOAuth: [],
+        oauthClients: [],
+      })
+    );
     assert.match(sharedHtml, /action === 'run-self-repair'/);
     assert.match(sharedHtml, /action === 'self-repair-service'/);
     assert.match(sharedHtml, /window\.lmcpRunSelfRepair\(/);
@@ -1008,12 +1014,14 @@ describe('Dashboard UI markup and inline script contract', () => {
   });
 
   it('executes window.lmcpRunSelfRepair across formatting, port conflicts, manual commands, and errors', async () => {
-    const shellHtml = renderDashboardShell({
-      title: 'Test',
-      activeId: 'shared',
-      navItems: [{ id: 'shared', label: 'Local MCP Dashboard', href: '/' }],
-      bodyHtml: '<div id="root"></div>',
-    });
+    const shellHtml = expandDashboardClientBundles(
+      renderDashboardShell({
+        title: 'Test',
+        activeId: 'shared',
+        navItems: [{ id: 'shared', label: 'Local MCP Dashboard', href: '/' }],
+        bodyHtml: '<div id="root"></div>',
+      })
+    );
     const scriptMatches = [...shellHtml.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptMatches.length >= 1);
     const shellScript = scriptMatches[0][1];
@@ -1606,7 +1614,7 @@ describe('Dashboard UI markup and inline script contract', () => {
   });
 
   it('renders adaptive left section-nav rail, dot-rail toggle, and mobile section drawer outside <main>', () => {
-    const html = renderDashboardHtml();
+    const html = expandDashboardClientBundles(renderDashboardHtml());
     assert.match(html, /id="lmcp-page-layout"/);
     assert.match(html, /id="lmcp-section-rail"/);
     assert.match(html, /id="lmcp-rail-toggle"/);
@@ -1735,7 +1743,7 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     assert.match(galleryHtml, /<dialog id="browser-lightbox" class="lightbox"/);
     assert.match(galleryHtml, /id="browser-shots-empty" class="meta hidden"/);
 
-    const svcScript = renderServiceClientScript({
+    const _svcScript = renderServiceClientScript({
       serviceId: 'ssh',
       serviceLabel: 'Local SSH',
       snippetServerName: 'local-ssh',
@@ -1745,8 +1753,8 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
       auditEntries: [],
       refreshSectionIds: ['sec-overview'],
     });
-    assert.match(svcScript, /window\.lmcpRefreshView = refreshView;/);
-    assert.match(svcScript, /hasAttribute\('data-idiomorph-ignore'\)/);
+    assert.match(SERVICE_DASHBOARD_CLIENT_JS, /window\.lmcpRefreshView = refreshView;/);
+    assert.match(SERVICE_DASHBOARD_CLIENT_JS, /hasAttribute\('data-idiomorph-ignore'\)/);
   });
 
   it('hydrates SSR state on /browser and uses .btn-sm / aria attributes across shared Hub, API Docs, Playground, and Palette', async () => {
@@ -1759,15 +1767,17 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     const { renderDashboardShell } = await import('../../src/shared/dashboard-shell.js');
     const { renderSharedDashboardView } = await import('../../src/shared/shared-dashboard-view.js');
 
-    const browserSsr = renderDashboardHtml([], {
-      setupDismissed: true,
-      collapsedSections: { 'sec-telemetry': true },
-      serviceStatus: 'RUNNING',
-      serviceEnabled: true,
-      readOnly: false,
-      globalReadOnly: false,
-      approvalEnabled: true,
-    });
+    const browserSsr = expandDashboardClientBundles(
+      renderDashboardHtml([], {
+        setupDismissed: true,
+        collapsedSections: { 'sec-telemetry': true },
+        serviceStatus: 'RUNNING',
+        serviceEnabled: true,
+        readOnly: false,
+        globalReadOnly: false,
+        approvalEnabled: true,
+      })
+    );
     assert.match(browserSsr, /id="btn-reopen-setup"[^>]*>/);
     assert.doesNotMatch(browserSsr, /id="btn-reopen-setup"[^>]*\bhidden\b/);
     assert.match(browserSsr, /data-section-id="sec-telemetry">/);
@@ -1799,33 +1809,37 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
 
     assert.match(getDateTimeClientScript(), /hasAttribute\('data-local-ts-empty'\).*?'—'/);
 
-    const shellHtml = renderDashboardShell({
-      title: 'Test',
-      activeId: 'shared',
-      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
-      bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
-    });
+    const shellHtml = expandDashboardClientBundles(
+      renderDashboardShell({
+        title: 'Test',
+        activeId: 'shared',
+        navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+        bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
+      })
+    );
     assert.match(shellHtml, /id="shell-update-dot"[^>]*role="img"/);
     assert.match(shellHtml, /btn\.setAttribute\('aria-label', sec\.label\);/);
     assert.match(shellHtml, /id="lmcp-diff-mode-toggle" class="row hidden"/);
     assert.match(shellHtml, /useServerHtml \? p\.html/);
     assert.doesNotMatch(shellHtml, /btn-small/);
 
-    const sharedHtml = renderSharedDashboardView({
-      services: [],
-      tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
-      linkMode: 'token',
-      keys: [],
-      pendingOAuth: [],
-      oauthClients: [],
-      settings: {},
-    });
+    const sharedHtml = expandDashboardClientBundles(
+      renderSharedDashboardView({
+        services: [],
+        tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
+        linkMode: 'token',
+        keys: [],
+        pendingOAuth: [],
+        oauthClients: [],
+        settings: {},
+      })
+    );
     assert.match(sharedHtml, /hasAttribute\('data-idiomorph-ignore'\)/);
     assert.match(sharedHtml, /id="shared-audit-unread" class="pill hidden"/);
   });
 
   it('Phase A remediation: /browser toggle renderState, loopback-locked elevated guard, table aria-labels, and SCSS contrast/touch targets', () => {
-    const browserHtml = renderDashboardHtml();
+    const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
     assert.doesNotMatch(
       browserHtml,
       /\brender\(state\);/,
@@ -1833,15 +1847,17 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     );
     assert.match(browserHtml, /state = data\.status;\s*renderState\(\);/);
 
-    const sharedHtml = renderSharedDashboardView({
-      services: [],
-      tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
-      linkMode: 'token',
-      keys: [],
-      pendingOAuth: [],
-      oauthClients: [],
-      settings: {},
-    });
+    const sharedHtml = expandDashboardClientBundles(
+      renderSharedDashboardView({
+        services: [],
+        tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
+        linkMode: 'token',
+        keys: [],
+        pendingOAuth: [],
+        oauthClients: [],
+        settings: {},
+      })
+    );
     assert.match(
       sharedHtml,
       /elevBtn\.disabled = svcRo \|\| elevBtn\.getAttribute\('data-loopback-locked'\) === 'true';/
@@ -1885,28 +1901,32 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
   });
 
   it('Phase B remediation: toggle redraws, RO write-tool gating, WeakSet morph guards, and Idiomorph ignore', () => {
-    const browserHtml = renderDashboardHtml();
+    const browserHtml = expandDashboardClientBundles(renderDashboardHtml());
     assert.match(browserHtml, /if \(item\) item\.classList\.toggle\('disabled', Boolean\(next\)\);/);
 
-    const shellHtml = renderDashboardShell({
-      title: 'Test',
-      activeId: 'shared',
-      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
-      bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
-    });
+    const shellHtml = expandDashboardClientBundles(
+      renderDashboardShell({
+        title: 'Test',
+        activeId: 'shared',
+        navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+        bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
+      })
+    );
     assert.match(shellHtml, /const __lmcpNoToggleBound = new WeakSet\(\);/);
     assert.match(shellHtml, /const __lmcpCollapseBound = new WeakSet\(\);/);
     assert.doesNotMatch(shellHtml, /data-collapse-bound/);
 
-    const sharedHtml = renderSharedDashboardView({
-      services: [],
-      tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
-      linkMode: 'token',
-      keys: [],
-      pendingOAuth: [],
-      oauthClients: [],
-      settings: {},
-    });
+    const sharedHtml = expandDashboardClientBundles(
+      renderSharedDashboardView({
+        services: [],
+        tunnel: { active: false, provider: 'none', publicBaseUrl: '', lastError: null, details: {} },
+        linkMode: 'token',
+        keys: [],
+        pendingOAuth: [],
+        oauthClients: [],
+        settings: {},
+      })
+    );
     assert.match(sharedHtml, /const providerToggleInFlight = new Set\(\);/);
     assert.doesNotMatch(sharedHtml, /'sec-tunnel-link'/);
 
@@ -1941,12 +1961,14 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     assert.match(terminalHtml, /id="xterm-search-next"[^>]*><svg class="lmcp-ico"/);
     assert.match(terminalHtml, /id="xterm-search-clear"[^>]*><svg class="lmcp-ico"/);
 
-    const shellHtml = renderDashboardShell({
-      title: 'Test',
-      activeId: 'shared',
-      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
-      bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
-    });
+    const shellHtml = expandDashboardClientBundles(
+      renderDashboardShell({
+        title: 'Test',
+        activeId: 'shared',
+        navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+        bodyHtml: '<section id="sec-overview"><h2>Overview</h2></section>',
+      })
+    );
     assert.match(shellHtml, /window\.lmcpEmptyTableRow = function/);
 
     const desktopErrHtml = renderDesktopDashboardView({

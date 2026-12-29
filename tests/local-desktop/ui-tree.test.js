@@ -1,7 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findMatchingUiNodes, queryOsUiTree, sanitizeUiTree } from '../../src/local-desktop/ui-tree.js';
+import {
+  findMatchingUiNodes,
+  invalidateUiTreeCache,
+  queryOsUiTree,
+  sanitizeUiTree,
+} from '../../src/local-desktop/ui-tree.js';
 
 test('Phase 10: sanitizeUiTree masks password/secure fields and enforces depth/node caps', () => {
   const raw = [
@@ -96,4 +101,25 @@ test('Phase 10: findMatchingUiNodes resolves exact/contains centres and detects 
   assert.equal(exact.length, 1);
   assert.equal(exact[0].x, 150);
   assert.equal(exact[0].y, 120);
+});
+
+test('P0 #5: queryOsUiTree caches results for 1000 ms and invalidateUiTreeCache() clears it', async () => {
+  invalidateUiTreeCache();
+  let calls = 0;
+  const execFn = async () => {
+    calls += 1;
+    return {
+      stdout: JSON.stringify([{ role: 'Button', name: `Btn-${calls}`, bounds: { x: 0, y: 0, width: 50, height: 20 } }]),
+    };
+  };
+  const first = await queryOsUiTree({ platform: 'win32', execFn, useCache: true });
+  const second = await queryOsUiTree({ platform: 'win32', execFn, useCache: true });
+  assert.equal(calls, 1, 'second call within TTL should hit cache');
+  assert.equal(first.nodes[0].name, 'Btn-1');
+  assert.equal(second.nodes[0].name, 'Btn-1');
+
+  invalidateUiTreeCache();
+  const third = await queryOsUiTree({ platform: 'win32', execFn, useCache: true });
+  assert.equal(calls, 2, 'call after invalidateUiTreeCache() should re-query');
+  assert.equal(third.nodes[0].name, 'Btn-2');
 });

@@ -15,6 +15,7 @@ import { formatAuditArgs, parseMcpRpcSummary } from '../../src/shared/audit-log.
 import { AuditStore } from '../../src/shared/audit-store.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { DesktopNotifier } from '../../src/shared/notifier.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 describe('audit-formatter & full payload storage', () => {
   it('formatAuditArgs & parseMcpRpcSummary preserve larger redacted JSON payloads while redacting secrets', () => {
@@ -225,10 +226,11 @@ describe('audit-formatter & full payload storage', () => {
     assert.ok(!html.includes('<th>Outcome</th>'));
     assert.match(html, /ran git status/);
     assert.match(html, /View payload/);
-    assert.match(html, /window\.openAuditPayloadModal/);
-    assert.match(html, /formatAuditLocalTime/);
-    assert.match(html, /localizeAuditTimestamps/);
-    assert.match(html, /closedby/);
+    const expanded = expandDashboardClientBundles(html);
+    assert.match(expanded, /window\.openAuditPayloadModal/);
+    assert.match(expanded, /formatAuditLocalTime/);
+    assert.match(expanded, /localizeAuditTimestamps/);
+    assert.match(expanded, /closedby/);
     assert.match(html, /class="pill policy_blocked"[^>]*>403<\/span>/);
   });
 });

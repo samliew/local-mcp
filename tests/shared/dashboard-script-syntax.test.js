@@ -1,5 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { renderAutomationDashboardView } from '../../src/local-automation/dashboard-view.js';
@@ -119,6 +121,21 @@ describe('All dashboard views emit syntactically valid inline <script> blocks', 
 
     for (const [label, html] of views) {
       assertAllInlineScriptsCompile(label, html);
+    }
+  });
+
+  it('compiles all built dashboard client bundles without SyntaxError', () => {
+    const distDir = path.resolve(process.cwd(), 'src', 'shared', 'dist');
+    const bundles = [
+      'dashboard-shell.bundle.js',
+      'shared-dashboard.bundle.js',
+      'browser-dashboard.bundle.js',
+      'service-dashboard.bundle.js',
+    ];
+    for (const file of bundles) {
+      const code = fs.readFileSync(path.join(distDir, file), 'utf8');
+      assert.ok(code.length > 0, `${file} must be non-empty`);
+      assert.doesNotThrow(() => new vm.Script(code, { filename: file }), `${file} must compile without SyntaxError`);
     }
   });
 });

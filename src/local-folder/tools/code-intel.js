@@ -5,10 +5,35 @@ import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Lang, parse as astParse } from '@ast-grep/napi';
+import { createRequire } from 'node:module';
 import { rgPath } from '@vscode/ripgrep';
 import { glob } from 'tinyglobby';
-import ts from 'typescript';
+
+const _require = createRequire(import.meta.url);
+/** @type {typeof import('@ast-grep/napi') | null} */
+let _astGrepMod = null;
+/** @type {typeof import('typescript') | null | undefined} */
+let _tsMod = undefined;
+
+/** @returns {typeof import('@ast-grep/napi')} */
+function getAstGrep() {
+  if (!_astGrepMod) {
+    _astGrepMod = _require('@ast-grep/napi');
+  }
+  return /** @type {typeof import('@ast-grep/napi')} */ (_astGrepMod);
+}
+
+/** @returns {typeof import('typescript') | null} */
+function getTypeScript() {
+  if (_tsMod === undefined) {
+    try {
+      _tsMod = _require('typescript');
+    } catch {
+      _tsMod = null;
+    }
+  }
+  return _tsMod ?? null;
+}
 import { z } from 'zod';
 import { LruCache } from '../../shared/perf.js';
 import { processRegistry } from '../../shared/process-registry.js';
@@ -316,13 +341,48 @@ export async function searchWithRipgrep(opts) {
  * @returns {SymbolOutlineEntry[]}
  */
 function extractTsJsOutline(content, filePath) {
+  const ts = getTypeScript();
+  if (!ts) {
+    const { Lang, parse: astParse } = getAstGrep();
+    const ext = path.extname(filePath || '').toLowerCase();
+    const lang =
+      ext === '.tsx' ? Lang.Tsx : ext === '.ts' || ext === '.mts' || ext === '.cts' ? Lang.TypeScript : Lang.JavaScript;
+    const tree = astParse(lang, content);
+    const root = tree.root();
+    const kinds = [
+      'function_declaration',
+      'class_declaration',
+      'method_definition',
+      'interface_declaration',
+      'type_alias_declaration',
+    ];
+    /** @type {SymbolOutlineEntry[]} */
+    const entries = [];
+    for (const kind of kinds) {
+      for (const node of root.findAll({ rule: { kind } })) {
+        const r = node.range();
+        const text = node.text().split(/\r?\n/)[0].trim().slice(0, 120);
+        const nameNode = node.field('name');
+        const name = nameNode ? nameNode.text() : text.slice(0, 60);
+        entries.push({
+          line: r.start.line + 1,
+          endLine: r.end.line + 1,
+          kind: kind.replace(/_declaration|_definition/g, ''),
+          name,
+          text,
+        });
+      }
+    }
+    entries.sort((a, b) => a.line - b.line);
+    return entries.slice(0, 200);
+  }
   const sf = ts.createSourceFile(filePath || 'file.ts', content, ts.ScriptTarget.Latest, true);
   /** @type {SymbolOutlineEntry[]} */
   const entries = [];
   const lines = content.split(/\r?\n/);
 
   /**
-   * @param {ts.Node} node
+   * @param {import('typescript').Node} node
    * @param {string} kind
    * @param {string} name
    */
@@ -333,7 +393,7 @@ function extractTsJsOutline(content, filePath) {
     entries.push({ line: start, endLine: end, kind, name, text: firstLine });
   };
 
-  /** @param {ts.Node} node @param {string} [classPrefix] */
+  /** @param {import('typescript').Node} node @param {string} [classPrefix] */
   const visit = (node, classPrefix = '') => {
     if (ts.isFunctionDeclaration(node) && node.name) {
       pushNode(node, 'function', node.name.text);
@@ -447,6 +507,7 @@ export function extractAstOutline(content, filePath = '') {
   } else if (MD_EXTS.has(ext)) {
     result = extractMarkdownOutline(content);
   } else if (ext === '.html' || ext === '.htm' || ext === '.css') {
+    const { Lang, parse: astParse } = getAstGrep();
     const lang = ext === '.css' ? Lang.Css : Lang.Html;
     const tree = astParse(lang, content);
     const root = tree.root();
@@ -561,9 +622,10 @@ function resolveAstLangKey(langName, filePath = '') {
  * Resolves `@ast-grep/napi` `Lang` from a language key.
  *
  * @param {'javascript' | 'typescript' | 'tsx' | 'html' | 'css' | null} langKey
- * @returns {Lang | null}
+ * @returns {import('@ast-grep/napi').Lang | null}
  */
 function langFromKey(langKey) {
+  const { Lang } = getAstGrep();
   switch (langKey) {
     case 'javascript':
       return Lang.JavaScript;
@@ -679,7 +741,7 @@ export function createAstTools() {
             if (!lang) continue;
             const content = await readFile(file.absPath, 'utf8').catch(() => null);
             if (content === null) continue;
-            const root = astParse(lang, content).root();
+            const root = getAstGrep().parse(lang, content).root();
             const found = root.findAll(pattern);
             for (const node of found) {
               if (matches.length >= maxResults) break;
@@ -797,7 +859,7 @@ export function createAstTools() {
             if (!lang) continue;
             const content = await readFile(file.absPath, 'utf8').catch(() => null);
             if (content === null) continue;
-            const root = astParse(lang, content).root();
+            const root = getAstGrep().parse(lang, content).root();
             const nodes = root.findAll(pattern);
             if (nodes.length === 0) continue;
             const edits = nodes.map((n) => {

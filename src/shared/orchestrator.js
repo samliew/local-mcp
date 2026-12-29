@@ -280,7 +280,7 @@ export class LocalBrowserMcpOrchestrator {
     });
 
     const getPolicy = () => {
-      const s = this.settingsStore.get();
+      const s = this.settingsStore.getReadOnly();
       return {
         readOnlyMode: Boolean(s.services?.browser?.readOnly || s.readOnlyMode),
         blockInternalUrls: s.blockInternalUrls,
@@ -293,7 +293,7 @@ export class LocalBrowserMcpOrchestrator {
     };
 
     const getScreenshotOptions = () => {
-      const s = this.settingsStore.get();
+      const s = this.settingsStore.getReadOnly();
       return {
         enabled: s.screenshotOptimize,
         format: s.screenshotFormat,
@@ -303,16 +303,16 @@ export class LocalBrowserMcpOrchestrator {
     };
 
     this.llmRouter = new LlmProviderRouter({
-      getSettings: () => this.settingsStore.get(),
+      getSettings: () => this.settingsStore.getReadOnly(),
       secretsStore: this.llmSecretsStore,
       fetchFn: options.llmFetchFn,
     });
 
     this.browserAgent = new BrowserTaskAgent({
       llmRouter: this.llmRouter,
-      getSettings: () => this.settingsStore.get(),
+      getSettings: () => this.settingsStore.getReadOnly(),
       getPolicy,
-      getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
+      getApprovalTimeoutMs: () => this.settingsStore.getReadOnly().approvalTimeoutMs,
       getScreenshotOptions,
       getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
       approvalQueue: this.approvalQueue,
@@ -467,7 +467,7 @@ export class LocalBrowserMcpOrchestrator {
       getDashboardPort: () => this.dashboard.getPort(),
       getPlaywrightOutputDir: () => this.playwright.options.playwrightOutputDir || this.config.playwrightOutputDir,
       getBrowserCapabilities: () => this.playwright.getSnapshot().capabilities,
-      getNavigationTimeoutMs: () => this.settingsStore.get().playwrightNavigationTimeoutMs,
+      getNavigationTimeoutMs: () => this.settingsStore.getReadOnly().playwrightNavigationTimeoutMs,
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
@@ -475,9 +475,9 @@ export class LocalBrowserMcpOrchestrator {
       telemetry: this.telemetry,
       llmRouter: this.llmRouter,
       browserAgent: this.browserAgent,
-      isAgentEnabled: () => resolveTaskAgentSettings(this.settingsStore.get(), 'browser').enabled,
+      isAgentEnabled: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'browser').enabled,
       getPolicy,
-      isGlobalReadOnly: () => Boolean(this.settingsStore.get().readOnlyMode),
+      isGlobalReadOnly: () => Boolean(this.settingsStore.getReadOnly().readOnlyMode),
       onDecideApproval: async (id, approved, reason) => {
         const found = this.approvalQueue.decide(id, approved, reason);
         if (found) {
@@ -496,9 +496,9 @@ export class LocalBrowserMcpOrchestrator {
           globalReadOnly: Boolean(s.readOnlyMode),
         };
       },
-      getApprovalTimeoutMs: () => this.settingsStore.get().approvalTimeoutMs,
+      getApprovalTimeoutMs: () => this.settingsStore.getReadOnly().approvalTimeoutMs,
       getScreenshotOptions,
-      isSessionRecoveryEnabled: () => this.settingsStore.get().sessionRecovery,
+      isSessionRecoveryEnabled: () => this.settingsStore.getReadOnly().sessionRecovery,
       onPauseChange: () => {
         this._syncTray();
         this._scheduleStateBroadcast();
@@ -520,7 +520,9 @@ export class LocalBrowserMcpOrchestrator {
       enabled: initialSettings.services.browser.enabled,
       trayEnabled: initialSettings.services.browser.trayEnabled,
       isReadOnly: () =>
-        Boolean(this.settingsStore.get().services?.browser?.readOnly || this.settingsStore.get().readOnlyMode),
+        Boolean(
+          this.settingsStore.getReadOnly().services?.browser?.readOnly || this.settingsStore.getReadOnly().readOnlyMode
+        ),
       onQuickRestart: () => {
         this.rateLimiter.clearAll();
         this.approvalQueue.rejectAll('Service quick restart.');
@@ -539,9 +541,9 @@ export class LocalBrowserMcpOrchestrator {
       disabledTools: initialSettings.services.folder.disabledTools,
       auditLog: this.auditLog,
       llmRouter: this.llmRouter,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'folder'),
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'folder'),
       getSemanticSearchSettings: () =>
-        this.settingsStore.get().services.folder.semanticSearch ?? {
+        this.settingsStore.getReadOnly().services.folder.semanticSearch ?? {
           enabled: true,
           embeddingsMode: 'none',
           embeddingModel: '',
@@ -549,8 +551,8 @@ export class LocalBrowserMcpOrchestrator {
         },
       semanticIndexCacheDir: path.join(this.config.dataDir, 'cache', 'folder-index'),
       snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
       addPreset: async (preset) => {
         this.folderService.presets.push(preset);
         await this._persistFolderSettings();
@@ -622,8 +624,8 @@ export class LocalBrowserMcpOrchestrator {
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
       llmRouter: this.llmRouter,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'terminal'),
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'terminal'),
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
     });
     this.meshcentral =
       options.meshcentralManager ??
@@ -655,9 +657,9 @@ export class LocalBrowserMcpOrchestrator {
       screenshotGallery: this.screenshotGallery,
       llmRouter: this.llmRouter,
       meshcentralManager: this.meshcentral,
-      getMeshCentralSettings: () => this.settingsStore.get().services.desktop.meshcentral,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'desktop'),
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      getMeshCentralSettings: () => this.settingsStore.getReadOnly().services.desktop.meshcentral,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'desktop'),
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
     });
     this.mdmManager =
       options.mdmManager ??
@@ -682,9 +684,9 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       llmRouter: this.llmRouter,
       mdmManager: this.mdmManager,
-      getDownloadSettings: () => this.settingsStore.get().services.download,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'download'),
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
+      getDownloadSettings: () => this.settingsStore.getReadOnly().services.download,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'download'),
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
     });
     /** @type {AuthCooldownTracker} */
     this.authCooldown = new AuthCooldownTracker({
@@ -717,8 +719,8 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       llmRouter: this.llmRouter,
       settingsStore: this.settingsStore,
-      getConnectorSettings: () => this.settingsStore.get().services.connector,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.get(), 'connector'),
+      getConnectorSettings: () => this.settingsStore.getReadOnly().services.connector,
+      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'connector'),
       getBlockedLocalPorts: () => {
         /** @type {number[]} */
         const ports = [
@@ -734,8 +736,8 @@ export class LocalBrowserMcpOrchestrator {
         return ports.filter((/** @type {number} */ p) => typeof p === 'number' && p > 0);
       },
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
     });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
@@ -752,12 +754,12 @@ export class LocalBrowserMcpOrchestrator {
       auditLog: this.auditLog,
       approvalQueue: this.approvalQueue,
       settingsStore: this.settingsStore,
-      getDbSettings: () => this.settingsStore.get().services.db,
+      getDbSettings: () => this.settingsStore.getReadOnly().services.db,
       getFolderMounts: () => this.folderService.mounts,
-      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.get().readOnlyMode,
+      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.getReadOnly().readOnlyMode,
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
       onStatusChanged: () => {
         if (!this._stopping) {
           this.dashboard?.broadcastEvent('db_status', this.dbService.getStatus());
@@ -779,10 +781,10 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       settingsStore: this.settingsStore,
       getFolderMounts: () => this.folderService.mounts,
-      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.get().readOnlyMode,
+      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.getReadOnly().readOnlyMode,
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
       onStatusChanged: () => {
         if (!this._stopping) {
           this.dashboard?.broadcastEvent('ssh_status', this.sshService.getStatus());
@@ -804,10 +806,10 @@ export class LocalBrowserMcpOrchestrator {
       approvalQueue: this.approvalQueue,
       webhookNotifier: this.webhookNotifier,
       settingsStore: this.settingsStore,
-      getAutomationSettings: () => this.settingsStore.get().services.automation,
+      getAutomationSettings: () => this.settingsStore.getReadOnly().services.automation,
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.get().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.get().enforceRemoteTargetOptIn !== false,
+      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
       isServiceReadOnly: (svcId) => {
         if (!svcId) return false;
         const target = this.registry.get(svcId);

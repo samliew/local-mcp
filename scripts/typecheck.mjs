@@ -32,7 +32,7 @@ async function collectJsFiles(dir) {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'dist' || entry.name === 'node_modules') continue;
+      if (entry.name === 'dist' || entry.name === 'node_modules' || entry.name === 'client') continue;
       out.push(...(await collectJsFiles(full)));
     } else if (entry.isFile() && (entry.name.endsWith('.js') || entry.name.endsWith('.mjs'))) {
       out.push(full);
@@ -209,7 +209,7 @@ export async function typecheckRepository(repoRoot = path.resolve(path.dirname(f
       });
     }
 
-    const codeWithoutTemplates = source.replace(/`(?:\\[\s\S]|[^`])*`/g, (m) => m.replace(/[^\r\n]/g, ' '));
+    const codeWithoutTemplates = source.replace(/`(?:\\[\s\S]|[^`\\])*`/g, (m) => m.replace(/[^\r\n]/g, ' '));
     const staticSpecRegex = /(?:^|\n)\s*(?:import|export)\s+(?:[^;]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
     /** @type {RegExpExecArray | null} */
     let specMatch;

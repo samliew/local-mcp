@@ -70,6 +70,10 @@ const EDITOR_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'editor.bundle.js');
 const DAG_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'dag.bundle.js');
 const UPLOT_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'uplot.css');
 const UPLOT_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'uplot.bundle.js');
+const DASHBOARD_SHELL_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'dashboard-shell.bundle.js');
+const SHARED_DASHBOARD_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'shared-dashboard.bundle.js');
+const BROWSER_DASHBOARD_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'browser-dashboard.bundle.js');
+const SERVICE_DASHBOARD_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'service-dashboard.bundle.js');
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
 const HUB_HTML_CSP =
@@ -1644,6 +1648,50 @@ export class DashboardServer {
           UPLOT_BUNDLE_PATH,
           'application/javascript; charset=utf-8',
           'uplot.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/dashboard-shell.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          DASHBOARD_SHELL_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'dashboard-shell.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/shared-dashboard.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          SHARED_DASHBOARD_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'shared-dashboard.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/browser-dashboard.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          BROWSER_DASHBOARD_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'browser-dashboard.bundle.js not found. Run npm run build.'
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/assets/service-dashboard.bundle.js') {
+        await serveCachedStaticAsset(
+          req,
+          res,
+          SERVICE_DASHBOARD_BUNDLE_PATH,
+          'application/javascript; charset=utf-8',
+          'service-dashboard.bundle.js not found. Run npm run build.'
         );
         return;
       }

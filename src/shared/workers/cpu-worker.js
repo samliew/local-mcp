@@ -1,9 +1,26 @@
 // @ts-check
 import { readFile } from 'node:fs/promises';
-import { createPatch } from 'diff';
-import sharp from 'sharp';
-import { dataInspect, dataQuery } from './data-worker-tasks.js';
-import { pdfFillForm, pdfInspectForm, pdfMerge, pdfStamp } from './pdf-worker-tasks.js';
+/** @type {Promise<typeof import('sharp')> | null} */
+let _sharpPromise = null;
+/** @type {Promise<typeof import('diff')> | null} */
+let _diffPromise = null;
+/** @type {Promise<typeof import('./data-worker-tasks.js')> | null} */
+let _dataTasksPromise = null;
+/** @type {Promise<typeof import('./pdf-worker-tasks.js')> | null} */
+let _pdfTasksPromise = null;
+
+function loadSharp() {
+  return (_sharpPromise ??= import('sharp'));
+}
+function loadDiff() {
+  return (_diffPromise ??= import('diff'));
+}
+function loadDataTasks() {
+  return (_dataTasksPromise ??= import('./data-worker-tasks.js'));
+}
+function loadPdfTasks() {
+  return (_pdfTasksPromise ??= import('./pdf-worker-tasks.js'));
+}
 
 /**
  * Resizes and compresses an image buffer using `sharp` inside a worker thread.
@@ -25,6 +42,7 @@ async function sharpOptimize(payload) {
   const quality = Number.isFinite(payload.quality) ? Math.min(100, Math.max(10, Number(payload.quality))) : 80;
   const format = payload.format ?? 'webp';
 
+  const { default: sharp } = await loadSharp();
   let pipeline = sharp(input, { failOn: 'none' }).resize({
     width: maxWidth,
     withoutEnlargement: true,
@@ -56,9 +74,10 @@ async function sharpOptimize(payload) {
  * Computes a unified diff patch in a worker thread.
  *
  * @param {{ fileName: string, oldText: string, newText: string, context?: number }} payload
- * @returns {string}
+ * @returns {Promise<string>}
  */
-function computeDiff(payload) {
+async function computeDiff(payload) {
+  const { createPatch } = await loadDiff();
   return createPatch(payload.fileName, payload.oldText, payload.newText, '', '', {
     context: payload.context ?? 3,
   });
@@ -256,10 +275,46 @@ async function astScanFiles(payload) {
  * @param {{ task: import('../worker-pool.js').CpuWorkerTaskName, payload: unknown }} input
  * @returns {Promise<unknown>}
  */
+/**
+ * Computes top-K dot-product similarity scores over a contiguous unit-normalised Float32Array matrix.
+ *
+ * @param {{ query: Float32Array, matrix: Float32Array, dims: number, topK: number }} payload
+ * @returns {{ indices: number[], scores: number[] }}
+ */
+function scoreVectors(payload) {
+  const { query, matrix, dims, topK } = payload;
+  if (!query || !matrix || !dims || dims <= 0) return { indices: [], scores: [] };
+  const count = Math.floor(matrix.length / dims);
+  const k = Math.max(1, Math.min(count, Number(topK) || 40));
+  /** @type {Array<{ idx: number, sim: number }>} */
+  const hits = [];
+  for (let i = 0; i < count; i += 1) {
+    const base = i * dims;
+    let dot = 0;
+    for (let j = 0; j < dims; j += 1) {
+      dot += query[j] * matrix[base + j];
+    }
+    if (dot > 0) {
+      hits.push({ idx: i, sim: dot });
+    }
+  }
+  hits.sort((a, b) => b.sim - a.sim);
+  const sliced = hits.slice(0, k);
+  return {
+    indices: sliced.map((h) => h.idx),
+    scores: sliced.map((h) => h.sim),
+  };
+}
+
+/**
+ * @param {{ task: string, payload: unknown }} input
+ */
 export default async function runWorkerTask(input) {
   switch (input.task) {
     case 'sharpOptimize':
       return await sharpOptimize(/** @type {Parameters<typeof sharpOptimize>[0]} */ (input.payload));
+    case 'scoreVectors':
+      return scoreVectors(/** @type {any} */ (input.payload));
     case 'computeDiff':
       return computeDiff(/** @type {Parameters<typeof computeDiff>[0]} */ (input.payload));
     case 'extractDocument':
@@ -269,17 +324,17 @@ export default async function runWorkerTask(input) {
     case 'astScanFiles':
       return await astScanFiles(/** @type {Parameters<typeof astScanFiles>[0]} */ (input.payload));
     case 'dataInspect':
-      return await dataInspect(/** @type {Parameters<typeof dataInspect>[0]} */ (input.payload));
+      return await (await loadDataTasks()).dataInspect(/** @type {any} */ (input.payload));
     case 'dataQuery':
-      return await dataQuery(/** @type {Parameters<typeof dataQuery>[0]} */ (input.payload));
+      return await (await loadDataTasks()).dataQuery(/** @type {any} */ (input.payload));
     case 'pdfInspectForm':
-      return await pdfInspectForm(/** @type {Parameters<typeof pdfInspectForm>[0]} */ (input.payload));
+      return await (await loadPdfTasks()).pdfInspectForm(/** @type {any} */ (input.payload));
     case 'pdfFillForm':
-      return await pdfFillForm(/** @type {Parameters<typeof pdfFillForm>[0]} */ (input.payload));
+      return await (await loadPdfTasks()).pdfFillForm(/** @type {any} */ (input.payload));
     case 'pdfMerge':
-      return await pdfMerge(/** @type {Parameters<typeof pdfMerge>[0]} */ (input.payload));
+      return await (await loadPdfTasks()).pdfMerge(/** @type {any} */ (input.payload));
     case 'pdfStamp':
-      return await pdfStamp(/** @type {Parameters<typeof pdfStamp>[0]} */ (input.payload));
+      return await (await loadPdfTasks()).pdfStamp(/** @type {any} */ (input.payload));
     default:
       throw new Error(`Unknown CPU worker task: ${String(input.task)}`);
   }

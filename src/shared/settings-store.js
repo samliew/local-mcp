@@ -3017,6 +3017,30 @@ export function readSettingsFileSync(configFile) {
 /**
  * Persistent atomic JSON settings store (`~/.local-mcp/config.json`).
  */
+/**
+ * Recursively freezes an object/array tree for zero-copy read-only snapshots.
+ *
+ * @template T
+ * @param {T} value
+ * @returns {T}
+ */
+function deepFreeze(value) {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) {
+    return value;
+  }
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      deepFreeze(value[i]);
+    }
+  } else {
+    for (const k of Object.keys(value)) {
+      deepFreeze(/** @type {Record<string, unknown>} */ (value)[k]);
+    }
+  }
+  return value;
+}
+
 export class SettingsStore {
   /**
    * @param {string} configFile
@@ -3026,6 +3050,10 @@ export class SettingsStore {
     this.configFile = configFile;
     /** @type {UserSettings} */
     this._current = mergeUserSettings(initial, DEFAULT_USER_SETTINGS);
+    /** @type {UserSettings} */
+    this._frozenCurrent = deepFreeze(structuredClone(this._current));
+    /** @type {ReturnType<SettingsStore['getPublic']> | null} */
+    this._publicCache = null;
     /** @type {Promise<void>} */
     this._saveQueue = Promise.resolve();
   }
@@ -3040,6 +3068,7 @@ export class SettingsStore {
       const raw = await readFile(this.configFile, 'utf8');
       const parsed = JSON.parse(raw);
       this._current = mergeUserSettings(parsed, DEFAULT_USER_SETTINGS);
+      this._refreshSnapshots();
     } catch (err) {
       const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
       if (code !== 'ENOENT') {
@@ -3049,6 +3078,11 @@ export class SettingsStore {
     return this.get();
   }
 
+  _refreshSnapshots() {
+    this._frozenCurrent = deepFreeze(structuredClone(this._current));
+    this._publicCache = null;
+  }
+
   /**
    * Returns a cloned snapshot of current settings (including `agentSecrets`).
    *
@@ -3056,6 +3090,16 @@ export class SettingsStore {
    */
   get() {
     return structuredClone(this._current);
+  }
+
+  /**
+   * Returns a deeply frozen read-only snapshot of current settings without
+   * incurring `structuredClone()` overhead on hot-path reads.
+   *
+   * @returns {UserSettings}
+   */
+  getReadOnly() {
+    return this._frozenCurrent;
   }
 
   /**
@@ -3070,7 +3114,10 @@ export class SettingsStore {
    * }}
    */
   getPublic() {
-    const full = this.get();
+    if (this._publicCache) {
+      return this._publicCache;
+    }
+    const full = this._frozenCurrent;
     const {
       agentSecrets: _omittedAgent,
       sshSecrets: _omittedSsh,
@@ -3125,7 +3172,7 @@ export class SettingsStore {
               : [],
           }
         : sshSvc;
-    return {
+    const result = {
       ...rest,
       services: {
         ...services,
@@ -3136,6 +3183,8 @@ export class SettingsStore {
       webhooks: publicWebhooks,
       playwrightExtensionTokenConfigured: Boolean(_omittedPwExtToken),
     };
+    this._publicCache = deepFreeze(result);
+    return this._publicCache;
   }
 
   /**
@@ -3183,6 +3232,7 @@ export class SettingsStore {
         },
       },
     };
+    this._refreshSnapshots();
     await this.save();
     return structuredClone(updated);
   }
@@ -3222,6 +3272,7 @@ export class SettingsStore {
         },
       },
     };
+    this._refreshSnapshots();
     await this.save();
     return structuredClone(updated);
   }
@@ -3258,6 +3309,7 @@ export class SettingsStore {
       ...this._current,
       sshSecrets: currentMap,
     };
+    this._refreshSnapshots();
     await this.save();
   }
 
@@ -3269,6 +3321,7 @@ export class SettingsStore {
    */
   async update(patch) {
     this._current = mergeUserSettings(patch, this._current);
+    this._refreshSnapshots();
     await this.save();
     return this.get();
   }

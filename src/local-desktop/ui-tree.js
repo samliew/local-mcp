@@ -5,6 +5,17 @@ import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 
 const execFileAsync = promisify(execFile);
 
+const UI_TREE_CACHE_TTL_MS = 1_000;
+/** @type {Map<string, { ts: number, result: any }>} */
+const _uiTreeCache = new Map();
+
+/**
+ * Invalidates the short-lived OS UI accessibility tree cache (call after input actions).
+ */
+export function invalidateUiTreeCache() {
+  _uiTreeCache.clear();
+}
+
 const PASSWORD_ROLE_RE = /password|securetext/i;
 
 /**
@@ -151,9 +162,33 @@ export function findMatchingUiNodes(nodes, text, matchMode = 'contains') {
  *   platform?: NodeJS.Platform,
  *   execFn?: (file: string, args: string[], opts: Record<string, unknown>) => Promise<{ stdout: string }>,
  *   signal?: AbortSignal,
+ *   useCache?: boolean,
  * }} [opts]
  */
 export async function queryOsUiTree(opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(opts.maxDepth) || 4)));
+  const maxNodes = Math.min(500, Math.max(1, Math.floor(Number(opts.maxNodes) || 200)));
+  const useCache = opts.useCache ?? !opts.execFn;
+  const cacheKey = `${platform}|${String(opts.windowTitle || '')}|${maxDepth}|${maxNodes}|${opts.includeBounds !== false}`;
+  if (useCache) {
+    const cached = _uiTreeCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < UI_TREE_CACHE_TTL_MS) {
+      return cached.result;
+    }
+  }
+  const result = await _queryOsUiTreeUncached(opts);
+  if (useCache && result.supported) {
+    if (_uiTreeCache.size > 32) _uiTreeCache.clear();
+    _uiTreeCache.set(cacheKey, { ts: Date.now(), result });
+  }
+  return result;
+}
+
+/**
+ * @param {Parameters<typeof queryOsUiTree>[0]} [opts]
+ */
+async function _queryOsUiTreeUncached(opts = {}) {
   const platform = opts.platform ?? process.platform;
   const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(opts.maxDepth) || 4)));
   const maxNodes = Math.min(500, Math.max(1, Math.floor(Number(opts.maxNodes) || 200)));

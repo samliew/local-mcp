@@ -1,28 +1,40 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { Readability } from '@mozilla/readability';
-import { parseHTML } from 'linkedom';
-import TurndownService from 'turndown';
-// @ts-expect-error — turndown-plugin-gfm ships no TypeScript declaration file
-import turndownPluginGfm from 'turndown-plugin-gfm';
+
 import { z } from 'zod';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
 import { LruCache } from '../perf.js';
 
 const FETCH_FRESH_MS = 60_000;
 
-const turndown = new TurndownService({
-  headingStyle: 'atx',
-  codeBlockStyle: 'fenced',
-  bulletListMarker: '-',
-});
-const gfmPlugin = /** @type {{ gfm?: Parameters<TurndownService['use']>[0] }} */ (
-  /** @type {unknown} */ (turndownPluginGfm)
-).gfm;
-if (typeof gfmPlugin === 'function') {
-  turndown.use(gfmPlugin);
+import { createRequire } from 'node:module';
+
+const _require = createRequire(import.meta.url);
+/** @type {{ Readability: typeof import('@mozilla/readability').Readability, parseHTML: typeof import('linkedom').parseHTML, turndown: import('turndown') } | null} */
+let _webLibs = null;
+
+function getWebLibs() {
+  if (_webLibs) return _webLibs;
+  const { Readability } = _require('@mozilla/readability');
+  const { parseHTML } = _require('linkedom');
+  const TurndownService = _require('turndown');
+  const turndownPluginGfm = _require('turndown-plugin-gfm');
+  const TdCtor = TurndownService.default ?? TurndownService;
+  const td = new TdCtor({
+    headingStyle: 'atx',
+    codeBlockStyle: 'fenced',
+    bulletListMarker: '-',
+  });
+  const gfmPlugin = /** @type {{ gfm?: Parameters<import('turndown')['use']>[0] }} */ (
+    /** @type {unknown} */ (turndownPluginGfm.default ?? turndownPluginGfm)
+  ).gfm;
+  if (typeof gfmPlugin === 'function') {
+    td.use(gfmPlugin);
+  }
+  td.remove(['script', 'style', 'noscript', 'template']);
+  _webLibs = { Readability, parseHTML, turndown: td };
+  return _webLibs;
 }
-turndown.remove(['script', 'style', 'noscript', 'template']);
 
 /**
  * Linear-time removal of `<tagName ...>...</tagName>` blocks without backtracking ReDoS.
@@ -86,6 +98,7 @@ function htmlToText(html) {
 export function extractReadableContent(html, options = {}) {
   const format = options.format === 'text' ? 'text' : 'markdown';
   try {
+    const { Readability, parseHTML, turndown } = getWebLibs();
     const cleanedHtml = stripHtmlBlockTag(stripHtmlBlockTag(html, 'script'), 'style');
     const { document } = parseHTML(cleanedHtml);
     const parsed = new Readability(/** @type {Document} */ (/** @type {unknown} */ (document))).parse();

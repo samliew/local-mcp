@@ -31,6 +31,28 @@ const UPLOT_ENTRY_PATH = path.join(ROOT_DIR, 'src', 'shared', 'uplot-client.js')
 const UPLOT_BUNDLE_OUT = path.join(JS_DIST_DIR, 'uplot.bundle.js');
 const UPLOT_CSS_SRC = path.join(ROOT_DIR, 'node_modules', 'uplot', 'dist', 'uPlot.min.css');
 const UPLOT_CSS_OUT = path.join(CSS_DIST_DIR, 'uplot.css');
+const CLIENT_BUNDLES = [
+  {
+    name: 'dashboard-shell.bundle.js',
+    src: path.join(ROOT_DIR, 'src', 'shared', 'client', 'dashboard-shell-client.js'),
+    out: path.join(JS_DIST_DIR, 'dashboard-shell.bundle.js'),
+  },
+  {
+    name: 'shared-dashboard.bundle.js',
+    src: path.join(ROOT_DIR, 'src', 'shared', 'client', 'shared-dashboard-client.js'),
+    out: path.join(JS_DIST_DIR, 'shared-dashboard.bundle.js'),
+  },
+  {
+    name: 'browser-dashboard.bundle.js',
+    src: path.join(ROOT_DIR, 'src', 'shared', 'client', 'browser-dashboard-client.js'),
+    out: path.join(JS_DIST_DIR, 'browser-dashboard.bundle.js'),
+  },
+  {
+    name: 'service-dashboard.bundle.js',
+    src: path.join(ROOT_DIR, 'src', 'shared', 'client', 'service-dashboard-client.js'),
+    out: path.join(JS_DIST_DIR, 'service-dashboard.bundle.js'),
+  },
+];
 
 /** @type {Array<{ id: string, templatePath: string, entryPath: string, outPath: string, injectBaseCss: boolean }>} */
 export const MCP_APP_BUNDLES = [
@@ -386,18 +408,47 @@ export async function buildUplotAssets() {
   return { js, css };
 }
 
+/**
+ * Bundles extracted dashboard client scripts (`src/shared/client/*.js`) into `src/shared/dist/*.bundle.js`.
+ *
+ * @returns {Promise<Array<{ name: string, out: string, js: string }>>}
+ */
+export async function buildDashboardClientBundles() {
+  return Promise.all(
+    CLIENT_BUNDLES.map(async (entry) => {
+      const bundleResult = await esbuild.build({
+        entryPoints: [entry.src],
+        bundle: true,
+        write: false,
+        format: 'iife',
+        platform: 'browser',
+        target: ['es2022'],
+        minify: true,
+        legalComments: 'none',
+      });
+      const js = bundleResult.outputFiles?.[0]?.text ?? '';
+      if (!js) {
+        throw new Error(`esbuild produced empty bundle for ${entry.src}`);
+      }
+      return { name: entry.name, out: entry.out, js };
+    })
+  );
+}
+
 async function main() {
   const isCheck = process.argv.includes('--check');
-  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs, ufuzzyJs, editorJs, dagJs, uplotAssets] = await Promise.all([
-    buildAllMcpAppHtmls(),
-    buildScssAssets(),
-    buildXtermAssets(),
-    buildIdiomorphAsset(),
-    buildUfuzzyAsset(),
-    buildEditorAsset(),
-    buildDagAsset(),
-    buildUplotAssets(),
-  ]);
+  const [appOutputs, cssOutputs, xtermAssets, idiomorphJs, ufuzzyJs, editorJs, dagJs, uplotAssets, clientBundles] =
+    await Promise.all([
+      buildAllMcpAppHtmls(),
+      buildScssAssets(),
+      buildXtermAssets(),
+      buildIdiomorphAsset(),
+      buildUfuzzyAsset(),
+      buildEditorAsset(),
+      buildDagAsset(),
+      buildUplotAssets(),
+      buildDashboardClientBundles(),
+    ]);
 
   if (isCheck) {
     let stale = false;
@@ -519,6 +570,19 @@ async function main() {
       }
     }
 
+    for (const item of clientBundles) {
+      try {
+        const cur = await fs.readFile(item.out, 'utf8');
+        if (cur !== item.js) {
+          console.error(`Built dashboard client bundle at ${item.out} is out of date. Run "npm run build".`);
+          stale = true;
+        }
+      } catch {
+        console.error(`Missing built dashboard client bundle at ${item.out}. Run "npm run build".`);
+        stale = true;
+      }
+    }
+
     if (stale) {
       process.exitCode = 1;
       return;
@@ -542,6 +606,7 @@ async function main() {
     fs.writeFile(UPLOT_BUNDLE_OUT, uplotAssets.js, 'utf8'),
     ...(uplotAssets.css !== null ? [fs.writeFile(UPLOT_CSS_OUT, uplotAssets.css, 'utf8')] : []),
     ...cssOutputs.map((item) => fs.writeFile(item.out, item.css, 'utf8')),
+    ...clientBundles.map((item) => fs.writeFile(item.out, item.js, 'utf8')),
   ]);
   const appSummary = appOutputs.map((a) => `${a.id} (${Buffer.byteLength(a.html, 'utf8')} bytes)`).join(', ');
   console.log(`Built ${appSummary}, xterm.bundle.js, idiomorph.bundle.js, and ${cssOutputs.length} CSS bundle(s).`);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
 describe('Shared Dashboard View', () => {
   /** @returns {Parameters<typeof renderSharedDashboardView>[0]} */
@@ -79,7 +80,7 @@ describe('Shared Dashboard View', () => {
   }
 
   it('renders Setup Guide, Overview metrics, Export/Import card, and valid inline scripts', () => {
-    const html = renderSharedDashboardView(makeState(false));
+    const html = expandDashboardClientBundles(renderSharedDashboardView(makeState(false)));
     assert.match(html, /^<!doctype html>/i);
     assert.ok(html.includes('lmcp_1…'), 'Expected masked key preview in keyring table');
     assert.ok(html.includes('class="btn danger" data-action="rotate-key"'), 'Expected danger Rotate button');
@@ -196,57 +197,59 @@ describe('Shared Dashboard View', () => {
 
   it('renders Browser, Folder, Terminal, and Desktop cards with URLs, Keyring checkboxes, and zero Save buttons', () => {
     const base = makeState(false);
-    const html = renderSharedDashboardView({
-      ...base,
-      services: [
-        {
-          id: 'browser',
-          name: 'Local Browser',
-          enabled: true,
-          state: 'running',
-          port: 4100,
-          routePrefix: '/browser',
-          dashboardPath: '/browser',
-          trayEnabled: true,
+    const html = expandDashboardClientBundles(
+      renderSharedDashboardView({
+        ...base,
+        services: [
+          {
+            id: 'browser',
+            name: 'Local Browser',
+            enabled: true,
+            state: 'running',
+            port: 4100,
+            routePrefix: '/browser',
+            dashboardPath: '/browser',
+            trayEnabled: true,
+          },
+          {
+            id: 'folder',
+            name: 'Local Folder',
+            enabled: true,
+            state: 'running',
+            port: null,
+            routePrefix: '/folder',
+            dashboardPath: '/folder',
+            trayEnabled: true,
+          },
+          {
+            id: 'terminal',
+            name: 'Local Terminal',
+            enabled: true,
+            state: 'running',
+            port: null,
+            routePrefix: '/terminal',
+            dashboardPath: '/terminal',
+            trayEnabled: false,
+          },
+          {
+            id: 'desktop',
+            name: 'Local Desktop',
+            enabled: true,
+            state: 'running',
+            port: null,
+            routePrefix: '/desktop',
+            dashboardPath: '/desktop',
+            trayEnabled: false,
+          },
+        ],
+        urls: {
+          browser: { localUrl: 'http://127.0.0.1:4000/browser/mcp/tok' },
+          folder: { localUrl: 'http://127.0.0.1:4000/folder/mcp/tok' },
+          terminal: { localUrl: 'http://127.0.0.1:4000/terminal/mcp/tok' },
+          desktop: { localUrl: 'http://127.0.0.1:4000/desktop/mcp/tok' },
         },
-        {
-          id: 'folder',
-          name: 'Local Folder',
-          enabled: true,
-          state: 'running',
-          port: null,
-          routePrefix: '/folder',
-          dashboardPath: '/folder',
-          trayEnabled: true,
-        },
-        {
-          id: 'terminal',
-          name: 'Local Terminal',
-          enabled: true,
-          state: 'running',
-          port: null,
-          routePrefix: '/terminal',
-          dashboardPath: '/terminal',
-          trayEnabled: false,
-        },
-        {
-          id: 'desktop',
-          name: 'Local Desktop',
-          enabled: true,
-          state: 'running',
-          port: null,
-          routePrefix: '/desktop',
-          dashboardPath: '/desktop',
-          trayEnabled: false,
-        },
-      ],
-      urls: {
-        browser: { localUrl: 'http://127.0.0.1:4000/browser/mcp/tok' },
-        folder: { localUrl: 'http://127.0.0.1:4000/folder/mcp/tok' },
-        terminal: { localUrl: 'http://127.0.0.1:4000/terminal/mcp/tok' },
-        desktop: { localUrl: 'http://127.0.0.1:4000/desktop/mcp/tok' },
-      },
-    });
+      })
+    );
     for (const id of ['browser', 'folder', 'terminal', 'desktop']) {
       assert.match(html, new RegExp(`data-service-card="${id}"`));
       assert.match(html, new RegExp(`href="/${id}"`));
@@ -297,27 +300,29 @@ describe('Shared Dashboard View', () => {
 
     // OAuth Clients table shows Last Used column
     assert.match(html, /<th\b[^>]*>Last Used<\/th>/);
-    const oauthWithLastUsed = renderSharedDashboardView({
-      ...base,
-      oauthClients: [
-        {
-          clientId: 'lmcp_client_used',
-          clientName: 'Claude Desktop',
-          redirectUris: ['https://claude.ai/cb'],
-          createdAt: '2026-01-01T00:00:00.000Z',
-          lastUsedAt: '2026-02-03T14:25:00.000Z',
-          activeTokens: 1,
-        },
-        {
-          clientId: 'lmcp_client_unused',
-          clientName: 'Unused Client',
-          redirectUris: ['https://claude.ai/cb'],
-          createdAt: '2026-01-01T00:00:00.000Z',
-          lastUsedAt: null,
-          activeTokens: 0,
-        },
-      ],
-    });
+    const oauthWithLastUsed = expandDashboardClientBundles(
+      renderSharedDashboardView({
+        ...base,
+        oauthClients: [
+          {
+            clientId: 'lmcp_client_used',
+            clientName: 'Claude Desktop',
+            redirectUris: ['https://claude.ai/cb'],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            lastUsedAt: '2026-02-03T14:25:00.000Z',
+            activeTokens: 1,
+          },
+          {
+            clientId: 'lmcp_client_unused',
+            clientName: 'Unused Client',
+            redirectUris: ['https://claude.ai/cb'],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            lastUsedAt: null,
+            activeTokens: 0,
+          },
+        ],
+      })
+    );
     assert.match(oauthWithLastUsed, /2026-02-03 14:25/);
     assert.match(oauthWithLastUsed, />Never</);
     assert.match(oauthWithLastUsed, /id="oauth-clients-count">2</);
@@ -484,10 +489,6 @@ describe('Shared dashboard loopback gating, maintenance flag, and backup modal a
       true,
       'Backup modal must include inline role=alert error box'
     );
-    assert.equal(
-      html.includes('const shellCanRunMaintenance = false;'),
-      true,
-      'canRunMaintenance=false must propagate to shell'
-    );
+    assert.equal(html.includes('"canRunMaintenance":false'), true, 'canRunMaintenance=false must propagate to shell');
   });
 });

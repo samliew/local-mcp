@@ -16,7 +16,8 @@ const WORKER_FILENAME = fileURLToPath(new URL('./workers/cpu-worker.js', import.
  *   | 'pdfInspectForm'
  *   | 'pdfFillForm'
  *   | 'pdfMerge'
- *   | 'pdfStamp'} CpuWorkerTaskName
+ *   | 'pdfStamp'
+ *   | 'scoreVectors'} CpuWorkerTaskName
  */
 
 /** @type {Piscina | null} */

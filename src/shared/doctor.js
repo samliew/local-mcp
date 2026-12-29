@@ -2,7 +2,6 @@
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import net from 'node:net';
-import sharp from 'sharp';
 import {
   inspectMeshCentralWebCert,
   resolveMeshCentralEntry,
@@ -99,6 +98,7 @@ export async function runDoctor(config, deps = {}) {
 
   // 3. sharp image optimizer
   try {
+    const { default: sharp } = await import('sharp');
     const v = sharp.versions?.vips || 'available';
     checks.push({
       name: 'sharp screenshot optimizer',
