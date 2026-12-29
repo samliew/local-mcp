@@ -1,4 +1,8 @@
 // @ts-check
+import zlib from 'node:zlib';
+
+/** Whether native Zstandard compression is available in this Node.js runtime (Node >= 22.15). */
+export const HAS_ZSTD = typeof zlib.zstdCompress === 'function' && typeof zlib.zstdCompressSync === 'function';
 
 /** MCP protocol revisions supported across services, newest first. */
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-06-18', '2025-03-26', '2024-11-05']);
@@ -15,13 +19,14 @@ export function negotiateProtocolVersion(requested) {
 }
 
 /**
- * Selects the best supported compression encoding (`br` or `gzip`) from `Accept-Encoding`.
+ * Selects the best supported compression encoding (`zstd`, `br`, or `gzip`) from `Accept-Encoding`.
  *
  * @param {string | string[] | undefined} acceptEncoding
- * @returns {'br' | 'gzip' | null}
+ * @returns {'zstd' | 'br' | 'gzip' | null}
  */
 export function selectResponseEncoding(acceptEncoding) {
   const raw = Array.isArray(acceptEncoding) ? acceptEncoding.join(',') : String(acceptEncoding ?? '');
+  let zstdQ = 0;
   let brQ = 0;
   let gzipQ = 0;
   for (const part of raw.split(',')) {
@@ -36,10 +41,12 @@ export function selectResponseEncoding(acceptEncoding) {
       }
     }
     if (q <= 0) continue;
-    if (token === 'br') brQ = Math.max(brQ, q);
+    if (token === 'zstd' && HAS_ZSTD) zstdQ = Math.max(zstdQ, q);
+    else if (token === 'br') brQ = Math.max(brQ, q);
     else if (token === 'gzip') gzipQ = Math.max(gzipQ, q);
   }
-  if (brQ === 0 && gzipQ === 0) return null;
+  if (zstdQ === 0 && brQ === 0 && gzipQ === 0) return null;
+  if (zstdQ >= brQ && zstdQ >= gzipQ && zstdQ > 0) return 'zstd';
   return brQ >= gzipQ ? 'br' : 'gzip';
 }
 
@@ -171,7 +178,7 @@ export class SseEventStore {
   append(sessionId, eventName, payload, owner = null) {
     const dataStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const rawBody = `event: ${eventName}\ndata: ${dataStr}\n\n`;
-    return this.appendRawFrame(sessionId, rawBody, owner);
+    return this.appendRawFrame(sessionId, rawBody, owner, true);
   }
 
   /**
@@ -180,9 +187,10 @@ export class SseEventStore {
    * @param {string} sessionId
    * @param {string} rawFrame
    * @param {string | null} [owner]
+   * @param {boolean} [skipIdStrip]
    * @returns {{ eventId: string, frame: string }}
    */
-  appendRawFrame(sessionId, rawFrame, owner = null) {
+  appendRawFrame(sessionId, rawFrame, owner = null, skipIdStrip = false) {
     const now = Date.now();
     let entry = this._sessions.get(sessionId);
     if (!entry) {
@@ -197,7 +205,7 @@ export class SseEventStore {
     }
     entry.seq += 1;
     const eventId = `${sessionId}:${entry.seq}`;
-    const bodyWithoutId = rawFrame.replace(/^id:[^\r\n]*\r?\n/gim, '');
+    const bodyWithoutId = skipIdStrip ? rawFrame : rawFrame.replace(/^id:[^\r\n]*\r?\n/gim, '');
     const frame = `id: ${eventId}\n${bodyWithoutId}`;
     entry.events.push({ id: eventId, frame, at: now });
     if (entry.events.length > this.maxEventsPerSession) {
@@ -498,11 +506,13 @@ export class McpSseSessionManager {
    */
   broadcastMessage(payload) {
     const targets = new Set([...this._clients.keys(), ...this.eventStore.listSessionIds()]);
+    if (targets.size === 0) return;
+    const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
     for (const sessionId of targets) {
       if (this._clients.has(sessionId)) {
-        this.sendMessage(sessionId, payload, 'message');
+        this.sendMessage(sessionId, serialized, 'message');
       } else {
-        this.eventStore.append(sessionId, 'message', payload, this.eventStore.getOwner(sessionId) ?? null);
+        this.eventStore.append(sessionId, 'message', serialized, this.eventStore.getOwner(sessionId) ?? null);
       }
     }
   }

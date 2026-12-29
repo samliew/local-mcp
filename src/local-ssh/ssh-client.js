@@ -15,6 +15,7 @@ import { expandHomePath } from '../shared/subprocess-runner.js';
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_BYTES = 65_536;
+const DEFAULT_POOL_IDLE_MS = 90_000;
 
 /**
  * Computes an OpenSSH-style `SHA256:<base64>` fingerprint from a raw host key buffer.
@@ -51,12 +52,117 @@ export class ManagedSshClient {
    *   hostStore: import('./host-store.js').SshHostStore,
    *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
    *   clientFactory?: () => any,
+   *   poolIdleMs?: number,
    * }} options
    */
   constructor(options) {
     this._hostStore = options.hostStore;
     this._authCooldown = options.authCooldown ?? null;
     this._clientFactory = options.clientFactory ?? (async () => new (await loadSsh2Client())());
+    this._poolIdleMs = Math.max(100, Number(options.poolIdleMs) || DEFAULT_POOL_IDLE_MS);
+    /**
+     * @type {Map<string, {
+     *   conn: any,
+     *   credFingerprint: string,
+     *   hostKeyFingerprint: string | null,
+     *   lastUsedAt: number,
+     *   inFlight: number,
+     *   closed: boolean,
+     *   idleTimer: ReturnType<typeof setTimeout> | null,
+     * }>}
+     */
+    this._pool = new Map();
+    /** @type {WeakMap<object, Promise<any>>} */
+    this._sftpCache = new WeakMap();
+  }
+
+  /**
+   * Evicts and closes a single pooled SSH connection by `hostId`.
+   *
+   * @param {string} hostId
+   */
+  evictHost(hostId) {
+    const entry = this._pool.get(hostId);
+    if (!entry) return;
+    this._pool.delete(hostId);
+    entry.closed = true;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    this._sftpCache.delete(entry.conn);
+    try {
+      entry.conn.end?.();
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
+  /**
+   * Closes and evicts all pooled SSH connections cleanly (called on service shutdown).
+   */
+  closeAll() {
+    for (const hostId of [...this._pool.keys()]) {
+      this.evictHost(hostId);
+    }
+  }
+
+  /**
+   * Returns a cached, reusable SFTP subsystem channel for an active SSH connection.
+   *
+   * @param {any} conn
+   * @returns {Promise<any>}
+   */
+  getSftp(conn) {
+    if (conn && typeof conn === 'object') {
+      const existing = this._sftpCache.get(conn);
+      if (existing) return existing;
+    }
+    const promise = new Promise((resolve, reject) => {
+      conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
+        if (err) {
+          if (conn && typeof conn === 'object') this._sftpCache.delete(conn);
+          reject(err);
+          return;
+        }
+        if (sftp && typeof sftp.once === 'function') {
+          const clear = () => {
+            if (conn && typeof conn === 'object') this._sftpCache.delete(conn);
+          };
+          sftp.once('close', clear);
+          sftp.once('end', clear);
+          sftp.once('error', clear);
+        }
+        resolve(sftp);
+      });
+    });
+    if (conn && typeof conn === 'object') {
+      this._sftpCache.set(conn, promise);
+    }
+    return promise;
+  }
+
+  /**
+   * Arms the idle eviction timer for a pooled SSH entry when no operations are in flight.
+   *
+   * @param {string} hostId
+   * @param {{ inFlight: number, closed: boolean, idleTimer: ReturnType<typeof setTimeout> | null }} entry
+   */
+  _armPoolIdleTimer(hostId, entry) {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    if (entry.closed || entry.inFlight > 0) return;
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      if (entry.inFlight === 0 && this._pool.get(hostId) === entry) {
+        this.evictHost(hostId);
+      }
+    }, this._poolIdleMs);
+    if (typeof entry.idleTimer.unref === 'function') {
+      entry.idleTimer.unref();
+    }
   }
 
   /**
@@ -139,7 +245,7 @@ export class ManagedSshClient {
    * @template T
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {(conn: any) => Promise<T>} fn
-   * @param {{ allowTofuPin?: boolean, pinOnConnect?: boolean, timeoutMs?: number, _depth?: number }} [opts]
+   * @param {{ allowTofuPin?: boolean, pinOnConnect?: boolean, timeoutMs?: number, bypassPool?: boolean, _depth?: number }} [opts]
    * @returns {Promise<T>}
    */
   async withConnection(host, fn, opts = {}) {
@@ -225,10 +331,14 @@ export class ManagedSshClient {
             }
           }
         },
-        { ...jumpOpts, _depth: depth + 1 }
+        { ...jumpOpts, bypassPool: true, _depth: depth + 1 }
       );
     }
 
+    const usePool = !opts.allowTofuPin && !opts.pinOnConnect && opts.bypassPool !== true;
+    if (usePool) {
+      return this._withPooledConnection(host, config, credFingerprint, verifierState, fn);
+    }
     return this._connectAndRun(host, config, credFingerprint, verifierState, fn);
   }
 
@@ -240,6 +350,118 @@ export class ManagedSshClient {
    * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
    * @param {(conn: any) => Promise<T>} fn
    * @param {{ onReady?: () => void, signal?: AbortSignal }} [hooks]
+   * @returns {Promise<T>}
+   */
+  /**
+   * Acquires or opens a pooled per-host SSH connection validated against `credFingerprint`
+   * and the currently pinned host key, runs `fn(conn)`, and arms the idle eviction timer.
+   *
+   * @template T
+   * @param {import('./host-store.js').SshHostProfile} host
+   * @param {Record<string, unknown>} config
+   * @param {string} credFingerprint
+   * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
+   * @param {(conn: any) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  async _withPooledConnection(host, config, credFingerprint, verifierState, fn) {
+    const pinnedFp = this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null;
+    let entry = this._pool.get(host.id);
+    if (entry && (entry.closed || entry.credFingerprint !== credFingerprint || entry.hostKeyFingerprint !== pinnedFp)) {
+      this.evictHost(host.id);
+      entry = undefined;
+    }
+
+    if (!entry) {
+      const conn = await this._clientFactory();
+      try {
+        await new Promise((resolve, reject) => {
+          let settled = false;
+          const done = (/** @type {Error | null} */ err) => {
+            if (settled) return;
+            settled = true;
+            if (err) reject(err);
+            else resolve(undefined);
+          };
+          conn.once('ready', () => done(null));
+          conn.once('error', (/** @type {Error} */ err) => done(verifierState.error || err));
+          conn.once('close', () => {
+            if (!settled) done(verifierState.error || new Error('SSH connection closed before ready.'));
+          });
+          conn.connect(config);
+        });
+      } catch (err) {
+        try {
+          conn.end?.();
+        } catch {
+          // Ignore close errors.
+        }
+        if (this._authCooldown && isSshAuthFailureError(err)) {
+          this._authCooldown.recordAuthFailure(
+            'ssh',
+            host.id,
+            credFingerprint,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+        throw err;
+      }
+
+      if (this._authCooldown) {
+        this._authCooldown.clearTarget('ssh', host.id);
+      }
+
+      entry = {
+        conn,
+        credFingerprint,
+        hostKeyFingerprint: this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null,
+        lastUsedAt: Date.now(),
+        inFlight: 0,
+        closed: false,
+        idleTimer: null,
+      };
+      this._pool.set(host.id, entry);
+      const pooledEntry = entry;
+      const onDrop = () => {
+        pooledEntry.closed = true;
+        if (pooledEntry.idleTimer) {
+          clearTimeout(pooledEntry.idleTimer);
+          pooledEntry.idleTimer = null;
+        }
+        this._sftpCache.delete(conn);
+        if (this._pool.get(host.id) === pooledEntry) {
+          this._pool.delete(host.id);
+        }
+      };
+      if (typeof conn.on === 'function') {
+        conn.on('error', onDrop);
+        conn.on('close', onDrop);
+      }
+    }
+
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    entry.inFlight += 1;
+    entry.lastUsedAt = Date.now();
+    try {
+      return await fn(entry.conn);
+    } finally {
+      entry.inFlight = Math.max(0, entry.inFlight - 1);
+      entry.lastUsedAt = Date.now();
+      this._armPoolIdleTimer(host.id, entry);
+    }
+  }
+
+  /**
+   * @template T
+   * @param {import('./host-store.js').SshHostProfile} host
+   * @param {Record<string, any>} config
+   * @param {string} credFingerprint
+   * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
+   * @param {(conn: any) => Promise<T>} fn
+   * @param {{ signal?: AbortSignal, onReady?: () => void }} [hooks]
    * @returns {Promise<T>}
    */
   async _connectAndRun(host, config, credFingerprint, verifierState, fn, hooks = {}) {
@@ -339,6 +561,7 @@ export class ManagedSshClient {
         fingerprint: pin?.fingerprint || null,
       };
     } catch (err) {
+      this.evictHost(host.id);
       const e = /** @type {Error & { code?: string, fingerprint?: string }} */ (err);
       return {
         ok: false,
@@ -495,20 +718,22 @@ export class ManagedSshClient {
           }
           opts.signal?.addEventListener('abort', onAbort, { once: true });
           const timer = setTimeout(() => finish(new Error(`SFTP readdir timed out after ${timeoutMs}ms`)), timeoutMs);
-          conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
-            if (err) return finish(err);
-            if (settled) return;
-            sftp.readdir(remotePath, (/** @type {Error | null} */ rErr, /** @type {any[]} */ list) => {
-              if (rErr) return finish(rErr);
-              const entries = (list || []).slice(0, 500).map((item) => ({
-                filename: String(item.filename || ''),
-                size: Number(item.attrs?.size || 0),
-                mtime: item.attrs?.mtime ? new Date(Number(item.attrs.mtime) * 1000).toISOString() : null,
-                isDirectory: Boolean(item.longname && String(item.longname).startsWith('d')),
-              }));
-              finish(null, { path: remotePath, entries, truncated: (list || []).length > 500 });
-            });
-          });
+          this.getSftp(conn).then(
+            (sftp) => {
+              if (settled) return;
+              sftp.readdir(remotePath, (/** @type {Error | null} */ rErr, /** @type {any[]} */ list) => {
+                if (rErr) return finish(rErr);
+                const entries = (list || []).slice(0, 500).map((item) => ({
+                  filename: String(item.filename || ''),
+                  size: Number(item.attrs?.size || 0),
+                  mtime: item.attrs?.mtime ? new Date(Number(item.attrs.mtime) * 1000).toISOString() : null,
+                  isDirectory: Boolean(item.longname && String(item.longname).startsWith('d')),
+                }));
+                finish(null, { path: remotePath, entries, truncated: (list || []).length > 500 });
+              });
+            },
+            (err) => finish(err instanceof Error ? err : new Error(String(err)))
+          );
         }),
       { timeoutMs }
     );
@@ -565,40 +790,42 @@ export class ManagedSshClient {
             finish(new Error(`SFTP read timed out after ${timeoutMs}ms`));
           }, timeoutMs);
 
-          conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
-            if (err) return finish(err);
-            if (settled) return;
-            const stream = sftp.createReadStream(remotePath, { start: 0, end: maxBytes });
-            activeStream = stream;
-            /** @type {Buffer[]} */
-            const chunks = [];
-            let total = 0;
-            let truncated = false;
-            stream.on('data', (/** @type {Buffer} */ chunk) => {
-              if (settled || truncated) return;
-              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-              if (total + buf.length > maxBytes) {
-                const remain = Math.max(0, maxBytes - total);
-                if (remain > 0) chunks.push(buf.subarray(0, remain));
-                total = maxBytes;
-                truncated = true;
-                stream.destroy();
-                return;
-              }
-              chunks.push(buf);
-              total += buf.length;
-            });
-            stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
-            stream.on('close', () => {
-              const combined = Buffer.concat(chunks);
-              finish(null, {
-                path: remotePath,
-                data: combined,
-                bytesRead: combined.length,
-                truncated,
+          this.getSftp(conn).then(
+            (sftp) => {
+              if (settled) return;
+              const stream = sftp.createReadStream(remotePath, { start: 0, end: maxBytes });
+              activeStream = stream;
+              /** @type {Buffer[]} */
+              const chunks = [];
+              let total = 0;
+              let truncated = false;
+              stream.on('data', (/** @type {Buffer} */ chunk) => {
+                if (settled || truncated) return;
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                if (total + buf.length > maxBytes) {
+                  const remain = Math.max(0, maxBytes - total);
+                  if (remain > 0) chunks.push(buf.subarray(0, remain));
+                  total = maxBytes;
+                  truncated = true;
+                  stream.destroy();
+                  return;
+                }
+                chunks.push(buf);
+                total += buf.length;
               });
-            });
-          });
+              stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
+              stream.on('close', () => {
+                const combined = Buffer.concat(chunks);
+                finish(null, {
+                  path: remotePath,
+                  data: combined,
+                  bytesRead: combined.length,
+                  truncated,
+                });
+              });
+            },
+            (err) => finish(err instanceof Error ? err : new Error(String(err)))
+          );
         }),
       { timeoutMs }
     );
@@ -678,15 +905,17 @@ export class ManagedSshClient {
             finish(new Error(`SFTP write timed out after ${timeoutMs}ms`));
           }, timeoutMs);
 
-          conn.sftp((/** @type {Error | null} */ err, /** @type {any} */ sftp) => {
-            if (err) return finish(err);
-            if (settled) return;
-            const stream = sftp.createWriteStream(remotePath);
-            activeStream = stream;
-            stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
-            stream.on('close', () => finish(null, { path: remotePath, bytesWritten: data.length }));
-            stream.end(data);
-          });
+          this.getSftp(conn).then(
+            (sftp) => {
+              if (settled) return;
+              const stream = sftp.createWriteStream(remotePath);
+              activeStream = stream;
+              stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
+              stream.on('close', () => finish(null, { path: remotePath, bytesWritten: data.length }));
+              stream.end(data);
+            },
+            (err) => finish(err instanceof Error ? err : new Error(String(err)))
+          );
         }),
       { timeoutMs }
     );

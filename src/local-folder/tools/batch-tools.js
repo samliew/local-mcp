@@ -1,5 +1,7 @@
 // @ts-check
-import { readFile, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
 import { checkSecretGuard } from '../secret-guard.js';
 import { createFsTools } from './fs-tools.js';
 
@@ -379,19 +381,66 @@ export function createBatchTools() {
               if (st.size > MAX_SAFE_READ_BYTES) {
                 throw new Error(`File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).`);
               }
-              const buf = await readFile(absPath);
-              if (buf.includes(0)) throw new Error(`Binary file "${relPath}" cannot be read as text.`);
-              const lines = buf.toString('utf8').split(/\r?\n/);
-              const excerpts = s.ranges.map(([startRaw, endRaw]) => {
-                const startLine = Math.min(Math.max(1, startRaw), Math.max(1, lines.length));
-                const endLine = Math.min(Math.max(startLine, endRaw), lines.length);
+              // Fast binary probe on the first 8 KiB before streaming lines
+              const fh = await open(absPath, 'r');
+              try {
+                const probe = Buffer.alloc(Math.min(8192, st.size));
+                if (probe.length > 0) {
+                  const { bytesRead } = await fh.read(probe, 0, probe.length, 0);
+                  if (probe.subarray(0, bytesRead).includes(0)) {
+                    throw new Error(`Binary file "${relPath}" cannot be read as text.`);
+                  }
+                }
+              } finally {
+                await fh.close();
+              }
+              const maxNeededLine = Math.max(...s.ranges.map(([, endRaw]) => Math.max(1, endRaw)));
+              /** @type {string[][]} */
+              const collected = s.ranges.map(() => []);
+              let lineNo = 0;
+              let stoppedEarly = false;
+              const stream = createReadStream(absPath, { encoding: 'utf8' });
+              const rl = createInterface({ input: stream, crlfDelay: Infinity });
+              try {
+                for await (const line of rl) {
+                  lineNo += 1;
+                  if (line.includes('\0')) {
+                    throw new Error(`Binary file "${relPath}" cannot be read as text.`);
+                  }
+                  for (let idx = 0; idx < s.ranges.length; idx += 1) {
+                    const [startRaw, endRaw] = s.ranges[idx];
+                    const startLine = Math.max(1, startRaw);
+                    const endLine = Math.max(startLine, endRaw);
+                    if (lineNo >= startLine && lineNo <= endLine) {
+                      collected[idx].push(line);
+                    }
+                  }
+                  if (lineNo >= maxNeededLine) {
+                    stoppedEarly = true;
+                    break;
+                  }
+                }
+              } finally {
+                rl.close();
+                stream.destroy();
+              }
+              const effectiveLines = Math.max(1, lineNo);
+              const excerpts = s.ranges.map(([startRaw, endRaw], idx) => {
+                const startLine = Math.min(Math.max(1, startRaw), effectiveLines);
+                const endLine = Math.min(Math.max(startLine, endRaw), lineNo);
                 return {
                   startLine,
                   endLine,
-                  content: lines.slice(startLine - 1, endLine).join('\n'),
+                  content: collected[idx].join('\n'),
                 };
               });
-              return { mount: mount.name, path: relPath, totalLines: lines.length, ok: true, excerpts };
+              return {
+                mount: mount.name,
+                path: relPath,
+                ...(stoppedEarly ? {} : { totalLines: lineNo }),
+                ok: true,
+                excerpts,
+              };
             } catch (err) {
               return { path: s.path, ok: false, error: err instanceof Error ? err.message : String(err) };
             }

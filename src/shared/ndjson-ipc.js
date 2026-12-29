@@ -357,3 +357,133 @@ export function appendBoundedUtf8Buffer(current, chunk, maxBytes) {
     droppedChars: Math.max(0, combined.length - sliced.length),
   };
 }
+
+/**
+ * O(1)-append chunk-array UTF-8 ring buffer that avoids quadratic string copying
+ * on high-throughput PTY streams and joins chunks lazily on read.
+ */
+export class ChunkedRingBuffer {
+  /**
+   * @param {number} maxBytes
+   * @param {string} [initialText='']
+   */
+  constructor(maxBytes, initialText = '') {
+    this._maxBytes = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
+    /** @type {string[]} */
+    this._chunks = [];
+    /** @type {number[]} */
+    this._chunkBytes = [];
+    this._totalBytes = 0;
+    this._totalChars = 0;
+    if (initialText) {
+      this.append(initialText);
+    }
+  }
+
+  /** @returns {number} */
+  get byteLength() {
+    return this._totalBytes;
+  }
+
+  /** @returns {number} */
+  get charLength() {
+    return this._totalChars;
+  }
+
+  /**
+   * Appends a UTF-8 string chunk, evicting oldest data if `maxBytes` is exceeded.
+   *
+   * @param {string} chunk
+   * @returns {{ bufferBytes: number, droppedChars: number }}
+   */
+  append(chunk) {
+    if (typeof chunk !== 'string' || chunk.length === 0) {
+      return { bufferBytes: this._totalBytes, droppedChars: 0 };
+    }
+    if (this._maxBytes === 0) {
+      const dropped = this._totalChars + chunk.length;
+      this._chunks.length = 0;
+      this._chunkBytes.length = 0;
+      this._totalBytes = 0;
+      this._totalChars = 0;
+      return { bufferBytes: 0, droppedChars: dropped };
+    }
+
+    const bytes = Buffer.byteLength(chunk, 'utf8');
+    this._chunks.push(chunk);
+    this._chunkBytes.push(bytes);
+    this._totalBytes += bytes;
+    this._totalChars += chunk.length;
+
+    if (this._totalBytes <= this._maxBytes) {
+      return { bufferBytes: this._totalBytes, droppedChars: 0 };
+    }
+
+    const targetBytes = Math.max(1, Math.floor(this._maxBytes * 0.75));
+    let droppedChars = 0;
+
+    // Fast path: drop whole leading chunks while remaining bytes still exceed targetBytes
+    let dropIdx = 0;
+    while (dropIdx < this._chunks.length - 1 && this._totalBytes - this._chunkBytes[dropIdx] >= targetBytes) {
+      this._totalBytes -= this._chunkBytes[dropIdx];
+      this._totalChars -= this._chunks[dropIdx].length;
+      droppedChars += this._chunks[dropIdx].length;
+      dropIdx += 1;
+    }
+    if (dropIdx > 0) {
+      this._chunks.splice(0, dropIdx);
+      this._chunkBytes.splice(0, dropIdx);
+    }
+
+    // If still above maxBytes (e.g. a single large chunk), trim UTF-8-safely
+    if (this._totalBytes > this._maxBytes) {
+      const combined = this._chunks.length === 1 ? this._chunks[0] : this._chunks.join('');
+      const trimmed = appendBoundedUtf8Buffer(combined, '', this._maxBytes);
+      this._chunks = trimmed.buffer ? [trimmed.buffer] : [];
+      this._chunkBytes = trimmed.buffer ? [trimmed.bufferBytes] : [];
+      this._totalBytes = trimmed.bufferBytes;
+      this._totalChars = trimmed.buffer.length;
+      droppedChars += trimmed.droppedChars;
+    }
+
+    return { bufferBytes: this._totalBytes, droppedChars };
+  }
+
+  /**
+   * Returns the full buffered string, compacting the internal chunk list lazily.
+   *
+   * @returns {string}
+   */
+  toString() {
+    if (this._chunks.length === 0) return '';
+    if (this._chunks.length === 1) return this._chunks[0];
+    const joined = this._chunks.join('');
+    this._chunks = [joined];
+    this._chunkBytes = [this._totalBytes];
+    return joined;
+  }
+
+  /**
+   * Returns buffered text starting at `relStart` UTF-16 code units from the start of the ring.
+   *
+   * @param {number} relStart
+   * @returns {string}
+   */
+  sliceFrom(relStart) {
+    if (relStart <= 0) return this.toString();
+    if (relStart >= this._totalChars) return '';
+    if (this._chunks.length === 1) {
+      return this._chunks[0].slice(relStart);
+    }
+    let skipped = 0;
+    let startChunk = 0;
+    while (startChunk < this._chunks.length && skipped + this._chunks[startChunk].length <= relStart) {
+      skipped += this._chunks[startChunk].length;
+      startChunk += 1;
+    }
+    if (startChunk >= this._chunks.length) return '';
+    const firstPart = this._chunks[startChunk].slice(relStart - skipped);
+    if (startChunk === this._chunks.length - 1) return firstPart;
+    return firstPart + this._chunks.slice(startChunk + 1).join('');
+  }
+}

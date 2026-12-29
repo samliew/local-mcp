@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTwoFilesPatch, diffLines } from 'diff';
+import FindMyWay from 'find-my-way';
 import { renderSVG } from 'uqr';
 import { renderBrowserDashboardView } from '../local-browser/dashboard-view.js';
 import { renderConnectorDashboardView } from '../local-connector/dashboard-view.js';
@@ -44,10 +45,12 @@ import {
   compressPayload,
   computeWeakEtag,
   matchesIfNoneMatch,
+  readBoundedRawBody,
   sendCompressedHtml,
   sendCompressedJson,
   sendJson as sendHttpJson,
 } from './http-utils.js';
+import { computeAssetVersionHash, STATIC_ASSET_SPECS } from './static-assets.js';
 import { redactToken } from './keyring-store.js';
 import { loadReadmeHtml, renderMarkdownToHtml } from './markdown-renderer.js';
 import { selectResponseEncoding } from './mcp-transport.js';
@@ -61,19 +64,7 @@ const SHARED_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SHARED_DIR, '..', '..');
 const README_PATH = path.join(REPO_ROOT, 'README.md');
 const PACKAGE_JSON_PATH = path.join(REPO_ROOT, 'package.json');
-const COMMON_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'common.css');
-const XTERM_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'xterm.css');
-const XTERM_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'xterm.bundle.js');
-const IDIOMORPH_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'idiomorph.bundle.js');
-const UFUZZY_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'ufuzzy.bundle.js');
-const EDITOR_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'editor.bundle.js');
-const DAG_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'dag.bundle.js');
-const UPLOT_CSS_PATH = path.resolve(SHARED_DIR, 'css', 'dist', 'uplot.css');
-const UPLOT_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'uplot.bundle.js');
-const DASHBOARD_SHELL_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'dashboard-shell.bundle.js');
-const SHARED_DASHBOARD_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'shared-dashboard.bundle.js');
-const BROWSER_DASHBOARD_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'browser-dashboard.bundle.js');
-const SERVICE_DASHBOARD_BUNDLE_PATH = path.resolve(SHARED_DIR, 'dist', 'service-dashboard.bundle.js');
+
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
 const HUB_HTML_CSP =
@@ -82,46 +73,82 @@ const HUB_HTML_CSP =
 /** @type {string | null} */
 let cachedPackageVersion = null;
 
-/** @type {Map<string, { mtimeMs: number, size: number, body: Buffer, etag: string, br?: Buffer, gzip?: Buffer }>} */
+const STATIC_ASSET_STAT_TTL_MS = 5_000;
+
+/** @type {Map<string, { mtimeMs: number, size: number, body: Buffer, etag: string, versionHash: string, statCheckedAt: number, zstd?: Buffer, br?: Buffer, gzip?: Buffer }>} */
 const staticAssetCache = new Map();
 
 /**
- * Serves a built static dashboard asset with mtime-validated in-memory caching,
- * lazy pre-compressed Brotli/Gzip variants, and RFC 9110 weak `ETag` / `304` support.
+ * Serves a built static dashboard asset with 5 s TTL-cached `stat()` validation,
+ * lazy pre-compressed Zstd/Brotli (q9)/Gzip (level 9) variants, content-hashed
+ * `?v=<sha256-8>` immutable caching, and RFC 9110 weak `ETag` / `304` support.
  *
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
  * @param {string} filePath
  * @param {string} contentType
  * @param {string} missingError
+ * @param {URL} [parsedUrl]
  */
-async function serveCachedStaticAsset(req, res, filePath, contentType, missingError) {
+async function serveCachedStaticAsset(req, res, filePath, contentType, missingError, parsedUrl) {
   try {
-    const st = await stat(filePath);
+    const now = Date.now();
     let entry = staticAssetCache.get(filePath);
-    if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
-      const body = await readFile(filePath);
-      entry = { mtimeMs: st.mtimeMs, size: st.size, body, etag: computeWeakEtag(body) };
-      staticAssetCache.set(filePath, entry);
+    if (!entry || now - entry.statCheckedAt >= STATIC_ASSET_STAT_TTL_MS) {
+      const st = await stat(filePath);
+      if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+        const body = await readFile(filePath);
+        entry = {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          body,
+          etag: computeWeakEtag(body),
+          versionHash: computeAssetVersionHash(body),
+          statCheckedAt: now,
+        };
+        staticAssetCache.set(filePath, entry);
+      } else {
+        entry.statCheckedAt = now;
+      }
     }
+    const reqVersion = parsedUrl?.searchParams?.get('v') ?? '';
+    const cacheControl =
+      reqVersion && reqVersion === entry.versionHash ? 'public, max-age=31536000, immutable' : 'no-cache';
     if (matchesIfNoneMatch(req, entry.etag)) {
       res.writeHead(304, {
         etag: entry.etag,
         vary: 'Accept-Encoding',
-        'cache-control': 'no-cache',
+        'cache-control': cacheControl,
         'x-content-type-options': 'nosniff',
       });
       res.end();
       return;
     }
     let out = entry.body;
-    /** @type {'br' | 'gzip' | null} */
+    /** @type {'zstd' | 'br' | 'gzip' | null} */
     let encoding = null;
     if (entry.body.byteLength >= 512) {
       const preferred = selectResponseEncoding(req.headers['accept-encoding']);
-      if (preferred === 'br') {
+      if (preferred === 'zstd') {
+        if (!entry.zstd) {
+          const compressed = await compressPayload(entry.body, 'zstd', {
+            minCompressBytes: 512,
+            textMode: true,
+            zstdLevel: 6,
+          });
+          entry.zstd = compressed.encoding === 'zstd' ? compressed.body : entry.body;
+        }
+        if (entry.zstd.byteLength < entry.body.byteLength) {
+          out = entry.zstd;
+          encoding = 'zstd';
+        }
+      } else if (preferred === 'br') {
         if (!entry.br) {
-          const compressed = await compressPayload(entry.body, 'br', { minCompressBytes: 512, textMode: true });
+          const compressed = await compressPayload(entry.body, 'br', {
+            minCompressBytes: 512,
+            textMode: true,
+            brotliQuality: 9,
+          });
           entry.br = compressed.encoding === 'br' ? compressed.body : entry.body;
         }
         if (entry.br.byteLength < entry.body.byteLength) {
@@ -130,7 +157,11 @@ async function serveCachedStaticAsset(req, res, filePath, contentType, missingEr
         }
       } else if (preferred === 'gzip') {
         if (!entry.gzip) {
-          const compressed = await compressPayload(entry.body, 'gzip', { minCompressBytes: 512, textMode: true });
+          const compressed = await compressPayload(entry.body, 'gzip', {
+            minCompressBytes: 512,
+            textMode: true,
+            gzipLevel: 9,
+          });
           entry.gzip = compressed.encoding === 'gzip' ? compressed.body : entry.body;
         }
         if (entry.gzip.byteLength < entry.body.byteLength) {
@@ -145,7 +176,7 @@ async function serveCachedStaticAsset(req, res, filePath, contentType, missingEr
       'content-length': String(out.byteLength),
       etag: entry.etag,
       vary: 'Accept-Encoding',
-      'cache-control': 'no-cache',
+      'cache-control': cacheControl,
       'x-content-type-options': 'nosniff',
     };
     if (encoding) {
@@ -554,6 +585,10 @@ export function isAllowedDashboardClientIp(remoteAddress, lanEnabled = false, al
   });
 }
 
+const LAN_URLS_CACHE_TTL_MS = 20_000;
+/** @type {Map<number, { urls: string[], expiresAt: number }>} */
+const lanDashboardUrlsCache = new Map();
+
 /**
  * Returns sorted LAN dashboard URLs for non-internal IPv4 interfaces.
  *
@@ -561,6 +596,11 @@ export function isAllowedDashboardClientIp(remoteAddress, lanEnabled = false, al
  * @returns {string[]}
  */
 export function getLanDashboardUrls(port) {
+  const now = Date.now();
+  const cached = lanDashboardUrlsCache.get(port);
+  if (cached && now < cached.expiresAt) {
+    return cached.urls.slice();
+  }
   /** @type {string[]} */
   const urls = [];
   const ifaces = os.networkInterfaces();
@@ -572,7 +612,9 @@ export function getLanDashboardUrls(port) {
       }
     }
   }
-  return [...new Set(urls)].sort();
+  const sorted = [...new Set(urls)].sort();
+  lanDashboardUrlsCache.set(port, { urls: sorted, expiresAt: now + LAN_URLS_CACHE_TTL_MS });
+  return sorted.slice();
 }
 
 /**
@@ -700,36 +742,12 @@ async function readJsonBody(req, opts = {}) {
     typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
       ? opts.maxBytes
       : DEFAULT_MAX_JSON_BODY_BYTES;
-  /** @type {Buffer[]} */
-  const chunks = [];
-  let total = 0;
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    req.destroy(new Error('Request body read timed out'));
-  }, 10_000);
-  try {
-    for await (const chunk of req) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > maxBytes) {
-        const err = new Error('Request body too large');
-        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 413;
-        throw err;
-      }
-      chunks.push(buf);
-    }
-  } catch (err) {
-    if (timedOut) {
-      const timeoutErr = new Error('Request body read timed out');
-      /** @type {Error & { statusCode?: number }} */ (timeoutErr).statusCode = 408;
-      throw timeoutErr;
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-  const text = Buffer.concat(chunks).toString('utf8').trim();
+  const raw = await readBoundedRawBody(req, maxBytes, {
+    tooLargeMessage: 'Request body too large',
+    timeoutMs: 10_000,
+    destroyOnOverflow: false,
+  });
+  const text = raw.toString('utf8').trim();
   if (!text) return {};
   /** @type {unknown} */
   let parsed;
@@ -1109,6 +1127,7 @@ export class DashboardServer {
     this._onScreenshot = (/** @type {import('../local-browser/mcp-transform.js').ScreenshotMetadata} */ meta) => {
       this._broadcast('screenshot', meta);
     };
+    this._router = this._buildRouter();
     this._onScreenshotsCleared = (/** @type {{ serviceId?: string | null } | undefined} */ payload) => {
       this._broadcast('screenshots_cleared', { serviceId: payload?.serviceId ?? null });
     };
@@ -1226,11 +1245,41 @@ export class DashboardServer {
   }
 
   /**
+   * Returns true when at least one dashboard SSE client is connected.
+   *
+   * @returns {boolean}
+   */
+  hasSseClients() {
+    return this._sseClients.size > 0;
+  }
+
+  /**
    * Pushes a fresh full status snapshot to connected dashboard tabs.
    *
    * @param {Record<string, unknown>} snapshot
    */
   broadcastState(snapshot) {
+    if (this._sseClients.size === 0) return;
+    if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+      const rec = /** @type {Record<string, unknown>} */ (snapshot);
+      /** @param {unknown} list */
+      const stripEntries = (list) =>
+        Array.isArray(list)
+          ? list.map((item) => {
+              if (!item || typeof item !== 'object' || !('argsPayload' in item)) return item;
+              const copy = { .../** @type {Record<string, unknown>} */ (item) };
+              delete copy.argsPayload;
+              return copy;
+            })
+          : list;
+      const stripped = {
+        ...rec,
+        ...(Array.isArray(rec.entries) ? { entries: stripEntries(rec.entries) } : {}),
+        ...(Array.isArray(rec.audit) ? { audit: stripEntries(rec.audit) } : {}),
+      };
+      this._broadcast('state', stripped);
+      return;
+    }
     this._broadcast('state', snapshot);
   }
 
@@ -1481,6 +1530,2703 @@ export class DashboardServer {
    * @param {http.ServerResponse} res
    * @returns {Promise<void>}
    */
+
+  /**
+   * Builds the `find-my-way` radix-tree router for all core dashboard page and API routes.
+   *
+   * @returns {import('find-my-way').Instance<import('find-my-way').HTTPVersion.V1>}
+   */
+  _buildRouter() {
+    const router = FindMyWay({ ignoreTrailingSlash: false });
+    /**
+     * @typedef {{
+     *   req: http.IncomingMessage,
+     *   res: http.ServerResponse,
+     *   parsedUrl: URL,
+     *   pathname: string,
+     *   method: string,
+     *   boundPort: number,
+     *   sameMachine: boolean,
+     *   maybeRedactSsrState: (payload: Record<string, unknown>) => Record<string, unknown>,
+     *   routeParams: Record<string, string | undefined>,
+     * }} DashboardRouteCtx
+     */
+    /**
+     * @param {import('find-my-way').HTTPMethod} routeMethod
+     * @param {string} routePath
+     * @param {(ctx: DashboardRouteCtx) => Promise<void> | void} handler
+     * @param {string[]} [aliases]
+     */
+    const on = (routeMethod, routePath, handler, aliases = []) => {
+      const wrapped = /** @type {import('find-my-way').Handler<import('find-my-way').HTTPVersion.V1>} */ (
+        /** @type {unknown} */ (handler)
+      );
+      router.on(routeMethod, routePath, wrapped);
+      for (const alias of aliases) {
+        router.on(routeMethod, alias, wrapped);
+      }
+    };
+
+    on('GET', '/metrics', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Prometheus /metrics endpoint is restricted to same-machine loopback or allowlisted LAN IP requests.',
+        });
+        return;
+      }
+      const status = this._controller.getMetricsSnapshot
+        ? await this._controller.getMetricsSnapshot()
+        : await this._controller.getStatusSnapshot();
+      const body = formatPrometheusMetrics(status);
+      res.writeHead(200, {
+        'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+        'content-length': String(Buffer.byteLength(body)),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+      });
+      res.end(body);
+      return;
+    });
+
+    on('GET', '/', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      const html = this._controller.getSharedDashboardState
+        ? renderSharedDashboardView(
+            /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
+              ...maybeRedactSsrState(await this._controller.getSharedDashboardState()),
+              isSameMachine: sameMachine,
+              isLoopback: isSameMachineRequest(req),
+              canRunMaintenance: this._isMaintenanceAuthorized(req),
+              isWindows: process.platform === 'win32',
+            })
+          )
+        : renderDashboardHtml(this._buildNavItems());
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/browser', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      const snap = maybeRedactSsrState(await this._controller.getStatusSnapshot());
+      const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
+      const snapSettings = /** @type {Record<string, unknown> | undefined} */ (snap?.settings);
+      const services = Array.isArray(snap?.services)
+        ? /** @type {Array<{ id?: string, state?: string, enabled?: boolean, lastError?: unknown }>} */ (snap.services)
+        : [];
+      const browserSvc = services.find((svc) => svc?.id === 'browser');
+      const serviceEnabled = browserSvc ? browserSvc.enabled !== false : true;
+      const serviceStatus =
+        typeof browserSvc?.state === 'string' && browserSvc.state
+          ? browserSvc.state.toUpperCase()
+          : serviceEnabled
+            ? 'RUNNING'
+            : 'DISABLED';
+      const hasIssue = Boolean(
+        serviceEnabled && (Boolean(browserSvc?.lastError) || (browserSvc && browserSvc.state !== 'running'))
+      );
+      const html = renderBrowserDashboardView(
+        this._buildNavItems(),
+        /** @type {Record<string, unknown>} */ (
+          /** @type {unknown} */ ({
+            paused: Boolean(proxyInfo?.paused),
+            settings: snapSettings,
+            serviceStatus,
+            serviceEnabled,
+            hasIssue,
+            globalReadOnly: Boolean(snapSettings?.readOnlyMode),
+            isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
+          })
+        )
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/folder', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getFolderDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Folder service'));
+        return;
+      }
+      const html = renderFolderDashboardView(
+        /** @type {Parameters<typeof renderFolderDashboardView>[0]} */ (
+          /** @type {unknown} */ ({
+            ...maybeRedactSsrState(await this._controller.getFolderDashboardState()),
+            isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
+          })
+        )
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/terminal', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getTerminalDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Terminal service'));
+        return;
+      }
+      const html = renderTerminalDashboardView(
+        /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ (
+          /** @type {unknown} */ ({
+            ...maybeRedactSsrState(await this._controller.getTerminalDashboardState()),
+            isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
+            isWindows: process.platform === 'win32',
+          })
+        )
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/desktop', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getDesktopDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Desktop service'));
+        return;
+      }
+      const html = renderDesktopDashboardView(
+        /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ (
+          /** @type {unknown} */ ({
+            ...maybeRedactSsrState(await this._controller.getDesktopDashboardState()),
+            isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
+            isWindows: process.platform === 'win32',
+          })
+        )
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/download', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getDownloadDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Download service'));
+        return;
+      }
+      const html = renderDownloadDashboardView(
+        /** @type {Parameters<typeof renderDownloadDashboardView>[0]} */ (
+          /** @type {unknown} */ ({
+            ...maybeRedactSsrState(await this._controller.getDownloadDashboardState()),
+            isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
+          })
+        )
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/connector', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getConnectorDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Connector service'));
+        return;
+      }
+      const connectorState = maybeRedactSsrState(await this._controller.getConnectorDashboardState());
+      const html = renderConnectorDashboardView(
+        /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ ({
+          dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
+          ...connectorState,
+          isSameMachine: sameMachine,
+          isLoopback: isSameMachineRequest(req),
+          canRunMaintenance: this._isMaintenanceAuthorized(req),
+        })
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/ssh', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getSshDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local SSH service'));
+        return;
+      }
+      const html = renderSshDashboardHtml(
+        /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ ({
+          ...maybeRedactSsrState(await this._controller.getSshDashboardState()),
+          isSameMachine: sameMachine,
+          isLoopback: isSameMachineRequest(req),
+          canRunMaintenance: this._isMaintenanceAuthorized(req),
+        })
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/db', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getDbDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local DB service'));
+        return;
+      }
+      const html = renderDbDashboardView(
+        /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (
+          /** @type {unknown} */ ({
+            ...maybeRedactSsrState(await this._controller.getDbDashboardState()),
+            isSameMachine: sameMachine,
+            isLoopback: isSameMachineRequest(req),
+            canRunMaintenance: this._isMaintenanceAuthorized(req),
+          })
+        )
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/automation', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+      if (!this._controller.getAutomationDashboardState) {
+        await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Automation service'));
+        return;
+      }
+      const html = renderAutomationDashboardView(
+        /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ ({
+          ...maybeRedactSsrState(await this._controller.getAutomationDashboardState()),
+          isSameMachine: sameMachine,
+          isLoopback: isSameMachineRequest(req),
+          canRunMaintenance: this._isMaintenanceAuthorized(req),
+        })
+      );
+      await sendDashboardHtml(req, res, 200, html);
+      return;
+    });
+
+    on('GET', '/connector/oauth/start', async ({ req, res, parsedUrl }) => {
+      if (!isSameMachineRequest(req)) {
+        sendJson(res, 403, { error: 'OAuth sign-in is only allowed from this computer (loopback).' });
+        return;
+      }
+      if (!this._controller.connectorOauthStart) {
+        sendJson(res, 501, { error: 'Local Connector OAuth is not available.' });
+        return;
+      }
+      const connId = parsedUrl.searchParams.get('id') || '';
+      const redirectUri = `http://127.0.0.1:${this.getPort()}/connector/oauth/callback`;
+      try {
+        const { authorizeUrl } = await this._controller.connectorOauthStart(connId, redirectUri);
+        if (typeof authorizeUrl !== 'string' || /[\r\n]/.test(authorizeUrl)) {
+          throw new Error('Invalid OAuth authorizeUrl.');
+        }
+        const parsedAuthUrl = new URL(authorizeUrl);
+        if (parsedAuthUrl.protocol !== 'https:' && parsedAuthUrl.protocol !== 'http:') {
+          throw new Error('Unsupported OAuth authorizeUrl protocol.');
+        }
+        res.writeHead(302, {
+          location: parsedAuthUrl.toString(),
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end();
+      } catch (err) {
+        const msg = formatSafeErrorMessage(err);
+        const html = `<!doctype html><meta charset="utf-8"><title>OAuth Error</title><p>${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
+        await sendDashboardHtml(req, res, 400, html);
+      }
+      return;
+    });
+
+    on('GET', '/connector/oauth/callback', async ({ req, res, parsedUrl }) => {
+      if (!isSameMachineRequest(req)) {
+        sendJson(res, 403, { error: 'OAuth callback is only allowed from this computer (loopback).' });
+        return;
+      }
+      if (!this._controller.connectorOauthCallback) {
+        sendJson(res, 501, { error: 'Local Connector OAuth is not available.' });
+        return;
+      }
+      const stateParam = parsedUrl.searchParams.get('state') || undefined;
+      const codeParam = parsedUrl.searchParams.get('code') || undefined;
+      const errorParam = parsedUrl.searchParams.get('error') || undefined;
+      const errorDescParam = parsedUrl.searchParams.get('error_description') || undefined;
+      try {
+        const result = await this._controller.connectorOauthCallback({
+          state: stateParam,
+          code: codeParam,
+          error: errorParam,
+          errorDescription: errorDescParam,
+        });
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        res.writeHead(302, {
+          location: `/connector?oauth=ok&id=${encodeURIComponent(result.connectionId)}`,
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end();
+      } catch (err) {
+        const msg = formatSafeErrorMessage(err);
+        const html = `<!doctype html><meta charset="utf-8"><title>OAuth Sign-In Failed</title><p>OAuth sign-in failed: ${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
+        await sendDashboardHtml(req, res, 400, html);
+      }
+      return;
+    });
+
+    on('GET', '/hub', async ({ req, res, parsedUrl, sameMachine, maybeRedactSsrState }) => {
+      const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
+      const [tools, rawSnapshot, readme, version, updateLog] = await Promise.all([
+        this._collectPlaygroundTools(),
+        this._controller.getStatusSnapshot(),
+        loadReadmeHtml(README_PATH, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }),
+        getPackageVersion(),
+        sameMachine && this._controller.getUpdateLogTail
+          ? this._controller.getUpdateLogTail(150).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const snapshot = maybeRedactSsrState(rawSnapshot);
+      const rawUpdateStatus = /** @type {Record<string, unknown> | null} */ (
+        (this._controller.getUpdateStatus ? await this._controller.getUpdateStatus() : snapshot.update) ?? null
+      );
+      const updateStatus = rawUpdateStatus ? this._redactForRequest(req, rawUpdateStatus) : null;
+      const releaseObj = /** @type {{ releaseNotes?: string } | null | undefined} */ (updateStatus?.release);
+      const releaseNotesHtml =
+        typeof releaseObj?.releaseNotes === 'string' && releaseObj.releaseNotes.trim()
+          ? renderMarkdownToHtml(releaseObj.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
+          : '';
+      const proxyObj = /** @type {{ paused?: boolean, port?: number } | undefined} */ (snapshot.proxy);
+      const activeTab = normalizeHubTab(parsedUrl.searchParams.get('tab'));
+      const maintenanceStatus = this._controller.getMaintenanceStatus
+        ? await this._controller.getMaintenanceStatus().catch(() => null)
+        : null;
+      const html = renderDeveloperHubView({
+        services,
+        tools,
+        activeTab,
+        readme,
+        runtime: {
+          version,
+          nodeVersion: process.version,
+          osPlatform: os.platform(),
+          osArch: os.arch(),
+          osRelease: os.release(),
+          dashboardPort: this.getPort(),
+          gatewayPort: typeof proxyObj?.port === 'number' ? proxyObj.port : null,
+          enabledServices: services.filter((s) => s.enabled !== false).map((s) => s.id),
+          totalServices: services.length,
+          portableMode: Boolean(snapshot.portableMode),
+        },
+        proxy: proxyObj,
+        update: updateStatus,
+        releaseNotesHtml,
+        updateLog,
+        maintenance: maintenanceStatus,
+        isSameMachine: sameMachine,
+        canRunMaintenance: this._isMaintenanceAuthorized(req),
+      });
+      await sendDashboardHtml(req, res, 200, html, { csp: HUB_HTML_CSP });
+      return;
+    });
+
+    on(
+      'GET',
+      '/playground',
+      async ({ res, pathname }) => {
+        const targetTab = pathname === '/playground' ? 'playground' : pathname === '/api-docs' ? 'api' : 'docs';
+        res.writeHead(302, {
+          location: `/hub?tab=${targetTab}`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+        });
+        res.end();
+        return;
+      },
+      ['/api-docs', '/docs']
+    );
+
+    on('GET', '/api/docs', async ({ req, res, parsedUrl }) => {
+      const payload = {
+        version: API_DOCS_VERSION,
+        categories: API_DOC_CATEGORIES,
+        endpoints: API_ENDPOINTS,
+      };
+      if (parsedUrl.searchParams.get('download') === '1') {
+        const body = `${JSON.stringify(payload, null, 2)}\n`;
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-disposition': 'attachment; filename="local-mcp-api-docs.json"',
+          'content-length': String(Buffer.byteLength(body)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'DENY',
+        });
+        res.end(body);
+        return;
+      }
+      await sendCompressedJson(req, res, 200, payload, { etag: true });
+      return;
+    });
+
+    on('GET', '/api/playground/tools', async ({ res }) => {
+      const tools = await this._collectPlaygroundTools();
+      sendJson(res, 200, { tools });
+      return;
+    });
+
+    on('POST', '/api/playground/invoke', async ({ req, res, method: _method }) => {
+      req.setTimeout?.(0);
+      const snap = await this._controller.getStatusSnapshot();
+      const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
+      if (proxyInfo?.paused) {
+        sendJson(res, 503, { error: 'Server is paused by operator.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const serviceId = typeof body.service === 'string' ? body.service.trim() : '';
+      const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
+      const toolArgs =
+        body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
+          ? /** @type {Record<string, unknown>} */ (body.arguments)
+          : {};
+      if (!serviceId || !toolName) {
+        sendJson(res, 400, { error: 'service and tool are required.' });
+        return;
+      }
+      const svc = this._registry?.get(serviceId) ?? null;
+      if (!svc) {
+        sendJson(res, 404, { error: `Service "${serviceId}" not found.` });
+        return;
+      }
+      const svcStatus = svc.getStatus();
+      if (!svcStatus.enabled || svcStatus.state === 'stopped' || svcStatus.state === 'paused') {
+        sendJson(res, 503, { error: `Service "${serviceId}" is currently ${svcStatus.state || 'disabled'}.` });
+        return;
+      }
+      const maybeBase = /** @type {{ _dispatchRpc?: Function, scopes?: string[] }} */ (/** @type {unknown} */ (svc));
+      if (typeof maybeBase._dispatchRpc !== 'function') {
+        sendJson(res, 501, { error: `Playground invocation is not supported for "${serviceId}".` });
+        return;
+      }
+      const rpcRes = await maybeBase._dispatchRpc(
+        {
+          jsonrpc: '2.0',
+          id: `pg-${crypto.randomUUID()}`,
+          method: 'tools/call',
+          params: { name: toolName, arguments: toolArgs },
+        },
+        { method: 'token', scopes: [...(svc.scopes ?? [])] },
+        normalizeIp(req.socket?.remoteAddress || '127.0.0.1'),
+        'POST',
+        '/playground'
+      );
+      sendJson(res, 200, rpcRes ?? { error: 'Empty response' });
+      return;
+    });
+
+    on('GET', '/api/terminal/stream', async ({ req, res, parsedUrl }) => {
+      const streamIp = normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
+      if (
+        this._terminalStreams.size >= MAX_SSE_CLIENTS ||
+        (this._terminalStreamsByIp.get(streamIp) ?? 0) >= MAX_SSE_CLIENTS_PER_IP
+      ) {
+        sendJson(res, 503, { error: 'Too many terminal streams connected.' });
+        return;
+      }
+      const sid = parsedUrl.searchParams.get('id') || '';
+      const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
+        this._registry?.get('terminal')
+      );
+      if (!termSvc?.pty || !sid) {
+        sendJson(res, 404, { error: 'Terminal session not found.' });
+        return;
+      }
+      /** @type {string} */
+      let replay;
+      /** @type {() => void} */
+      let unsub = () => {};
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        unsub();
+        this._terminalStreams.delete(res);
+        this._releaseStreamClient(this._terminalStreamsByIp, res);
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // Ignore teardown write errors.
+          }
+        }
+      };
+      try {
+        replay = termSvc.pty.getRawBuffer(sid);
+        if (replay && Buffer.byteLength(replay, 'utf8') > MAX_TERMINAL_REPLAY_BYTES) {
+          const buf = Buffer.from(replay, 'utf8');
+          let start = buf.length - MAX_TERMINAL_REPLAY_BYTES;
+          while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
+            start += 1;
+          }
+          replay = buf.subarray(start).toString('utf8');
+        }
+        req.setTimeout?.(0);
+        res.setTimeout(0);
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-content-type-options': 'nosniff',
+        });
+        this._terminalStreams.add(res);
+        this._trackStreamClient(this._terminalStreamsByIp, streamIp, res);
+        if (replay) {
+          res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
+        }
+        unsub = termSvc.pty.subscribe(sid, (chunk) => {
+          if (cleaned || res.writableEnded || res.destroyed || res.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
+            cleanup();
+            return;
+          }
+          try {
+            res.write(`event: data\ndata: ${JSON.stringify({ chunk })}\n\n`);
+          } catch {
+            cleanup();
+          }
+        });
+        req.once('close', cleanup);
+        res.once('close', cleanup);
+        res.once('error', cleanup);
+      } catch {
+        cleanup();
+        if (!res.headersSent) {
+          sendJson(res, 404, { error: `Terminal session "${sid}" not found.` });
+        }
+      }
+      return;
+    });
+
+    on('POST', '/api/terminal/input', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: terminal input is restricted to same-machine loopback access.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const sid = typeof body.id === 'string' ? body.id : '';
+      const data = typeof body.data === 'string' ? body.data : '';
+      const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
+        this._registry?.get('terminal')
+      );
+      if (!termSvc?.pty || !sid) {
+        sendJson(res, 404, { error: 'Terminal session not found.' });
+        return;
+      }
+      try {
+        await termSvc.pty.writeSession(sid, data, { waitMs: 0 });
+      } catch (err) {
+        const status = getTerminalSessionErrorStatus(err);
+        if (status !== null) {
+          sendJson(res, status, { error: formatSafeErrorMessage(err) });
+          return;
+        }
+        throw err;
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    });
+
+    on('POST', '/api/terminal/resize', async ({ req, res }) => {
+      const body = await readJsonBody(req);
+      const sid = typeof body.id === 'string' ? body.id : '';
+      const cols = Math.min(500, Math.max(10, Math.floor(Number(body.cols) || 120)));
+      const rows = Math.min(200, Math.max(4, Math.floor(Number(body.rows) || 32)));
+      const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
+        this._registry?.get('terminal')
+      );
+      if (!termSvc?.pty || !sid) {
+        sendJson(res, 404, { error: 'Terminal session not found.' });
+        return;
+      }
+      try {
+        termSvc.pty.resizeSession(sid, cols, rows);
+      } catch (err) {
+        const status = getTerminalSessionErrorStatus(err);
+        if (status !== null) {
+          sendJson(res, status, { error: formatSafeErrorMessage(err) });
+          return;
+        }
+        throw err;
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    });
+
+    on('GET', '/api/status', async ({ req, res }) => {
+      const rawStatus = await this._controller.getStatusSnapshot();
+      const status = this._isTrustedLocalRequest(req) ? rawStatus : redactLanStatusPayload(rawStatus);
+      await sendCompressedJson(req, res, 200, status, { etag: true });
+      return;
+    });
+
+    on('GET', '/api/agent/status', async ({ res, parsedUrl }) => {
+      if (!this._controller.getAgentStatus) {
+        sendJson(res, 501, { error: 'Task agent is not enabled.' });
+        return;
+      }
+      const force = parsedUrl.searchParams.get('force') === '1';
+      const agent = await this._controller.getAgentStatus(force);
+      sendJson(res, 200, { ok: true, agent });
+      return;
+    });
+
+    on('POST', '/api/agent/probe', async ({ req, res }) => {
+      if (!this._controller.probeAgent) {
+        sendJson(res, 501, { error: 'Task agent is not enabled.' });
+        return;
+      }
+      const status = await this._controller.probeAgent();
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status: this._redactForRequest(req, status) });
+      return;
+    });
+
+    on('POST', '/api/agent/secrets', async ({ req, res }) => {
+      if (!this._controller.updateLlmSecrets) {
+        sendJson(res, 501, { error: 'LLM secrets management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const status = await this._controller.updateLlmSecrets(body);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('POST', '/api/agent/test', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: agent testing requires loopback or an allowlisted LAN IP.' });
+        return;
+      }
+      if (!this._controller.testAgent) {
+        sendJson(res, 501, { error: 'Task agent testing is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const rawProvider = typeof body.providerId === 'string' ? body.providerId.trim().toLowerCase() : undefined;
+      if (
+        rawProvider !== undefined &&
+        rawProvider !== '' &&
+        !VALID_PROVIDER_SET.has(/** @type {import('./settings-store.js').ToggleableProviderId} */ (rawProvider))
+      ) {
+        sendJson(res, 400, { error: `Unknown providerId "${rawProvider}".` });
+        return;
+      }
+      const providerId = rawProvider
+        ? /** @type {import('./settings-store.js').ToggleableProviderId} */ (rawProvider)
+        : undefined;
+      const result = await this._controller.testAgent(providerId);
+      sendJson(res, 200, result);
+      return;
+    });
+
+    on('GET', '/api/qr', async ({ req, res, parsedUrl }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: QR code generation for connector URLs is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      const target = parsedUrl.searchParams.get('target') || 'sharedPublicMcp';
+      const allowedTargets = new Set(['sharedPublicMcp', 'sharedLocalMcp']);
+      if (!allowedTargets.has(target)) {
+        sendJson(res, 400, { error: 'Invalid QR target.' });
+        return;
+      }
+      const status = await this._controller.getStatusSnapshot();
+      const urls = /** @type {Record<string, string | null> | undefined} */ (status.urls);
+      const urlValue = urls?.[target];
+      if (!urlValue) {
+        sendJson(res, 404, { error: 'Requested connector URL is currently unavailable.' });
+        return;
+      }
+      const svg = renderSVG(urlValue, { ecc: 'M', border: 2 });
+      res.writeHead(200, {
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'content-length': String(Buffer.byteLength(svg)),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'",
+      });
+      res.end(svg);
+      return;
+    });
+
+    on('GET', '/api/settings/export', async ({ req, res, parsedUrl }) => {
+      const includeSecrets = parsedUrl.searchParams.get('includeSecrets') === '1';
+      if (includeSecrets && !this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: exporting settings with secrets is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      const data = this._controller.exportSettings
+        ? await this._controller.exportSettings(includeSecrets)
+        : /** @type {Record<string, unknown>} */ ((await this._controller.getStatusSnapshot()).settings ?? {});
+      const body = `${JSON.stringify(data, null, 2)}\n`;
+      const date = new Date().toISOString().slice(0, 10);
+      const filename = `local-mcp-settings-${date}.json`;
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="${filename}"`,
+        'content-length': String(Buffer.byteLength(body)),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(body);
+      return;
+    });
+
+    on('POST', '/api/settings/import', async ({ req, res }) => {
+      req.setTimeout?.(0);
+      const handler = this._controller.applySettings ?? this._controller.updateSettings;
+      if (!handler) {
+        sendJson(res, 501, { error: 'Settings import is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
+      const status = await handler(body);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('POST', '/api/backup/export', async ({ req, res }) => {
+      req.setTimeout?.(0);
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: encrypted backup export is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+      const includeSecrets = body.includeSecrets !== false;
+      const snapshot = await this._controller.getStatusSnapshot();
+      const settings = this._controller.exportSettings
+        ? await this._controller.exportSettings(includeSecrets)
+        : /** @type {Record<string, unknown>} */ (snapshot.settings ?? {});
+      const appVersion = String(snapshot.version || '0.0.0');
+      const knownHostKeys = /** @type {Record<string, any>} */ (settings)?.services?.ssh?.knownHostKeys;
+      const envelope = await encryptBackupBundle(
+        {
+          exportedAt: new Date().toISOString(),
+          appVersion,
+          settings,
+          ...(knownHostKeys && typeof knownHostKeys === 'object' ? { knownHostKeys } : {}),
+        },
+        passphrase
+      );
+      const payload = `${JSON.stringify(envelope, null, 2)}
+`;
+      const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const filename = `local-mcp-backup-${date}.enc.json`;
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="${filename}"`,
+        'content-length': String(Buffer.byteLength(payload)),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(payload);
+      return;
+    });
+
+    on('POST', '/api/backup/inspect', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: encrypted backup inspection is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
+      const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+      const decrypted = await decryptBackupBundle(body.backup, passphrase);
+      const manifest = buildBackupInspectManifest(decrypted, { includeValues: body.includeValues === true });
+      sendJson(res, 200, { ok: true, manifest });
+      return;
+    });
+
+    on('POST', '/api/backup/restore', async ({ req, res }) => {
+      req.setTimeout?.(0);
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: encrypted backup restore is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      const handler = this._controller.applySettings ?? this._controller.updateSettings;
+      if (!handler) {
+        sendJson(res, 501, { error: 'Settings restore is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
+      const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+      const mode = body.mode === 'replace' ? 'replace' : 'merge';
+      const decrypted = await decryptBackupBundle(body.backup, passphrase);
+      const currentSettings = /** @type {Record<string, any>} */ (
+        this._controller.exportSettings
+          ? await this._controller.exportSettings(true)
+          : ((await this._controller.getStatusSnapshot()).settings ?? {})
+      );
+      const nextSettings = prepareBackupRestoreSettings(
+        currentSettings,
+        /** @type {Record<string, any>} */ (decrypted.settings),
+        mode,
+        /** @type {Record<string, unknown> | undefined} */ (decrypted.knownHostKeys)
+      );
+      const status = await handler(nextSettings);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, mode, status });
+      return;
+    });
+
+    on('GET', '/api/audit', async ({ req, res, parsedUrl }) => {
+      const sp = parsedUrl.searchParams;
+      const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : undefined;
+      const rawOffset = sp.has('offset') ? Number(sp.get('offset')) : undefined;
+      const result = this._auditLog.query({
+        service: sp.get('service') || undefined,
+        tool: sp.get('tool') || undefined,
+        outcome: sp.get('outcome') || undefined,
+        status: sp.get('status') || undefined,
+        q: sp.get('q') || undefined,
+        from: sp.get('from') || undefined,
+        to: sp.get('to') || undefined,
+        limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined,
+        offset: rawOffset !== undefined && Number.isFinite(rawOffset) ? rawOffset : undefined,
+      });
+      await sendCompressedJson(req, res, 200, result, { etag: true });
+      return;
+    });
+
+    on('GET', '/api/telemetry/history', async ({ req, res, parsedUrl }) => {
+      const sp = parsedUrl.searchParams;
+      const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
+      const service = sp.get('service') || undefined;
+      const rows = this._auditLog.queryTelemetryHistory(Number.isFinite(hours) ? hours : 24, service);
+      await sendCompressedJson(req, res, 200, { hours: Number.isFinite(hours) ? hours : 24, rows }, { etag: true });
+      return;
+    });
+
+    on('GET', '/api/telemetry/tools', async ({ req, res, parsedUrl }) => {
+      const sp = parsedUrl.searchParams;
+      const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
+      const service = sp.get('service') || undefined;
+      const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : 15;
+      const hoursVal = Number.isFinite(hours) ? hours : 24;
+      const result = this._auditLog.queryToolTelemetry({
+        hours: hoursVal,
+        service,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 15,
+      });
+      const sinceIso = new Date(Date.now() - Math.max(1, hoursVal) * 3600_000).toISOString();
+      const latencyPercentiles = this._auditLog.getLatencyPercentiles({ service, sinceIso });
+      await sendCompressedJson(req, res, 200, { ...result, latencyPercentiles }, { etag: true });
+      return;
+    });
+
+    on('POST', '/api/clients/connect', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'One-click client config patching is restricted to loopback requests only.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const client = typeof body.client === 'string' ? body.client.trim().toLowerCase() : '';
+      const service =
+        typeof body.service === 'string' && body.service.trim() ? body.service.trim().toLowerCase() : 'shared';
+      const dryRun = body.dryRun !== false;
+      const reveal = body.reveal === true;
+      if (!client) {
+        sendJson(res, 400, {
+          error: 'Field "client" is required (e.g. claude-desktop, cursor, vscode, windsurf, antigravity).',
+        });
+        return;
+      }
+      const statusSnap = await this._controller.getStatusSnapshot();
+      const proxyObj = /** @type {{ port?: number } | undefined} */ (statusSnap.proxy);
+      const gatewayObj = /** @type {{ port?: number, token?: string } | undefined} */ (statusSnap.gateway);
+      const tunnelObj = /** @type {{ publicBaseUrl?: string | null, publicUrl?: string | null } | undefined} */ (
+        statusSnap.tunnel
+      );
+      const gatewayPort =
+        typeof proxyObj?.port === 'number'
+          ? proxyObj.port
+          : typeof gatewayObj?.port === 'number'
+            ? gatewayObj.port
+            : 8932;
+      const publicBaseUrl = tunnelObj?.publicBaseUrl ?? tunnelObj?.publicUrl ?? null;
+      const activeToken = this._isTrustedLocalRequest(req)
+        ? typeof this._controller.getActiveGatewayToken === 'function'
+          ? this._controller.getActiveGatewayToken()
+          : typeof gatewayObj?.token === 'string'
+            ? gatewayObj.token
+            : undefined
+        : undefined;
+      try {
+        const generated = buildClientConfigPayload({
+          client,
+          service,
+          gatewayPort,
+          token: activeToken || undefined,
+          reveal: reveal && this._isTrustedLocalRequest(req),
+          publicBaseUrl,
+        });
+        const targetPath = getDefaultClientConfigPath(client, client === 'cursor' ? { global: true } : undefined);
+        if (dryRun || !targetPath) {
+          sendJson(res, 200, {
+            ok: true,
+            dryRun: true,
+            client,
+            service,
+            targetPath,
+            serverName: generated.serverName,
+            snippet: JSON.stringify(generated.payload, null, 2),
+          });
+          return;
+        }
+        const written = await writeClientConfigFile({
+          targetPath,
+          client,
+          serverName: generated.serverName,
+          rootKey: generated.rootKey,
+          payload: generated.payload,
+          reveal,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          dryRun: false,
+          client,
+          service,
+          targetPath: written.targetPath,
+          backupPath: written.backupPath,
+          serverName: generated.serverName,
+        });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    });
+
+    on('GET', '/api/audit/export', async ({ res, parsedUrl }) => {
+      const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
+      /** @type {import('./audit-store.js').AuditQueryFilter} */
+      const exportFilter = {};
+      const from = parsedUrl.searchParams.get('from') || parsedUrl.searchParams.get('since');
+      const to = parsedUrl.searchParams.get('to') || parsedUrl.searchParams.get('until');
+      const service = parsedUrl.searchParams.get('service');
+      const outcome = parsedUrl.searchParams.get('outcome');
+      const tool = parsedUrl.searchParams.get('tool');
+      const q = parsedUrl.searchParams.get('q');
+      if (from) exportFilter.from = from;
+      if (to) exportFilter.to = to;
+      if (service) exportFilter.service = service;
+      if (outcome) exportFilter.outcome = outcome;
+      if (tool) exportFilter.tool = tool;
+      if (q) exportFilter.q = q;
+      const body = this._auditLog.exportEntries(format, exportFilter);
+      const filename = `local-mcp-audit.${format}`;
+      res.writeHead(200, {
+        'content-type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',
+        'content-disposition': `attachment; filename="${filename}"`,
+        'content-length': String(Buffer.byteLength(body)),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(body);
+      return;
+    });
+
+    on('GET', '/api/screenshots/:id', async ({ res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const screenshotMatch = [pathname, rawParam];
+      const stored = this._screenshotGallery?.get(screenshotMatch[1]) ?? null;
+      if (!stored) {
+        sendJson(res, 404, { error: 'Screenshot not found.' });
+        return;
+      }
+      const mimeType = String(stored.mimeType || '').toLowerCase();
+      if (!ALLOWED_SCREENSHOT_MIMES.has(mimeType)) {
+        sendJson(res, 415, { error: 'Unsupported screenshot media type.' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': mimeType,
+        'content-length': String(stored.buffer.length),
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
+      });
+      res.end(stored.buffer);
+      return;
+    });
+
+    on('POST', '/api/screenshots/clear', async ({ req, res }) => {
+      if (!this._controller.clearScreenshots) {
+        sendJson(res, 501, { error: 'Screenshot gallery is not enabled.' });
+        return;
+      }
+      const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
+      const serviceId =
+        typeof body.serviceId === 'string' && (body.serviceId === 'browser' || body.serviceId === 'desktop')
+          ? body.serviceId
+          : undefined;
+      const status = await this._controller.clearScreenshots(serviceId);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('GET', '/api/events', async ({ req, res }) => {
+      const sseIp = normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
+      if (
+        this._sseClients.size >= MAX_SSE_CLIENTS ||
+        (this._sseClientsByIp.get(sseIp) ?? 0) >= MAX_SSE_CLIENTS_PER_IP
+      ) {
+        sendJson(res, 503, { error: 'Too many SSE clients connected.' });
+        return;
+      }
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        this._sseClients.delete(res);
+        this._lanSseClients.delete(res);
+        this._releaseStreamClient(this._sseClientsByIp, res);
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {
+            // Ignore teardown write errors.
+          }
+        }
+      };
+      req.once('close', cleanup);
+      res.once('close', cleanup);
+      res.once('error', cleanup);
+      req.setTimeout?.(0);
+      res.setTimeout(0);
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-content-type-options': 'nosniff',
+      });
+      res.flushHeaders();
+      res.write(': connected\n\n');
+      if (!req.destroyed && !res.writableEnded && !res.destroyed) {
+        if (!this._isTrustedLocalRequest(req)) {
+          this._lanSseClients.add(res);
+        }
+        this._sseClients.add(res);
+        this._trackStreamClient(this._sseClientsByIp, sseIp, res);
+      }
+      return;
+    });
+
+    on('POST', '/api/pause', async ({ req, res }) => {
+      const body = await readJsonBody(req);
+      const paused = typeof body.paused === 'boolean' ? body.paused : undefined;
+      const status = await this._controller.setPaused(paused);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('POST', '/api/funnel', async ({ req, res }) => {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+        return;
+      }
+      const status = await this._controller.setFunnelEnabled(body.enabled);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('POST', '/api/startup', async ({ req, res }) => {
+      if (!this._controller.setStartupEnabled) {
+        sendJson(res, 501, { error: 'Windows startup configuration is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+        return;
+      }
+      const status = await this._controller.setStartupEnabled(body.enabled);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('POST', '/api/settings', async ({ req, res }) => {
+      if (!this._controller.updateSettings) {
+        sendJson(res, 501, { error: 'Settings updates are not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!this._isTrustedLocalRequest(req) && !isUiOnlySettingsPatch(body)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: non-UI settings changes require loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      const status = await this._controller.updateSettings(body);
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status: this._redactForRequest(req, status) });
+      return;
+    });
+
+    on('GET', '/api/approvals', async ({ req, res }) => {
+      const status = await this._controller.getStatusSnapshot();
+      const rawPending = Array.isArray(status.approvals) ? status.approvals : [];
+      const pending = this._redactForRequest(req, rawPending);
+      const grants = !this._isTrustedLocalRequest(req)
+        ? []
+        : Array.isArray(status.approvalGrants)
+          ? status.approvalGrants
+          : this._controller.listApprovalGrants
+            ? await this._controller.listApprovalGrants()
+            : [];
+      sendJson(res, 200, { ok: true, pending, grants });
+      return;
+    });
+
+    on('GET', '/api/approvals/grants', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: approval grants are restricted to same-machine loopback access.' });
+        return;
+      }
+      const grants = this._controller.listApprovalGrants ? await this._controller.listApprovalGrants() : [];
+      sendJson(res, 200, { ok: true, grants });
+      return;
+    });
+
+    on('POST', '/api/approvals/grants/revoke-all', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      if (!this._controller.revokeAllApprovalGrants) {
+        sendJson(res, 501, { error: 'Approval grants are not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined;
+      const result = await this._controller.revokeAllApprovalGrants(reason);
+      this.broadcastState(result.status);
+      sendJson(res, 200, { ok: true, revoked: result.revoked, status: result.status });
+      return;
+    });
+
+    on('POST', '/api/approvals/grants/:id/revoke', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const revokeGrantMatch = [pathname, rawParam];
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      if (!this._controller.revokeApprovalGrant) {
+        sendJson(res, 501, { error: 'Approval grants are not enabled.' });
+        return;
+      }
+      const result = await this._controller.revokeApprovalGrant(revokeGrantMatch[1]);
+      if (!result.found) {
+        sendJson(res, 404, { error: 'Approval grant not found or already expired.' });
+        return;
+      }
+      this.broadcastState(result.status);
+      sendJson(res, 200, { ok: true, status: result.status });
+      return;
+    });
+
+    on('POST', '/api/approvals/:id/decide', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const approvalMatch = [pathname, rawParam];
+      if (!this._controller.decideApproval) {
+        sendJson(res, 501, { error: 'Approval queue is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.approved !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "approved" field.' });
+        return;
+      }
+      const reason = typeof body.reason === 'string' ? body.reason : undefined;
+      /** @type {import('./approval-queue.js').GrantOptions | undefined} */
+      let grantOptions;
+      if (body.grantDurationMs !== undefined) {
+        if (
+          typeof body.grantDurationMs !== 'number' ||
+          !Number.isInteger(body.grantDurationMs) ||
+          body.grantDurationMs < 60_000 ||
+          body.grantDurationMs > 3_600_000
+        ) {
+          sendJson(res, 400, { error: 'grantDurationMs must be an integer between 60000 and 3600000.' });
+          return;
+        }
+        /** @type {number | null | undefined} */
+        let maxUses;
+        if (body.grantMaxUses !== undefined && body.grantMaxUses !== null) {
+          if (
+            typeof body.grantMaxUses !== 'number' ||
+            !Number.isInteger(body.grantMaxUses) ||
+            body.grantMaxUses < 1 ||
+            body.grantMaxUses > 100
+          ) {
+            sendJson(res, 400, { error: 'grantMaxUses must be an integer between 1 and 100.' });
+            return;
+          }
+          maxUses = body.grantMaxUses;
+        }
+        grantOptions = { durationMs: body.grantDurationMs, ...(maxUses !== undefined ? { maxUses } : {}) };
+      }
+      const result = await this._controller.decideApproval(approvalMatch[1], body.approved, reason, grantOptions);
+      if (!result.found) {
+        sendJson(res, 404, { error: 'Approval request not found or already resolved.' });
+        return;
+      }
+      this.broadcastState(result.status);
+      sendJson(res, 200, { ok: true, status: result.status });
+      return;
+    });
+
+    on('POST', '/api/token/rotate', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: token rotation is restricted to same-machine loopback access.' });
+        return;
+      }
+      const rotated = await this._controller.rotateToken();
+      const status = await this._controller.getStatusSnapshot();
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, secret: rotated.secret ?? null, status });
+      return;
+    });
+
+    on('GET', '/api/browser/profiles', async ({ res, parsedUrl }) => {
+      if (!this._controller.listBrowserProfiles) {
+        sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+        return;
+      }
+      const engine = parsedUrl.searchParams.get('engine') || undefined;
+      sendJson(res, 200, await this._controller.listBrowserProfiles({ engine }));
+      return;
+    });
+
+    on('POST', '/api/browser/profiles', async ({ req, res }) => {
+      if (!this._controller.createBrowserProfile) {
+        sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      try {
+        const result = await this._controller.createBrowserProfile({
+          engine: typeof body.engine === 'string' ? body.engine : undefined,
+          name: typeof body.name === 'string' ? body.name : undefined,
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('POST', '/api/browser/profiles/delete', async ({ req, res }) => {
+      if (!this._controller.deleteBrowserProfile) {
+        sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const engine = typeof body.engine === 'string' ? body.engine : undefined;
+      const name = typeof body.name === 'string' ? body.name : '';
+      try {
+        const result = await this._controller.deleteBrowserProfile({ engine, name });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('DELETE', '/api/browser/profiles/:id', async ({ res, parsedUrl, pathname, routeParams }) => {
+      const deleteBrowserProfileMatch = [pathname, routeParams.id ?? ''];
+      if (!this._controller.deleteBrowserProfile) {
+        sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
+        return;
+      }
+      const engine = parsedUrl.searchParams.get('engine') || undefined;
+      try {
+        const name = decodeURIComponent(deleteBrowserProfileMatch[1]);
+        const result = await this._controller.deleteBrowserProfile({ engine, name });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('POST', '/api/browser/launch-cdp', async ({ req, res }) => {
+      const isLoopback = isSameMachineRequest(req);
+      if (!isLoopback) {
+        sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
+        return;
+      }
+      if (!this._controller.launchLocalChromeCdp) {
+        sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
+        return;
+      }
+      const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
+      let port = 9222;
+      if (body.port !== undefined) {
+        if (typeof body.port !== 'number' || !Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
+          sendJson(res, 400, { error: 'Field "port" must be an integer between 1 and 65535.' });
+          return;
+        }
+        port = body.port;
+      }
+      try {
+        const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('GET', '/api/browser/storage-states', async ({ res, parsedUrl }) => {
+      if (!this._controller.listBrowserStorageStates) {
+        sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+        return;
+      }
+      const engine = parsedUrl.searchParams.get('engine') || undefined;
+      try {
+        const result = await this._controller.listBrowserStorageStates({ engine });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('GET', '/api/browser/storage-states/export', async ({ req, res, parsedUrl }) => {
+      if (!this._controller.exportBrowserStorageState) {
+        sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+        return;
+      }
+      const isLoopback = this._isTrustedLocalRequest(req);
+      if (!isLoopback) {
+        sendJson(res, 403, { error: 'Exporting browser storage state is restricted to loopback requests.' });
+        return;
+      }
+      const engine = parsedUrl.searchParams.get('engine') || undefined;
+      const name = parsedUrl.searchParams.get('name') || '';
+      try {
+        const result = await this._controller.exportBrowserStorageState({ engine, name, isLoopback });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('POST', '/api/browser/storage-states/import', async ({ req, res }) => {
+      if (!this._controller.importBrowserStorageState) {
+        sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+        return;
+      }
+      const isLoopback = this._isTrustedLocalRequest(req);
+      if (!isLoopback) {
+        sendJson(res, 403, { error: 'Importing browser storage state is restricted to loopback requests.' });
+        return;
+      }
+      const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
+      const engine = typeof body.engine === 'string' ? body.engine : undefined;
+      const name = typeof body.name === 'string' ? body.name : '';
+      try {
+        const result = await this._controller.importBrowserStorageState({
+          engine,
+          name,
+          state: body.state,
+          isLoopback,
+        });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('POST', '/api/browser/storage-states/delete', async ({ req, res }) => {
+      if (!this._controller.deleteBrowserStorageState) {
+        sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const engine = typeof body.engine === 'string' ? body.engine : undefined;
+      const name = typeof body.name === 'string' ? body.name : '';
+      try {
+        const result = await this._controller.deleteBrowserStorageState({ engine, name });
+        sendJson(res, 200, result);
+      } catch (err) {
+        sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('POST', '/api/playwright/restart', async ({ res }) => {
+      const status = await this._controller.restartPlaywright();
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('POST', '/api/audit/clear', async ({ res }) => {
+      const status = await this._controller.clearAuditLog();
+      this.broadcastState(status);
+      sendJson(res, 200, { ok: true, status });
+      return;
+    });
+
+    on('GET', '/api/shared/status', async ({ req, res }) => {
+      if (!this._controller.getSharedDashboardState) {
+        sendJson(res, 501, { error: 'Shared multi-service status is not enabled.' });
+        return;
+      }
+      const sharedState = await this._controller.getSharedDashboardState();
+      sendJson(res, 200, this._isTrustedLocalRequest(req) ? sharedState : redactLanStatusPayload(sharedState));
+      return;
+    });
+
+    on('POST', '/api/shared/settings', async ({ req, res }) => {
+      if (!this._controller.updateSharedSettings) {
+        sendJson(res, 501, { error: 'Shared settings updates are not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await this._controller.updateSharedSettings(body);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/webhooks/test', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: webhook testing is restricted to same-machine loopback access.' });
+        return;
+      }
+      if (!this._controller.testWebhooks) {
+        sendJson(res, 501, { error: 'Webhook alerts are not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const targetId = typeof body.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
+      const result = await this._controller.testWebhooks({ ...(targetId ? { targetId } : {}) });
+      sendJson(res, 200, result);
+      return;
+    });
+
+    on('POST', '/api/services/:id/enable', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[a-z0-9-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const svcEnableMatch = [pathname, rawParam];
+      if (!this._controller.setServiceEnabled) {
+        sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+        return;
+      }
+      const result = await this._controller.setServiceEnabled(svcEnableMatch[1], body.enabled);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/services/restart-all', async ({ req, res }) => {
+      if (!this._controller.restartAllServices) {
+        sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const mode = body.mode === 'full' ? 'full' : 'quick';
+      const result = await this._controller.restartAllServices(mode);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/services/:id/restart', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[a-z0-9-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const svcRestartMatch = [pathname, rawParam];
+      if (!this._controller.restartService) {
+        sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const mode = body.mode === 'full' ? 'full' : 'quick';
+      const result = await this._controller.restartService(svcRestartMatch[1], mode);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/services/:id/self-repair', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[a-z0-9-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const svcSelfRepairMatch = [pathname, rawParam];
+      const serviceId = svcSelfRepairMatch[1];
+      if (!VALID_SELF_REPAIR_SERVICES.has(serviceId)) {
+        sendJson(res, 400, { error: `Unknown service "${serviceId}".` });
+        return;
+      }
+      if (!this._isMaintenanceAuthorized(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: service self-repair requires loopback or enabled LAN access.',
+        });
+        return;
+      }
+      if (!this._controller.runServiceSelfRepair) {
+        sendJson(res, 501, { error: 'Service self-repair is not supported in this mode.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const forceKillPortConflict = body.forceKillPortConflict === true;
+      if (forceKillPortConflict && !this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: force-killing port conflicts requires loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      const clientIp = normalizeIp(req.socket.remoteAddress || '');
+      const result = await this._controller.runServiceSelfRepair(serviceId, {
+        isLoopback: this._isTrustedLocalRequest(req),
+        clientIp,
+        forceKillPortConflict,
+        switchPort: body.switchPort === true,
+      });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
+      const payload = { ...result };
+      delete payload.statusCode;
+      if (statusCode !== 403 && statusCode !== 409) {
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        this.broadcastEvent('service_self_repair', {
+          serviceId,
+          ok: Boolean(payload.ok),
+          summary: typeof payload.summary === 'string' ? payload.summary : '',
+        });
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/services/:id/tray', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[a-z0-9-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const svcTrayMatch = [pathname, rawParam];
+      if (!this._controller.setServiceTrayEnabled) {
+        sendJson(res, 501, { error: 'Per-service tray management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+        return;
+      }
+      const result = await this._controller.setServiceTrayEnabled(svcTrayMatch[1], body.enabled);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/services/:id/elevated', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[a-z0-9-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const svcElevatedMatch = [pathname, rawParam];
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: toggling Elevated Access is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      if (!this._controller.setServiceElevated) {
+        sendJson(res, 501, { error: 'Elevated Access management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
+        return;
+      }
+      const result = await this._controller.setServiceElevated(svcElevatedMatch[1], body.enabled, {
+        persistTask: Boolean(body.persistTask),
+        includeTerminal: Boolean(body.includeTerminal),
+      });
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/elevated-worker/task', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error:
+            'Forbidden: managing the Elevated Worker Scheduled Task is restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      if (process.platform !== 'win32') {
+        sendJson(res, 400, { error: 'Prompt-free Elevated Worker Scheduled Task is only supported on Windows.' });
+        return;
+      }
+      if (!this._controller.manageElevatedWorkerTask) {
+        sendJson(res, 501, { error: 'Elevated Worker Scheduled Task management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body.action !== 'install' && body.action !== 'uninstall') {
+        sendJson(res, 400, { error: 'Missing or invalid "action" field ("install" or "uninstall").' });
+        return;
+      }
+      const result = await this._controller.manageElevatedWorkerTask({
+        action: body.action,
+        allowElevatedTerminal: Boolean(body.allowElevatedTerminal),
+      });
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/tunnel/provider', async ({ req, res }) => {
+      if (!this._controller.setTunnelProvider) {
+        sendJson(res, 501, { error: 'Tunnel provider switching is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const provider = String(body.provider ?? '');
+      if (
+        provider !== 'tailscale' &&
+        provider !== 'cloudflare-quick' &&
+        provider !== 'cloudflare-named' &&
+        provider !== 'none'
+      ) {
+        sendJson(res, 400, { error: 'Invalid tunnel provider.' });
+        return;
+      }
+      const opts = {
+        cloudflareToken:
+          typeof body.cloudflareToken === 'string' && body.cloudflareToken.trim().length > 0
+            ? body.cloudflareToken.trim()
+            : undefined,
+        clearCloudflareToken: body.clearCloudflareToken === true,
+        cloudflareHostname: typeof body.cloudflareHostname === 'string' ? body.cloudflareHostname : undefined,
+      };
+      const result = await this._controller.setTunnelProvider(provider, opts);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/tunnel/regenerate', async ({ res }) => {
+      if (!this._controller.regenerateTunnel) {
+        sendJson(res, 501, { error: 'Tunnel regeneration is not enabled.' });
+        return;
+      }
+      const result = await this._controller.regenerateTunnel();
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/oauth/pending/:id', async ({ req, res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const oauthDecideMatch = [pathname, rawParam];
+      if (!this._controller.decideOAuth) {
+        sendJson(res, 501, { error: 'OAuth server is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.approve !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing boolean "approve" field.' });
+        return;
+      }
+      const grantedScopes = Array.isArray(body.grantedScopes) ? body.grantedScopes.map(String) : undefined;
+      const result = await this._controller.decideOAuth(oauthDecideMatch[1], body.approve, grantedScopes);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/oauth/clients/:id/revoke', async ({ res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const oauthRevokeMatch = [pathname, rawParam];
+      if (!this._controller.revokeOAuthClient) {
+        sendJson(res, 501, { error: 'OAuth server is not enabled.' });
+        return;
+      }
+      const result = await this._controller.revokeOAuthClient(oauthRevokeMatch[1]);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/keyring/rotate', async ({ req, res }) => {
+      if (!this._controller.rotateKeyringKey) {
+        sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const keyId = typeof body.keyId === 'string' ? body.keyId : undefined;
+      const revokeOAuth = Boolean(body.revokeOAuth);
+      const result = await this._controller.rotateKeyringKey(keyId, revokeOAuth);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/keyring/add', async ({ req, res }) => {
+      if (!this._controller.addKeyringKey) {
+        sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Master Key';
+      const allowedServices = Array.isArray(body.allowedServices) ? body.allowedServices.map((s) => String(s)) : null;
+      const allowedScopes = Array.isArray(body.allowedScopes) ? body.allowedScopes.map((s) => String(s)) : null;
+      const result = await this._controller.addKeyringKey(name, allowedServices, allowedScopes);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/keyring/active', async ({ req, res }) => {
+      if (!this._controller.setActiveKeyringKey) {
+        sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
+        sendJson(res, 400, { error: 'Missing "keyId" field.' });
+        return;
+      }
+      const result = await this._controller.setActiveKeyringKey(body.keyId.trim());
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/keyring/delete', async ({ req, res }) => {
+      if (!this._controller.deleteKeyringKey) {
+        sendJson(res, 501, { error: 'Keyring management is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
+        sendJson(res, 400, { error: 'Missing "keyId" field.' });
+        return;
+      }
+      const result = await this._controller.deleteKeyringKey(body.keyId.trim());
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/mounts', async ({ req, res }) => {
+      if (!this._controller.replaceFolderMounts) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.mounts)) {
+        sendJson(res, 400, { error: 'Missing "mounts" array.' });
+        return;
+      }
+      const mounts = body.mounts
+        .filter((m) => m && typeof m === 'object' && typeof m.path === 'string')
+        .map((m) => ({
+          path: String(m.path).trim(),
+          readOnly: Boolean(m.readOnly),
+          ...(typeof m.allowRemoteMcp === 'boolean' ? { allowRemoteMcp: m.allowRemoteMcp } : {}),
+        }));
+      const result = await this._controller.replaceFolderMounts(mounts);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/mounts/pick', async ({ res }) => {
+      if (!this._controller.pickFolderMount) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const result = await this._controller.pickFolderMount();
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/mounts/add', async ({ req, res }) => {
+      if (!this._controller.addFolderMount) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.path !== 'string' || !body.path.trim()) {
+        sendJson(res, 400, { error: 'Missing "path" field.' });
+        return;
+      }
+      const result = await this._controller.addFolderMount(body.path.trim(), Boolean(body.readOnly));
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/mounts/remove', async ({ req, res }) => {
+      if (!this._controller.removeFolderMount) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.name !== 'string' || !body.name.trim()) {
+        sendJson(res, 400, { error: 'Missing "name" field.' });
+        return;
+      }
+      const result = await this._controller.removeFolderMount(body.name.trim());
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/security/auth-cooldown/clear', async ({ req, res }) => {
+      if (!this._controller.clearAuthCooldown) {
+        sendJson(res, 501, { error: 'Auth cooldown guard is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (
+        typeof body.service !== 'string' ||
+        !body.service.trim() ||
+        typeof body.targetId !== 'string' ||
+        !body.targetId.trim()
+      ) {
+        sendJson(res, 400, { error: 'Missing "service" (string) or "targetId" (string) field.' });
+        return;
+      }
+      const result = this._controller.clearAuthCooldown(body.service.trim(), body.targetId.trim());
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    });
+
+    on('POST', '/api/folder/mounts/remote', async ({ req, res }) => {
+      if (!this._controller.setFolderMountAllowRemote) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (typeof body.name !== 'string' || !body.name.trim() || typeof body.allowRemoteMcp !== 'boolean') {
+        sendJson(res, 400, { error: 'Missing "name" (string) or "allowRemoteMcp" (boolean) field.' });
+        return;
+      }
+      const result = await this._controller.setFolderMountAllowRemote(body.name.trim(), body.allowRemoteMcp);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/security', async ({ req, res }) => {
+      if (!this._controller.updateFolderSecurity) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }} */
+      const patch = {};
+      if (typeof body.readOnly === 'boolean') patch.readOnly = body.readOnly;
+      if (typeof body.secretGuardEnabled === 'boolean') patch.secretGuardEnabled = body.secretGuardEnabled;
+      if (typeof body.requireWriteApproval === 'boolean') patch.requireWriteApproval = body.requireWriteApproval;
+      if (typeof body.shellEnabled === 'boolean') patch.shellEnabled = body.shellEnabled;
+      if (typeof body.enableOpenApi === 'boolean') patch.enableOpenApi = body.enableOpenApi;
+      if (Array.isArray(body.disabledTools)) patch.disabledTools = body.disabledTools.map(String);
+      const result = await this._controller.updateFolderSecurity(patch);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/presets', async ({ req, res }) => {
+      if (!this._controller.updateFolderPresets) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.presets)) {
+        sendJson(res, 400, { error: 'Missing "presets" array.' });
+        return;
+      }
+      const result = await this._controller.updateFolderPresets(
+        /** @type {Array<Record<string, unknown>>} */ (body.presets)
+      );
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/presets/run', async ({ req, res }) => {
+      if (!this._controller.runFolderPreset) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : '';
+      if (!presetId) {
+        sendJson(res, 400, { error: 'Missing "presetId".' });
+        return;
+      }
+      const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
+      const params =
+        body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+          ? /** @type {Record<string, unknown>} */ (body.params)
+          : undefined;
+      const result = await this._controller.runFolderPreset(presetId, mountName, params);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('GET', '/api/folder/presets/suggest', async ({ res, parsedUrl }) => {
+      if (!this._controller.suggestFolderPresets) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const mountName = parsedUrl.searchParams.get('mount') || '';
+      sendJson(res, 200, { ok: true, result: await this._controller.suggestFolderPresets(mountName) });
+      return;
+    });
+
+    on('POST', '/api/folder/jobs/:id/stop', async ({ res, pathname, routeParams }) => {
+      const rawParam = routeParams.id ?? '';
+      if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+      const folderJobStopMatch = [pathname, rawParam];
+      if (!this._controller.stopFolderJob) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const result = await this._controller.stopFolderJob(folderJobStopMatch[1]);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/folder/index/rebuild', async ({ req, res }) => {
+      if (!this._controller.rebuildFolderIndex) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
+      const result = await this._controller.rebuildFolderIndex(mountName);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('GET', '/api/folder/snapshots', async ({ res }) => {
+      if (!this._controller.listFolderSnapshots) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const rawSnaps = await this._controller.listFolderSnapshots();
+      const snapshots = rawSnaps.map((snap) => {
+        const snapId = String(snap.id ?? '');
+        const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
+        const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
+        const hash = crypto.createHash('sha1').update(before).update('\0').update(after).digest('hex').slice(0, 12);
+        let cached = snapId ? this._snapshotDiffCache.get(snapId) : undefined;
+        if (!cached || cached.beforeLen !== before.length || cached.afterLen !== after.length || cached.hash !== hash) {
+          let addedLines = typeof snap.addedLines === 'number' ? snap.addedLines : 0;
+          let removedLines = typeof snap.removedLines === 'number' ? snap.removedLines : 0;
+          /** @type {string} */
+          let diffText;
+          const totalBytes = Buffer.byteLength(before, 'utf8') + Buffer.byteLength(after, 'utf8');
+          if (totalBytes <= MAX_SNAPSHOT_DIFF_BYTES) {
+            if (typeof snap.addedLines !== 'number' || typeof snap.removedLines !== 'number') {
+              addedLines = 0;
+              removedLines = 0;
+              for (const part of diffLines(before, after)) {
+                const count = part.count ?? 0;
+                if (part.added) addedLines += count;
+                else if (part.removed) removedLines += count;
+              }
+            }
+            const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '');
+            diffText = createTwoFilesPatch(label || 'before', label || 'after', before, after);
+          } else {
+            diffText = '(diff omitted: snapshot exceeds 256 KB)';
+          }
+          cached = {
+            beforeLen: before.length,
+            afterLen: after.length,
+            hash,
+            addedLines,
+            removedLines,
+            diff: diffText,
+          };
+          if (snapId) {
+            if (this._snapshotDiffCache.size >= MAX_SNAPSHOT_DIFF_CACHE_ENTRIES) {
+              const oldestKey = this._snapshotDiffCache.keys().next().value;
+              if (oldestKey !== undefined) this._snapshotDiffCache.delete(oldestKey);
+            }
+            this._snapshotDiffCache.set(snapId, cached);
+          }
+        }
+        return {
+          id: snap.id,
+          timestamp: snap.timestamp,
+          tool: snap.tool,
+          mountName: snap.mountName,
+          relPath: snap.relPath,
+          reverted: Boolean(snap.reverted),
+          addedLines: cached.addedLines,
+          removedLines: cached.removedLines,
+          diff: cached.diff,
+        };
+      });
+      sendJson(res, 200, { snapshots });
+      return;
+    });
+
+    on('GET', '/api/folder/snapshots/diff', async ({ res, parsedUrl }) => {
+      if (!this._controller.listFolderSnapshots) {
+        sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+        return;
+      }
+      const snapId = (parsedUrl.searchParams.get('id') || '').trim();
+      if (!snapId) {
+        sendJson(res, 400, { error: 'Query parameter "id" is required.' });
+        return;
+      }
+      const mode = parsedUrl.searchParams.get('mode') === 'unified' ? 'unified' : 'split';
+      const rawSnaps = await this._controller.listFolderSnapshots();
+      const snap = rawSnaps.find((item) => item.id === snapId);
+      if (!snap) {
+        sendJson(res, 404, { error: `Snapshot "${snapId}" not found.` });
+        return;
+      }
+      const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
+      const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
+      const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '') || String(snap.id || '');
+      const html = renderStructuredDiffHtml(before, after, { mode });
+      const diffText = createTwoFilesPatch(label, label, before, after);
+      sendJson(res, 200, { ok: true, id: snap.id, mode, label, html, diff: diffText });
+      return;
+    });
+
+    on(
+      'POST',
+      '/api/folder/snapshots/:id/revert',
+      async ({ req, res, pathname, routeParams }) => {
+        const rawParam = routeParams.id ?? '';
+        if (!/^[A-Za-z0-9_-]+$/.test(rawParam)) {
+          sendJson(res, 404, { error: 'Not found' });
+          return;
+        }
+        const folderSnapMatch = [pathname, rawParam];
+        if (!this._controller.revertFolderSnapshot) {
+          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this._controller.revertFolderSnapshot(folderSnapMatch[1], Boolean(body.force));
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, result });
+        return;
+      },
+      ['/api/folder/snapshots/:id/rollback']
+    );
+
+    on('GET', '/api/terminal/host-metrics', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: host metrics are restricted to same-machine loopback access.',
+        });
+        return;
+      }
+      const metrics = await collectHostMetrics({
+        diskPath:
+          process.platform === 'win32' && this._controller.getDataDir
+            ? path.parse(this._controller.getDataDir()).root
+            : undefined,
+      });
+      sendJson(res, 200, { ok: true, ...metrics });
+      return;
+    });
+
+    on('POST', '/api/terminal/persistent/stop-all', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: stopping persistent shells requires loopback access.' });
+        return;
+      }
+      if (!this._controller.stopAllPersistentTerminalSessions) {
+        sendJson(res, 501, { error: 'Persistent terminal session control is not available.' });
+        return;
+      }
+      await this._controller.stopAllPersistentTerminalSessions();
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true });
+      return;
+    });
+
+    on('POST', '/api/terminal/settings', async ({ req, res }) => {
+      if (!this._controller.updateTerminalSettings) {
+        sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await this._controller.updateTerminalSettings(body);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/terminal/presets', async ({ req, res }) => {
+      if (!this._controller.updateTerminalPresets) {
+        sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.presets)) {
+        sendJson(res, 400, { error: 'Missing "presets" array.' });
+        return;
+      }
+      const result = await this._controller.updateTerminalPresets(
+        /** @type {Array<Record<string, unknown>>} */ (body.presets)
+      );
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/terminal/presets/run', async ({ req, res }) => {
+      if (!this._controller.runTerminalPreset) {
+        sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : '';
+      if (!presetId) {
+        sendJson(res, 400, { error: 'Missing "presetId".' });
+        return;
+      }
+      const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined;
+      const params =
+        body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+          ? /** @type {Record<string, unknown>} */ (body.params)
+          : undefined;
+      const result = await this._controller.runTerminalPreset(presetId, cwd, params);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/terminal/sessions/kill', async ({ req, res }) => {
+      if (!this._controller.killTerminalSession) {
+        sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const sid = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      if (!sid) {
+        sendJson(res, 400, { error: 'Missing "sessionId".' });
+        return;
+      }
+      /** @type {Record<string, unknown>} */
+      let result;
+      try {
+        result = await this._controller.killTerminalSession(sid);
+      } catch (err) {
+        const status = getTerminalSessionErrorStatus(err);
+        if (status !== null) {
+          sendJson(res, status, { error: formatSafeErrorMessage(err) });
+          return;
+        }
+        throw err;
+      }
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('POST', '/api/desktop/settings', async ({ req, res }) => {
+      if (!this._controller.updateDesktopSettings) {
+        sendJson(res, 501, { error: 'Local Desktop service is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const result = await this._controller.updateDesktopSettings(body);
+      this.broadcastState(await this._controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, result });
+      return;
+    });
+
+    on('GET', '/api/desktop/remote/devices', async ({ res }) => {
+      if (!this._controller.listRemoteDesktopDevices) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      const result = await this._controller.listRemoteDesktopDevices();
+      sendJson(res, 200, result);
+      return;
+    });
+
+    on('GET', '/api/desktop/remote/shares', async ({ res }) => {
+      if (!this._controller.listRemoteDesktopShares) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      const result = await this._controller.listRemoteDesktopShares();
+      sendJson(res, 200, result);
+      return;
+    });
+
+    on('POST', '/api/desktop/remote/revoke', async ({ req, res }) => {
+      if (!this._controller.revokeRemoteDesktopShare) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const shareId = typeof body.shareId === 'string' ? body.shareId.trim() : '';
+      const clientIp = normalizeIp(req.socket.remoteAddress || '');
+      const result = await this._controller.revokeRemoteDesktopShare({ shareId, clientIp });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+      const payload = { ...result };
+      delete payload.statusCode;
+      if (statusCode < 400) {
+        this._broadcast('remote_shares_changed', { action: 'revoke', shareId });
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('GET', '/api/desktop/remote/logs', async ({ res, parsedUrl }) => {
+      if (!this._controller.getMeshCentralLogs) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      const rawLimit = Number(parsedUrl.searchParams.get('limit') || 100);
+      const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.round(rawLimit))) : 100;
+      const result = await this._controller.getMeshCentralLogs({ limit });
+      sendJson(res, 200, result);
+      return;
+    });
+
+    on('POST', '/api/desktop/remote/launch', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: launching Remote Desktop requires loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      if (!this._controller.launchRemoteDesktop) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      await readJsonBody(req);
+      const clientIp = normalizeIp(req.socket.remoteAddress || '');
+      const result = await this._controller.launchRemoteDesktop({
+        requestHost: typeof req.headers.host === 'string' ? req.headers.host : null,
+        clientIp,
+      });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
+      const payload = { ...result };
+      delete payload.statusCode;
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/desktop/remote/install-agent', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: installing Remote Desktop agent requires loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      if (!this._controller.installRemoteDesktopAgent) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      await readJsonBody(req);
+      const isLoopback = this._isTrustedLocalRequest(req);
+      const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+      const { statusCode: _statusCode, ...payload } = result;
+      if (result.ok) {
+        this.broadcastState(await this._controller.getStatusSnapshot());
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/desktop/remote/uninstall-agent', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: uninstalling Remote Desktop agent requires loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      if (!this._controller.uninstallRemoteDesktopAgent) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      await readJsonBody(req);
+      const isLoopback = this._isTrustedLocalRequest(req);
+      const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+      const payload = { ...result };
+      delete payload.statusCode;
+      if (result.ok) {
+        this.broadcastState(await this._controller.getStatusSnapshot());
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/desktop/remote/revoke-all', async ({ req, res }) => {
+      if (!this._controller.revokeAllRemoteDesktopShares) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      await readJsonBody(req);
+      const clientIp = normalizeIp(req.socket.remoteAddress || '');
+      const result = await this._controller.revokeAllRemoteDesktopShares({ clientIp });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
+      const payload = { ...result };
+      delete payload.statusCode;
+      if (statusCode < 400) {
+        this._broadcast('remote_shares_changed', { action: 'revoke_all' });
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/desktop/remote/restart', async ({ req, res }) => {
+      if (!this._controller.restartMeshCentral) {
+        sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
+        return;
+      }
+      await readJsonBody(req);
+      try {
+        const result = await this._controller.restartMeshCentral();
+        this.broadcastState(await this._controller.getStatusSnapshot());
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        const statusCode =
+          err && typeof err === 'object' && 'statusCode' in err && typeof err.statusCode === 'number'
+            ? err.statusCode
+            : 503;
+        sendJson(res, statusCode, { ok: false, error: formatSafeErrorMessage(err) });
+      }
+      return;
+    });
+
+    on('POST', '/api/self-repair', async ({ req, res }) => {
+      if (!this._controller.runSelfRepair) {
+        sendJson(res, 501, { error: 'Self-repair is not supported in this mode.' });
+        return;
+      }
+      if (!this._isMaintenanceAuthorized(req)) {
+        sendJson(res, 403, { error: 'Forbidden: self-repair requires loopback or enabled LAN access.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const forceKillPortConflict = body.forceKillPortConflict === true;
+      if (forceKillPortConflict && !this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: force-killing port conflicts requires loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      const clientIp = normalizeIp(req.socket.remoteAddress || '');
+      const serviceId = typeof body.serviceId === 'string' && body.serviceId.trim() ? body.serviceId.trim() : undefined;
+      const result = await this._controller.runSelfRepair({
+        isLoopback: this._isTrustedLocalRequest(req),
+        clientIp,
+        forceKillPortConflict,
+        switchPort: body.switchPort === true,
+        ...(serviceId ? { serviceId } : {}),
+      });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
+      const payload = { ...result };
+      delete payload.statusCode;
+      if (statusCode !== 403 && statusCode !== 409) {
+        this.broadcastState(await this._controller.getStatusSnapshot());
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/diagnostics/dismiss', async ({ res }) => {
+      if (!this._controller.dismissDiagnostics) {
+        sendJson(res, 501, { error: 'Diagnostics dismissal is not supported in this mode.' });
+        return;
+      }
+      const result = await this._controller.dismissDiagnostics();
+      sendJson(res, 200, result);
+      return;
+    });
+
+    on('GET', '/api/update/status', async ({ res }) => {
+      if (!this._controller.getUpdateStatus) {
+        const version = await getPackageVersion();
+        sendJson(res, 200, {
+          currentVersion: version,
+          latestVersion: null,
+          updateAvailable: false,
+          release: null,
+          checkedAt: null,
+          fromCache: false,
+          error: null,
+          installMethod: 'manual',
+          checking: false,
+          updating: false,
+          updateCheckEnabled: true,
+          autoUpdateEnabled: false,
+          dismissedUpdateVersion: null,
+          lastError: null,
+        });
+        return;
+      }
+      const status = await this._controller.getUpdateStatus();
+      const rel = /** @type {{ releaseNotes?: string } | null | undefined} */ (status?.release);
+      const releaseNotesHtml =
+        typeof rel?.releaseNotes === 'string' && rel.releaseNotes.trim()
+          ? renderMarkdownToHtml(rel.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
+          : '';
+      sendJson(res, 200, { ...status, releaseNotesHtml });
+      return;
+    });
+
+    on('GET', '/api/update/log', async ({ res, parsedUrl }) => {
+      if (!this._controller.getUpdateLogTail) {
+        sendJson(res, 200, { exists: false, lines: [], text: '', logPath: '' });
+        return;
+      }
+      const rawLines = Number(parsedUrl.searchParams.get('lines') || '150');
+      const maxLines = Number.isFinite(rawLines) ? Math.max(1, Math.min(500, Math.floor(rawLines))) : 150;
+      const logTail = await this._controller.getUpdateLogTail(maxLines);
+      sendJson(res, 200, logTail);
+      return;
+    });
+
+    on('POST', '/api/update/check', async ({ res }) => {
+      if (!this._controller.checkForUpdates) {
+        sendJson(res, 501, { error: 'Update check is not supported in this mode.' });
+        return;
+      }
+      const status = await this._controller.checkForUpdates({ bypassCache: true });
+      const rel = /** @type {{ releaseNotes?: string } | null | undefined} */ (status?.release);
+      const releaseNotesHtml =
+        typeof rel?.releaseNotes === 'string' && rel.releaseNotes.trim()
+          ? renderMarkdownToHtml(rel.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
+          : '';
+      sendJson(res, 200, { ...status, releaseNotesHtml });
+      return;
+    });
+
+    on('POST', '/api/update/dismiss', async ({ req, res }) => {
+      if (!this._controller.dismissUpdate) {
+        sendJson(res, 501, { error: 'Update dismissal is not supported in this mode.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const ver = typeof body?.version === 'string' ? body.version : null;
+      const status = await this._controller.dismissUpdate(ver);
+      sendJson(res, 200, status);
+      return;
+    });
+
+    on('GET', '/api/maintenance/status', async ({ res }) => {
+      if (!this._controller.getMaintenanceStatus) {
+        sendJson(res, 501, { error: 'Maintenance status is not supported in this mode.' });
+        return;
+      }
+      const status = await this._controller.getMaintenanceStatus();
+      sendJson(res, 200, status);
+      return;
+    });
+
+    on('POST', '/api/maintenance/install', async ({ req, res }) => {
+      req.setTimeout?.(0);
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'Forbidden: maintenance operations require loopback or an allowlisted LAN IP.',
+        });
+        return;
+      }
+      if (!this._controller.runMaintenanceInstall) {
+        sendJson(res, 501, { ok: false, error: 'Maintenance install is not supported in this mode.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const target = typeof body.target === 'string' ? body.target.trim() : '';
+      const force = body.force === true;
+      const clientIp = normalizeIp(req.socket.remoteAddress || '');
+      const result = await this._controller.runMaintenanceInstall(target, {
+        authorized: true,
+        force,
+        clientIp,
+      });
+      const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
+      const { statusCode: _sc, ...payload } = result;
+      if (result.ok) {
+        this.broadcastState(await this._controller.getStatusSnapshot());
+      }
+      sendJson(res, statusCode, payload);
+      return;
+    });
+
+    on('POST', '/api/update/apply', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: software updates require loopback or an allowlisted LAN IP.' });
+        return;
+      }
+      if (!this._controller.requestUpdate) {
+        sendJson(res, 501, { error: 'Software update is not supported in this mode.' });
+        return;
+      }
+      const result = await this._controller.requestUpdate({ auto: false });
+      if (!result.ok) {
+        sendJson(res, result.statusCode ?? 409, {
+          ok: false,
+          reason: result.reason ?? 'preflight_failed',
+          error: result.error ?? 'Update could not be started.',
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        targetVersion: result.targetVersion,
+        installMethod: result.installMethod,
+        message: `Updating Local MCP to v${result.targetVersion || 'latest'} and restarting...`,
+      });
+      return;
+    });
+
+    on('POST', '/api/update/nightly', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, { error: 'Forbidden: nightly git updates require loopback or an allowlisted LAN IP.' });
+        return;
+      }
+      if (!this._controller.requestNightlyUpdate) {
+        sendJson(res, 501, { error: 'Nightly commit updates are not supported in this mode.' });
+        return;
+      }
+      const result = await this._controller.requestNightlyUpdate();
+      if (!result.ok) {
+        sendJson(res, result.statusCode ?? 409, {
+          ok: false,
+          reason: result.reason ?? 'preflight_failed',
+          error: result.error ?? 'Nightly update could not be started.',
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        installMethod: result.installMethod,
+        message: 'Pulling latest commit from origin, rebuilding assets, and restarting...',
+      });
+      return;
+    });
+
+    on('POST', '/api/restart', async ({ res }) => {
+      if (!this._controller.requestRestart) {
+        sendJson(res, 501, { error: 'Daemon restart is not supported in this mode.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, message: 'Restarting global daemon and dashboard.' });
+      setTimeout(() => {
+        void Promise.resolve()
+          .then(() => this._controller.requestRestart?.())
+          .catch(() => {});
+      }, 50).unref();
+      return;
+    });
+
+    on('POST', '/api/shutdown', async ({ req, res }) => {
+      if (!this._isTrustedLocalRequest(req)) {
+        sendJson(res, 403, {
+          error: 'Forbidden: shutdown is restricted to same-machine loopback or allowlisted LAN IP access.',
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, message: 'Shutting down gracefully.' });
+      setTimeout(() => {
+        void Promise.resolve()
+          .then(() => this._controller.requestShutdown())
+          .catch(() => {});
+      }, 50).unref();
+      return;
+    });
+
+    return router;
+  }
+
+  /**
+   * @param {http.IncomingMessage} req
+   * @param {http.ServerResponse} res
+   */
   async _handleRequest(req, res) {
     if (!isAllowedDashboardClientIp(req.socket?.remoteAddress, this.lanEnabled, this.lanAllowlist)) {
       sendJson(res, 403, { error: 'Forbidden: client IP is not allowed to access the dashboard.' });
@@ -1553,170 +4299,19 @@ export class DashboardServer {
           }
         }
       }
-      if (method === 'GET' && pathname === '/assets/common.css') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          COMMON_CSS_PATH,
-          'text/css; charset=utf-8',
-          'common.css not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/xterm.css') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          XTERM_CSS_PATH,
-          'text/css; charset=utf-8',
-          'xterm.css not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/xterm.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          XTERM_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'xterm.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/idiomorph.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          IDIOMORPH_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'idiomorph.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/ufuzzy.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          UFUZZY_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'ufuzzy.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/editor.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          EDITOR_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'editor.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/dag.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          DAG_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'dag.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/uplot.css') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          UPLOT_CSS_PATH,
-          'text/css; charset=utf-8',
-          'uplot.css not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/uplot.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          UPLOT_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'uplot.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/dashboard-shell.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          DASHBOARD_SHELL_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'dashboard-shell.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/shared-dashboard.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          SHARED_DASHBOARD_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'shared-dashboard.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/browser-dashboard.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          BROWSER_DASHBOARD_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'browser-dashboard.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/assets/service-dashboard.bundle.js') {
-        await serveCachedStaticAsset(
-          req,
-          res,
-          SERVICE_DASHBOARD_BUNDLE_PATH,
-          'application/javascript; charset=utf-8',
-          'service-dashboard.bundle.js not found. Run npm run build.'
-        );
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/metrics') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error:
-              'Prometheus /metrics endpoint is restricted to same-machine loopback or allowlisted LAN IP requests.',
-          });
+      if (method === 'GET') {
+        const staticSpec = STATIC_ASSET_SPECS.get(pathname);
+        if (staticSpec) {
+          await serveCachedStaticAsset(
+            req,
+            res,
+            staticSpec.filePath,
+            staticSpec.contentType,
+            staticSpec.missingError,
+            parsedUrl
+          );
           return;
         }
-        const status = this._controller.getMetricsSnapshot
-          ? await this._controller.getMetricsSnapshot()
-          : await this._controller.getStatusSnapshot();
-        const body = formatPrometheusMetrics(status);
-        res.writeHead(200, {
-          'content-type': 'text/plain; version=0.0.4; charset=utf-8',
-          'content-length': String(Buffer.byteLength(body)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-        });
-        res.end(body);
-        return;
       }
 
       const sameMachine = this._isTrustedLocalRequest(req);
@@ -1724,2335 +4319,30 @@ export class DashboardServer {
       const maybeRedactSsrState = (payload) =>
         sameMachine ? payload : /** @type {Record<string, unknown>} */ (redactLanStatusPayload(payload));
 
-      if (method === 'GET' && pathname === '/') {
-        const html = this._controller.getSharedDashboardState
-          ? renderSharedDashboardView(
-              /** @type {Parameters<typeof renderSharedDashboardView>[0]} */ ({
-                ...maybeRedactSsrState(await this._controller.getSharedDashboardState()),
-                isSameMachine: sameMachine,
-                isLoopback: isSameMachineRequest(req),
-                canRunMaintenance: this._isMaintenanceAuthorized(req),
-                isWindows: process.platform === 'win32',
-              })
-            )
-          : renderDashboardHtml(this._buildNavItems());
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/browser') {
-        const snap = maybeRedactSsrState(await this._controller.getStatusSnapshot());
-        const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
-        const snapSettings = /** @type {Record<string, unknown> | undefined} */ (snap?.settings);
-        const services = Array.isArray(snap?.services)
-          ? /** @type {Array<{ id?: string, state?: string, enabled?: boolean, lastError?: unknown }>} */ (
-              snap.services
-            )
-          : [];
-        const browserSvc = services.find((svc) => svc?.id === 'browser');
-        const serviceEnabled = browserSvc ? browserSvc.enabled !== false : true;
-        const serviceStatus =
-          typeof browserSvc?.state === 'string' && browserSvc.state
-            ? browserSvc.state.toUpperCase()
-            : serviceEnabled
-              ? 'RUNNING'
-              : 'DISABLED';
-        const hasIssue = Boolean(
-          serviceEnabled && (Boolean(browserSvc?.lastError) || (browserSvc && browserSvc.state !== 'running'))
-        );
-        const html = renderBrowserDashboardView(
-          this._buildNavItems(),
-          /** @type {Record<string, unknown>} */ (
-            /** @type {unknown} */ ({
-              paused: Boolean(proxyInfo?.paused),
-              settings: snapSettings,
-              serviceStatus,
-              serviceEnabled,
-              hasIssue,
-              globalReadOnly: Boolean(snapSettings?.readOnlyMode),
-              isSameMachine: sameMachine,
-              isLoopback: isSameMachineRequest(req),
-              canRunMaintenance: this._isMaintenanceAuthorized(req),
-            })
-          )
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/folder') {
-        if (!this._controller.getFolderDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Folder service'));
-          return;
-        }
-        const html = renderFolderDashboardView(
-          /** @type {Parameters<typeof renderFolderDashboardView>[0]} */ (
-            /** @type {unknown} */ ({
-              ...maybeRedactSsrState(await this._controller.getFolderDashboardState()),
-              isSameMachine: sameMachine,
-              isLoopback: isSameMachineRequest(req),
-              canRunMaintenance: this._isMaintenanceAuthorized(req),
-            })
-          )
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/terminal') {
-        if (!this._controller.getTerminalDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Terminal service'));
-          return;
-        }
-        const html = renderTerminalDashboardView(
-          /** @type {Parameters<typeof renderTerminalDashboardView>[0]} */ (
-            /** @type {unknown} */ ({
-              ...maybeRedactSsrState(await this._controller.getTerminalDashboardState()),
-              isSameMachine: sameMachine,
-              isLoopback: isSameMachineRequest(req),
-              canRunMaintenance: this._isMaintenanceAuthorized(req),
-              isWindows: process.platform === 'win32',
-            })
-          )
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/desktop') {
-        if (!this._controller.getDesktopDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Desktop service'));
-          return;
-        }
-        const html = renderDesktopDashboardView(
-          /** @type {Parameters<typeof renderDesktopDashboardView>[0]} */ (
-            /** @type {unknown} */ ({
-              ...maybeRedactSsrState(await this._controller.getDesktopDashboardState()),
-              isSameMachine: sameMachine,
-              isLoopback: isSameMachineRequest(req),
-              canRunMaintenance: this._isMaintenanceAuthorized(req),
-              isWindows: process.platform === 'win32',
-            })
-          )
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/download') {
-        if (!this._controller.getDownloadDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Download service'));
-          return;
-        }
-        const html = renderDownloadDashboardView(
-          /** @type {Parameters<typeof renderDownloadDashboardView>[0]} */ (
-            /** @type {unknown} */ ({
-              ...maybeRedactSsrState(await this._controller.getDownloadDashboardState()),
-              isSameMachine: sameMachine,
-              isLoopback: isSameMachineRequest(req),
-              canRunMaintenance: this._isMaintenanceAuthorized(req),
-            })
-          )
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/connector') {
-        if (!this._controller.getConnectorDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Connector service'));
-          return;
-        }
-        const connectorState = maybeRedactSsrState(await this._controller.getConnectorDashboardState());
-        const html = renderConnectorDashboardView(
-          /** @type {Parameters<typeof renderConnectorDashboardView>[0]} */ ({
-            dashboardBaseUrl: `http://127.0.0.1:${this.getPort()}`,
-            ...connectorState,
-            isSameMachine: sameMachine,
-            isLoopback: isSameMachineRequest(req),
-            canRunMaintenance: this._isMaintenanceAuthorized(req),
-          })
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/ssh') {
-        if (!this._controller.getSshDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local SSH service'));
-          return;
-        }
-        const html = renderSshDashboardHtml(
-          /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ ({
-            ...maybeRedactSsrState(await this._controller.getSshDashboardState()),
-            isSameMachine: sameMachine,
-            isLoopback: isSameMachineRequest(req),
-            canRunMaintenance: this._isMaintenanceAuthorized(req),
-          })
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/db') {
-        if (!this._controller.getDbDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local DB service'));
-          return;
-        }
-        const html = renderDbDashboardView(
-          /** @type {Parameters<typeof renderDbDashboardView>[0]} */ (
-            /** @type {unknown} */ ({
-              ...maybeRedactSsrState(await this._controller.getDbDashboardState()),
-              isSameMachine: sameMachine,
-              isLoopback: isSameMachineRequest(req),
-              canRunMaintenance: this._isMaintenanceAuthorized(req),
-            })
-          )
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/automation') {
-        if (!this._controller.getAutomationDashboardState) {
-          await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Automation service'));
-          return;
-        }
-        const html = renderAutomationDashboardView(
-          /** @type {Parameters<typeof renderAutomationDashboardView>[0]} */ ({
-            ...maybeRedactSsrState(await this._controller.getAutomationDashboardState()),
-            isSameMachine: sameMachine,
-            isLoopback: isSameMachineRequest(req),
-            canRunMaintenance: this._isMaintenanceAuthorized(req),
-          })
-        );
-        await sendDashboardHtml(req, res, 200, html);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/connector/oauth/start') {
-        if (!isSameMachineRequest(req)) {
-          sendJson(res, 403, { error: 'OAuth sign-in is only allowed from this computer (loopback).' });
-          return;
-        }
-        if (!this._controller.connectorOauthStart) {
-          sendJson(res, 501, { error: 'Local Connector OAuth is not available.' });
-          return;
-        }
-        const connId = parsedUrl.searchParams.get('id') || '';
-        const redirectUri = `http://127.0.0.1:${this.getPort()}/connector/oauth/callback`;
+      if (pathname.includes('%')) {
         try {
-          const { authorizeUrl } = await this._controller.connectorOauthStart(connId, redirectUri);
-          if (typeof authorizeUrl !== 'string' || /[\r\n]/.test(authorizeUrl)) {
-            throw new Error('Invalid OAuth authorizeUrl.');
-          }
-          const parsedAuthUrl = new URL(authorizeUrl);
-          if (parsedAuthUrl.protocol !== 'https:' && parsedAuthUrl.protocol !== 'http:') {
-            throw new Error('Unsupported OAuth authorizeUrl protocol.');
-          }
-          res.writeHead(302, {
-            location: parsedAuthUrl.toString(),
-            'cache-control': 'no-store',
-            'referrer-policy': 'no-referrer',
-            'x-content-type-options': 'nosniff',
-          });
-          res.end();
-        } catch (err) {
-          const msg = formatSafeErrorMessage(err);
-          const html = `<!doctype html><meta charset="utf-8"><title>OAuth Error</title><p>${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
-          await sendDashboardHtml(req, res, 400, html);
-        }
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/connector/oauth/callback') {
-        if (!isSameMachineRequest(req)) {
-          sendJson(res, 403, { error: 'OAuth callback is only allowed from this computer (loopback).' });
-          return;
-        }
-        if (!this._controller.connectorOauthCallback) {
-          sendJson(res, 501, { error: 'Local Connector OAuth is not available.' });
-          return;
-        }
-        const stateParam = parsedUrl.searchParams.get('state') || undefined;
-        const codeParam = parsedUrl.searchParams.get('code') || undefined;
-        const errorParam = parsedUrl.searchParams.get('error') || undefined;
-        const errorDescParam = parsedUrl.searchParams.get('error_description') || undefined;
-        try {
-          const result = await this._controller.connectorOauthCallback({
-            state: stateParam,
-            code: codeParam,
-            error: errorParam,
-            errorDescription: errorDescParam,
-          });
-          this.broadcastState(await this._controller.getStatusSnapshot());
-          res.writeHead(302, {
-            location: `/connector?oauth=ok&id=${encodeURIComponent(result.connectionId)}`,
-            'cache-control': 'no-store',
-            'referrer-policy': 'no-referrer',
-            'x-content-type-options': 'nosniff',
-          });
-          res.end();
-        } catch (err) {
-          const msg = formatSafeErrorMessage(err);
-          const html = `<!doctype html><meta charset="utf-8"><title>OAuth Sign-In Failed</title><p>OAuth sign-in failed: ${escapeHtml(msg)}</p><p><a href="/connector">Back to Local Connector</a></p>`;
-          await sendDashboardHtml(req, res, 400, html);
-        }
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/hub') {
-        const services = this._registry ? this._registry.list().map((s) => s.getStatus()) : [];
-        const [tools, rawSnapshot, readme, version, updateLog] = await Promise.all([
-          this._collectPlaygroundTools(),
-          this._controller.getStatusSnapshot(),
-          loadReadmeHtml(README_PATH, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }),
-          getPackageVersion(),
-          sameMachine && this._controller.getUpdateLogTail
-            ? this._controller.getUpdateLogTail(150).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-        const snapshot = maybeRedactSsrState(rawSnapshot);
-        const rawUpdateStatus = /** @type {Record<string, unknown> | null} */ (
-          (this._controller.getUpdateStatus ? await this._controller.getUpdateStatus() : snapshot.update) ?? null
-        );
-        const updateStatus = rawUpdateStatus ? this._redactForRequest(req, rawUpdateStatus) : null;
-        const releaseObj = /** @type {{ releaseNotes?: string } | null | undefined} */ (updateStatus?.release);
-        const releaseNotesHtml =
-          typeof releaseObj?.releaseNotes === 'string' && releaseObj.releaseNotes.trim()
-            ? renderMarkdownToHtml(releaseObj.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
-            : '';
-        const proxyObj = /** @type {{ paused?: boolean, port?: number } | undefined} */ (snapshot.proxy);
-        const activeTab = normalizeHubTab(parsedUrl.searchParams.get('tab'));
-        const maintenanceStatus = this._controller.getMaintenanceStatus
-          ? await this._controller.getMaintenanceStatus().catch(() => null)
-          : null;
-        const html = renderDeveloperHubView({
-          services,
-          tools,
-          activeTab,
-          readme,
-          runtime: {
-            version,
-            nodeVersion: process.version,
-            osPlatform: os.platform(),
-            osArch: os.arch(),
-            osRelease: os.release(),
-            dashboardPort: this.getPort(),
-            gatewayPort: typeof proxyObj?.port === 'number' ? proxyObj.port : null,
-            enabledServices: services.filter((s) => s.enabled !== false).map((s) => s.id),
-            totalServices: services.length,
-            portableMode: Boolean(snapshot.portableMode),
-          },
-          proxy: proxyObj,
-          update: updateStatus,
-          releaseNotesHtml,
-          updateLog,
-          maintenance: maintenanceStatus,
-          isSameMachine: sameMachine,
-          canRunMaintenance: this._isMaintenanceAuthorized(req),
-        });
-        await sendDashboardHtml(req, res, 200, html, { csp: HUB_HTML_CSP });
-        return;
-      }
-
-      if (method === 'GET' && (pathname === '/playground' || pathname === '/api-docs' || pathname === '/docs')) {
-        const targetTab = pathname === '/playground' ? 'playground' : pathname === '/api-docs' ? 'api' : 'docs';
-        res.writeHead(302, {
-          location: `/hub?tab=${targetTab}`,
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'x-frame-options': 'DENY',
-        });
-        res.end();
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/docs') {
-        const payload = {
-          version: API_DOCS_VERSION,
-          categories: API_DOC_CATEGORIES,
-          endpoints: API_ENDPOINTS,
-        };
-        if (parsedUrl.searchParams.get('download') === '1') {
-          const body = `${JSON.stringify(payload, null, 2)}\n`;
-          res.writeHead(200, {
-            'content-type': 'application/json; charset=utf-8',
-            'content-disposition': 'attachment; filename="local-mcp-api-docs.json"',
-            'content-length': String(Buffer.byteLength(body)),
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-            'x-frame-options': 'DENY',
-          });
-          res.end(body);
-          return;
-        }
-        await sendCompressedJson(req, res, 200, payload, { etag: true });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/playground/tools') {
-        const tools = await this._collectPlaygroundTools();
-        sendJson(res, 200, { tools });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/playground/invoke') {
-        req.setTimeout?.(0);
-        const snap = await this._controller.getStatusSnapshot();
-        const proxyInfo = /** @type {{ paused?: boolean } | undefined} */ (snap?.proxy);
-        if (proxyInfo?.paused) {
-          sendJson(res, 503, { error: 'Server is paused by operator.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const serviceId = typeof body.service === 'string' ? body.service.trim() : '';
-        const toolName = typeof body.tool === 'string' ? body.tool.trim() : '';
-        const toolArgs =
-          body.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments)
-            ? /** @type {Record<string, unknown>} */ (body.arguments)
-            : {};
-        if (!serviceId || !toolName) {
-          sendJson(res, 400, { error: 'service and tool are required.' });
-          return;
-        }
-        const svc = this._registry?.get(serviceId) ?? null;
-        if (!svc) {
-          sendJson(res, 404, { error: `Service "${serviceId}" not found.` });
-          return;
-        }
-        const svcStatus = svc.getStatus();
-        if (!svcStatus.enabled || svcStatus.state === 'stopped' || svcStatus.state === 'paused') {
-          sendJson(res, 503, { error: `Service "${serviceId}" is currently ${svcStatus.state || 'disabled'}.` });
-          return;
-        }
-        const maybeBase = /** @type {{ _dispatchRpc?: Function, scopes?: string[] }} */ (/** @type {unknown} */ (svc));
-        if (typeof maybeBase._dispatchRpc !== 'function') {
-          sendJson(res, 501, { error: `Playground invocation is not supported for "${serviceId}".` });
-          return;
-        }
-        const rpcRes = await maybeBase._dispatchRpc(
-          {
-            jsonrpc: '2.0',
-            id: `pg-${crypto.randomUUID()}`,
-            method: 'tools/call',
-            params: { name: toolName, arguments: toolArgs },
-          },
-          { method: 'token', scopes: [...(svc.scopes ?? [])] },
-          normalizeIp(req.socket?.remoteAddress || '127.0.0.1'),
-          'POST',
-          '/playground'
-        );
-        sendJson(res, 200, rpcRes ?? { error: 'Empty response' });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/terminal/stream') {
-        const streamIp = normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
-        if (
-          this._terminalStreams.size >= MAX_SSE_CLIENTS ||
-          (this._terminalStreamsByIp.get(streamIp) ?? 0) >= MAX_SSE_CLIENTS_PER_IP
-        ) {
-          sendJson(res, 503, { error: 'Too many terminal streams connected.' });
-          return;
-        }
-        const sid = parsedUrl.searchParams.get('id') || '';
-        const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
-          this._registry?.get('terminal')
-        );
-        if (!termSvc?.pty || !sid) {
-          sendJson(res, 404, { error: 'Terminal session not found.' });
-          return;
-        }
-        let replay = '';
-        /** @type {() => void} */
-        let unsub = () => {};
-        let cleaned = false;
-        const cleanup = () => {
-          if (cleaned) return;
-          cleaned = true;
-          unsub();
-          this._terminalStreams.delete(res);
-          this._releaseStreamClient(this._terminalStreamsByIp, res);
-          if (!res.writableEnded && !res.destroyed) {
-            try {
-              res.end();
-            } catch {
-              // Ignore teardown write errors.
-            }
-          }
-        };
-        try {
-          replay = termSvc.pty.getRawBuffer(sid);
-          if (replay && Buffer.byteLength(replay, 'utf8') > MAX_TERMINAL_REPLAY_BYTES) {
-            const buf = Buffer.from(replay, 'utf8');
-            let start = buf.length - MAX_TERMINAL_REPLAY_BYTES;
-            while (start < buf.length && (buf[start] & 0xc0) === 0x80) {
-              start += 1;
-            }
-            replay = buf.subarray(start).toString('utf8');
-          }
-          req.setTimeout?.(0);
-          res.setTimeout(0);
-          res.writeHead(200, {
-            'content-type': 'text/event-stream; charset=utf-8',
-            'cache-control': 'no-cache, no-transform',
-            connection: 'keep-alive',
-            'x-content-type-options': 'nosniff',
-          });
-          this._terminalStreams.add(res);
-          this._trackStreamClient(this._terminalStreamsByIp, streamIp, res);
-          if (replay) {
-            res.write(`event: data\ndata: ${JSON.stringify({ chunk: replay })}\n\n`);
-          }
-          unsub = termSvc.pty.subscribe(sid, (chunk) => {
-            if (cleaned || res.writableEnded || res.destroyed || res.writableLength > MAX_STREAM_BACKPRESSURE_BYTES) {
-              cleanup();
-              return;
-            }
-            try {
-              res.write(`event: data\ndata: ${JSON.stringify({ chunk })}\n\n`);
-            } catch {
-              cleanup();
-            }
-          });
-          req.once('close', cleanup);
-          res.once('close', cleanup);
-          res.once('error', cleanup);
+          decodeURIComponent(pathname);
         } catch {
-          cleanup();
-          if (!res.headersSent) {
-            sendJson(res, 404, { error: `Terminal session "${sid}" not found.` });
-          }
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/input') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: terminal input is restricted to same-machine loopback access.' });
+          sendJson(res, 400, { error: 'Invalid URL encoding.' });
           return;
         }
-        const body = await readJsonBody(req);
-        const sid = typeof body.id === 'string' ? body.id : '';
-        const data = typeof body.data === 'string' ? body.data : '';
-        const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
-          this._registry?.get('terminal')
+      }
+      const routeMatch = this._router.find(/** @type {import('find-my-way').HTTPMethod} */ (method), pathname);
+      if (routeMatch) {
+        const handler = /** @type {(ctx: Record<string, unknown>) => Promise<void> | void} */ (
+          /** @type {unknown} */ (routeMatch.handler)
         );
-        if (!termSvc?.pty || !sid) {
-          sendJson(res, 404, { error: 'Terminal session not found.' });
-          return;
-        }
-        try {
-          await termSvc.pty.writeSession(sid, data, { waitMs: 0 });
-        } catch (err) {
-          const status = getTerminalSessionErrorStatus(err);
-          if (status !== null) {
-            sendJson(res, status, { error: formatSafeErrorMessage(err) });
-            return;
-          }
-          throw err;
-        }
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/resize') {
-        const body = await readJsonBody(req);
-        const sid = typeof body.id === 'string' ? body.id : '';
-        const cols = Math.min(500, Math.max(10, Math.floor(Number(body.cols) || 120)));
-        const rows = Math.min(200, Math.max(4, Math.floor(Number(body.rows) || 32)));
-        const termSvc = /** @type {{ pty?: import('../local-terminal/pty-manager.js').PtyManager } | undefined} */ (
-          this._registry?.get('terminal')
-        );
-        if (!termSvc?.pty || !sid) {
-          sendJson(res, 404, { error: 'Terminal session not found.' });
-          return;
-        }
-        try {
-          termSvc.pty.resizeSession(sid, cols, rows);
-        } catch (err) {
-          const status = getTerminalSessionErrorStatus(err);
-          if (status !== null) {
-            sendJson(res, status, { error: formatSafeErrorMessage(err) });
-            return;
-          }
-          throw err;
-        }
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/status') {
-        const rawStatus = await this._controller.getStatusSnapshot();
-        const status = this._isTrustedLocalRequest(req) ? rawStatus : redactLanStatusPayload(rawStatus);
-        await sendCompressedJson(req, res, 200, status, { etag: true });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/agent/status') {
-        if (!this._controller.getAgentStatus) {
-          sendJson(res, 501, { error: 'Task agent is not enabled.' });
-          return;
-        }
-        const force = parsedUrl.searchParams.get('force') === '1';
-        const agent = await this._controller.getAgentStatus(force);
-        sendJson(res, 200, { ok: true, agent });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/agent/probe') {
-        if (!this._controller.probeAgent) {
-          sendJson(res, 501, { error: 'Task agent is not enabled.' });
-          return;
-        }
-        const status = await this._controller.probeAgent();
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status: this._redactForRequest(req, status) });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/agent/secrets') {
-        if (!this._controller.updateLlmSecrets) {
-          sendJson(res, 501, { error: 'LLM secrets management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const status = await this._controller.updateLlmSecrets(body);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/agent/test') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: agent testing requires loopback or an allowlisted LAN IP.' });
-          return;
-        }
-        if (!this._controller.testAgent) {
-          sendJson(res, 501, { error: 'Task agent testing is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const rawProvider = typeof body.providerId === 'string' ? body.providerId.trim().toLowerCase() : undefined;
-        if (
-          rawProvider !== undefined &&
-          rawProvider !== '' &&
-          !VALID_PROVIDER_SET.has(/** @type {import('./settings-store.js').ToggleableProviderId} */ (rawProvider))
-        ) {
-          sendJson(res, 400, { error: `Unknown providerId "${rawProvider}".` });
-          return;
-        }
-        const providerId = rawProvider
-          ? /** @type {import('./settings-store.js').ToggleableProviderId} */ (rawProvider)
-          : undefined;
-        const result = await this._controller.testAgent(providerId);
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/qr') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: QR code generation for connector URLs is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        const target = parsedUrl.searchParams.get('target') || 'sharedPublicMcp';
-        const allowedTargets = new Set(['sharedPublicMcp', 'sharedLocalMcp']);
-        if (!allowedTargets.has(target)) {
-          sendJson(res, 400, { error: 'Invalid QR target.' });
-          return;
-        }
-        const status = await this._controller.getStatusSnapshot();
-        const urls = /** @type {Record<string, string | null> | undefined} */ (status.urls);
-        const urlValue = urls?.[target];
-        if (!urlValue) {
-          sendJson(res, 404, { error: 'Requested connector URL is currently unavailable.' });
-          return;
-        }
-        const svg = renderSVG(urlValue, { ecc: 'M', border: 2 });
-        res.writeHead(200, {
-          'content-type': 'image/svg+xml; charset=utf-8',
-          'content-length': String(Buffer.byteLength(svg)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'content-security-policy': "default-src 'none'",
+        await handler({
+          req,
+          res,
+          parsedUrl,
+          pathname,
+          method,
+          boundPort,
+          sameMachine,
+          maybeRedactSsrState,
+          routeParams: routeMatch.params,
         });
-        res.end(svg);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/settings/export') {
-        const includeSecrets = parsedUrl.searchParams.get('includeSecrets') === '1';
-        if (includeSecrets && !this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: exporting settings with secrets is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        const data = this._controller.exportSettings
-          ? await this._controller.exportSettings(includeSecrets)
-          : /** @type {Record<string, unknown>} */ ((await this._controller.getStatusSnapshot()).settings ?? {});
-        const body = `${JSON.stringify(data, null, 2)}\n`;
-        const date = new Date().toISOString().slice(0, 10);
-        const filename = `local-mcp-settings-${date}.json`;
-        res.writeHead(200, {
-          'content-type': 'application/json; charset=utf-8',
-          'content-disposition': `attachment; filename="${filename}"`,
-          'content-length': String(Buffer.byteLength(body)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-        });
-        res.end(body);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/settings/import') {
-        req.setTimeout?.(0);
-        const handler = this._controller.applySettings ?? this._controller.updateSettings;
-        if (!handler) {
-          sendJson(res, 501, { error: 'Settings import is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
-        const status = await handler(body);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/backup/export') {
-        req.setTimeout?.(0);
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: encrypted backup export is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
-        const includeSecrets = body.includeSecrets !== false;
-        const snapshot = await this._controller.getStatusSnapshot();
-        const settings = this._controller.exportSettings
-          ? await this._controller.exportSettings(includeSecrets)
-          : /** @type {Record<string, unknown>} */ (snapshot.settings ?? {});
-        const appVersion = String(snapshot.version || '0.0.0');
-        const knownHostKeys = /** @type {Record<string, any>} */ (settings)?.services?.ssh?.knownHostKeys;
-        const envelope = await encryptBackupBundle(
-          {
-            exportedAt: new Date().toISOString(),
-            appVersion,
-            settings,
-            ...(knownHostKeys && typeof knownHostKeys === 'object' ? { knownHostKeys } : {}),
-          },
-          passphrase
-        );
-        const payload = `${JSON.stringify(envelope, null, 2)}
-`;
-        const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-        const filename = `local-mcp-backup-${date}.enc.json`;
-        res.writeHead(200, {
-          'content-type': 'application/json; charset=utf-8',
-          'content-disposition': `attachment; filename="${filename}"`,
-          'content-length': String(Buffer.byteLength(payload)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-        });
-        res.end(payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/backup/inspect') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: encrypted backup inspection is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
-        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
-        const decrypted = await decryptBackupBundle(body.backup, passphrase);
-        const manifest = buildBackupInspectManifest(decrypted, { includeValues: body.includeValues === true });
-        sendJson(res, 200, { ok: true, manifest });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/backup/restore') {
-        req.setTimeout?.(0);
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: encrypted backup restore is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        const handler = this._controller.applySettings ?? this._controller.updateSettings;
-        if (!handler) {
-          sendJson(res, 501, { error: 'Settings restore is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
-        const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
-        const mode = body.mode === 'replace' ? 'replace' : 'merge';
-        const decrypted = await decryptBackupBundle(body.backup, passphrase);
-        const currentSettings = /** @type {Record<string, any>} */ (
-          this._controller.exportSettings
-            ? await this._controller.exportSettings(true)
-            : ((await this._controller.getStatusSnapshot()).settings ?? {})
-        );
-        const nextSettings = prepareBackupRestoreSettings(
-          currentSettings,
-          /** @type {Record<string, any>} */ (decrypted.settings),
-          mode,
-          /** @type {Record<string, unknown> | undefined} */ (decrypted.knownHostKeys)
-        );
-        const status = await handler(nextSettings);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, mode, status });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/audit') {
-        const sp = parsedUrl.searchParams;
-        const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : undefined;
-        const rawOffset = sp.has('offset') ? Number(sp.get('offset')) : undefined;
-        const result = this._auditLog.query({
-          service: sp.get('service') || undefined,
-          tool: sp.get('tool') || undefined,
-          outcome: sp.get('outcome') || undefined,
-          status: sp.get('status') || undefined,
-          q: sp.get('q') || undefined,
-          from: sp.get('from') || undefined,
-          to: sp.get('to') || undefined,
-          limit: rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : undefined,
-          offset: rawOffset !== undefined && Number.isFinite(rawOffset) ? rawOffset : undefined,
-        });
-        await sendCompressedJson(req, res, 200, result, { etag: true });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/telemetry/history') {
-        const sp = parsedUrl.searchParams;
-        const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
-        const service = sp.get('service') || undefined;
-        const rows = this._auditLog.queryTelemetryHistory(Number.isFinite(hours) ? hours : 24, service);
-        await sendCompressedJson(req, res, 200, { hours: Number.isFinite(hours) ? hours : 24, rows }, { etag: true });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/telemetry/tools') {
-        const sp = parsedUrl.searchParams;
-        const hours = sp.has('hours') ? Number(sp.get('hours')) : 24;
-        const service = sp.get('service') || undefined;
-        const rawLimit = sp.has('limit') ? Number(sp.get('limit')) : 15;
-        const hoursVal = Number.isFinite(hours) ? hours : 24;
-        const result = this._auditLog.queryToolTelemetry({
-          hours: hoursVal,
-          service,
-          limit: Number.isFinite(rawLimit) ? rawLimit : 15,
-        });
-        const sinceIso = new Date(Date.now() - Math.max(1, hoursVal) * 3600_000).toISOString();
-        const latencyPercentiles = this._auditLog.getLatencyPercentiles({ service, sinceIso });
-        await sendCompressedJson(req, res, 200, { ...result, latencyPercentiles }, { etag: true });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/clients/connect') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'One-click client config patching is restricted to loopback requests only.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const client = typeof body.client === 'string' ? body.client.trim().toLowerCase() : '';
-        const service =
-          typeof body.service === 'string' && body.service.trim() ? body.service.trim().toLowerCase() : 'shared';
-        const dryRun = body.dryRun !== false;
-        const reveal = body.reveal === true;
-        if (!client) {
-          sendJson(res, 400, {
-            error: 'Field "client" is required (e.g. claude-desktop, cursor, vscode, windsurf, antigravity).',
-          });
-          return;
-        }
-        const statusSnap = await this._controller.getStatusSnapshot();
-        const proxyObj = /** @type {{ port?: number } | undefined} */ (statusSnap.proxy);
-        const gatewayObj = /** @type {{ port?: number, token?: string } | undefined} */ (statusSnap.gateway);
-        const tunnelObj = /** @type {{ publicBaseUrl?: string | null, publicUrl?: string | null } | undefined} */ (
-          statusSnap.tunnel
-        );
-        const gatewayPort =
-          typeof proxyObj?.port === 'number'
-            ? proxyObj.port
-            : typeof gatewayObj?.port === 'number'
-              ? gatewayObj.port
-              : 8932;
-        const publicBaseUrl = tunnelObj?.publicBaseUrl ?? tunnelObj?.publicUrl ?? null;
-        const activeToken = this._isTrustedLocalRequest(req)
-          ? typeof this._controller.getActiveGatewayToken === 'function'
-            ? this._controller.getActiveGatewayToken()
-            : typeof gatewayObj?.token === 'string'
-              ? gatewayObj.token
-              : undefined
-          : undefined;
-        try {
-          const generated = buildClientConfigPayload({
-            client,
-            service,
-            gatewayPort,
-            token: activeToken || undefined,
-            reveal: reveal && this._isTrustedLocalRequest(req),
-            publicBaseUrl,
-          });
-          const targetPath = getDefaultClientConfigPath(client, client === 'cursor' ? { global: true } : undefined);
-          if (dryRun || !targetPath) {
-            sendJson(res, 200, {
-              ok: true,
-              dryRun: true,
-              client,
-              service,
-              targetPath,
-              serverName: generated.serverName,
-              snippet: JSON.stringify(generated.payload, null, 2),
-            });
-            return;
-          }
-          const written = await writeClientConfigFile({
-            targetPath,
-            client,
-            serverName: generated.serverName,
-            rootKey: generated.rootKey,
-            payload: generated.payload,
-            reveal,
-          });
-          sendJson(res, 200, {
-            ok: true,
-            dryRun: false,
-            client,
-            service,
-            targetPath: written.targetPath,
-            backupPath: written.backupPath,
-            serverName: generated.serverName,
-          });
-        } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-        }
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/audit/export') {
-        const format = parsedUrl.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
-        /** @type {import('./audit-store.js').AuditQueryFilter} */
-        const exportFilter = {};
-        const from = parsedUrl.searchParams.get('from') || parsedUrl.searchParams.get('since');
-        const to = parsedUrl.searchParams.get('to') || parsedUrl.searchParams.get('until');
-        const service = parsedUrl.searchParams.get('service');
-        const outcome = parsedUrl.searchParams.get('outcome');
-        const tool = parsedUrl.searchParams.get('tool');
-        const q = parsedUrl.searchParams.get('q');
-        if (from) exportFilter.from = from;
-        if (to) exportFilter.to = to;
-        if (service) exportFilter.service = service;
-        if (outcome) exportFilter.outcome = outcome;
-        if (tool) exportFilter.tool = tool;
-        if (q) exportFilter.q = q;
-        const body = this._auditLog.exportEntries(format, exportFilter);
-        const filename = `local-mcp-audit.${format}`;
-        res.writeHead(200, {
-          'content-type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',
-          'content-disposition': `attachment; filename="${filename}"`,
-          'content-length': String(Buffer.byteLength(body)),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-        });
-        res.end(body);
-        return;
-      }
-
-      const screenshotMatch = method === 'GET' ? /^\/api\/screenshots\/([A-Za-z0-9_-]+)$/.exec(pathname) : null;
-      if (screenshotMatch) {
-        const stored = this._screenshotGallery?.get(screenshotMatch[1]) ?? null;
-        if (!stored) {
-          sendJson(res, 404, { error: 'Screenshot not found.' });
-          return;
-        }
-        const mimeType = String(stored.mimeType || '').toLowerCase();
-        if (!ALLOWED_SCREENSHOT_MIMES.has(mimeType)) {
-          sendJson(res, 415, { error: 'Unsupported screenshot media type.' });
-          return;
-        }
-        res.writeHead(200, {
-          'content-type': mimeType,
-          'content-length': String(stored.buffer.length),
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'content-security-policy': "default-src 'none'; sandbox",
-        });
-        res.end(stored.buffer);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/screenshots/clear') {
-        if (!this._controller.clearScreenshots) {
-          sendJson(res, 501, { error: 'Screenshot gallery is not enabled.' });
-          return;
-        }
-        const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
-        const serviceId =
-          typeof body.serviceId === 'string' && (body.serviceId === 'browser' || body.serviceId === 'desktop')
-            ? body.serviceId
-            : undefined;
-        const status = await this._controller.clearScreenshots(serviceId);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/events') {
-        const sseIp = normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
-        if (
-          this._sseClients.size >= MAX_SSE_CLIENTS ||
-          (this._sseClientsByIp.get(sseIp) ?? 0) >= MAX_SSE_CLIENTS_PER_IP
-        ) {
-          sendJson(res, 503, { error: 'Too many SSE clients connected.' });
-          return;
-        }
-        let cleaned = false;
-        const cleanup = () => {
-          if (cleaned) return;
-          cleaned = true;
-          this._sseClients.delete(res);
-          this._lanSseClients.delete(res);
-          this._releaseStreamClient(this._sseClientsByIp, res);
-          if (!res.writableEnded && !res.destroyed) {
-            try {
-              res.end();
-            } catch {
-              // Ignore teardown write errors.
-            }
-          }
-        };
-        req.once('close', cleanup);
-        res.once('close', cleanup);
-        res.once('error', cleanup);
-        req.setTimeout?.(0);
-        res.setTimeout(0);
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
-          'x-content-type-options': 'nosniff',
-        });
-        res.flushHeaders();
-        res.write(': connected\n\n');
-        if (!req.destroyed && !res.writableEnded && !res.destroyed) {
-          if (!this._isTrustedLocalRequest(req)) {
-            this._lanSseClients.add(res);
-          }
-          this._sseClients.add(res);
-          this._trackStreamClient(this._sseClientsByIp, sseIp, res);
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/pause') {
-        const body = await readJsonBody(req);
-        const paused = typeof body.paused === 'boolean' ? body.paused : undefined;
-        const status = await this._controller.setPaused(paused);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/funnel') {
-        const body = await readJsonBody(req);
-        if (typeof body.enabled !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
-          return;
-        }
-        const status = await this._controller.setFunnelEnabled(body.enabled);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/startup') {
-        if (!this._controller.setStartupEnabled) {
-          sendJson(res, 501, { error: 'Windows startup configuration is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.enabled !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
-          return;
-        }
-        const status = await this._controller.setStartupEnabled(body.enabled);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/settings') {
-        if (!this._controller.updateSettings) {
-          sendJson(res, 501, { error: 'Settings updates are not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (!this._isTrustedLocalRequest(req) && !isUiOnlySettingsPatch(body)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: non-UI settings changes require loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        const status = await this._controller.updateSettings(body);
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status: this._redactForRequest(req, status) });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/approvals') {
-        const status = await this._controller.getStatusSnapshot();
-        const rawPending = Array.isArray(status.approvals) ? status.approvals : [];
-        const pending = this._redactForRequest(req, rawPending);
-        const grants = !this._isTrustedLocalRequest(req)
-          ? []
-          : Array.isArray(status.approvalGrants)
-            ? status.approvalGrants
-            : this._controller.listApprovalGrants
-              ? await this._controller.listApprovalGrants()
-              : [];
-        sendJson(res, 200, { ok: true, pending, grants });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/approvals/grants') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: approval grants are restricted to same-machine loopback access.' });
-          return;
-        }
-        const grants = this._controller.listApprovalGrants ? await this._controller.listApprovalGrants() : [];
-        sendJson(res, 200, { ok: true, grants });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/approvals/grants/revoke-all') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        if (!this._controller.revokeAllApprovalGrants) {
-          sendJson(res, 501, { error: 'Approval grants are not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : undefined;
-        const result = await this._controller.revokeAllApprovalGrants(reason);
-        this.broadcastState(result.status);
-        sendJson(res, 200, { ok: true, revoked: result.revoked, status: result.status });
-        return;
-      }
-
-      const revokeGrantMatch =
-        method === 'POST' ? /^\/api\/approvals\/grants\/([A-Za-z0-9_-]+)\/revoke$/.exec(pathname) : null;
-      if (revokeGrantMatch) {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: revoking approval grants is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        if (!this._controller.revokeApprovalGrant) {
-          sendJson(res, 501, { error: 'Approval grants are not enabled.' });
-          return;
-        }
-        const result = await this._controller.revokeApprovalGrant(revokeGrantMatch[1]);
-        if (!result.found) {
-          sendJson(res, 404, { error: 'Approval grant not found or already expired.' });
-          return;
-        }
-        this.broadcastState(result.status);
-        sendJson(res, 200, { ok: true, status: result.status });
-        return;
-      }
-
-      const approvalMatch = method === 'POST' ? /^\/api\/approvals\/([A-Za-z0-9_-]+)\/decide$/.exec(pathname) : null;
-      if (approvalMatch) {
-        if (!this._controller.decideApproval) {
-          sendJson(res, 501, { error: 'Approval queue is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.approved !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "approved" field.' });
-          return;
-        }
-        const reason = typeof body.reason === 'string' ? body.reason : undefined;
-        /** @type {import('./approval-queue.js').GrantOptions | undefined} */
-        let grantOptions;
-        if (body.grantDurationMs !== undefined) {
-          if (
-            typeof body.grantDurationMs !== 'number' ||
-            !Number.isInteger(body.grantDurationMs) ||
-            body.grantDurationMs < 60_000 ||
-            body.grantDurationMs > 3_600_000
-          ) {
-            sendJson(res, 400, { error: 'grantDurationMs must be an integer between 60000 and 3600000.' });
-            return;
-          }
-          /** @type {number | null | undefined} */
-          let maxUses;
-          if (body.grantMaxUses !== undefined && body.grantMaxUses !== null) {
-            if (
-              typeof body.grantMaxUses !== 'number' ||
-              !Number.isInteger(body.grantMaxUses) ||
-              body.grantMaxUses < 1 ||
-              body.grantMaxUses > 100
-            ) {
-              sendJson(res, 400, { error: 'grantMaxUses must be an integer between 1 and 100.' });
-              return;
-            }
-            maxUses = body.grantMaxUses;
-          }
-          grantOptions = { durationMs: body.grantDurationMs, ...(maxUses !== undefined ? { maxUses } : {}) };
-        }
-        const result = await this._controller.decideApproval(approvalMatch[1], body.approved, reason, grantOptions);
-        if (!result.found) {
-          sendJson(res, 404, { error: 'Approval request not found or already resolved.' });
-          return;
-        }
-        this.broadcastState(result.status);
-        sendJson(res, 200, { ok: true, status: result.status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/token/rotate') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: token rotation is restricted to same-machine loopback access.' });
-          return;
-        }
-        const rotated = await this._controller.rotateToken();
-        const status = await this._controller.getStatusSnapshot();
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, secret: rotated.secret ?? null, status });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/browser/profiles') {
-        if (!this._controller.listBrowserProfiles) {
-          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
-          return;
-        }
-        const engine = parsedUrl.searchParams.get('engine') || undefined;
-        sendJson(res, 200, await this._controller.listBrowserProfiles({ engine }));
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/browser/profiles') {
-        if (!this._controller.createBrowserProfile) {
-          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        try {
-          const result = await this._controller.createBrowserProfile({
-            engine: typeof body.engine === 'string' ? body.engine : undefined,
-            name: typeof body.name === 'string' ? body.name : undefined,
-          });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/browser/profiles/delete') {
-        if (!this._controller.deleteBrowserProfile) {
-          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const engine = typeof body.engine === 'string' ? body.engine : undefined;
-        const name = typeof body.name === 'string' ? body.name : '';
-        try {
-          const result = await this._controller.deleteBrowserProfile({ engine, name });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      const deleteBrowserProfileMatch =
-        method === 'DELETE' ? /^\/api\/browser\/profiles\/([^/]+)$/.exec(pathname) : null;
-      if (deleteBrowserProfileMatch) {
-        if (!this._controller.deleteBrowserProfile) {
-          sendJson(res, 501, { error: 'Browser profile management is not enabled.' });
-          return;
-        }
-        const engine = parsedUrl.searchParams.get('engine') || undefined;
-        try {
-          const name = decodeURIComponent(deleteBrowserProfileMatch[1]);
-          const result = await this._controller.deleteBrowserProfile({ engine, name });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/browser/launch-cdp') {
-        const isLoopback = isSameMachineRequest(req);
-        if (!isLoopback) {
-          sendJson(res, 403, { error: 'Launching local Chrome for CDP is restricted to loopback requests.' });
-          return;
-        }
-        if (!this._controller.launchLocalChromeCdp) {
-          sendJson(res, 501, { error: 'CDP launcher is not enabled.' });
-          return;
-        }
-        const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
-        let port = 9222;
-        if (body.port !== undefined) {
-          if (typeof body.port !== 'number' || !Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
-            sendJson(res, 400, { error: 'Field "port" must be an integer between 1 and 65535.' });
-            return;
-          }
-          port = body.port;
-        }
-        try {
-          const result = await this._controller.launchLocalChromeCdp({ isLoopback, port });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/browser/storage-states') {
-        if (!this._controller.listBrowserStorageStates) {
-          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
-          return;
-        }
-        const engine = parsedUrl.searchParams.get('engine') || undefined;
-        try {
-          const result = await this._controller.listBrowserStorageStates({ engine });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/browser/storage-states/export') {
-        if (!this._controller.exportBrowserStorageState) {
-          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
-          return;
-        }
-        const isLoopback = this._isTrustedLocalRequest(req);
-        if (!isLoopback) {
-          sendJson(res, 403, { error: 'Exporting browser storage state is restricted to loopback requests.' });
-          return;
-        }
-        const engine = parsedUrl.searchParams.get('engine') || undefined;
-        const name = parsedUrl.searchParams.get('name') || '';
-        try {
-          const result = await this._controller.exportBrowserStorageState({ engine, name, isLoopback });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/browser/storage-states/import') {
-        if (!this._controller.importBrowserStorageState) {
-          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
-          return;
-        }
-        const isLoopback = this._isTrustedLocalRequest(req);
-        if (!isLoopback) {
-          sendJson(res, 403, { error: 'Importing browser storage state is restricted to loopback requests.' });
-          return;
-        }
-        const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
-        const engine = typeof body.engine === 'string' ? body.engine : undefined;
-        const name = typeof body.name === 'string' ? body.name : '';
-        try {
-          const result = await this._controller.importBrowserStorageState({
-            engine,
-            name,
-            state: body.state,
-            isLoopback,
-          });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/browser/storage-states/delete') {
-        if (!this._controller.deleteBrowserStorageState) {
-          sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const engine = typeof body.engine === 'string' ? body.engine : undefined;
-        const name = typeof body.name === 'string' ? body.name : '';
-        try {
-          const result = await this._controller.deleteBrowserStorageState({ engine, name });
-          sendJson(res, 200, result);
-        } catch (err) {
-          sendJson(res, 400, { error: formatSafeErrorMessage(err) });
-        }
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/playwright/restart') {
-        const status = await this._controller.restartPlaywright();
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/audit/clear') {
-        const status = await this._controller.clearAuditLog();
-        this.broadcastState(status);
-        sendJson(res, 200, { ok: true, status });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/shared/status') {
-        if (!this._controller.getSharedDashboardState) {
-          sendJson(res, 501, { error: 'Shared multi-service status is not enabled.' });
-          return;
-        }
-        const sharedState = await this._controller.getSharedDashboardState();
-        sendJson(res, 200, this._isTrustedLocalRequest(req) ? sharedState : redactLanStatusPayload(sharedState));
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/shared/settings') {
-        if (!this._controller.updateSharedSettings) {
-          sendJson(res, 501, { error: 'Shared settings updates are not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const result = await this._controller.updateSharedSettings(body);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/webhooks/test') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: webhook testing is restricted to same-machine loopback access.' });
-          return;
-        }
-        if (!this._controller.testWebhooks) {
-          sendJson(res, 501, { error: 'Webhook alerts are not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const targetId = typeof body.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
-        const result = await this._controller.testWebhooks({ ...(targetId ? { targetId } : {}) });
-        sendJson(res, 200, result);
-        return;
-      }
-
-      const svcEnableMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/enable$/.exec(pathname) : null;
-      if (svcEnableMatch) {
-        if (!this._controller.setServiceEnabled) {
-          sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.enabled !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
-          return;
-        }
-        const result = await this._controller.setServiceEnabled(svcEnableMatch[1], body.enabled);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/services/restart-all') {
-        if (!this._controller.restartAllServices) {
-          sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const mode = body.mode === 'full' ? 'full' : 'quick';
-        const result = await this._controller.restartAllServices(mode);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      const svcRestartMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/restart$/.exec(pathname) : null;
-      if (svcRestartMatch) {
-        if (!this._controller.restartService) {
-          sendJson(res, 501, { error: 'Service orchestration is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const mode = body.mode === 'full' ? 'full' : 'quick';
-        const result = await this._controller.restartService(svcRestartMatch[1], mode);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      const svcSelfRepairMatch =
-        method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/self-repair$/.exec(pathname) : null;
-      if (svcSelfRepairMatch) {
-        const serviceId = svcSelfRepairMatch[1];
-        if (!VALID_SELF_REPAIR_SERVICES.has(serviceId)) {
-          sendJson(res, 400, { error: `Unknown service "${serviceId}".` });
-          return;
-        }
-        if (!this._isMaintenanceAuthorized(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: service self-repair requires loopback or enabled LAN access.',
-          });
-          return;
-        }
-        if (!this._controller.runServiceSelfRepair) {
-          sendJson(res, 501, { error: 'Service self-repair is not supported in this mode.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const forceKillPortConflict = body.forceKillPortConflict === true;
-        if (forceKillPortConflict && !this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: force-killing port conflicts requires loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const result = await this._controller.runServiceSelfRepair(serviceId, {
-          isLoopback: this._isTrustedLocalRequest(req),
-          clientIp,
-          forceKillPortConflict,
-          switchPort: body.switchPort === true,
-        });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
-        if (statusCode !== 403 && statusCode !== 409) {
-          this.broadcastState(await this._controller.getStatusSnapshot());
-          this.broadcastEvent('service_self_repair', {
-            serviceId,
-            ok: Boolean(payload.ok),
-            summary: typeof payload.summary === 'string' ? payload.summary : '',
-          });
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      const svcTrayMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/tray$/.exec(pathname) : null;
-      if (svcTrayMatch) {
-        if (!this._controller.setServiceTrayEnabled) {
-          sendJson(res, 501, { error: 'Per-service tray management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.enabled !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
-          return;
-        }
-        const result = await this._controller.setServiceTrayEnabled(svcTrayMatch[1], body.enabled);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      const svcElevatedMatch = method === 'POST' ? /^\/api\/services\/([a-z0-9-]+)\/elevated$/.exec(pathname) : null;
-      if (svcElevatedMatch) {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: toggling Elevated Access is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        if (!this._controller.setServiceElevated) {
-          sendJson(res, 501, { error: 'Elevated Access management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.enabled !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "enabled" field.' });
-          return;
-        }
-        const result = await this._controller.setServiceElevated(svcElevatedMatch[1], body.enabled, {
-          persistTask: Boolean(body.persistTask),
-          includeTerminal: Boolean(body.includeTerminal),
-        });
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/elevated-worker/task') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error:
-              'Forbidden: managing the Elevated Worker Scheduled Task is restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        if (process.platform !== 'win32') {
-          sendJson(res, 400, { error: 'Prompt-free Elevated Worker Scheduled Task is only supported on Windows.' });
-          return;
-        }
-        if (!this._controller.manageElevatedWorkerTask) {
-          sendJson(res, 501, { error: 'Elevated Worker Scheduled Task management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (body.action !== 'install' && body.action !== 'uninstall') {
-          sendJson(res, 400, { error: 'Missing or invalid "action" field ("install" or "uninstall").' });
-          return;
-        }
-        const result = await this._controller.manageElevatedWorkerTask({
-          action: body.action,
-          allowElevatedTerminal: Boolean(body.allowElevatedTerminal),
-        });
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/tunnel/provider') {
-        if (!this._controller.setTunnelProvider) {
-          sendJson(res, 501, { error: 'Tunnel provider switching is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const provider = String(body.provider ?? '');
-        if (
-          provider !== 'tailscale' &&
-          provider !== 'cloudflare-quick' &&
-          provider !== 'cloudflare-named' &&
-          provider !== 'none'
-        ) {
-          sendJson(res, 400, { error: 'Invalid tunnel provider.' });
-          return;
-        }
-        const opts = {
-          cloudflareToken:
-            typeof body.cloudflareToken === 'string' && body.cloudflareToken.trim().length > 0
-              ? body.cloudflareToken.trim()
-              : undefined,
-          clearCloudflareToken: body.clearCloudflareToken === true,
-          cloudflareHostname: typeof body.cloudflareHostname === 'string' ? body.cloudflareHostname : undefined,
-        };
-        const result = await this._controller.setTunnelProvider(provider, opts);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/tunnel/regenerate') {
-        if (!this._controller.regenerateTunnel) {
-          sendJson(res, 501, { error: 'Tunnel regeneration is not enabled.' });
-          return;
-        }
-        const result = await this._controller.regenerateTunnel();
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      const oauthDecideMatch = method === 'POST' ? /^\/api\/oauth\/pending\/([A-Za-z0-9_-]+)$/.exec(pathname) : null;
-      if (oauthDecideMatch) {
-        if (!this._controller.decideOAuth) {
-          sendJson(res, 501, { error: 'OAuth server is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.approve !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing boolean "approve" field.' });
-          return;
-        }
-        const grantedScopes = Array.isArray(body.grantedScopes) ? body.grantedScopes.map(String) : undefined;
-        const result = await this._controller.decideOAuth(oauthDecideMatch[1], body.approve, grantedScopes);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      const oauthRevokeMatch =
-        method === 'POST' ? /^\/api\/oauth\/clients\/([A-Za-z0-9_-]+)\/revoke$/.exec(pathname) : null;
-      if (oauthRevokeMatch) {
-        if (!this._controller.revokeOAuthClient) {
-          sendJson(res, 501, { error: 'OAuth server is not enabled.' });
-          return;
-        }
-        const result = await this._controller.revokeOAuthClient(oauthRevokeMatch[1]);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/keyring/rotate') {
-        if (!this._controller.rotateKeyringKey) {
-          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const keyId = typeof body.keyId === 'string' ? body.keyId : undefined;
-        const revokeOAuth = Boolean(body.revokeOAuth);
-        const result = await this._controller.rotateKeyringKey(keyId, revokeOAuth);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/keyring/add') {
-        if (!this._controller.addKeyringKey) {
-          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Master Key';
-        const allowedServices = Array.isArray(body.allowedServices) ? body.allowedServices.map((s) => String(s)) : null;
-        const allowedScopes = Array.isArray(body.allowedScopes) ? body.allowedScopes.map((s) => String(s)) : null;
-        const result = await this._controller.addKeyringKey(name, allowedServices, allowedScopes);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/keyring/active') {
-        if (!this._controller.setActiveKeyringKey) {
-          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
-          sendJson(res, 400, { error: 'Missing "keyId" field.' });
-          return;
-        }
-        const result = await this._controller.setActiveKeyringKey(body.keyId.trim());
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/keyring/delete') {
-        if (!this._controller.deleteKeyringKey) {
-          sendJson(res, 501, { error: 'Keyring management is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
-          sendJson(res, 400, { error: 'Missing "keyId" field.' });
-          return;
-        }
-        const result = await this._controller.deleteKeyringKey(body.keyId.trim());
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/mounts') {
-        if (!this._controller.replaceFolderMounts) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (!Array.isArray(body.mounts)) {
-          sendJson(res, 400, { error: 'Missing "mounts" array.' });
-          return;
-        }
-        const mounts = body.mounts
-          .filter((m) => m && typeof m === 'object' && typeof m.path === 'string')
-          .map((m) => ({
-            path: String(m.path).trim(),
-            readOnly: Boolean(m.readOnly),
-            ...(typeof m.allowRemoteMcp === 'boolean' ? { allowRemoteMcp: m.allowRemoteMcp } : {}),
-          }));
-        const result = await this._controller.replaceFolderMounts(mounts);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/mounts/pick') {
-        if (!this._controller.pickFolderMount) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const result = await this._controller.pickFolderMount();
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/mounts/add') {
-        if (!this._controller.addFolderMount) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.path !== 'string' || !body.path.trim()) {
-          sendJson(res, 400, { error: 'Missing "path" field.' });
-          return;
-        }
-        const result = await this._controller.addFolderMount(body.path.trim(), Boolean(body.readOnly));
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/mounts/remove') {
-        if (!this._controller.removeFolderMount) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.name !== 'string' || !body.name.trim()) {
-          sendJson(res, 400, { error: 'Missing "name" field.' });
-          return;
-        }
-        const result = await this._controller.removeFolderMount(body.name.trim());
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/security/auth-cooldown/clear') {
-        if (!this._controller.clearAuthCooldown) {
-          sendJson(res, 501, { error: 'Auth cooldown guard is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (
-          typeof body.service !== 'string' ||
-          !body.service.trim() ||
-          typeof body.targetId !== 'string' ||
-          !body.targetId.trim()
-        ) {
-          sendJson(res, 400, { error: 'Missing "service" (string) or "targetId" (string) field.' });
-          return;
-        }
-        const result = this._controller.clearAuthCooldown(body.service.trim(), body.targetId.trim());
-        sendJson(res, 200, { ok: true, ...result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/mounts/remote') {
-        if (!this._controller.setFolderMountAllowRemote) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (typeof body.name !== 'string' || !body.name.trim() || typeof body.allowRemoteMcp !== 'boolean') {
-          sendJson(res, 400, { error: 'Missing "name" (string) or "allowRemoteMcp" (boolean) field.' });
-          return;
-        }
-        const result = await this._controller.setFolderMountAllowRemote(body.name.trim(), body.allowRemoteMcp);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/security') {
-        if (!this._controller.updateFolderSecurity) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        /** @type {{ readOnly?: boolean, secretGuardEnabled?: boolean, requireWriteApproval?: boolean, shellEnabled?: boolean, enableOpenApi?: boolean, disabledTools?: string[] }} */
-        const patch = {};
-        if (typeof body.readOnly === 'boolean') patch.readOnly = body.readOnly;
-        if (typeof body.secretGuardEnabled === 'boolean') patch.secretGuardEnabled = body.secretGuardEnabled;
-        if (typeof body.requireWriteApproval === 'boolean') patch.requireWriteApproval = body.requireWriteApproval;
-        if (typeof body.shellEnabled === 'boolean') patch.shellEnabled = body.shellEnabled;
-        if (typeof body.enableOpenApi === 'boolean') patch.enableOpenApi = body.enableOpenApi;
-        if (Array.isArray(body.disabledTools)) patch.disabledTools = body.disabledTools.map(String);
-        const result = await this._controller.updateFolderSecurity(patch);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/presets') {
-        if (!this._controller.updateFolderPresets) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (!Array.isArray(body.presets)) {
-          sendJson(res, 400, { error: 'Missing "presets" array.' });
-          return;
-        }
-        const result = await this._controller.updateFolderPresets(
-          /** @type {Array<Record<string, unknown>>} */ (body.presets)
-        );
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/presets/run') {
-        if (!this._controller.runFolderPreset) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : '';
-        if (!presetId) {
-          sendJson(res, 400, { error: 'Missing "presetId".' });
-          return;
-        }
-        const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
-        const params =
-          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
-            ? /** @type {Record<string, unknown>} */ (body.params)
-            : undefined;
-        const result = await this._controller.runFolderPreset(presetId, mountName, params);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/folder/presets/suggest') {
-        if (!this._controller.suggestFolderPresets) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const mountName = parsedUrl.searchParams.get('mount') || '';
-        sendJson(res, 200, { ok: true, result: await this._controller.suggestFolderPresets(mountName) });
-        return;
-      }
-
-      const folderJobStopMatch =
-        method === 'POST' ? /^\/api\/folder\/jobs\/([A-Za-z0-9_-]+)\/stop$/.exec(pathname) : null;
-      if (folderJobStopMatch) {
-        if (!this._controller.stopFolderJob) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const result = await this._controller.stopFolderJob(folderJobStopMatch[1]);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/folder/index/rebuild') {
-        if (!this._controller.rebuildFolderIndex) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const mountName = typeof body.mount === 'string' && body.mount.trim() ? body.mount.trim() : undefined;
-        const result = await this._controller.rebuildFolderIndex(mountName);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/folder/snapshots') {
-        if (!this._controller.listFolderSnapshots) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const rawSnaps = await this._controller.listFolderSnapshots();
-        const snapshots = rawSnaps.map((snap) => {
-          const snapId = String(snap.id ?? '');
-          const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
-          const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
-          const hash = crypto.createHash('sha1').update(before).update('\0').update(after).digest('hex').slice(0, 12);
-          let cached = snapId ? this._snapshotDiffCache.get(snapId) : undefined;
-          if (
-            !cached ||
-            cached.beforeLen !== before.length ||
-            cached.afterLen !== after.length ||
-            cached.hash !== hash
-          ) {
-            let addedLines = typeof snap.addedLines === 'number' ? snap.addedLines : 0;
-            let removedLines = typeof snap.removedLines === 'number' ? snap.removedLines : 0;
-            /** @type {string} */
-            let diffText;
-            const totalBytes = Buffer.byteLength(before, 'utf8') + Buffer.byteLength(after, 'utf8');
-            if (totalBytes <= MAX_SNAPSHOT_DIFF_BYTES) {
-              if (typeof snap.addedLines !== 'number' || typeof snap.removedLines !== 'number') {
-                addedLines = 0;
-                removedLines = 0;
-                for (const part of diffLines(before, after)) {
-                  const count = part.count ?? 0;
-                  if (part.added) addedLines += count;
-                  else if (part.removed) removedLines += count;
-                }
-              }
-              const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '');
-              diffText = createTwoFilesPatch(label || 'before', label || 'after', before, after);
-            } else {
-              diffText = '(diff omitted: snapshot exceeds 256 KB)';
-            }
-            cached = {
-              beforeLen: before.length,
-              afterLen: after.length,
-              hash,
-              addedLines,
-              removedLines,
-              diff: diffText,
-            };
-            if (snapId) {
-              if (this._snapshotDiffCache.size >= MAX_SNAPSHOT_DIFF_CACHE_ENTRIES) {
-                const oldestKey = this._snapshotDiffCache.keys().next().value;
-                if (oldestKey !== undefined) this._snapshotDiffCache.delete(oldestKey);
-              }
-              this._snapshotDiffCache.set(snapId, cached);
-            }
-          }
-          return {
-            id: snap.id,
-            timestamp: snap.timestamp,
-            tool: snap.tool,
-            mountName: snap.mountName,
-            relPath: snap.relPath,
-            reverted: Boolean(snap.reverted),
-            addedLines: cached.addedLines,
-            removedLines: cached.removedLines,
-            diff: cached.diff,
-          };
-        });
-        sendJson(res, 200, { snapshots });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/folder/snapshots/diff') {
-        if (!this._controller.listFolderSnapshots) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const snapId = (parsedUrl.searchParams.get('id') || '').trim();
-        if (!snapId) {
-          sendJson(res, 400, { error: 'Query parameter "id" is required.' });
-          return;
-        }
-        const mode = parsedUrl.searchParams.get('mode') === 'unified' ? 'unified' : 'split';
-        const rawSnaps = await this._controller.listFolderSnapshots();
-        const snap = rawSnaps.find((item) => item.id === snapId);
-        if (!snap) {
-          sendJson(res, 404, { error: `Snapshot "${snapId}" not found.` });
-          return;
-        }
-        const before = typeof snap.beforeContent === 'string' ? snap.beforeContent : '';
-        const after = typeof snap.afterContent === 'string' ? snap.afterContent : '';
-        const label = `${snap.mountName || ''}/${snap.relPath || ''}`.replace(/^\/+/, '') || String(snap.id || '');
-        const html = renderStructuredDiffHtml(before, after, { mode });
-        const diffText = createTwoFilesPatch(label, label, before, after);
-        sendJson(res, 200, { ok: true, id: snap.id, mode, label, html, diff: diffText });
-        return;
-      }
-
-      const folderSnapMatch =
-        method === 'POST' ? /^\/api\/folder\/snapshots\/([A-Za-z0-9_-]+)\/(?:revert|rollback)$/.exec(pathname) : null;
-      if (folderSnapMatch) {
-        if (!this._controller.revertFolderSnapshot) {
-          sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const result = await this._controller.revertFolderSnapshot(folderSnapMatch[1], Boolean(body.force));
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/terminal/host-metrics') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: host metrics are restricted to same-machine loopback access.',
-          });
-          return;
-        }
-        const metrics = await collectHostMetrics({
-          diskPath:
-            process.platform === 'win32' && this._controller.getDataDir
-              ? path.parse(this._controller.getDataDir()).root
-              : undefined,
-        });
-        sendJson(res, 200, { ok: true, ...metrics });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/persistent/stop-all') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: stopping persistent shells requires loopback access.' });
-          return;
-        }
-        if (!this._controller.stopAllPersistentTerminalSessions) {
-          sendJson(res, 501, { error: 'Persistent terminal session control is not available.' });
-          return;
-        }
-        await this._controller.stopAllPersistentTerminalSessions();
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/settings') {
-        if (!this._controller.updateTerminalSettings) {
-          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const result = await this._controller.updateTerminalSettings(body);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/presets') {
-        if (!this._controller.updateTerminalPresets) {
-          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        if (!Array.isArray(body.presets)) {
-          sendJson(res, 400, { error: 'Missing "presets" array.' });
-          return;
-        }
-        const result = await this._controller.updateTerminalPresets(
-          /** @type {Array<Record<string, unknown>>} */ (body.presets)
-        );
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/presets/run') {
-        if (!this._controller.runTerminalPreset) {
-          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : '';
-        if (!presetId) {
-          sendJson(res, 400, { error: 'Missing "presetId".' });
-          return;
-        }
-        const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : undefined;
-        const params =
-          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
-            ? /** @type {Record<string, unknown>} */ (body.params)
-            : undefined;
-        const result = await this._controller.runTerminalPreset(presetId, cwd, params);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/terminal/sessions/kill') {
-        if (!this._controller.killTerminalSession) {
-          sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const sid = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-        if (!sid) {
-          sendJson(res, 400, { error: 'Missing "sessionId".' });
-          return;
-        }
-        /** @type {Record<string, unknown>} */
-        let result;
-        try {
-          result = await this._controller.killTerminalSession(sid);
-        } catch (err) {
-          const status = getTerminalSessionErrorStatus(err);
-          if (status !== null) {
-            sendJson(res, status, { error: formatSafeErrorMessage(err) });
-            return;
-          }
-          throw err;
-        }
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/settings') {
-        if (!this._controller.updateDesktopSettings) {
-          sendJson(res, 501, { error: 'Local Desktop service is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const result = await this._controller.updateDesktopSettings(body);
-        this.broadcastState(await this._controller.getStatusSnapshot());
-        sendJson(res, 200, { ok: true, result });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/desktop/remote/devices') {
-        if (!this._controller.listRemoteDesktopDevices) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        const result = await this._controller.listRemoteDesktopDevices();
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/desktop/remote/shares') {
-        if (!this._controller.listRemoteDesktopShares) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        const result = await this._controller.listRemoteDesktopShares();
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/remote/revoke') {
-        if (!this._controller.revokeRemoteDesktopShare) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const shareId = typeof body.shareId === 'string' ? body.shareId.trim() : '';
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const result = await this._controller.revokeRemoteDesktopShare({ shareId, clientIp });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
-        if (statusCode < 400) {
-          this._broadcast('remote_shares_changed', { action: 'revoke', shareId });
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/desktop/remote/logs') {
-        if (!this._controller.getMeshCentralLogs) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        const rawLimit = Number(parsedUrl.searchParams.get('limit') || 100);
-        const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.round(rawLimit))) : 100;
-        const result = await this._controller.getMeshCentralLogs({ limit });
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/remote/launch') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: launching Remote Desktop requires loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        if (!this._controller.launchRemoteDesktop) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const result = await this._controller.launchRemoteDesktop({
-          requestHost: typeof req.headers.host === 'string' ? req.headers.host : null,
-          clientIp,
-        });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/remote/install-agent') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: installing Remote Desktop agent requires loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        if (!this._controller.installRemoteDesktopAgent) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        await readJsonBody(req);
-        const isLoopback = this._isTrustedLocalRequest(req);
-        const result = await this._controller.installRemoteDesktopAgent({ isLoopback });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
-        const { statusCode: _statusCode, ...payload } = result;
-        if (result.ok) {
-          this.broadcastState(await this._controller.getStatusSnapshot());
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/remote/uninstall-agent') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: uninstalling Remote Desktop agent requires loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        if (!this._controller.uninstallRemoteDesktopAgent) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        await readJsonBody(req);
-        const isLoopback = this._isTrustedLocalRequest(req);
-        const result = await this._controller.uninstallRemoteDesktopAgent({ isLoopback });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
-        if (result.ok) {
-          this.broadcastState(await this._controller.getStatusSnapshot());
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/remote/revoke-all') {
-        if (!this._controller.revokeAllRemoteDesktopShares) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        await readJsonBody(req);
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const result = await this._controller.revokeAllRemoteDesktopShares({ clientIp });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 503 : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
-        if (statusCode < 400) {
-          this._broadcast('remote_shares_changed', { action: 'revoke_all' });
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/desktop/remote/restart') {
-        if (!this._controller.restartMeshCentral) {
-          sendJson(res, 501, { error: 'Remote Desktop (MeshCentral) is not enabled.' });
-          return;
-        }
-        await readJsonBody(req);
-        try {
-          const result = await this._controller.restartMeshCentral();
-          this.broadcastState(await this._controller.getStatusSnapshot());
-          sendJson(res, 200, { ok: true, ...result });
-        } catch (err) {
-          const statusCode =
-            err && typeof err === 'object' && 'statusCode' in err && typeof err.statusCode === 'number'
-              ? err.statusCode
-              : 503;
-          sendJson(res, statusCode, { ok: false, error: formatSafeErrorMessage(err) });
-        }
         return;
       }
 
@@ -4080,248 +4370,6 @@ export class DashboardServer {
       if (await handleSshRoutes(routeCtx)) return;
       if (await handleAutomationRoutes(routeCtx)) return;
       if (await handleDownloadRoutes(routeCtx)) return;
-
-      if (method === 'POST' && pathname === '/api/self-repair') {
-        if (!this._controller.runSelfRepair) {
-          sendJson(res, 501, { error: 'Self-repair is not supported in this mode.' });
-          return;
-        }
-        if (!this._isMaintenanceAuthorized(req)) {
-          sendJson(res, 403, { error: 'Forbidden: self-repair requires loopback or enabled LAN access.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const forceKillPortConflict = body.forceKillPortConflict === true;
-        if (forceKillPortConflict && !this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: force-killing port conflicts requires loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const serviceId =
-          typeof body.serviceId === 'string' && body.serviceId.trim() ? body.serviceId.trim() : undefined;
-        const result = await this._controller.runSelfRepair({
-          isLoopback: this._isTrustedLocalRequest(req),
-          clientIp,
-          forceKillPortConflict,
-          switchPort: body.switchPort === true,
-          ...(serviceId ? { serviceId } : {}),
-        });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : 200;
-        const payload = { ...result };
-        delete payload.statusCode;
-        if (statusCode !== 403 && statusCode !== 409) {
-          this.broadcastState(await this._controller.getStatusSnapshot());
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/diagnostics/dismiss') {
-        if (!this._controller.dismissDiagnostics) {
-          sendJson(res, 501, { error: 'Diagnostics dismissal is not supported in this mode.' });
-          return;
-        }
-        const result = await this._controller.dismissDiagnostics();
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/update/status') {
-        if (!this._controller.getUpdateStatus) {
-          const version = await getPackageVersion();
-          sendJson(res, 200, {
-            currentVersion: version,
-            latestVersion: null,
-            updateAvailable: false,
-            release: null,
-            checkedAt: null,
-            fromCache: false,
-            error: null,
-            installMethod: 'manual',
-            checking: false,
-            updating: false,
-            updateCheckEnabled: true,
-            autoUpdateEnabled: false,
-            dismissedUpdateVersion: null,
-            lastError: null,
-          });
-          return;
-        }
-        const status = await this._controller.getUpdateStatus();
-        const rel = /** @type {{ releaseNotes?: string } | null | undefined} */ (status?.release);
-        const releaseNotesHtml =
-          typeof rel?.releaseNotes === 'string' && rel.releaseNotes.trim()
-            ? renderMarkdownToHtml(rel.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
-            : '';
-        sendJson(res, 200, { ...status, releaseNotesHtml });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/update/log') {
-        if (!this._controller.getUpdateLogTail) {
-          sendJson(res, 200, { exists: false, lines: [], text: '', logPath: '' });
-          return;
-        }
-        const rawLines = Number(parsedUrl.searchParams.get('lines') || '150');
-        const maxLines = Number.isFinite(rawLines) ? Math.max(1, Math.min(500, Math.floor(rawLines))) : 150;
-        const logTail = await this._controller.getUpdateLogTail(maxLines);
-        sendJson(res, 200, logTail);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/update/check') {
-        if (!this._controller.checkForUpdates) {
-          sendJson(res, 501, { error: 'Update check is not supported in this mode.' });
-          return;
-        }
-        const status = await this._controller.checkForUpdates({ bypassCache: true });
-        const rel = /** @type {{ releaseNotes?: string } | null | undefined} */ (status?.release);
-        const releaseNotesHtml =
-          typeof rel?.releaseNotes === 'string' && rel.releaseNotes.trim()
-            ? renderMarkdownToHtml(rel.releaseNotes, { repoBaseUrl: GITHUB_REPO_URL, repoBranch: 'main' }).html
-            : '';
-        sendJson(res, 200, { ...status, releaseNotesHtml });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/update/dismiss') {
-        if (!this._controller.dismissUpdate) {
-          sendJson(res, 501, { error: 'Update dismissal is not supported in this mode.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const ver = typeof body?.version === 'string' ? body.version : null;
-        const status = await this._controller.dismissUpdate(ver);
-        sendJson(res, 200, status);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/maintenance/status') {
-        if (!this._controller.getMaintenanceStatus) {
-          sendJson(res, 501, { error: 'Maintenance status is not supported in this mode.' });
-          return;
-        }
-        const status = await this._controller.getMaintenanceStatus();
-        sendJson(res, 200, status);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/maintenance/install') {
-        req.setTimeout?.(0);
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'Forbidden: maintenance operations require loopback or an allowlisted LAN IP.',
-          });
-          return;
-        }
-        if (!this._controller.runMaintenanceInstall) {
-          sendJson(res, 501, { ok: false, error: 'Maintenance install is not supported in this mode.' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const target = typeof body.target === 'string' ? body.target.trim() : '';
-        const force = body.force === true;
-        const clientIp = normalizeIp(req.socket.remoteAddress || '');
-        const result = await this._controller.runMaintenanceInstall(target, {
-          authorized: true,
-          force,
-          clientIp,
-        });
-        const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
-        const { statusCode: _sc, ...payload } = result;
-        if (result.ok) {
-          this.broadcastState(await this._controller.getStatusSnapshot());
-        }
-        sendJson(res, statusCode, payload);
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/update/apply') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: software updates require loopback or an allowlisted LAN IP.' });
-          return;
-        }
-        if (!this._controller.requestUpdate) {
-          sendJson(res, 501, { error: 'Software update is not supported in this mode.' });
-          return;
-        }
-        const result = await this._controller.requestUpdate({ auto: false });
-        if (!result.ok) {
-          sendJson(res, result.statusCode ?? 409, {
-            ok: false,
-            reason: result.reason ?? 'preflight_failed',
-            error: result.error ?? 'Update could not be started.',
-          });
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          targetVersion: result.targetVersion,
-          installMethod: result.installMethod,
-          message: `Updating Local MCP to v${result.targetVersion || 'latest'} and restarting...`,
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/update/nightly') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, { error: 'Forbidden: nightly git updates require loopback or an allowlisted LAN IP.' });
-          return;
-        }
-        if (!this._controller.requestNightlyUpdate) {
-          sendJson(res, 501, { error: 'Nightly commit updates are not supported in this mode.' });
-          return;
-        }
-        const result = await this._controller.requestNightlyUpdate();
-        if (!result.ok) {
-          sendJson(res, result.statusCode ?? 409, {
-            ok: false,
-            reason: result.reason ?? 'preflight_failed',
-            error: result.error ?? 'Nightly update could not be started.',
-          });
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          installMethod: result.installMethod,
-          message: 'Pulling latest commit from origin, rebuilding assets, and restarting...',
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/restart') {
-        if (!this._controller.requestRestart) {
-          sendJson(res, 501, { error: 'Daemon restart is not supported in this mode.' });
-          return;
-        }
-        sendJson(res, 200, { ok: true, message: 'Restarting global daemon and dashboard.' });
-        setTimeout(() => {
-          void Promise.resolve()
-            .then(() => this._controller.requestRestart?.())
-            .catch(() => {});
-        }, 50).unref();
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/shutdown') {
-        if (!this._isTrustedLocalRequest(req)) {
-          sendJson(res, 403, {
-            error: 'Forbidden: shutdown is restricted to same-machine loopback or allowlisted LAN IP access.',
-          });
-          return;
-        }
-        sendJson(res, 200, { ok: true, message: 'Shutting down gracefully.' });
-        setTimeout(() => {
-          void Promise.resolve()
-            .then(() => this._controller.requestShutdown())
-            .catch(() => {});
-        }, 50).unref();
-        return;
-      }
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {

@@ -240,6 +240,7 @@ export class LocalSshService extends McpServiceBase {
   }
 
   async stop() {
+    this._sshClient.closeAll?.();
     await this._tunnelManager.closeAll();
     this.state = 'stopped';
   }

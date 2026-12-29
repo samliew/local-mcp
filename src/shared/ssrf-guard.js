@@ -7,6 +7,7 @@ import { LruCache } from './perf.js';
 import { redactWebhookText } from './webhook-notifier.js';
 
 const DNS_TIMEOUT_MS = 3_000;
+const DNS_CACHE_TTL_MS = 20_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024; // 2 MiB
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_REDIRECTS = 3;
@@ -30,6 +31,29 @@ const BODY_HEADERS_ON_GET_REWRITE = new Set([
 const PINNED_POOL_CACHE = new LruCache(64, 5 * 60_000, (pool) => {
   void pool.close().catch(() => {});
 });
+
+/** @type {LruCache<Array<{ address: string, family: number }>>} */
+const DNS_LOOKUP_CACHE = new LruCache(256, DNS_CACHE_TTL_MS);
+
+/**
+ * Evicts a cached DNS lookup entry for `hostname` (called on connection errors).
+ *
+ * @param {string} hostname
+ */
+export function evictDnsCache(hostname) {
+  const key = String(hostname || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (key) DNS_LOOKUP_CACHE.delete(key);
+}
+
+/**
+ * Clears all cached DNS lookup entries (useful for testing).
+ */
+export function clearDnsCache() {
+  DNS_LOOKUP_CACHE.clear();
+}
 
 /**
  * Returns a keep-alive `undici` `Pool` pinned to a specific validated `(origin, IP)` pair.
@@ -417,6 +441,7 @@ function resolveBlockedLocalPorts(opt) {
  *   allowPrivate?: boolean,
  *   blockedLocalPorts?: Set<number> | (() => Set<number>),
  *   blockMetadataIps?: boolean,
+ *   useDnsCache?: boolean,
  * }} [options]
  * @returns {Promise<{ ok: true, url: URL, resolvedIps: Array<{ address: string, family: number }> } | { ok: false, reason: string }>}
  */
@@ -494,17 +519,26 @@ export async function validateOutboundUrl(rawUrl, options = {}) {
   }
 
   const lookupFn = options.lookupFn ?? lookup;
+  const shouldUseDnsCache = options.useDnsCache !== undefined ? Boolean(options.useDnsCache) : !options.lookupFn;
   /** @type {Array<{ address: string, family: number }>} */
   let records;
-  try {
-    records = await lookupWithTimeout(hostname, lookupFn);
-  } catch (err) {
-    return {
-      ok: false,
-      reason: redactWebhookText(
-        `DNS lookup failed for "${hostname}": ${err instanceof Error ? err.message : String(err)}`
-      ),
-    };
+  const cachedRecords = shouldUseDnsCache ? DNS_LOOKUP_CACHE.get(hostname) : undefined;
+  if (cachedRecords && cachedRecords.length > 0) {
+    records = cachedRecords;
+  } else {
+    try {
+      records = await lookupWithTimeout(hostname, lookupFn);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: redactWebhookText(
+          `DNS lookup failed for "${hostname}": ${err instanceof Error ? err.message : String(err)}`
+        ),
+      };
+    }
+    if (shouldUseDnsCache && records && records.length > 0) {
+      DNS_LOOKUP_CACHE.set(hostname, records);
+    }
   }
 
   if (!records || records.length === 0) {
@@ -703,6 +737,9 @@ export async function pinnedFetch(rawUrl, options = {}) {
         lastIpErr = err instanceof Error ? err : new Error(String(err));
         const code = /** @type {{ code?: string }} */ (lastIpErr).code;
         const isConnectErr = typeof code === 'string' && CONNECT_ERROR_CODES.has(code);
+        if (isConnectErr) {
+          evictDnsCache(targetUrl.hostname);
+        }
         if (!isConnectErr || options.signal?.aborted) {
           break;
         }

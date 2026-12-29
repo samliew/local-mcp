@@ -24,6 +24,12 @@ function extractDashboardApiRoutes(source) {
   /** @type {Set<string>} */
   const routes = new Set();
 
+  // find-my-way routes: `on('GET', '/api/...', ...)`
+  const routerRe = /\bon\(\s*'(GET|POST|DELETE|PUT|PATCH)'\s*,\s*'(\/api\/[^']+)'/g;
+  for (const m of source.matchAll(routerRe)) {
+    routes.add(`${m[1]} ${m[2]}`);
+  }
+
   // Exact routes: `method === 'GET' && pathname === '/api/...'`
   const exactRe = /method\s*===\s*'(GET|POST|DELETE|PUT|PATCH)'\s*&&\s*pathname\s*===\s*'(\/api\/[^']+)'/g;
   for (const m of source.matchAll(exactRe)) {

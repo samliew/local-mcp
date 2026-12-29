@@ -1,5 +1,5 @@
 // @ts-check
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { validateReadOnlySql } from '../../shared/sql-guard.js';
@@ -19,21 +19,6 @@ const EXT_TO_FORMAT = {
   '.xlsx': 'xlsx',
   '.parquet': 'parquet',
 };
-
-/**
- * Returns a `Uint8Array` backed by an exact-sized `ArrayBuffer` suitable for zero-copy transfer.
- *
- * @param {Buffer} buf
- * @returns {Uint8Array}
- */
-function toTransferableUint8Array(buf) {
-  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
-    return new Uint8Array(buf.buffer);
-  }
-  const copy = new Uint8Array(buf.byteLength);
-  copy.set(buf);
-  return copy;
-}
 
 /**
  * Runs a data worker task with a 15 s timeout and caller `AbortSignal` forwarding.
@@ -80,15 +65,16 @@ async function runDataWorker(task, payload, transferList, signal) {
 }
 
 /**
- * Resolves, validates, and reads a tabular file inside a mounted folder.
+ * Resolves and validates a tabular file inside a mounted folder (actual file bytes are read inside the worker).
  *
  * @param {Record<string, any>} ctx
  * @param {{ mount?: string, path: string }} spec
  * @returns {Promise<{
  *   mountName: string,
+ *   mountRoot: string,
+ *   absPath: string,
  *   relPath: string,
  *   format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet',
- *   buffer: Buffer,
  *   size: number,
  * }>}
  */
@@ -118,8 +104,7 @@ async function loadValidatedTabularFile(ctx, spec) {
   if (info.size > MAX_DATA_FILE_BYTES) {
     throw new Error(`File exceeds ${MAX_DATA_FILE_BYTES} byte limit (${info.size} bytes).`);
   }
-  const buffer = await readFile(absPath);
-  return { mountName: mount.name, relPath, format, buffer, size: info.size };
+  return { mountName: mount.name, mountRoot: mount.rootPath, absPath, relPath, format, size: info.size };
 }
 
 /**
@@ -164,17 +149,18 @@ export function createDataTools() {
           mount: typeof args.mount === 'string' ? args.mount : undefined,
           path: String(args.path),
         });
-        const u8 = toTransferableUint8Array(loaded.buffer);
         const result = await runDataWorker(
           'dataInspect',
           {
-            buffer: u8,
+            filePath: loaded.absPath,
+            mountRoot: loaded.mountRoot,
+            maxBytes: MAX_DATA_FILE_BYTES,
             format: loaded.format,
             sheet: typeof args.sheet === 'string' ? args.sheet : undefined,
             delimiter: typeof args.delimiter === 'string' ? args.delimiter : undefined,
             sampleRows: args.sampleRows !== undefined ? Number(args.sampleRows) : 10,
           },
-          [/** @type {ArrayBuffer} */ (u8.buffer)],
+          [],
           ctx?.signal
         );
         return {
@@ -279,10 +265,8 @@ export function createDataTools() {
         }
 
         let totalBytes = 0;
-        /** @type {Array<{ name: string, buffer: Uint8Array, format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet', sheet?: string, delimiter?: string }>} */
+        /** @type {Array<{ name: string, filePath: string, mountRoot: string, maxBytes: number, format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet', sheet?: string, delimiter?: string }>} */
         const workerTables = [];
-        /** @type {ArrayBuffer[]} */
-        const transferList = [];
 
         for (const spec of specs) {
           const loaded = await loadValidatedTabularFile(ctx, { mount: spec.mount, path: spec.path });
@@ -290,11 +274,11 @@ export function createDataTools() {
           if (totalBytes > MAX_TOTAL_QUERY_BYTES) {
             throw new Error(`Combined input files exceed ${MAX_TOTAL_QUERY_BYTES} byte limit.`);
           }
-          const u8 = toTransferableUint8Array(loaded.buffer);
-          transferList.push(/** @type {ArrayBuffer} */ (u8.buffer));
           workerTables.push({
             name: spec.name,
-            buffer: u8,
+            filePath: loaded.absPath,
+            mountRoot: loaded.mountRoot,
+            maxBytes: MAX_DATA_FILE_BYTES,
             format: loaded.format,
             sheet: spec.sheet,
             delimiter: spec.delimiter,
@@ -308,7 +292,7 @@ export function createDataTools() {
             sql: sqlCheck.sql,
             maxRows: args.maxRows !== undefined ? Number(args.maxRows) : 200,
           },
-          transferList,
+          [],
           ctx?.signal
         );
       },

@@ -1,14 +1,43 @@
 // @ts-check
-import { constants as fsConstants, existsSync } from 'node:fs';
-import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import {
+  access,
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { applyPatch, createTwoFilesPatch } from 'diff';
 import ignore from 'ignore';
+import pLimit from 'p-limit';
 import { glob, isDynamicPattern } from 'tinyglobby';
 import { checkSecretGuard } from '../secret-guard.js';
 import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
 import { decodeCursor, encodeCursor } from '../cursor.js';
 import { fileIntelCache } from '../perf.js';
+
+/**
+ * Non-blocking existence check using `fs.promises.access`.
+ *
+ * @param {string} targetPath
+ * @returns {Promise<boolean>}
+ */
+async function pathExists(targetPath) {
+  try {
+    await access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Atomically opens a file for writing with `O_NOFOLLOW` (when supported) to prevent symlink races.
@@ -485,62 +514,71 @@ export function createFsTools() {
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
-        const entries = Array.isArray(args.paths) ? args.paths : [];
+        const entries = Array.isArray(args.paths) ? args.paths.slice(0, 20) : [];
+        const limit = pLimit(8);
+        const rawResults = await Promise.all(
+          entries.map((item) =>
+            limit(async () => {
+              const p = typeof item === 'string' ? item : String(item?.path ?? '');
+              const rawStart =
+                typeof item === 'object' && item && item.startLine !== undefined ? Number(item.startLine) : 1;
+              const rawEnd = typeof item === 'object' && item && item.endLine !== undefined ? Number(item.endLine) : 0;
+              if (!Number.isInteger(rawStart) || rawStart < 1) {
+                return { path: p, error: 'startLine must be a positive integer >= 1.' };
+              }
+              if (rawEnd !== 0 && (!Number.isInteger(rawEnd) || rawEnd < rawStart)) {
+                return { path: p, error: 'endLine must be a positive integer >= startLine.' };
+              }
+              const startLine = rawStart;
+              const endLine = rawEnd;
+              try {
+                const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+                  mount: typeof args.mount === 'string' ? args.mount : undefined,
+                  path: p,
+                  mustExist: true,
+                });
+                const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
+                if (guard.blocked) {
+                  return { path: p, error: guard.reason };
+                }
+                const st = await stat(absPath);
+                if (st.size > MAX_SAFE_READ_BYTES) {
+                  return { path: p, error: `File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).` };
+                }
+                const rawBuf = await readFile(absPath);
+                if (rawBuf.includes(0)) {
+                  return { path: p, error: 'Binary file detected (contains NUL bytes).' };
+                }
+                const raw = rawBuf.toString('utf8');
+                let content = raw;
+                if (startLine > 1 || endLine > 0) {
+                  const lines = raw.split(/\r?\n/);
+                  const end = endLine > 0 ? Math.min(lines.length, endLine) : lines.length;
+                  content = lines.slice(Math.max(0, startLine - 1), end).join('\n');
+                }
+                return { mount: mount.name, path: relPath, content, byteLen: Buffer.byteLength(content, 'utf8') };
+              } catch (err) {
+                return { path: p, error: err instanceof Error ? err.message : String(err) };
+              }
+            })
+          )
+        );
         const results = [];
         let totalBudgetUsed = 0;
-        for (const item of entries.slice(0, 20)) {
-          const p = typeof item === 'string' ? item : String(item?.path ?? '');
-          const rawStart =
-            typeof item === 'object' && item && item.startLine !== undefined ? Number(item.startLine) : 1;
-          const rawEnd = typeof item === 'object' && item && item.endLine !== undefined ? Number(item.endLine) : 0;
-          if (!Number.isInteger(rawStart) || rawStart < 1) {
-            results.push({ path: p, error: 'startLine must be a positive integer >= 1.' });
+        for (const res of rawResults) {
+          if ('error' in res) {
+            results.push(res);
             continue;
           }
-          if (rawEnd !== 0 && (!Number.isInteger(rawEnd) || rawEnd < rawStart)) {
-            results.push({ path: p, error: 'endLine must be a positive integer >= startLine.' });
-            continue;
-          }
-          const startLine = rawStart;
-          const endLine = rawEnd;
-          try {
-            const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
-              mount: typeof args.mount === 'string' ? args.mount : undefined,
-              path: p,
-              mustExist: true,
+          if (totalBudgetUsed + res.byteLen > READ_FILES_TOTAL_BUDGET) {
+            results.push({
+              path: res.path,
+              error: `Response byte budget (${READ_FILES_TOTAL_BUDGET} bytes) exceeded.`,
             });
-            const guard = checkSecretGuard(relPath, { enabled: sgEnabled });
-            if (guard.blocked) {
-              results.push({ path: p, error: guard.reason });
-              continue;
-            }
-            const st = await stat(absPath);
-            if (st.size > MAX_SAFE_READ_BYTES) {
-              results.push({ path: p, error: `File exceeds maximum safe read size (${MAX_SAFE_READ_BYTES} bytes).` });
-              continue;
-            }
-            const rawBuf = await readFile(absPath);
-            if (rawBuf.includes(0)) {
-              results.push({ path: p, error: 'Binary file detected (contains NUL bytes).' });
-              continue;
-            }
-            const raw = rawBuf.toString('utf8');
-            let content = raw;
-            if (startLine > 1 || endLine > 0) {
-              const lines = raw.split(/\r?\n/);
-              const end = endLine > 0 ? Math.min(lines.length, endLine) : lines.length;
-              content = lines.slice(Math.max(0, startLine - 1), end).join('\n');
-            }
-            const byteLen = Buffer.byteLength(content, 'utf8');
-            if (totalBudgetUsed + byteLen > READ_FILES_TOTAL_BUDGET) {
-              results.push({ path: p, error: `Response byte budget (${READ_FILES_TOTAL_BUDGET} bytes) exceeded.` });
-              continue;
-            }
-            totalBudgetUsed += byteLen;
-            results.push({ mount: mount.name, path: relPath, content });
-          } catch (err) {
-            results.push({ path: p, error: err instanceof Error ? err.message : String(err) });
+            continue;
           }
+          totalBudgetUsed += res.byteLen;
+          results.push({ mount: res.mount, path: res.path, content: res.content });
         }
         return { files: results };
       },
@@ -576,7 +614,7 @@ export function createFsTools() {
         const cachedOutline = /** @type {unknown[] | undefined} */ (fileIntelCache.get(outlineKey));
         if (cachedOutline) return { mount: mount.name, path: relPath, symbols: cachedOutline };
         const content = await readFile(absPath, 'utf8');
-        const symbols = extractAstOutline(content, relPath);
+        const symbols = extractAstOutline(content, relPath, { absPath, mtimeMs: st.mtimeMs, size: st.size });
         fileIntelCache.set(outlineKey, symbols);
         return { mount: mount.name, path: relPath, symbols };
       },
@@ -618,7 +656,7 @@ export function createFsTools() {
           const rawBuf = await readFile(absPath);
           if (rawBuf.includes(0)) throw new Error('Cannot read symbols from binary file (contains NUL bytes).');
           const content = utf8FatalDecoder.decode(rawBuf);
-          matches = extractSymbolBodies(content, relPath, symbol);
+          matches = extractSymbolBodies(content, relPath, symbol, { absPath, mtimeMs: st.mtimeMs, size: st.size });
           fileIntelCache.set(symbolKey, matches);
         }
         return { mount: mount.name, path: relPath, symbol, matches };
@@ -1014,7 +1052,7 @@ export function createFsTools() {
         });
         if (guard.blocked) throw new Error(guard.reason);
 
-        const existedBefore = existsSync(absPath);
+        const existedBefore = await pathExists(absPath);
         const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
         const afterContent = String(args.content ?? '');
         let targetAbsPath = absPath;
@@ -1136,7 +1174,7 @@ export function createFsTools() {
             enabled: liveSec.secretGuardEnabled !== false,
           });
           if (guard.blocked) throw new Error(guard.reason);
-          const existedBefore = existsSync(absPath);
+          const existedBefore = await pathExists(absPath);
           const beforeContent = existedBefore ? await readSnapshotTextIfSafe(absPath) : null;
           const afterContent = String(item.content ?? '');
           await mkdir(path.dirname(absPath), { recursive: true });

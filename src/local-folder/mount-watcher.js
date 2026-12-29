@@ -38,6 +38,7 @@ export const DEFAULT_LIST_CHANGED_DEBOUNCE_MS = 250;
  * @property {WatcherSubscription | null} subscription
  * @property {(relPath: string, isDir?: boolean) => boolean} gitignore
  * @property {Set<string> | null} files
+ * @property {string[] | null} sortedFiles
  * @property {Promise<string[] | null> | null} indexPromise
  * @property {number} generation
  * @property {boolean} overflowed
@@ -115,6 +116,8 @@ export class MountWatcherManager {
     this._entries = new Map();
     /** @type {Map<string, SubscribedUriEntry>} */
     this._subscribedUris = new Map();
+    /** @type {Map<string, Set<string>>} */
+    this._urisByNormKey = new Map();
     /** @type {Map<string, NodeJS.Timeout>} */
     this._updateTimers = new Map();
     /** @type {NodeJS.Timeout | null} */
@@ -269,6 +272,7 @@ export class MountWatcherManager {
         subscription: null,
         gitignore,
         files: null,
+        sortedFiles: null,
         indexPromise: null,
         generation: 0,
         overflowed: false,
@@ -324,6 +328,7 @@ export class MountWatcherManager {
         const entries = Array.from(this._entries.values());
         this._entries.clear();
         this._subscribedUris.clear();
+        this._urisByNormKey.clear();
         await Promise.all(entries.map((e) => e.subscription?.unsubscribe().catch(() => {})));
         this._backend = 'inactive';
       });
@@ -353,18 +358,33 @@ export class MountWatcherManager {
       throw new Error(`Too many resource subscriptions (max ${this._maxSubscribedUris}).`);
     }
     const normRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const normKey = makeNormKey(mountName, normRel);
     this._subscribedUris.set(uri, {
       uri,
       mountName,
       relPath: normRel,
-      normKey: makeNormKey(mountName, normRel),
+      normKey,
     });
+    let set = this._urisByNormKey.get(normKey);
+    if (!set) {
+      set = new Set();
+      this._urisByNormKey.set(normKey, set);
+    }
+    set.add(uri);
   }
 
   /**
    * @param {string} uri
    */
   unsubscribeUri(uri) {
+    const existing = this._subscribedUris.get(uri);
+    if (existing) {
+      const set = this._urisByNormKey.get(existing.normKey);
+      if (set) {
+        set.delete(uri);
+        if (set.size === 0) this._urisByNormKey.delete(existing.normKey);
+      }
+    }
     this._subscribedUris.delete(uri);
     const timer = this._updateTimers.get(uri);
     if (timer) {
@@ -384,6 +404,7 @@ export class MountWatcherManager {
       if (entry) {
         entry.generation += 1;
         entry.files = null;
+        entry.sortedFiles = null;
         entry.indexPromise = null;
         entry.overflowed = false;
       }
@@ -392,6 +413,7 @@ export class MountWatcherManager {
     for (const entry of this._entries.values()) {
       entry.generation += 1;
       entry.files = null;
+      entry.sortedFiles = null;
       entry.indexPromise = null;
       entry.overflowed = false;
     }
@@ -414,7 +436,10 @@ export class MountWatcherManager {
       return null;
     }
     if (entry.files) {
-      return Array.from(entry.files).sort();
+      if (!entry.sortedFiles) {
+        entry.sortedFiles = Array.from(entry.files).sort();
+      }
+      return entry.sortedFiles.slice();
     }
     if (!entry.indexPromise) {
       /** @type {Promise<string[] | null>} */
@@ -524,7 +549,8 @@ export class MountWatcherManager {
       return null;
     }
     entry.files = collected;
-    return Array.from(collected).sort();
+    entry.sortedFiles = Array.from(collected).sort();
+    return entry.sortedFiles.slice();
   }
 
   /**
@@ -556,6 +582,7 @@ export class MountWatcherManager {
         entry.generation += 1;
         entry.gitignore = await loadGitignoreFilter(entry.rootPath);
         entry.files = null;
+        entry.sortedFiles = null;
         entry.indexPromise = null;
         entry.overflowed = false;
         listChanged = true;
@@ -577,23 +604,27 @@ export class MountWatcherManager {
             if (safe.ok && safe.isDir) {
               entry.generation += 1;
               entry.files = null;
+              entry.sortedFiles = null;
               entry.indexPromise = null;
               entry.overflowed = false;
             } else if (safe.ok && safe.isFile && entry.files && !entry.gitignore(safe.canonicalRel, false)) {
               entry.files.add(safe.canonicalRel);
+              entry.sortedFiles = null;
               if (entry.files.size > this._maxIndexedFiles) {
                 entry.overflowed = true;
                 entry.files = null;
               }
             }
           } else if (ev.type === 'delete') {
-            entry.files.delete(relPath);
+            let mutated = entry.files.delete(relPath);
             const prefix = `${relPath}/`;
             for (const existing of Array.from(entry.files)) {
               if (existing.startsWith(prefix)) {
                 entry.files.delete(existing);
+                mutated = true;
               }
             }
+            if (mutated) entry.sortedFiles = null;
           }
         } else if (entry.indexPromise && (ev.type === 'create' || ev.type === 'delete')) {
           // A create/delete occurred while an index walk was in flight; invalidate so it won't commit stale data.
@@ -603,9 +634,10 @@ export class MountWatcherManager {
       }
 
       const evKey = makeNormKey(mountName, relPath);
-      for (const sub of this._subscribedUris.values()) {
-        if (sub.normKey === evKey) {
-          this._scheduleResourceUpdated(sub.uri);
+      const matchedUris = this._urisByNormKey.get(evKey);
+      if (matchedUris) {
+        for (const uri of matchedUris) {
+          this._scheduleResourceUpdated(uri);
         }
       }
 

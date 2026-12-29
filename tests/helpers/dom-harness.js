@@ -628,7 +628,7 @@ const CLIENT_BUNDLE_MAP = {
  */
 export function expandDashboardClientBundles(html) {
   return String(html).replace(
-    /<script\s+src="(\/assets\/(?:dashboard-shell|shared-dashboard|browser-dashboard|service-dashboard)\.bundle\.js)"[^>]*><\/script>/gi,
+    /<script\s+src="(\/assets\/(?:dashboard-shell|shared-dashboard|browser-dashboard|service-dashboard)\.bundle\.js)(?:\?[^"]*)?"[^>]*><\/script>/gi,
     (_m, url) => `<script>\n${CLIENT_BUNDLE_MAP[url] || ''}\n</script>`
   );
 }

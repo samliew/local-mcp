@@ -136,7 +136,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.ok(idxSecurity < idxAgent, 'Expected sec-security before sec-agent');
 
     // Verify renderDashboardShell integration and default navItems
-    assert.match(html, /href="\/assets\/common\.css"/);
+    assert.match(html, /href="\/assets\/common\.css(?:\?v=[0-9a-f]{8})?"/);
     assert.match(html, /Local MCP Dashboard/);
     assert.match(html, /href="\/browser"/);
     assert.match(html, /href="\/folder"/);
@@ -171,7 +171,7 @@ describe('Dashboard UI markup and inline script contract', () => {
     assert.ok(!html.includes('in <strong>API Keys</strong>'), 'Legacy API Keys reference should be removed');
 
     assert.ok(!html.includes('<style>'), 'Expected no redundant inline <style> block');
-    assert.match(html, /href="\/assets\/common\.css"/);
+    assert.match(html, /href="\/assets\/common\.css(?:\?v=[0-9a-f]{8})?"/);
     const commonCss = fs.readFileSync(path.join(process.cwd(), 'src/shared/css/dist/common.css'), 'utf8');
     const fontMatches = [...commonCss.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)];
     assert.ok(fontMatches.length > 0, 'Expected CSS font-size declarations in common.css');

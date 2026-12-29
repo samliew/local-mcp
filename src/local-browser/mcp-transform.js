@@ -38,6 +38,48 @@ const SCREENSHOT_MIME_BY_EXT = new Map([
  * @param {string[]} allowedRoots
  * @returns {Promise<string | null>}
  */
+const REAL_ROOT_CACHE_TTL_MS = 30_000;
+/** @type {Map<string, { value: string | null, expiresAt: number }>} */
+const realRootCache = new Map();
+
+/**
+ * Resolves and TTL-caches `realpath(path.resolve(root))` for allowed output roots.
+ *
+ * @param {string[]} allowedRoots
+ * @returns {Promise<string[]>}
+ */
+async function resolveCachedRealRoots(allowedRoots) {
+  const now = Date.now();
+  /** @type {string[]} */
+  const realRoots = [];
+  await Promise.all(
+    allowedRoots.map(async (root) => {
+      if (!root || typeof root !== 'string') return;
+      const resolved = path.resolve(root);
+      const cached = realRootCache.get(resolved);
+      if (cached && now < cached.expiresAt) {
+        if (cached.value) realRoots.push(cached.value);
+        return;
+      }
+      try {
+        const rp = await realpath(resolved);
+        realRootCache.set(resolved, { value: rp, expiresAt: now + REAL_ROOT_CACHE_TTL_MS });
+        realRoots.push(rp);
+      } catch {
+        realRootCache.set(resolved, { value: null, expiresAt: now + 5_000 });
+      }
+    })
+  );
+  return realRoots;
+}
+
+/**
+ * Resolves `rawFilePath` and returns its canonical real path if it is contained within `allowedRoots`.
+ *
+ * @param {string} rawFilePath
+ * @param {string[]} allowedRoots
+ * @returns {Promise<string | null>}
+ */
 export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
   if (!rawFilePath || typeof rawFilePath !== 'string' || rawFilePath.includes('\0')) {
     return null;
@@ -46,16 +88,7 @@ export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
     return null;
   }
 
-  /** @type {string[]} */
-  const realRoots = [];
-  for (const root of allowedRoots) {
-    if (!root || typeof root !== 'string') continue;
-    try {
-      realRoots.push(await realpath(path.resolve(root)));
-    } catch {
-      // Ignore non-existent or inaccessible roots.
-    }
-  }
+  const realRoots = await resolveCachedRealRoots(allowedRoots);
   if (realRoots.length === 0) {
     return null;
   }
@@ -125,26 +158,32 @@ export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_AL
     while ((m = re.exec(text)) !== null) {
       matches.push({ full: m[1], filePath: m[2].trim() });
     }
-    for (const item of matches) {
-      const rawExt = path.extname(item.filePath).toLowerCase();
-      if (rawExt !== '.yml' && rawExt !== '.yaml') continue;
-      const safePath = await resolveSafePathWithinRoots(item.filePath, allowedRoots);
-      if (!safePath) continue;
-      const ext = path.extname(safePath).toLowerCase();
-      if (ext !== '.yml' && ext !== '.yaml') continue;
-      try {
-        const info = await stat(safePath);
-        if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) continue;
-        let yaml = (await readFile(safePath, 'utf8')).trim();
-        if (!yaml) continue;
-        if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
-          yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
+    const resolvedSnaps = await Promise.all(
+      matches.map(async (item) => {
+        const rawExt = path.extname(item.filePath).toLowerCase();
+        if (rawExt !== '.yml' && rawExt !== '.yaml') return null;
+        const safePath = await resolveSafePathWithinRoots(item.filePath, allowedRoots);
+        if (!safePath) return null;
+        const ext = path.extname(safePath).toLowerCase();
+        if (ext !== '.yml' && ext !== '.yaml') return null;
+        try {
+          const info = await stat(safePath);
+          if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) return null;
+          let yaml = (await readFile(safePath, 'utf8')).trim();
+          if (!yaml) return null;
+          if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
+            yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
+          }
+          return { full: item.full, yaml };
+        } catch {
+          return null;
         }
-        next = next.replace(item.full, () => `${item.full}\n\`\`\`yaml\n${yaml}\n\`\`\``);
-        changed = true;
-      } catch {
-        // Ignore missing or unreadable snapshot files.
-      }
+      })
+    );
+    for (const r of resolvedSnaps) {
+      if (!r) continue;
+      next = next.replace(r.full, () => `${r.full}\n\`\`\`yaml\n${r.yaml}\n\`\`\``);
+      changed = true;
     }
   }
 
@@ -156,26 +195,32 @@ export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_AL
     while ((lm = logRe.exec(text)) !== null) {
       logMatches.push({ full: lm[1], filePath: lm[2].trim() });
     }
-    for (const item of logMatches) {
-      const rawExt = path.extname(item.filePath).toLowerCase();
-      if (rawExt !== '.log' && rawExt !== '.txt') continue;
-      const safePath = await resolveSafePathWithinRoots(item.filePath, allowedRoots);
-      if (!safePath) continue;
-      const ext = path.extname(safePath).toLowerCase();
-      if (ext !== '.log' && ext !== '.txt') continue;
-      try {
-        const info = await stat(safePath);
-        if (!info.isFile() || info.size === 0 || info.size > 256 * 1024) continue;
-        const rawLog = (await readFile(safePath, 'utf8')).trim();
-        if (!rawLog) continue;
-        const lines = rawLog.split(/\r?\n/).slice(-25).join('\n');
-        const body =
-          lines.length > MAX_INLINE_LOG_CHARS ? `${lines.slice(-MAX_INLINE_LOG_CHARS)}\n# ... (truncated)` : lines;
-        next = next.replace(item.full, () => `${item.full}\n\`\`\`log\n${body}\n\`\`\``);
-        changed = true;
-      } catch {
-        // Ignore missing or unreadable console log files.
-      }
+    const resolvedLogs = await Promise.all(
+      logMatches.map(async (item) => {
+        const rawExt = path.extname(item.filePath).toLowerCase();
+        if (rawExt !== '.log' && rawExt !== '.txt') return null;
+        const safePath = await resolveSafePathWithinRoots(item.filePath, allowedRoots);
+        if (!safePath) return null;
+        const ext = path.extname(safePath).toLowerCase();
+        if (ext !== '.log' && ext !== '.txt') return null;
+        try {
+          const info = await stat(safePath);
+          if (!info.isFile() || info.size === 0 || info.size > 256 * 1024) return null;
+          const rawLog = (await readFile(safePath, 'utf8')).trim();
+          if (!rawLog) return null;
+          const lines = rawLog.split(/\r?\n/).slice(-25).join('\n');
+          const body =
+            lines.length > MAX_INLINE_LOG_CHARS ? `${lines.slice(-MAX_INLINE_LOG_CHARS)}\n# ... (truncated)` : lines;
+          return { full: item.full, body };
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const r of resolvedLogs) {
+      if (!r) continue;
+      next = next.replace(r.full, () => `${r.full}\n\`\`\`log\n${r.body}\n\`\`\``);
+      changed = true;
     }
   }
 

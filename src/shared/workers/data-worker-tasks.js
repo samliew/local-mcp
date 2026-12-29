@@ -1,4 +1,6 @@
 // @ts-check
+import { readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { quoteSqliteIdent, validateReadOnlySql } from '../sql-guard.js';
 
 const MAX_PARSE_ROWS = 100_000;
@@ -7,6 +9,53 @@ const MAX_SAMPLE_ROWS = 50;
 const DEFAULT_QUERY_ROWS = 200;
 const MAX_QUERY_ROWS = 1_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
+
+/**
+ * Converts a `Uint8Array` or `ArrayBuffer` into an exact-length `Uint8Array`.
+ *
+ * @param {Uint8Array | ArrayBuffer} input
+ * @returns {Uint8Array}
+ */
+/**
+ * Reads a file inside the worker thread after re-verifying `realpath` containment within `mountRoot`.
+ *
+ * @param {string} filePath
+ * @param {string} mountRoot
+ * @param {number} [maxBytes=26214400]
+ * @returns {Promise<Uint8Array>}
+ */
+async function readVerifiedFileInWorker(filePath, mountRoot, maxBytes = 25 * 1024 * 1024) {
+  const [realRoot, realFile] = await Promise.all([realpath(mountRoot), realpath(filePath)]);
+  const rel = path.relative(realRoot, realFile);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('File path escaped mounted root during worker verification.');
+  }
+  const info = await stat(realFile);
+  if (!info.isFile()) {
+    throw new Error('Target path is not a regular file.');
+  }
+  if (info.size > maxBytes) {
+    throw new Error(`File exceeds ${maxBytes} byte limit (${info.size} bytes).`);
+  }
+  const buf = await readFile(realFile);
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+/**
+ * Resolves a worker input buffer or verified file path to a `Uint8Array`.
+ *
+ * @param {{ buffer?: Uint8Array | ArrayBuffer, filePath?: string, mountRoot?: string, maxBytes?: number }} input
+ * @returns {Promise<Uint8Array>}
+ */
+async function resolveWorkerBytes(input) {
+  if (input.buffer) {
+    return toUint8Array(input.buffer);
+  }
+  if (input.filePath && input.mountRoot) {
+    return readVerifiedFileInWorker(input.filePath, input.mountRoot, input.maxBytes);
+  }
+  throw new Error('Worker task requires either buffer or filePath + mountRoot.');
+}
 
 /**
  * Converts a `Uint8Array` or `ArrayBuffer` into an exact-length `Uint8Array`.
@@ -140,7 +189,10 @@ function deduplicateColumns(rawNames) {
  * Parses a tabular file buffer into rows, column names, and format metadata.
  *
  * @param {{
- *   buffer: Uint8Array | ArrayBuffer,
+ *   buffer?: Uint8Array | ArrayBuffer,
+ *   filePath?: string,
+ *   mountRoot?: string,
+ *   maxBytes?: number,
  *   format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet',
  *   sheet?: string,
  *   delimiter?: string,
@@ -157,7 +209,7 @@ function deduplicateColumns(rawNames) {
  * }>}
  */
 export async function parseTabularBuffer(opts) {
-  const u8 = toUint8Array(opts.buffer);
+  const u8 = await resolveWorkerBytes(opts);
   const rowCap = Math.min(MAX_PARSE_ROWS, Math.max(1, Number(opts.maxRows ?? MAX_PARSE_ROWS)));
 
   if (opts.format === 'csv' || opts.format === 'tsv') {
@@ -331,7 +383,10 @@ export async function parseTabularBuffer(opts) {
  * row count, and bounded sample rows.
  *
  * @param {{
- *   buffer: Uint8Array | ArrayBuffer,
+ *   buffer?: Uint8Array | ArrayBuffer,
+ *   filePath?: string,
+ *   mountRoot?: string,
+ *   maxBytes?: number,
  *   format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet',
  *   sheet?: string,
  *   delimiter?: string,
@@ -351,6 +406,9 @@ export async function dataInspect(payload) {
   const sampleLimit = Math.min(MAX_SAMPLE_ROWS, Math.max(0, Number(payload.sampleRows ?? DEFAULT_SAMPLE_ROWS)));
   const parsed = await parseTabularBuffer({
     buffer: payload.buffer,
+    filePath: payload.filePath,
+    mountRoot: payload.mountRoot,
+    maxBytes: payload.maxBytes,
     format: payload.format,
     sheet: payload.sheet,
     delimiter: payload.delimiter,
@@ -387,7 +445,10 @@ export async function dataInspect(payload) {
  * @param {{
  *   tables: Array<{
  *     name: string,
- *     buffer: Uint8Array | ArrayBuffer,
+ *     buffer?: Uint8Array | ArrayBuffer,
+ *     filePath?: string,
+ *     mountRoot?: string,
+ *     maxBytes?: number,
  *     format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet',
  *     sheet?: string,
  *     delimiter?: string,
@@ -427,6 +488,9 @@ export async function dataQuery(payload) {
       }
       const parsed = await parseTabularBuffer({
         buffer: tbl.buffer,
+        filePath: tbl.filePath,
+        mountRoot: tbl.mountRoot,
+        maxBytes: tbl.maxBytes,
         format: tbl.format,
         sheet: tbl.sheet,
         delimiter: tbl.delimiter,

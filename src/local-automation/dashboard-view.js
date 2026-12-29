@@ -1,4 +1,5 @@
 // @ts-check
+import { getVersionedAssetUrl } from '../shared/static-assets.js';
 /**
  * Loopback / LAN operator dashboard view for `Local Automation` (`/automation`).
  *
@@ -754,7 +755,7 @@ export function renderAutomationDashboardView(data) {
         if (dagScriptPromise) return dagScriptPromise;
         dagScriptPromise = new Promise((resolve) => {
           const sc = document.createElement('script');
-          sc.src = '/assets/dag.bundle.js';
+          sc.src = '${getVersionedAssetUrl('/assets/dag.bundle.js')}';
           sc.async = true;
           sc.onload = () => resolve(Boolean(window.LmcpDag));
           sc.onerror = () => {

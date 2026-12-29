@@ -417,7 +417,8 @@ export class LocalBrowserMcpOrchestrator {
         this.keyringStore.keys.map((k) => k.secret).filter(Boolean)
       );
       try {
-        this.dashboard?.broadcastState(await this.getStatusSnapshot(false, false));
+        if (this.dashboard && this.dashboard._sseClients.size > 0)
+          this.dashboard.broadcastState(await this.getStatusSnapshot(false, false));
       } catch {
         // Ignore broadcast errors during startup/shutdown.
       }
@@ -425,7 +426,8 @@ export class LocalBrowserMcpOrchestrator {
 
     this.tunnelManager.on('health', async () => {
       try {
-        this.dashboard?.broadcastState(await this.getStatusSnapshot(false, false));
+        if (this.dashboard && this.dashboard._sseClients.size > 0)
+          this.dashboard.broadcastState(await this.getStatusSnapshot(false, false));
       } catch {
         // Ignore broadcast errors during startup/shutdown.
       }
@@ -4212,12 +4214,13 @@ export class LocalBrowserMcpOrchestrator {
    */
   _scheduleStateBroadcast() {
     if (this._stopping || this._stateBroadcastTimer) return;
+    if (!this.dashboard || this.dashboard._sseClients.size === 0) return;
     this._stateBroadcastTimer = setTimeout(() => {
       this._stateBroadcastTimer = null;
-      if (this._stopping) return;
+      if (this._stopping || !this.dashboard || this.dashboard._sseClients.size === 0) return;
       void this.getStatusSnapshot(false)
         .then((snap) => {
-          if (!this._stopping) {
+          if (!this._stopping && this.dashboard && this.dashboard._sseClients.size > 0) {
             this.dashboard.broadcastState(snap);
           }
         })

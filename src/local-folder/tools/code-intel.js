@@ -7,6 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { createRequire } from 'node:module';
 import { rgPath } from '@vscode/ripgrep';
+import pLimit from 'p-limit';
 import { glob } from 'tinyglobby';
 
 const _require = createRequire(import.meta.url);
@@ -193,11 +194,12 @@ export async function searchWithRipgrep(opts) {
     const MAX_BUFFERED_EVENTS = Math.max(200, opts.maxResults * 12);
     const processStdoutText = (/** @type {string} */ chunkStr, /** @type {boolean} */ flush) => {
       stdoutBuf += chunkStr;
-      let nlIdx = stdoutBuf.indexOf('\n');
+      let offset = 0;
+      let nlIdx = stdoutBuf.indexOf('\n', offset);
       while (nlIdx !== -1) {
-        const line = stdoutBuf.slice(0, nlIdx).trim();
-        stdoutBuf = stdoutBuf.slice(nlIdx + 1);
-        nlIdx = stdoutBuf.indexOf('\n');
+        const line = stdoutBuf.slice(offset, nlIdx).trim();
+        offset = nlIdx + 1;
+        nlIdx = stdoutBuf.indexOf('\n', offset);
         if (!line) continue;
         try {
           const msg = JSON.parse(line);
@@ -224,6 +226,9 @@ export async function searchWithRipgrep(opts) {
         } catch {
           // Ignore malformed JSON lines.
         }
+      }
+      if (offset > 0) {
+        stdoutBuf = stdoutBuf.slice(offset);
       }
       if (!flush && stdoutBuf.length > MAX_LINE_BUF) {
         stdoutBuf = stdoutBuf.slice(-1024);
@@ -492,11 +497,15 @@ function extractMarkdownOutline(content) {
  *
  * @param {string} content
  * @param {string} [filePath]
+ * @param {{ absPath?: string, mtimeMs?: number, size?: number }} [statMeta]
  * @returns {SymbolOutlineEntry[]}
  */
-export function extractAstOutline(content, filePath = '') {
+export function extractAstOutline(content, filePath = '', statMeta = undefined) {
   const ext = path.extname(filePath).toLowerCase();
-  const cacheKey = `${ext}:${crypto.createHash('sha1').update(content).digest('hex')}`;
+  const cacheKey =
+    statMeta?.absPath && Number.isFinite(statMeta.mtimeMs) && Number.isFinite(statMeta.size)
+      ? `stat:${ext}:${statMeta.absPath}|${statMeta.mtimeMs}|${statMeta.size}`
+      : `${ext}:${crypto.createHash('sha1').update(content).digest('hex')}`;
   const cached = OUTLINE_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -561,10 +570,11 @@ export function extractAstOutline(content, filePath = '') {
  * @param {string} content
  * @param {string} filePath
  * @param {string} symbolName
+ * @param {{ absPath?: string, mtimeMs?: number, size?: number }} [statMeta]
  * @returns {Array<{ name: string, kind: string, startLine: number, endLine: number, content: string }>}
  */
-export function extractSymbolBodies(content, filePath, symbolName) {
-  const outline = extractAstOutline(content, filePath);
+export function extractSymbolBodies(content, filePath, symbolName, statMeta = undefined) {
+  const outline = extractAstOutline(content, filePath, statMeta);
   const needle = symbolName.trim();
   if (!needle) return [];
 
@@ -699,39 +709,53 @@ export function createAstTools() {
         /** @type {Array<{ absPath: string, relPath: string, langKey: 'javascript' | 'typescript' | 'tsx' | 'html' | 'css' }>} */
         const candidates = [];
 
-        for (const file of files) {
-          if (ctx.signal?.aborted) throw new Error('Operation aborted.');
-          const lst = await lstat(file).catch(() => null);
-          if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) continue;
-          const realFile = await realpath(file).catch(() => null);
-          if (!realFile) continue;
-          const relCheck = path.relative(realRoot, realFile);
-          if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
-          const rel = relCheck.replace(/\\/g, '/');
-          if (checkSecretGuard(rel, { enabled: sec.secretGuardEnabled !== false }).blocked) continue;
-          const langKey = resolveAstLangKey(args.language ? String(args.language) : undefined, realFile);
-          if (!langKey) continue;
-          candidates.push({ absPath: realFile, relPath: rel, langKey });
+        const statLimit = pLimit(8);
+        const resolvedCandidates = await Promise.all(
+          files.map((file) =>
+            statLimit(async () => {
+              if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+              const lst = await lstat(file).catch(() => null);
+              if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) return null;
+              const realFile = await realpath(file).catch(() => null);
+              if (!realFile) return null;
+              const relCheck = path.relative(realRoot, realFile);
+              if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) return null;
+              const rel = relCheck.replace(/\\/g, '/');
+              if (checkSecretGuard(rel, { enabled: sec.secretGuardEnabled !== false }).blocked) return null;
+              const langKey = resolveAstLangKey(args.language ? String(args.language) : undefined, realFile);
+              if (!langKey) return null;
+              return { absPath: realFile, relPath: rel, langKey };
+            })
+          )
+        );
+        for (const c of resolvedCandidates) {
+          if (c) candidates.push(c);
         }
 
         /** @type {Array<{ path: string, line: number, endLine: number, text: string }>} */
         const matches = [];
         if (candidates.length >= AST_WORKER_MIN_FILES) {
-          for (let i = 0; i < candidates.length && matches.length < maxResults; i += AST_WORKER_CHUNK_SIZE) {
-            if (ctx.signal?.aborted) throw new Error('Operation aborted.');
-            const chunk = candidates.slice(i, i + AST_WORKER_CHUNK_SIZE);
-            const res =
-              /** @type {{ matches?: Array<{ path: string, line: number, endLine: number, text: string }> }} */ (
-                await runCpuTask(
-                  'astScanFiles',
-                  { files: chunk, pattern, maxResults: maxResults - matches.length },
-                  { signal: ctx.signal }
-                )
-              );
+          const chunks = [];
+          for (let i = 0; i < candidates.length; i += AST_WORKER_CHUNK_SIZE) {
+            chunks.push(candidates.slice(i, i + AST_WORKER_CHUNK_SIZE));
+          }
+          const workerLimit = pLimit(4);
+          const chunkResults = await Promise.all(
+            chunks.map((chunk) =>
+              workerLimit(async () => {
+                if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+                return /** @type {{ matches?: Array<{ path: string, line: number, endLine: number, text: string }> }} */ (
+                  await runCpuTask('astScanFiles', { files: chunk, pattern, maxResults }, { signal: ctx.signal })
+                );
+              })
+            )
+          );
+          for (const res of chunkResults) {
             for (const m of res.matches ?? []) {
               if (matches.length >= maxResults) break;
               matches.push(m);
             }
+            if (matches.length >= maxResults) break;
           }
         } else {
           for (const file of candidates) {
@@ -815,39 +839,56 @@ export function createAstTools() {
         /** @type {Array<{ absPath: string, relPath: string, langKey: 'javascript' | 'typescript' | 'tsx' | 'html' | 'css' }>} */
         const candidates = [];
 
-        for (const file of files) {
-          if (ctx.signal?.aborted) throw new Error('Operation aborted.');
-          const lst = await lstat(file).catch(() => null);
-          if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) continue;
-          const realFile = await realpath(file).catch(() => null);
-          if (!realFile) continue;
-          const relCheck = path.relative(realRoot, realFile);
-          if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
-          const rel = relCheck.replace(/\\/g, '/');
-          if (
-            checkSecretGuard(rel, {
-              enabled: sec.secretGuardEnabled !== false,
-              isWrite: true,
-              shellEnabled: Boolean(sec.shellEnabled),
-            }).blocked
-          ) {
-            continue;
-          }
-          const langKey = resolveAstLangKey(args.language ? String(args.language) : undefined, realFile);
-          if (!langKey) continue;
-          candidates.push({ absPath: realFile, relPath: rel, langKey });
+        const statLimit = pLimit(8);
+        const resolvedCandidates = await Promise.all(
+          files.map((file) =>
+            statLimit(async () => {
+              if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+              const lst = await lstat(file).catch(() => null);
+              if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 2 * 1024 * 1024) return null;
+              const realFile = await realpath(file).catch(() => null);
+              if (!realFile) return null;
+              const relCheck = path.relative(realRoot, realFile);
+              if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) return null;
+              const rel = relCheck.replace(/\\/g, '/');
+              if (
+                checkSecretGuard(rel, {
+                  enabled: sec.secretGuardEnabled !== false,
+                  isWrite: true,
+                  shellEnabled: Boolean(sec.shellEnabled),
+                }).blocked
+              ) {
+                return null;
+              }
+              const langKey = resolveAstLangKey(args.language ? String(args.language) : undefined, realFile);
+              if (!langKey) return null;
+              return { absPath: realFile, relPath: rel, langKey };
+            })
+          )
+        );
+        for (const c of resolvedCandidates) {
+          if (c) candidates.push(c);
         }
 
         /** @type {Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }>} */
         const computedEdits = [];
         if (candidates.length >= AST_WORKER_MIN_FILES) {
+          const chunks = [];
           for (let i = 0; i < candidates.length; i += AST_WORKER_CHUNK_SIZE) {
-            if (ctx.signal?.aborted) throw new Error('Operation aborted.');
-            const chunk = candidates.slice(i, i + AST_WORKER_CHUNK_SIZE);
-            const res =
-              /** @type {{ edits?: Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }> }} */ (
-                await runCpuTask('astScanFiles', { files: chunk, pattern, replacement }, { signal: ctx.signal })
-              );
+            chunks.push(candidates.slice(i, i + AST_WORKER_CHUNK_SIZE));
+          }
+          const workerLimit = pLimit(4);
+          const chunkResults = await Promise.all(
+            chunks.map((chunk) =>
+              workerLimit(async () => {
+                if (ctx.signal?.aborted) throw new Error('Operation aborted.');
+                return /** @type {{ edits?: Array<{ absPath: string, relPath: string, beforeContent: string, afterContent: string, replacements: number }> }} */ (
+                  await runCpuTask('astScanFiles', { files: chunk, pattern, replacement }, { signal: ctx.signal })
+                );
+              })
+            )
+          );
+          for (const res of chunkResults) {
             for (const ed of res.edits ?? []) {
               computedEdits.push(ed);
             }

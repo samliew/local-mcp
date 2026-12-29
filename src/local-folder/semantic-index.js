@@ -11,6 +11,7 @@ import {
   save as oramaSave,
   search as oramaSearch,
 } from '@orama/orama';
+import pLimit from 'p-limit';
 import { runCpuTask } from '../shared/worker-pool.js';
 import { DEFAULT_MAX_INDEXED_FILES } from './mount-watcher.js';
 import { checkSecretGuard } from './secret-guard.js';
@@ -23,6 +24,7 @@ export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
 export const DEFAULT_MAX_INDEX_BYTES = 50 * 1024 * 1024; // 50 MB
 export const DEFAULT_MAX_EMBEDDED_CHUNKS = 10_000;
 export const DEFAULT_WATCH_DEBOUNCE_MS = 350;
+export const DEFAULT_PERSIST_DEBOUNCE_MS = 3_000;
 
 const VEC_MAGIC = Buffer.from('LMCPVEC1', 'ascii');
 
@@ -475,6 +477,7 @@ export class MountSemanticIndex {
    *   maxIndexBytes?: number,
    *   maxEmbeddedChunks?: number,
    *   watchDebounceMs?: number,
+   *   persistDebounceMs?: number,
    * }} options
    */
   constructor(options) {
@@ -495,11 +498,14 @@ export class MountSemanticIndex {
     this._maxIndexBytes = options.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
     this._maxEmbeddedChunks = options.maxEmbeddedChunks ?? DEFAULT_MAX_EMBEDDED_CHUNKS;
     this._watchDebounceMs = options.watchDebounceMs ?? DEFAULT_WATCH_DEBOUNCE_MS;
+    this._persistDebounceMs = options.persistDebounceMs ?? DEFAULT_PERSIST_DEBOUNCE_MS;
 
     /** @type {Map<string, MountIndexState>} */
     this._states = new Map();
     /** @type {Map<string, { paths: Map<string, 'create' | 'update' | 'delete'>, gitignoreChanged: boolean, timer: NodeJS.Timeout | null }>} */
     this._pendingUpdates = new Map();
+    /** @type {Map<string, NodeJS.Timeout>} */
+    this._persistTimers = new Map();
     /** @type {any} */
     this._localPipeline = null;
     this._stopped = false;
@@ -577,7 +583,49 @@ export class MountSemanticIndex {
 
     if (changed) {
       state.lastUpdatedAt = new Date().toISOString();
-      await this._persistState(state).catch(() => {});
+      this._schedulePersist(state);
+    }
+  }
+
+  /**
+   * Coalesces disk snapshot persistence on a slower debounce than in-memory Orama updates.
+   *
+   * @param {MountIndexState} state
+   */
+  _schedulePersist(state) {
+    state.dirty = true;
+    const prev = this._persistTimers.get(state.mountName);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this._persistTimers.delete(state.mountName);
+      if (this._stopped || !state.dirty) return;
+      state.dirty = false;
+      void this._persistState(state).catch(() => {});
+    }, this._persistDebounceMs);
+    timer.unref?.();
+    this._persistTimers.set(state.mountName, timer);
+  }
+
+  /**
+   * Immediately flushes any pending debounced disk persistence for dirty mounts.
+   *
+   * @returns {Promise<void>}
+   */
+  async flushPendingPersistence() {
+    for (const timer of this._persistTimers.values()) {
+      clearTimeout(timer);
+    }
+    this._persistTimers.clear();
+    /** @type {Promise<void>[]} */
+    const tasks = [];
+    for (const state of this._states.values()) {
+      if (state.dirty) {
+        state.dirty = false;
+        tasks.push(this._persistState(state).catch(() => {}));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
     }
   }
 
@@ -591,6 +639,9 @@ export class MountSemanticIndex {
     const pending = this._pendingUpdates.get(mountName);
     if (pending?.timer) clearTimeout(pending.timer);
     this._pendingUpdates.delete(mountName);
+    const persistTimer = this._persistTimers.get(mountName);
+    if (persistTimer) clearTimeout(persistTimer);
+    this._persistTimers.delete(mountName);
 
     const state = this._states.get(mountName);
     this._states.delete(mountName);
@@ -611,6 +662,16 @@ export class MountSemanticIndex {
       if (pending.timer) clearTimeout(pending.timer);
     }
     this._pendingUpdates.clear();
+    for (const timer of this._persistTimers.values()) {
+      clearTimeout(timer);
+    }
+    this._persistTimers.clear();
+    for (const state of this._states.values()) {
+      if (state.dirty) {
+        state.dirty = false;
+        void this._persistState(state).catch(() => {});
+      }
+    }
   }
 
   /**
@@ -732,14 +793,19 @@ export class MountSemanticIndex {
 
       await walk(mount.rootPath, 0);
 
-      for (const rel of filesToIndex) {
-        if (opts.signal?.aborted) throw new Error('Request cancelled.');
-        if (state.totalContentBytes >= this._maxIndexBytes) {
-          state.overflowed = true;
-          break;
-        }
-        await this._indexSingleFile(state, mount.rootPath, rel, settings, opts.signal);
-      }
+      const limit = pLimit(6);
+      await Promise.all(
+        filesToIndex.map((rel) =>
+          limit(async () => {
+            if (opts.signal?.aborted) throw new Error('Request cancelled.');
+            if (state.totalContentBytes >= this._maxIndexBytes) {
+              state.overflowed = true;
+              return;
+            }
+            await this._indexSingleFile(state, mount.rootPath, rel, settings, opts.signal);
+          })
+        )
+      );
 
       state.lastUpdatedAt = new Date().toISOString();
       await this._persistState(state).catch(() => {});

@@ -232,7 +232,7 @@ describe('SettingsStore P0 zero-clone hot reads', () => {
     assert.deepEqual(pub1, pub2);
     assert.strictEqual(pub1, pub2, 'getPublic() returns cached redacted view');
 
-    store.update({ readOnlyMode: true });
+    await store.update({ readOnlyMode: true });
     const ro3 = store.getReadOnly();
     assert.notStrictEqual(ro3, ro1, 'update() invalidates frozen snapshot');
     assert.equal(ro3.readOnlyMode, true);

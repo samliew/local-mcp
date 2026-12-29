@@ -20,32 +20,50 @@
  * @property {number} scaleY
  */
 
-const FNV_OFFSET_BASIS_64 = 0xcbf29ce484222325n;
-const FNV_PRIME_64 = 0x100000001b3n;
-const MASK_64 = 0xffffffffffffffffn;
+import crypto from 'node:crypto';
+import xxhash from 'xxhash-wasm';
+
+/** @type {((input: Uint8Array, seed?: bigint) => bigint) | null} */
+let _xxh64Raw = null;
+/** @type {Promise<void> | null} */
+let _xxhInitPromise = null;
 
 /**
- * Computes a fast 64-bit FNV-1a hex fingerprint over an image buffer for frame deduplication.
- * Samples stride bytes for very large buffers so hashing stays sub-millisecond while still
- * catching single-pixel UI changes on resized screenshots.
+ * Lazily initialises the `xxhash-wasm` 64-bit hasher. Safe to call multiple times.
+ *
+ * @returns {Promise<void>}
+ */
+export function initFrameHasher() {
+  if (_xxh64Raw) return Promise.resolve();
+  if (!_xxhInitPromise) {
+    _xxhInitPromise = xxhash()
+      .then((api) => {
+        _xxh64Raw = api.h64Raw;
+      })
+      .catch(() => {
+        // Fall back permanently to native OpenSSL SHA-1 if WASM cannot load.
+      });
+  }
+  return _xxhInitPromise;
+}
+
+// Kick off background WASM initialisation at module load without blocking startup.
+void initFrameHasher();
+
+/**
+ * Computes a fast 64-bit hex fingerprint over an image buffer for frame deduplication
+ * using `xxhash-wasm` (`h64Raw`) once initialised, with a native `node:crypto` SHA-1
+ * fallback before WASM init completes.
  *
  * @param {Uint8Array | Buffer} buf
  * @returns {string} 16-character lowercase hex digest
  */
 export function computeFrameHash(buf) {
-  let hash = FNV_OFFSET_BASIS_64;
-  const len = buf.length;
-  // Hash length first so different-size buffers cannot collide trivially.
-  hash ^= BigInt(len);
-  hash = (hash * FNV_PRIME_64) & MASK_64;
-
-  // Full pass for buffers up to 512 KiB (typical resized JPEG/PNG), strided pass above that.
-  const stride = len > 524_288 ? Math.ceil(len / 524_288) : 1;
-  for (let i = 0; i < len; i += stride) {
-    hash ^= BigInt(buf[i]);
-    hash = (hash * FNV_PRIME_64) & MASK_64;
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (_xxh64Raw) {
+    return _xxh64Raw(bytes).toString(16).padStart(16, '0');
   }
-  return hash.toString(16).padStart(16, '0');
+  return crypto.createHash('sha1').update(bytes).digest('hex').slice(0, 16);
 }
 
 /**

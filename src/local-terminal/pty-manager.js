@@ -7,7 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import stripAnsi from 'strip-ansi';
 import { killProcessTree } from '../shared/force-stop.js';
-import { appendBoundedUtf8Buffer } from '../shared/ndjson-ipc.js';
+import { ChunkedRingBuffer } from '../shared/ndjson-ipc.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import { processRegistry } from '../shared/process-registry.js';
 
@@ -128,7 +128,8 @@ export class PtyManager {
      *   exitCode: number | null,
      *   cols: number,
      *   rows: number,
-     *   buffer: string,
+     *   buffer?: string,
+     *   ringBuffer?: ChunkedRingBuffer,
      *   bufferBytes?: number,
      *   baseOffset: number,
      *   nextOffset: number,
@@ -192,15 +193,29 @@ export class PtyManager {
   /**
    * Appends output to a session's bounded UTF-8 ring buffer and notifies live subscribers.
    *
-   * @param {{ buffer: string, bufferBytes?: number, baseOffset: number, nextOffset: number, lastActivityMs: number }} session
+   * @param {{ buffer?: string, ringBuffer?: ChunkedRingBuffer, bufferBytes?: number, baseOffset: number, nextOffset: number, lastActivityMs: number }} session
    * @param {string} sid
    * @param {string} chunk
    */
   _appendSessionOutput(session, sid, chunk) {
     if (!chunk) return;
     session.lastActivityMs = Date.now();
-    const next = appendBoundedUtf8Buffer(session.buffer, chunk, this.bufferLimitBytes);
-    session.buffer = next.buffer;
+    if (!session.ringBuffer) {
+      const limit = this.bufferLimitBytes;
+      const ring = new ChunkedRingBuffer(limit, typeof session.buffer === 'string' ? session.buffer : '');
+      session.ringBuffer = ring;
+      Object.defineProperty(session, 'buffer', {
+        get() {
+          return session.ringBuffer ? session.ringBuffer.toString() : '';
+        },
+        set(val) {
+          session.ringBuffer = new ChunkedRingBuffer(limit, typeof val === 'string' ? val : '');
+        },
+        configurable: true,
+        enumerable: true,
+      });
+    }
+    const next = session.ringBuffer.append(chunk);
     session.bufferBytes = next.bufferBytes;
     session.baseOffset += next.droppedChars;
     session.nextOffset += chunk.length;
@@ -245,7 +260,7 @@ export class PtyManager {
         exitCode: typeof rs.exitCode === 'number' ? rs.exitCode : null,
         cols: Number(rs.cols) || 120,
         rows: Number(rs.rows) || 32,
-        buffer: initialBuffer,
+        ringBuffer: new ChunkedRingBuffer(this.bufferLimitBytes, initialBuffer),
         bufferBytes: Buffer.byteLength(initialBuffer, 'utf8'),
         baseOffset: Number(rs.baseOffset) || 0,
         nextOffset: Number(rs.nextOffset) || initialBuffer.length,
@@ -405,7 +420,8 @@ export class PtyManager {
       exitCode: s.exitCode,
       cols: s.cols,
       rows: s.rows,
-      bufferedBytes: s.bufferBytes ?? Buffer.byteLength(s.buffer, 'utf8'),
+      bufferedBytes:
+        s.bufferBytes ?? (s.ringBuffer ? s.ringBuffer.byteLength : Buffer.byteLength(s.buffer ?? '', 'utf8')),
       nextOffset: s.nextOffset,
       createdAt: s.createdAt,
       lastActivityAt: new Date(s.lastActivityMs).toISOString(),
@@ -837,7 +853,7 @@ export class PtyManager {
     const reqOffset = opts.offset !== undefined ? Math.max(0, Number(opts.offset) || 0) : s.baseOffset;
     const clamped = Math.max(s.baseOffset, reqOffset);
     const relStart = clamped - s.baseOffset;
-    let slice = s.buffer.slice(relStart);
+    let slice = s.ringBuffer ? s.ringBuffer.sliceFrom(relStart) : (s.buffer ?? '').slice(relStart);
     if (opts.strip !== false) {
       slice = stripAnsi(slice);
     }
@@ -1046,7 +1062,7 @@ export class PtyManager {
   getRawBuffer(id) {
     const s = this._sessions.get(id);
     if (!s) throw new Error(`Terminal session "${id}" not found.`);
-    return s.buffer;
+    return s.ringBuffer ? s.ringBuffer.toString() : (s.buffer ?? '');
   }
 
   /**

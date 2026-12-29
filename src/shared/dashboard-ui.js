@@ -1,4 +1,5 @@
 // @ts-check
+import { getVersionedAssetUrl } from './static-assets.js';
 import { ICONS } from './dashboard-icons.js';
 import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
 import {
@@ -522,7 +523,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
     serviceId: 'browser',
     prefixIds: false,
   })}
-  <script src="/assets/browser-dashboard.bundle.js" data-idiomorph-ignore="true"></script>`;
+  <script src="${getVersionedAssetUrl('/assets/browser-dashboard.bundle.js')}" data-idiomorph-ignore="true"></script>`;
 
   return renderDashboardShell({
     title: 'Local Browser',

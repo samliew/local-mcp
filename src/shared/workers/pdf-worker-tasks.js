@@ -1,4 +1,53 @@
 // @ts-check
+import { readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * Converts a `Uint8Array` or `ArrayBuffer` into a `Uint8Array`.
+ *
+ * @param {Uint8Array | ArrayBuffer} input
+ * @returns {Uint8Array}
+ */
+/**
+ * Reads a file inside the worker thread after re-verifying `realpath` containment within `mountRoot`.
+ *
+ * @param {string} filePath
+ * @param {string} mountRoot
+ * @param {number} [maxBytes=26214400]
+ * @returns {Promise<Uint8Array>}
+ */
+async function readVerifiedFileInWorker(filePath, mountRoot, maxBytes = 25 * 1024 * 1024) {
+  const [realRoot, realFile] = await Promise.all([realpath(mountRoot), realpath(filePath)]);
+  const rel = path.relative(realRoot, realFile);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('File path escaped mounted root during worker verification.');
+  }
+  const info = await stat(realFile);
+  if (!info.isFile()) {
+    throw new Error('Target path is not a regular file.');
+  }
+  if (info.size > maxBytes) {
+    throw new Error(`File exceeds ${maxBytes} byte limit (${info.size} bytes).`);
+  }
+  const buf = await readFile(realFile);
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+/**
+ * Resolves a worker PDF input buffer or verified file path to a `Uint8Array`.
+ *
+ * @param {{ buffer?: Uint8Array | ArrayBuffer, filePath?: string, mountRoot?: string, maxBytes?: number }} input
+ * @returns {Promise<Uint8Array>}
+ */
+async function resolvePdfBytes(input) {
+  if (input.buffer) {
+    return toUint8Array(input.buffer);
+  }
+  if (input.filePath && input.mountRoot) {
+    return readVerifiedFileInWorker(input.filePath, input.mountRoot, input.maxBytes);
+  }
+  throw new Error('PDF worker task requires either buffer or filePath + mountRoot.');
+}
 
 /**
  * Converts a `Uint8Array` or `ArrayBuffer` into a `Uint8Array`.
@@ -16,7 +65,7 @@ function toUint8Array(input) {
 /**
  * Inspects a PDF's pages, metadata, and AcroForm fields using `pdf-lib`.
  *
- * @param {{ buffer: Uint8Array | ArrayBuffer }} payload
+ * @param {{ buffer?: Uint8Array | ArrayBuffer, filePath?: string, mountRoot?: string, maxBytes?: number }} payload
  * @returns {Promise<{
  *   pageCount: number,
  *   pages: Array<{ index: number, width: number, height: number }>,
@@ -33,7 +82,7 @@ function toUint8Array(input) {
  */
 export async function pdfInspectForm(payload) {
   const { PDFDocument, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } = await import('pdf-lib');
-  const u8 = toUint8Array(payload.buffer);
+  const u8 = await resolvePdfBytes(payload);
   const doc = await PDFDocument.load(u8, { ignoreEncryption: false });
 
   const pages = doc.getPages().map((page, idx) => {
@@ -107,7 +156,10 @@ export async function pdfInspectForm(payload) {
  * Fills AcroForm fields in a PDF using `pdf-lib` and returns the serialised PDF bytes.
  *
  * @param {{
- *   buffer: Uint8Array | ArrayBuffer,
+ *   buffer?: Uint8Array | ArrayBuffer,
+ *   filePath?: string,
+ *   mountRoot?: string,
+ *   maxBytes?: number,
  *   fields: Record<string, string | boolean | string[]>,
  *   flatten?: boolean,
  * }} payload
@@ -120,7 +172,7 @@ export async function pdfInspectForm(payload) {
  */
 export async function pdfFillForm(payload) {
   const { PDFDocument, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } = await import('pdf-lib');
-  const u8 = toUint8Array(payload.buffer);
+  const u8 = await resolvePdfBytes(payload);
   const doc = await PDFDocument.load(u8, { ignoreEncryption: false });
   const form = doc.getForm();
 
@@ -189,7 +241,10 @@ export async function pdfFillForm(payload) {
  *
  * @param {{
  *   inputs: Array<{
- *     buffer: Uint8Array | ArrayBuffer,
+ *     buffer?: Uint8Array | ArrayBuffer,
+ *     filePath?: string,
+ *     mountRoot?: string,
+ *     maxBytes?: number,
  *     pageStart?: number,
  *     pageEnd?: number,
  *   }>,
@@ -211,7 +266,7 @@ export async function pdfMerge(payload) {
   const sourcePages = [];
 
   for (const item of payload.inputs) {
-    const src = await PDFDocument.load(toUint8Array(item.buffer), { ignoreEncryption: false });
+    const src = await PDFDocument.load(await resolvePdfBytes(item), { ignoreEncryption: false });
     const count = src.getPageCount();
     const start = Math.max(1, Number(item.pageStart ?? 1));
     const end = Math.min(count, Number(item.pageEnd ?? count));
@@ -243,7 +298,10 @@ export async function pdfMerge(payload) {
  * Stamps text onto selected or all pages of a PDF using `pdf-lib`.
  *
  * @param {{
- *   buffer: Uint8Array | ArrayBuffer,
+ *   buffer?: Uint8Array | ArrayBuffer,
+ *   filePath?: string,
+ *   mountRoot?: string,
+ *   maxBytes?: number,
  *   text: string,
  *   position?: 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right',
  *   pages?: number[],
@@ -259,7 +317,7 @@ export async function pdfMerge(payload) {
  */
 export async function pdfStamp(payload) {
   const { PDFDocument, StandardFonts, rgb, degrees } = await import('pdf-lib');
-  const doc = await PDFDocument.load(toUint8Array(payload.buffer), { ignoreEncryption: false });
+  const doc = await PDFDocument.load(await resolvePdfBytes(payload), { ignoreEncryption: false });
   const font = await doc.embedFont(StandardFonts.HelveticaBold);
 
   const text = String(payload.text ?? '').trim();

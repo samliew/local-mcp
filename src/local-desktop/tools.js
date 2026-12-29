@@ -498,8 +498,19 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
 
   const runTask = async () => {
     try {
+      let ocrInput = imageBuf;
+      try {
+        const sharpFn = await loadSharp();
+        ocrInput = await sharpFn(imageBuf)
+          .resize({ width: 1600, withoutEnlargement: true })
+          .greyscale()
+          .png({ compressionLevel: 1 })
+          .toBuffer();
+      } catch {
+        // Fall back to original buffer if sharp cannot decode synthetic/raw test inputs.
+      }
       const worker = await activeEntry.workerPromise;
-      const res = await worker.recognize(imageBuf);
+      const res = await worker.recognize(ocrInput);
       return {
         text: String(res.data?.text ?? '').trim(),
         confidence: Number(res.data?.confidence ?? 0),
@@ -741,7 +752,7 @@ export function createDesktopTools(providers = {}) {
         const rawBuf = await scr.capture(
           args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
         );
-        const fmt = args.format === 'png' ? 'png' : 'jpeg';
+        const fmt = args.format === 'png' ? 'png' : args.format === 'webp' ? 'webp' : 'jpeg';
         const maxWidth = Math.min(3840, Math.max(320, Number(args.maxWidth) || sec.maxImageWidth || 1280));
         const quality = Math.min(100, Math.max(20, Number(args.quality) || sec.imageQuality || 80));
 
@@ -879,9 +890,14 @@ export function createDesktopTools(providers = {}) {
         if (overlaySvg) {
           finalPipeline = finalPipeline.composite([{ input: overlaySvg, top: 0, left: 0 }]);
         }
-        finalPipeline = fmt === 'png' ? finalPipeline.png() : finalPipeline.jpeg({ quality, mozjpeg: true });
+        finalPipeline =
+          fmt === 'png'
+            ? finalPipeline.png()
+            : fmt === 'webp'
+              ? finalPipeline.webp({ quality, effort: 2 })
+              : finalPipeline.jpeg({ quality, mozjpeg: false });
         const { data: outBuf, info } = await finalPipeline.toBuffer({ resolveWithObject: true });
-        const mimeType = fmt === 'png' ? 'image/png' : 'image/jpeg';
+        const mimeType = fmt === 'png' ? 'image/png' : fmt === 'webp' ? 'image/webp' : 'image/jpeg';
 
         lastFrameByKey.set(cacheKey, {
           frameHash,
@@ -1167,7 +1183,9 @@ export function createDesktopTools(providers = {}) {
           includeClipboard: { type: 'boolean', default: false },
           includeScreenshot: { type: 'boolean', default: false },
           display: { type: 'integer', minimum: 0 },
-          format: { type: 'string', enum: ['png', 'jpeg'] },
+          format: { type: 'string', enum: ['png', 'jpeg', 'webp'] },
+          maxWidth: { type: 'integer', minimum: 320, maximum: 3840 },
+          skipUnchanged: { type: 'boolean', default: false },
         },
       },
       zodSchema: z.object({
@@ -1177,7 +1195,9 @@ export function createDesktopTools(providers = {}) {
         includeClipboard: z.boolean().optional(),
         includeScreenshot: z.boolean().optional(),
         display: z.number().int().min(0).optional(),
-        format: z.enum(['png', 'jpeg']).optional(),
+        format: z.enum(['png', 'jpeg', 'webp']).optional(),
+        maxWidth: z.number().int().min(320).max(3840).optional(),
+        skipUnchanged: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
         const includeDisplays = args.includeDisplays !== false;
@@ -1251,18 +1271,64 @@ export function createDesktopTools(providers = {}) {
           if (!sec.allowScreenCapture) {
             errors.screenshot = 'Screen capture is disabled in Local Desktop settings.';
           } else {
-            const fmt = args.format === 'jpeg' ? 'jpeg' : 'png';
-            const mimeType = fmt === 'jpeg' ? 'image/jpeg' : 'image/png';
+            const fmt = args.format === 'jpeg' ? 'jpeg' : args.format === 'webp' ? 'webp' : 'png';
+            const mimeType = fmt === 'jpeg' ? 'image/jpeg' : fmt === 'webp' ? 'image/webp' : 'image/png';
+            const snapMaxWidth = Math.min(3840, Math.max(320, Number(args.maxWidth) || 1280));
             tasks.push(
               getScreen()
                 .then((scr) =>
-                  scr.capture({ format: fmt, ...(args.display !== undefined ? { screen: String(args.display) } : {}) })
+                  scr.capture({
+                    format: fmt === 'webp' ? 'png' : fmt,
+                    ...(args.display !== undefined ? { screen: String(args.display) } : {}),
+                  })
                 )
-                .then((buf) => {
+                .then(async (rawBuf) => {
+                  let outBuf = rawBuf;
+                  let hashInput = rawBuf;
+                  try {
+                    const sharpFn = await loadSharp();
+                    const pipe = sharpFn(rawBuf).resize({ width: snapMaxWidth, withoutEnlargement: true });
+                    const encoded =
+                      fmt === 'png'
+                        ? pipe.png()
+                        : fmt === 'webp'
+                          ? pipe.webp({ quality: 75, effort: 2 })
+                          : pipe.jpeg({ quality: 80, mozjpeg: false });
+                    outBuf = await encoded.toBuffer();
+                    hashInput = outBuf;
+                  } catch {
+                    // Fall back to raw buffer when sharp cannot decode synthetic test buffers.
+                  }
+                  const frameHash = computeFrameHash(hashInput);
+                  const snapKey = `snapshot:${args.display ?? 'default'}:${snapMaxWidth}:${fmt}`;
+                  const prev = lastFrameByKey.get(snapKey);
+                  if (args.skipUnchanged && prev && prev.frameHash === frameHash) {
+                    out.screenshot = { mimeType, unchanged: true, frameHash, bytes: 0 };
+                    return;
+                  }
+                  lastFrameByKey.set(snapKey, {
+                    frameHash,
+                    width: snapMaxWidth,
+                    height: 0,
+                    format: fmt,
+                    bytes: outBuf.length,
+                    viewport: {
+                      physicalLeft: 0,
+                      physicalTop: 0,
+                      physicalWidth: 0,
+                      physicalHeight: 0,
+                      imageWidth: snapMaxWidth,
+                      imageHeight: 0,
+                      scaleX: 1,
+                      scaleY: 1,
+                    },
+                  });
                   out.screenshot = {
                     mimeType,
-                    bytes: buf.length,
-                    dataBase64: buf.toString('base64'),
+                    bytes: outBuf.length,
+                    frameHash,
+                    unchanged: false,
+                    dataBase64: outBuf.toString('base64'),
                   };
                 })
                 .catch((err) => {

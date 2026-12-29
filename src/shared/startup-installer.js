@@ -132,6 +132,19 @@ export async function readWorkerPolicy(options = {}) {
 
 /**
  * Returns whether Windows login autostart is supported on this platform and currently installed.
+ */
+/** @type {Map<string, { supported: boolean, enabled: boolean, scriptPath: string }>} */
+const windowsStartupStatusCache = new Map();
+
+/**
+ * Clears the cached Windows startup status (invalidated automatically on install/uninstall).
+ */
+export function clearWindowsStartupStatusCache() {
+  windowsStartupStatusCache.clear();
+}
+
+/**
+ * Returns whether the Windows startup script is installed and supported on this host.
  *
  * @param {{ startupDir?: string, platform?: NodeJS.Platform }} [options]
  * @returns {{ supported: boolean, enabled: boolean, scriptPath: string }}
@@ -143,12 +156,19 @@ export function getWindowsStartupStatus(options = {}) {
     return { supported: false, enabled: false, scriptPath: '' };
   }
   const startupDir = options.startupDir ?? getWindowsStartupDir();
+  const cacheKey = `${platform}|${startupDir}`;
+  const cached = windowsStartupStatusCache.get(cacheKey);
+  if (cached) {
+    return { ...cached };
+  }
   const scriptPath = path.join(startupDir, 'LocalMCP.vbs');
-  return {
+  const result = {
     supported: true,
     enabled: existsSync(scriptPath),
     scriptPath,
   };
+  windowsStartupStatusCache.set(cacheKey, result);
+  return { ...result };
 }
 
 /**
@@ -212,6 +232,7 @@ export async function installWindowsStartup(options) {
     extraArgs: options.extraArgs ?? [],
   });
   await writeFile(scriptPath, content, 'utf8');
+  windowsStartupStatusCache.clear();
   return { scriptPath };
 }
 
@@ -228,6 +249,7 @@ export async function uninstallWindowsStartup(options = {}) {
     return { removed: false, scriptPath };
   }
   await unlink(scriptPath);
+  windowsStartupStatusCache.clear();
   return { removed: true, scriptPath };
 }
 

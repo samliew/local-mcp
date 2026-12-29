@@ -178,12 +178,18 @@ export function parseProxyPath(rawUrl, funnelPath = '') {
  * Strips `params.capabilities.roots` from incoming `initialize` payloads so `@playwright/mcp`
  * does not block `tools/call` for 60s waiting on `roots/list` over stateless/unanswered HTTP streams.
  *
- * @param {string} bodyText
+ * @param {string | unknown} bodyTextOrParsed
  * @returns {string | null} Modified JSON string, or `null` if unchanged.
  */
-export function stripUnsupportedClientCapabilities(bodyText) {
+export function stripUnsupportedClientCapabilities(bodyTextOrParsed) {
   try {
-    const parsed = JSON.parse(bodyText);
+    const parsed =
+      typeof bodyTextOrParsed === 'string'
+        ? JSON.parse(bodyTextOrParsed)
+        : bodyTextOrParsed && typeof bodyTextOrParsed === 'object'
+          ? structuredClone(bodyTextOrParsed)
+          : null;
+    if (!parsed) return null;
     const stripItem = (/** @type {unknown} */ item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
       const rec = /** @type {Record<string, unknown>} */ (item);
@@ -208,10 +214,10 @@ export function stripUnsupportedClientCapabilities(bodyText) {
 /**
  * Inspects a JSON-RPC payload (single object or batch array) for intercepted MCP methods.
  *
- * @param {string} bodyText
+ * @param {string | unknown} bodyTextOrParsed
  * @returns {{ hasInitialize: boolean, hasToolsList: boolean, hasToolsCall: boolean, hasResourceMethod: boolean, isBatch: boolean }}
  */
-export function inspectRpcBatch(bodyText) {
+export function inspectRpcBatch(bodyTextOrParsed) {
   const out = {
     hasInitialize: false,
     hasToolsList: false,
@@ -219,9 +225,10 @@ export function inspectRpcBatch(bodyText) {
     hasResourceMethod: false,
     isBatch: false,
   };
-  if (!bodyText || !bodyText.trim()) return out;
+  if (typeof bodyTextOrParsed === 'string' && !bodyTextOrParsed.trim()) return out;
+  if (bodyTextOrParsed === null || bodyTextOrParsed === undefined) return out;
   try {
-    const parsed = JSON.parse(bodyText);
+    const parsed = typeof bodyTextOrParsed === 'string' ? JSON.parse(bodyTextOrParsed) : bodyTextOrParsed;
     const isBatch = Array.isArray(parsed);
     out.isBatch = isBatch;
     const list = isBatch ? parsed : [parsed];
@@ -1116,6 +1123,8 @@ export class AuthProxyServer {
     /** @type {Buffer | null} */
     let bodyBuf = null;
     let bodyText = '';
+    /** @type {unknown} */
+    let parsedBody = null;
     /** @type {import('../shared/audit-log.js').ParsedRpcInfo} */
     let rpcInfo = { rpcMethod: null, toolName: null, argsSummary: null, argsPayload: null, rpcId: null };
     let batchInfo = inspectRpcBatch('');
@@ -1125,8 +1134,13 @@ export class AuthProxyServer {
         bodyBuf = await readStreamBuffer(req, MAX_BODY_BYTES);
         if (bodyBuf.length > 0) {
           bodyText = bodyBuf.toString('utf8');
+          try {
+            parsedBody = JSON.parse(bodyText);
+          } catch {
+            parsedBody = null;
+          }
           rpcInfo = parseMcpRpcSummary(bodyText, activeToken);
-          batchInfo = inspectRpcBatch(bodyText);
+          batchInfo = inspectRpcBatch(parsedBody !== null ? parsedBody : bodyText);
         }
       } catch (err) {
         const status = /** @type {Error & { statusCode?: number }} */ (err).statusCode ?? 400;
@@ -1477,7 +1491,7 @@ export class AuthProxyServer {
     // Strip capabilities.roots on initialize so @playwright/mcp does not stall 60s on roots/list,
     // and cache initialize payload for transparent stale-session auto-recovery.
     if (httpMethod === 'POST' && batchInfo.hasInitialize && bodyBuf && bodyText) {
-      const stripped = stripUnsupportedClientCapabilities(bodyText);
+      const stripped = stripUnsupportedClientCapabilities(parsedBody !== null ? parsedBody : bodyText);
       if (stripped !== null) {
         bodyText = stripped;
         bodyBuf = Buffer.from(bodyText, 'utf8');
@@ -2150,7 +2164,7 @@ export class AuthProxyServer {
    *   bodyBuf: Buffer,
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
-   *   clientEncoding: 'br' | 'gzip' | null,
+   *   clientEncoding: 'zstd' | 'br' | 'gzip' | null,
    *   policy: import('./policy-engine.js').ToolPolicyConfig,
    *   rpcInfo: import('../shared/audit-log.js').ParsedRpcInfo,
    *   batchInfo?: { hasInitialize: boolean, hasToolsList: boolean, hasToolsCall: boolean, hasResourceMethod: boolean, isBatch: boolean },
@@ -2669,7 +2683,7 @@ export class AuthProxyServer {
    *   rpcReq: Record<string, unknown>,
    *   rpcMethod: string,
    *   clientSessionId: string | null,
-   *   clientEncoding: 'br' | 'gzip' | null,
+   *   clientEncoding: 'zstd' | 'br' | 'gzip' | null,
    *   clientIp: string,
    *   httpMethod: string,
    *   rawUrl: string,
@@ -3130,7 +3144,7 @@ export class AuthProxyServer {
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
    *   legacySseSessionId?: string | null,
-   *   clientEncoding: 'br' | 'gzip' | null,
+   *   clientEncoding: 'zstd' | 'br' | 'gzip' | null,
    *   rpcInfo: import('../shared/audit-log.js').ParsedRpcInfo,
    *   clientIp: string,
    *   httpMethod: string,

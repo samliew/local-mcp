@@ -20,7 +20,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from '../shared/force-stop.js';
 import {
-  appendBoundedUtf8Buffer,
+  ChunkedRingBuffer,
   attachPreAuthGuard,
   createNdjsonParser,
   hardenPrivateDir,
@@ -33,6 +33,8 @@ const MAX_LINE_BYTES = 1024 * 1024;
 const PRE_AUTH_TIMEOUT_MS = 5_000;
 const MAX_PRE_AUTH_CONNECTIONS = 16;
 const SHUTDOWN_KILL_WAIT_MS = 3_000;
+const COALESCE_WINDOW_MS = 12;
+const COALESCE_MAX_BYTES = 32 * 1024;
 
 /**
  * @typedef {Object} SupervisedSession
@@ -45,10 +47,14 @@ const SHUTDOWN_KILL_WAIT_MS = 3_000;
  * @property {number | null} exitCode
  * @property {number} cols
  * @property {number} rows
- * @property {string} buffer
+ * @property {ChunkedRingBuffer} ringBuffer
  * @property {number} bufferBytes
  * @property {number} baseOffset
  * @property {number} nextOffset
+ * @property {string[]} pendingChunks
+ * @property {number} pendingBytes
+ * @property {NodeJS.Timeout | null} flushTimer
+ * @property {() => void} flushPendingData
  * @property {string} createdAt
  * @property {number} lastActivityMs
  * @property {(data: string) => void} write
@@ -169,7 +175,7 @@ function serializeSession(s, includeBuffer = false) {
     nextOffset: s.nextOffset,
     createdAt: s.createdAt,
     lastActivityAt: new Date(s.lastActivityMs).toISOString(),
-    ...(includeBuffer ? { buffer: s.buffer } : {}),
+    ...(includeBuffer ? { buffer: s.ringBuffer.toString() } : {}),
   };
 }
 
@@ -236,10 +242,14 @@ async function createSupervisedSession(params) {
       exitCode: null,
       cols,
       rows,
-      buffer: '',
+      ringBuffer: new ChunkedRingBuffer(DEFAULT_BUFFER_LIMIT),
       bufferBytes: 0,
       baseOffset: 0,
       nextOffset: 0,
+      pendingChunks: [],
+      pendingBytes: 0,
+      flushTimer: null,
+      flushPendingData: () => {},
       createdAt: new Date().toISOString(),
       lastActivityMs: Date.now(),
       write: () => {},
@@ -247,21 +257,43 @@ async function createSupervisedSession(params) {
       kill: async () => {},
     };
 
+    const flushPendingData = () => {
+      if (session.flushTimer) {
+        clearTimeout(session.flushTimer);
+        session.flushTimer = null;
+      }
+      if (session.pendingChunks.length === 0) return;
+      const merged = session.pendingChunks.length === 1 ? session.pendingChunks[0] : session.pendingChunks.join('');
+      session.pendingChunks.length = 0;
+      session.pendingBytes = 0;
+      broadcast({ event: 'data', id: session.id, data: merged, nextOffset: session.nextOffset });
+    };
+    session.flushPendingData = flushPendingData;
+
     /** @param {string} chunk */
     const appendOutput = (chunk) => {
       if (!chunk) return;
       session.lastActivityMs = Date.now();
-      const next = appendBoundedUtf8Buffer(session.buffer, chunk, DEFAULT_BUFFER_LIMIT);
-      session.buffer = next.buffer;
+      const next = session.ringBuffer.append(chunk);
       session.bufferBytes = next.bufferBytes;
       session.baseOffset += next.droppedChars;
       session.nextOffset += chunk.length;
-      broadcast({ event: 'data', id: session.id, data: chunk, nextOffset: session.nextOffset });
+      if (subscribers.size > 0) {
+        session.pendingChunks.push(chunk);
+        session.pendingBytes += Buffer.byteLength(chunk, 'utf8');
+        if (session.pendingBytes >= COALESCE_MAX_BYTES) {
+          flushPendingData();
+        } else if (!session.flushTimer) {
+          session.flushTimer = setTimeout(flushPendingData, COALESCE_WINDOW_MS);
+          session.flushTimer.unref?.();
+        }
+      }
     };
 
     /** @param {number | null} code */
     const markExited = (code) => {
       if (!session.alive) return;
+      flushPendingData();
       session.alive = false;
       session.exitCode = typeof code === 'number' ? code : 0;
       session.lastActivityMs = Date.now();
@@ -415,11 +447,12 @@ async function handleRpc(socket, method, params) {
       const id = String(params.id || '');
       const s = sessions.get(id);
       if (!s) throw new Error(`Session not found: ${id}`);
+      s.flushPendingData();
       const reqOffset = Number.isFinite(Number(params.offset)) ? Math.max(0, Number(params.offset)) : s.baseOffset;
       const truncated = reqOffset < s.baseOffset;
       const rel = Math.max(0, reqOffset - s.baseOffset);
       return {
-        data: s.buffer.slice(rel),
+        data: s.ringBuffer.sliceFrom(rel),
         nextOffset: s.nextOffset,
         baseOffset: s.baseOffset,
         alive: s.alive,

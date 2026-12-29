@@ -2,10 +2,12 @@
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { selectResponseEncoding } from './mcp-transport.js';
+import { HAS_ZSTD, selectResponseEncoding } from './mcp-transport.js';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
+const zstdCompressAsync = HAS_ZSTD ? promisify(zlib.zstdCompress) : null;
+const AUTO_COMPRESS_JSON_MIN_BYTES = 1024;
 
 /**
  * Default HTTP security headers applied to JSON and dynamic responses.
@@ -71,13 +73,14 @@ export function matchesIfNoneMatch(req, etag) {
 }
 
 /**
- * Asynchronously compresses a payload using Brotli (quality 4, text mode by default)
- * or Gzip (level 6) based on the client's `Accept-Encoding` header.
+ * Asynchronously compresses a payload using Zstandard (Node >= 22.15), Brotli
+ * (quality 4, text mode by default), or Gzip (level 6) based on the client's
+ * `Accept-Encoding` header.
  *
  * @param {Buffer} raw
  * @param {string | string[] | undefined} acceptEncoding
- * @param {{ minCompressBytes?: number, textMode?: boolean, brotliQuality?: number, gzipLevel?: number }} [opts]
- * @returns {Promise<{ body: Buffer, encoding: 'br' | 'gzip' | null }>}
+ * @param {{ minCompressBytes?: number, textMode?: boolean, brotliQuality?: number, gzipLevel?: number, zstdLevel?: number }} [opts]
+ * @returns {Promise<{ body: Buffer, encoding: 'zstd' | 'br' | 'gzip' | null }>}
  */
 export async function compressPayload(raw, acceptEncoding, opts = {}) {
   const minCompressBytes = opts.minCompressBytes ?? 512;
@@ -85,6 +88,15 @@ export async function compressPayload(raw, acceptEncoding, opts = {}) {
     return { body: raw, encoding: null };
   }
   const encoding = selectResponseEncoding(acceptEncoding);
+  if (encoding === 'zstd' && zstdCompressAsync) {
+    /** @type {Record<number, number>} */
+    const params = {
+      [zlib.constants.ZSTD_c_compressionLevel]: opts.zstdLevel ?? 3,
+    };
+    const body = await zstdCompressAsync(raw, { params });
+    if (body.length >= raw.length) return { body: raw, encoding: null };
+    return { body, encoding: 'zstd' };
+  }
   if (encoding === 'br') {
     /** @type {Record<number, number>} */
     const params = {
@@ -107,7 +119,49 @@ export async function compressPayload(raw, acceptEncoding, opts = {}) {
 }
 
 /**
- * Sends a JSON HTTP response with standard security headers.
+ * Synchronously compresses a payload when it meets the size threshold and the
+ * client's `Accept-Encoding` header allows it.
+ *
+ * @param {Buffer} raw
+ * @param {string | string[] | undefined} acceptEncoding
+ * @param {number} [minCompressBytes]
+ * @returns {{ body: Buffer, encoding: 'zstd' | 'br' | 'gzip' | null }}
+ */
+function compressPayloadSync(raw, acceptEncoding, minCompressBytes = AUTO_COMPRESS_JSON_MIN_BYTES) {
+  if (raw.length < minCompressBytes) {
+    return { body: raw, encoding: null };
+  }
+  const encoding = selectResponseEncoding(acceptEncoding);
+  if (encoding === 'zstd' && HAS_ZSTD) {
+    const body = zlib.zstdCompressSync(raw, {
+      params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 },
+    });
+    if (body.length < raw.length) return { body, encoding: 'zstd' };
+    return { body: raw, encoding: null };
+  }
+  if (encoding === 'br') {
+    const body = zlib.brotliCompressSync(raw, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+        [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+      },
+    });
+    if (body.length < raw.length) return { body, encoding: 'br' };
+    return { body: raw, encoding: null };
+  }
+  if (encoding === 'gzip') {
+    const body = zlib.gzipSync(raw, { level: 6 });
+    if (body.length < raw.length) return { body, encoding: 'gzip' };
+    return { body: raw, encoding: null };
+  }
+  return { body: raw, encoding: null };
+}
+
+/**
+ * Sends a JSON HTTP response with standard security headers, automatically
+ * compressing responses >= 1,024 bytes when the request's `Accept-Encoding`
+ * header allows it.
  *
  * @param {import('node:http').ServerResponse} res
  * @param {number} statusCode
@@ -116,13 +170,27 @@ export async function compressPayload(raw, acceptEncoding, opts = {}) {
  */
 export function sendJson(res, statusCode, payload, extraHeaders = {}) {
   if (res.headersSent || res.writableEnded || res.destroyed) return;
-  const body = JSON.stringify(payload);
-  res.writeHead(statusCode, {
+  const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+  /** @type {Record<string, string>} */
+  const headers = {
     ...DEFAULT_SECURITY_HEADERS,
     ...extraHeaders,
     'content-type': 'application/json; charset=utf-8',
-  });
-  res.end(body);
+  };
+  let out = raw;
+  const hasExplicitEncoding = Object.keys(extraHeaders).some((k) => k.toLowerCase() === 'content-encoding');
+  const acceptEncoding = res.req?.headers?.['accept-encoding'];
+  if (!hasExplicitEncoding && acceptEncoding && raw.length >= AUTO_COMPRESS_JSON_MIN_BYTES) {
+    const compressed = compressPayloadSync(raw, acceptEncoding, AUTO_COMPRESS_JSON_MIN_BYTES);
+    if (compressed.encoding) {
+      out = /** @type {Buffer<ArrayBuffer>} */ (compressed.body);
+      headers['content-encoding'] = compressed.encoding;
+      headers.vary = headers.vary ? `${headers.vary}, Accept-Encoding` : 'Accept-Encoding';
+      headers['content-length'] = String(out.length);
+    }
+  }
+  res.writeHead(statusCode, headers);
+  res.end(out);
 }
 
 /**

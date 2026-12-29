@@ -30,6 +30,7 @@
  * - Forensic `AuditLog` entries tagged with `workflowRunId` and `trigger`.
  */
 import crypto from 'node:crypto';
+import pLimit from 'p-limit';
 import {
   DEFAULT_STEP_TIMEOUT_MS,
   MAX_INTERMEDIATE_PAYLOAD_BYTES,
@@ -505,190 +506,250 @@ export class WorkflowRunner {
     this._store.recordRun(record);
 
     const stepMap = new Map(workflow.steps.map((s) => [s.id, s]));
-    const layers = computeDagLayers(workflow.steps);
+    // Validate DAG structure (acyclic & valid dependencies) before scheduling
+    computeDagLayers(workflow.steps);
     const totalSteps = workflow.steps.length;
     let completedSteps = 0;
     let totalPayloadBytes = 0;
     let failedByStep = false;
 
-    try {
-      for (const layer of layers) {
+    /** @param {string} stepId */
+    const executeStep = async (stepId) => {
+      if (runController.signal.aborted) {
+        throw new Error(String(runController.signal.reason?.message ?? runController.signal.reason ?? 'Aborted'));
+      }
+      const step = stepMap.get(stepId);
+      if (!step) return;
+      const stepStart = Date.now();
+      const info = this.classifyStep(step);
+      const evalCtx = {
+        inputs,
+        steps: stepContext,
+        trigger: {
+          type: trigger,
+          timestamp: startedAt,
+          runId,
+          ...(opts.triggerMeta ? { meta: opts.triggerMeta } : {}),
+        },
+      };
+
+      // Evaluate `when` predicate
+      const shouldRun = evaluatePredicate(step.when, evalCtx);
+      if (!shouldRun) {
+        const skippedRes = {
+          stepId: step.id,
+          service: step.service,
+          tool: step.tool,
+          ok: false,
+          skipped: true,
+          durationMs: 0,
+          attempts: 0,
+        };
+        stepResults[step.id] = skippedRes;
+        stepContext[step.id] = { ok: false, skipped: true, error: null, output: null };
+        completedSteps += 1;
+        opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Skipped ${step.id}` });
+        return;
+      }
+
+      // Post-approval TOCTOU Read-Only check before every write step
+      if (!info.isReadOnly && (this._isReadOnly('automation') || this._isReadOnly(step.service))) {
+        throw new Error(
+          `Blocked step "${step.id}" (${step.service}.${step.tool}): Read-Only Mode became active before execution.`
+        );
+      }
+
+      const interpolatedArgs = /** @type {Record<string, unknown>} */ (interpolateValue(step.args, evalCtx));
+      const maxAttempts = info.isReadOnly ? 1 + (step.retries ?? 0) : 1;
+      let attempts = 0;
+      /** @type {unknown} */
+      let lastErr = null;
+      /** @type {unknown} */
+      let output = null;
+      let succeeded = false;
+
+      while (attempts < maxAttempts) {
+        attempts += 1;
         if (runController.signal.aborted) {
-          throw new Error(String(runController.signal.reason?.message ?? runController.signal.reason ?? 'Aborted'));
+          throw new Error(String(runController.signal.reason?.message ?? 'Workflow cancelled'));
         }
-        // Execute layer in bounded chunks of `this._maxParallel`
-        for (let i = 0; i < layer.length; i += this._maxParallel) {
-          const batch = layer.slice(i, i + this._maxParallel);
-          await Promise.all(
-            batch.map(async (stepId) => {
-              const step = stepMap.get(stepId);
-              if (!step) return;
-              const stepStart = Date.now();
-              const info = this.classifyStep(step);
-              const evalCtx = {
-                inputs,
-                steps: stepContext,
-                trigger: {
-                  type: trigger,
-                  timestamp: startedAt,
-                  runId,
-                  ...(opts.triggerMeta ? { meta: opts.triggerMeta } : {}),
-                },
-              };
+        const stepAbort = new AbortController();
+        const onRunAbort = () => stepAbort.abort(runController.signal.reason);
+        runController.signal.addEventListener('abort', onRunAbort, { once: true });
+        const stepTimeout = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+        const stepTimer = setTimeout(() => {
+          stepAbort.abort(new Error(`Step "${step.id}" timed out after ${stepTimeout}ms.`));
+        }, stepTimeout);
 
-              // Evaluate `when` predicate
-              const shouldRun = evaluatePredicate(step.when, evalCtx);
-              if (!shouldRun) {
-                const skippedRes = {
-                  stepId: step.id,
-                  service: step.service,
-                  tool: step.tool,
-                  ok: false,
-                  skipped: true,
-                  durationMs: 0,
-                  attempts: 0,
-                };
-                stepResults[step.id] = skippedRes;
-                stepContext[step.id] = { ok: false, skipped: true, error: null, output: null };
-                completedSteps += 1;
-                opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Skipped ${step.id}` });
-                return;
-              }
-
-              // Post-approval TOCTOU Read-Only check before every write step
-              if (!info.isReadOnly && (this._isReadOnly('automation') || this._isReadOnly(step.service))) {
-                throw new Error(
-                  `Blocked step "${step.id}" (${step.service}.${step.tool}): Read-Only Mode became active before execution.`
-                );
-              }
-
-              const interpolatedArgs = /** @type {Record<string, unknown>} */ (interpolateValue(step.args, evalCtx));
-              const maxAttempts = info.isReadOnly ? 1 + (step.retries ?? 0) : 1;
-              let attempts = 0;
-              /** @type {unknown} */
-              let lastErr = null;
-              /** @type {unknown} */
-              let output = null;
-              let succeeded = false;
-
-              while (attempts < maxAttempts) {
-                attempts += 1;
-                if (runController.signal.aborted) {
-                  throw new Error(String(runController.signal.reason?.message ?? 'Workflow cancelled'));
-                }
-                const stepAbort = new AbortController();
-                const onRunAbort = () => stepAbort.abort(runController.signal.reason);
-                runController.signal.addEventListener('abort', onRunAbort, { once: true });
-                const stepTimeout = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
-                const stepTimer = setTimeout(() => {
-                  stepAbort.abort(new Error(`Step "${step.id}" timed out after ${stepTimeout}ms.`));
-                }, stepTimeout);
-
-                try {
-                  const rawResult = await this._dispatchTool(step.service, step.tool, interpolatedArgs, {
-                    scopes: callerScopes,
-                    signal: stepAbort.signal,
-                    workflowRunId: runId,
-                    stepId: step.id,
-                    grantToken: !info.isReadOnly ? grantToken : null,
-                    trigger,
-                    ...(opts.isRemoteClient ? { isRemoteClient: true } : {}),
-                  });
-                  if (rawResult && typeof rawResult === 'object' && /** @type {any} */ (rawResult).isError === true) {
-                    const errOutput = unwrapToolOutput(rawResult);
-                    const errText =
-                      typeof errOutput === 'string'
-                        ? errOutput
-                        : errOutput && typeof errOutput === 'object' && 'error' in errOutput
-                          ? String(/** @type {any} */ (errOutput).error)
-                          : JSON.stringify(errOutput ?? 'Tool returned isError=true');
-                    throw new Error(errText || 'Tool returned isError=true');
-                  }
-                  output = unwrapToolOutput(rawResult);
-                  const serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
-                  totalPayloadBytes += serializedBytes;
-                  if (totalPayloadBytes > MAX_INTERMEDIATE_PAYLOAD_BYTES) {
-                    const capErr = new Error(
-                      `Workflow "${workflow.id}" exceeded ${Math.round(MAX_INTERMEDIATE_PAYLOAD_BYTES / (1024 * 1024))} MiB intermediate payload cap.`
-                    );
-                    /** @type {any} */ (capErr).nonRetryable = true;
-                    throw capErr;
-                  }
-                  succeeded = true;
-                  break;
-                } catch (err) {
-                  lastErr = err;
-                  if (/** @type {any} */ (err)?.nonRetryable || runController.signal.aborted) {
-                    break;
-                  }
-                } finally {
-                  clearTimeout(stepTimer);
-                  runController.signal.removeEventListener('abort', onRunAbort);
-                }
-              }
-
-              const durationMs = Date.now() - stepStart;
-              const errMsg = lastErr instanceof Error ? lastErr.message : lastErr ? String(lastErr) : undefined;
-
-              if (this._auditLog) {
-                this._auditLog.record({
-                  clientIp,
-                  httpMethod: 'POST',
-                  transport: 'automation',
-                  path: '/automation',
-                  rpcMethod: 'tools/call',
-                  toolName: `${step.service}.${step.tool}`,
-                  outcome: succeeded ? 'allowed' : 'error',
-                  statusCode: succeeded ? 200 : 500,
-                  durationMs,
-                  argsSummary: `workflowRunId=${runId} trigger=${trigger} step=${step.id}`,
-                  note: errMsg ?? null,
-                });
-              }
-
-              if (succeeded) {
-                stepResults[step.id] = {
-                  stepId: step.id,
-                  service: step.service,
-                  tool: step.tool,
-                  ok: true,
-                  skipped: false,
-                  durationMs,
-                  attempts,
-                  output,
-                };
-                stepContext[step.id] = { ok: true, skipped: false, error: null, output };
-                completedSteps += 1;
-                opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Completed ${step.id}` });
-                return;
-              }
-
-              // Failed step: propagate to downstream if onError === 'continue', else abort run
-              stepResults[step.id] = {
-                stepId: step.id,
-                service: step.service,
-                tool: step.tool,
-                ok: false,
-                skipped: false,
-                durationMs,
-                attempts,
-                error: errMsg || 'Step failed',
-              };
-              stepContext[step.id] = { ok: false, skipped: false, error: errMsg || 'Step failed', output: null };
-              completedSteps += 1;
-              opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Failed ${step.id}` });
-
-              if (step.onError !== 'continue') {
-                const fatalErr = new Error(`Step "${step.id}" failed: ${errMsg || 'unknown error'}`);
-                if (!runController.signal.aborted) {
-                  failedByStep = true;
-                  runController.abort(fatalErr);
-                }
-                throw fatalErr;
-              }
-            })
-          );
+        try {
+          const rawResult = await this._dispatchTool(step.service, step.tool, interpolatedArgs, {
+            scopes: callerScopes,
+            signal: stepAbort.signal,
+            workflowRunId: runId,
+            stepId: step.id,
+            grantToken: !info.isReadOnly ? grantToken : null,
+            trigger,
+            ...(opts.isRemoteClient ? { isRemoteClient: true } : {}),
+          });
+          if (rawResult && typeof rawResult === 'object' && /** @type {any} */ (rawResult).isError === true) {
+            const errOutput = unwrapToolOutput(rawResult);
+            const errText =
+              typeof errOutput === 'string'
+                ? errOutput
+                : errOutput && typeof errOutput === 'object' && 'error' in errOutput
+                  ? String(/** @type {any} */ (errOutput).error)
+                  : JSON.stringify(errOutput ?? 'Tool returned isError=true');
+            throw new Error(errText || 'Tool returned isError=true');
+          }
+          output = unwrapToolOutput(rawResult);
+          const serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
+          totalPayloadBytes += serializedBytes;
+          if (totalPayloadBytes > MAX_INTERMEDIATE_PAYLOAD_BYTES) {
+            const capErr = new Error(
+              `Workflow "${workflow.id}" exceeded ${Math.round(MAX_INTERMEDIATE_PAYLOAD_BYTES / (1024 * 1024))} MiB intermediate payload cap.`
+            );
+            /** @type {any} */ (capErr).nonRetryable = true;
+            throw capErr;
+          }
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (/** @type {any} */ (err)?.nonRetryable || runController.signal.aborted) {
+            break;
+          }
+        } finally {
+          clearTimeout(stepTimer);
+          runController.signal.removeEventListener('abort', onRunAbort);
         }
+      }
+
+      const durationMs = Date.now() - stepStart;
+      const errMsg = lastErr instanceof Error ? lastErr.message : lastErr ? String(lastErr) : undefined;
+
+      if (this._auditLog) {
+        this._auditLog.record({
+          clientIp,
+          httpMethod: 'POST',
+          transport: 'automation',
+          path: '/automation',
+          rpcMethod: 'tools/call',
+          toolName: `${step.service}.${step.tool}`,
+          outcome: succeeded ? 'allowed' : 'error',
+          statusCode: succeeded ? 200 : 500,
+          durationMs,
+          argsSummary: `workflowRunId=${runId} trigger=${trigger} step=${step.id}`,
+          note: errMsg ?? null,
+        });
+      }
+
+      if (succeeded) {
+        stepResults[step.id] = {
+          stepId: step.id,
+          service: step.service,
+          tool: step.tool,
+          ok: true,
+          skipped: false,
+          durationMs,
+          attempts,
+          output,
+        };
+        stepContext[step.id] = { ok: true, skipped: false, error: null, output };
+        completedSteps += 1;
+        opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Completed ${step.id}` });
+        return;
+      }
+
+      // Failed step: propagate to downstream if onError === 'continue', else abort run
+      stepResults[step.id] = {
+        stepId: step.id,
+        service: step.service,
+        tool: step.tool,
+        ok: false,
+        skipped: false,
+        durationMs,
+        attempts,
+        error: errMsg || 'Step failed',
+      };
+      stepContext[step.id] = { ok: false, skipped: false, error: errMsg || 'Step failed', output: null };
+      completedSteps += 1;
+      opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Failed ${step.id}` });
+
+      if (step.onError !== 'continue') {
+        const fatalErr = new Error(`Step "${step.id}" failed: ${errMsg || 'unknown error'}`);
+        if (!runController.signal.aborted) {
+          failedByStep = true;
+          runController.abort(fatalErr);
+        }
+        throw fatalErr;
+      }
+    };
+
+    try {
+      if (totalSteps > 0) {
+        /** @type {Map<string, number>} */
+        const inDegree = new Map();
+        /** @type {Map<string, string[]>} */
+        const dependents = new Map();
+        for (const step of workflow.steps) {
+          const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
+          inDegree.set(step.id, deps.length);
+          for (const dep of deps) {
+            let list = dependents.get(dep);
+            if (!list) {
+              list = [];
+              dependents.set(dep, list);
+            }
+            list.push(step.id);
+          }
+        }
+
+        const limit = pLimit(this._maxParallel);
+        let settledCount = 0;
+        let finished = false;
+        await new Promise((resolve, reject) => {
+          /** @param {unknown} err */
+          const failRun = (err) => {
+            if (finished) return;
+            finished = true;
+            reject(err);
+          };
+
+          /** @param {string} stepId */
+          const enqueue = (stepId) => {
+            if (finished) return;
+            void limit(async () => {
+              if (finished) return;
+              await executeStep(stepId);
+            }).then(
+              () => {
+                if (finished) return;
+                settledCount += 1;
+                if (settledCount >= totalSteps) {
+                  finished = true;
+                  resolve(undefined);
+                  return;
+                }
+                for (const nextId of dependents.get(stepId) ?? []) {
+                  const nextDeg = (inDegree.get(nextId) ?? 1) - 1;
+                  inDegree.set(nextId, nextDeg);
+                  if (nextDeg === 0) {
+                    enqueue(nextId);
+                  }
+                }
+              },
+              (err) => {
+                failRun(err);
+              }
+            );
+          };
+
+          for (const step of workflow.steps) {
+            if ((inDegree.get(step.id) ?? 0) === 0) {
+              enqueue(step.id);
+            }
+          }
+        });
       }
 
       record.status = 'completed';

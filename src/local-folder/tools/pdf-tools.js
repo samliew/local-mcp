@@ -1,7 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { runCpuTask } from '../../shared/worker-pool.js';
@@ -9,21 +8,6 @@ import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MiB
 const WORKER_TIMEOUT_MS = 15_000;
-
-/**
- * Returns a `Uint8Array` backed by an exact-sized `ArrayBuffer` suitable for zero-copy transfer.
- *
- * @param {Buffer} buf
- * @returns {Uint8Array}
- */
-function toTransferableUint8Array(buf) {
-  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
-    return new Uint8Array(buf.buffer);
-  }
-  const copy = new Uint8Array(buf.byteLength);
-  copy.set(buf);
-  return copy;
-}
 
 /**
  * Runs a PDF worker task with a 15 s timeout and caller `AbortSignal` forwarding.
@@ -90,11 +74,11 @@ async function writeBytesAtomically(targetPath, bytes) {
 }
 
 /**
- * Validates and reads a source PDF inside a mounted root.
+ * Validates a source PDF inside a mounted root (actual bytes are read inside the worker after realpath verification).
  *
  * @param {Record<string, any>} ctx
  * @param {{ mount?: string, path: string }} spec
- * @returns {Promise<{ mountName: string, relPath: string, absPath: string, buffer: Buffer, size: number }>}
+ * @returns {Promise<{ mountName: string, mountRoot: string, relPath: string, absPath: string, size: number }>}
  */
 async function loadValidatedPdf(ctx, spec) {
   const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
@@ -116,8 +100,7 @@ async function loadValidatedPdf(ctx, spec) {
   if (info.size > MAX_PDF_BYTES) {
     throw new Error(`PDF exceeds ${MAX_PDF_BYTES} byte limit (${info.size} bytes).`);
   }
-  const buffer = await readFile(absPath);
-  return { mountName: mount.name, relPath, absPath, buffer, size: info.size };
+  return { mountName: mount.name, mountRoot: mount.rootPath, relPath, absPath, size: info.size };
 }
 
 /**
@@ -156,7 +139,14 @@ async function validatePdfDestination(ctx, spec) {
   if (path.extname(absPath).toLowerCase() !== '.pdf') {
     throw new Error(`Destination must have a .pdf extension: ${relPath}`);
   }
-  return { mount, absPath, relPath, sec, existedBefore: existsSync(absPath) };
+  let existedBefore;
+  try {
+    await access(absPath);
+    existedBefore = true;
+  } catch {
+    existedBefore = false;
+  }
+  return { mount, absPath, relPath, sec, existedBefore };
 }
 
 /**
@@ -243,11 +233,10 @@ export function createPdfTools() {
           mount: typeof args.mount === 'string' ? args.mount : undefined,
           path: String(args.path),
         });
-        const u8 = toTransferableUint8Array(loaded.buffer);
         const inspected = await runPdfWorker(
           'pdfInspectForm',
-          { buffer: u8 },
-          [/** @type {ArrayBuffer} */ (u8.buffer)],
+          { filePath: loaded.absPath, mountRoot: loaded.mountRoot, maxBytes: MAX_PDF_BYTES },
+          [],
           ctx?.signal
         );
         return {
@@ -309,13 +298,12 @@ export function createPdfTools() {
           }
         );
 
-        const u8 = toTransferableUint8Array(loaded.buffer);
         const result =
           /** @type {{ buffer: Uint8Array, filledFields: string[], skippedFields: string[], flattened: boolean }} */ (
             await runPdfWorker(
               'pdfFillForm',
-              { buffer: u8, fields, flatten },
-              [/** @type {ArrayBuffer} */ (u8.buffer)],
+              { filePath: loaded.absPath, mountRoot: loaded.mountRoot, maxBytes: MAX_PDF_BYTES, fields, flatten },
+              [],
               ctx?.signal
             )
           );
@@ -384,10 +372,8 @@ export function createPdfTools() {
           /** @type {Array<{ mount?: string, path: string, pageStart?: number, pageEnd?: number }>} */ (args.inputs);
 
         let totalBytes = 0;
-        /** @type {Array<{ buffer: Uint8Array, pageStart?: number, pageEnd?: number }>} */
+        /** @type {Array<{ filePath: string, mountRoot: string, maxBytes: number, pageStart?: number, pageEnd?: number }>} */
         const workerInputs = [];
-        /** @type {ArrayBuffer[]} */
-        const transferList = [];
         /** @type {string[]} */
         const sourceLabels = [];
 
@@ -400,10 +386,10 @@ export function createPdfTools() {
           if (totalBytes > MAX_PDF_BYTES) {
             throw new Error(`Combined input PDFs exceed ${MAX_PDF_BYTES} byte limit.`);
           }
-          const u8 = toTransferableUint8Array(loaded.buffer);
-          transferList.push(/** @type {ArrayBuffer} */ (u8.buffer));
           workerInputs.push({
-            buffer: u8,
+            filePath: loaded.absPath,
+            mountRoot: loaded.mountRoot,
+            maxBytes: MAX_PDF_BYTES,
             pageStart: item.pageStart,
             pageEnd: item.pageEnd,
           });
@@ -425,7 +411,7 @@ export function createPdfTools() {
         );
 
         const result = /** @type {{ buffer: Uint8Array, totalPages: number, sourcePages: number[] }} */ (
-          await runPdfWorker('pdfMerge', { inputs: workerInputs }, transferList, ctx?.signal)
+          await runPdfWorker('pdfMerge', { inputs: workerInputs }, [], ctx?.signal)
         );
 
         await writeBytesAtomically(dest.absPath, result.buffer);
@@ -504,12 +490,13 @@ export function createPdfTools() {
           }
         );
 
-        const u8 = toTransferableUint8Array(loaded.buffer);
         const result = /** @type {{ buffer: Uint8Array, stampedPages: number, totalPages: number }} */ (
           await runPdfWorker(
             'pdfStamp',
             {
-              buffer: u8,
+              filePath: loaded.absPath,
+              mountRoot: loaded.mountRoot,
+              maxBytes: MAX_PDF_BYTES,
               text: stampText,
               position,
               pages: Array.isArray(args.pages) ? args.pages : undefined,
@@ -517,7 +504,7 @@ export function createPdfTools() {
               opacity: args.opacity !== undefined ? Number(args.opacity) : undefined,
               rotation: args.rotation !== undefined ? Number(args.rotation) : undefined,
             },
-            [/** @type {ArrayBuffer} */ (u8.buffer)],
+            [],
             ctx?.signal
           )
         );

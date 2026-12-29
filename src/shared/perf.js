@@ -58,6 +58,20 @@ export class LruCache {
   }
 
   /**
+   * Removes a single entry by key, invoking `onEvict` if present.
+   *
+   * @param {string} key
+   * @returns {boolean}
+   */
+  delete(key) {
+    const hit = this._map.get(key);
+    if (!hit) return false;
+    this._map.delete(key);
+    this._onEvict?.(hit.value, key);
+    return true;
+  }
+
+  /**
    * Iterates over non-expired `[key, value]` entries, pruning expired ones on the way.
    *
    * @returns {Generator<[string, V], void, unknown>}

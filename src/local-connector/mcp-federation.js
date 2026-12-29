@@ -589,32 +589,36 @@ export class McpFederationManager {
         if (isSelfFederationUrl(urlStr, blockedPorts)) {
           throw new Error('Blocked self-federation loop: upstream MCP URL targets local-mcp itself.');
         }
-        const check = await validateOutboundUrl(urlStr, {
-          allowPrivate,
-          blockedLocalPorts: blockedPorts,
-          blockMetadataIps: true,
-          lookupFn,
-        });
-        if (!check.ok) {
-          throw new Error(`SSRF guard blocked upstream MCP URL: ${check.reason}`);
-        }
         const parsedTarget = new URL(urlStr);
-        const targetPort = parsedTarget.port
-          ? Number(parsedTarget.port)
-          : parsedTarget.protocol === 'https:'
-            ? 443
-            : 80;
-        if (blockedPorts.has(targetPort) && Array.isArray(check.resolvedIps)) {
-          for (const resolved of check.resolvedIps) {
-            const ip = typeof resolved === 'string' ? resolved : resolved.address;
-            const synthHost = ip.includes(':') ? `[${ip}]` : ip;
-            if (
-              isSelfFederationUrl(
-                `${parsedTarget.protocol}//${synthHost}:${targetPort}${parsedTarget.pathname}`,
-                blockedPorts
-              )
-            ) {
-              throw new Error('Blocked self-federation loop: upstream MCP URL resolves to local-mcp itself.');
+        // When delegating to pinnedFetch, it performs validateOutboundUrl (including blockedLocalPorts & metadata IP
+        // checks) on every hop internally; only run the pre-check here when a custom fetchImpl is injected.
+        if (fetchImpl !== pinnedFetch) {
+          const check = await validateOutboundUrl(urlStr, {
+            allowPrivate,
+            blockedLocalPorts: blockedPorts,
+            blockMetadataIps: true,
+            lookupFn,
+          });
+          if (!check.ok) {
+            throw new Error(`SSRF guard blocked upstream MCP URL: ${check.reason}`);
+          }
+          const targetPort = parsedTarget.port
+            ? Number(parsedTarget.port)
+            : parsedTarget.protocol === 'https:'
+              ? 443
+              : 80;
+          if (blockedPorts.has(targetPort) && Array.isArray(check.resolvedIps)) {
+            for (const resolved of check.resolvedIps) {
+              const ip = typeof resolved === 'string' ? resolved : resolved.address;
+              const synthHost = ip.includes(':') ? `[${ip}]` : ip;
+              if (
+                isSelfFederationUrl(
+                  `${parsedTarget.protocol}//${synthHost}:${targetPort}${parsedTarget.pathname}`,
+                  blockedPorts
+                )
+              ) {
+                throw new Error('Blocked self-federation loop: upstream MCP URL resolves to local-mcp itself.');
+              }
             }
           }
         }

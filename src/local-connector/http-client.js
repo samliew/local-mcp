@@ -176,6 +176,42 @@ export class ConnectorHttpClient {
     this._sleepFn = options.sleepFn ?? sleepWithSignal;
     this._onBytesIn = options.onBytesIn ?? (() => {});
     this._authCooldown = options.authCooldown ?? null;
+    /** @type {Map<string, { fp: string, list: string[] }>} */
+    this._scrubListCache = new Map();
+  }
+
+  /**
+   * Returns a memoised secret scrub list keyed by `(connectionId, secretsFingerprint)`.
+   *
+   * @param {import('../shared/settings-store.js').ConnectorConnection} conn
+   * @returns {string[]}
+   */
+  _getScrubList(conn) {
+    const s = conn.secrets;
+    if (!s || typeof s !== 'object') return [];
+    const parts = [];
+    for (const [k, v] of Object.entries(s)) {
+      if (typeof v === 'string') {
+        parts.push(`${k}=${v}`);
+      } else if (k === 'env' && v && typeof v === 'object') {
+        for (const [ek, ev] of Object.entries(v)) {
+          if (typeof ev === 'string') parts.push(`env.${ek}=${ev}`);
+        }
+      }
+    }
+    if (parts.length === 0) return [];
+    const fp = computeCredentialFingerprint(parts);
+    const cached = this._scrubListCache.get(conn.id);
+    if (cached && cached.fp === fp) {
+      return cached.list;
+    }
+    const list = buildSecretScrubList(s);
+    if (this._scrubListCache.size >= 128) {
+      const oldest = this._scrubListCache.keys().next().value;
+      if (oldest !== undefined) this._scrubListCache.delete(oldest);
+    }
+    this._scrubListCache.set(conn.id, { fp, list });
+    return list;
   }
 
   /**
@@ -228,7 +264,7 @@ export class ConnectorHttpClient {
       this._authCooldown.assertNotBlocked('connector', conn.id, authFp, conn.name || conn.id);
     }
     const settings = this._store.getSettings();
-    const scrubList = buildSecretScrubList(conn.secrets);
+    const scrubList = this._getScrubList(conn);
     const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
       String(req.method || 'GET')
         .trim()
@@ -354,7 +390,7 @@ export class ConnectorHttpClient {
     const startedAt = Date.now();
     const conn = req.conn;
     const settings = this._store.getSettings();
-    const scrubList = buildSecretScrubList(conn.secrets);
+    const scrubList = this._getScrubList(conn);
     const webhookUrl = String(conn.secrets?.webhookUrl || conn.baseUrl || '').trim();
     if (!webhookUrl) {
       throw new Error(`Webhook connection "${conn.id}" has no webhookUrl configured.`);

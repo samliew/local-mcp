@@ -1,4 +1,5 @@
 // @ts-check
+import { getVersionedAssetUrl } from './static-assets.js';
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import { ICONS } from './dashboard-icons.js';
@@ -831,19 +832,19 @@ export function renderSharedDashboardView(state) {
     collapsedSections,
   };
   const scriptHtml = `<script type="application/json" id="lmcp-shared-config">${JSON.stringify(sharedClientConfig).replace(/</g, '\\u003c')}</script>
-  <script src="/assets/shared-dashboard.bundle.js" data-idiomorph-ignore="true"></script>`;
+  <script src="${getVersionedAssetUrl('/assets/shared-dashboard.bundle.js')}" data-idiomorph-ignore="true"></script>`;
 
   const canRunMaintenance = state.canRunMaintenance !== undefined ? Boolean(state.canRunMaintenance) : isSameMachine;
 
   return renderDashboardShell({
-    extraStylesheets: ['/assets/uplot.css'],
+    extraStylesheets: [getVersionedAssetUrl('/assets/uplot.css')],
     title: 'Shared Settings',
     activeId: 'shared',
     canRunMaintenance,
     navItems,
     topbarActionsHtml,
     bodyHtml,
-    scriptHtml: '<script src="/assets/uplot.bundle.js"></script>\n' + scriptHtml,
+    scriptHtml: `<script src="${getVersionedAssetUrl('/assets/uplot.bundle.js')}"></script>\n` + scriptHtml,
     paused: isPaused,
   });
 }

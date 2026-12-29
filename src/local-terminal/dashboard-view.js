@@ -1,4 +1,5 @@
 // @ts-check
+import { getVersionedAssetUrl } from '../shared/static-assets.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import { ICONS } from '../shared/dashboard-icons.js';
 import {
@@ -447,7 +448,7 @@ export function renderTerminalDashboardView(state) {
     title: 'Local Terminal',
     activeId: 'terminal',
     navItems,
-    extraStylesheets: ['/assets/xterm.css'],
+    extraStylesheets: [getVersionedAssetUrl('/assets/xterm.css')],
     topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'terminal'),
     paused: Boolean(state.proxy?.paused),
     bodyHtml,
@@ -459,7 +460,7 @@ export function renderTerminalDashboardView(state) {
         taskAgent: state.taskAgent,
         agentProbe: state.agent,
       }) +
-      `<script src="/assets/xterm.bundle.js"></script><script>
+      `<script src="${getVersionedAssetUrl('/assets/xterm.bundle.js')}"></script><script>
 (() => {
   let term = null;
   let fitAddon = null;

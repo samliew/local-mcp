@@ -262,10 +262,14 @@ export function createDownloadTools(deps) {
       throw new Error(headerCheck.reason);
     }
 
-    const listBefore = await ipc.list();
-    const diskCheck = checkMinFreeDisk(listBefore.free, settings);
-    if (!diskCheck.ok) {
-      throw new Error(diskCheck.reason);
+    const needsDiskCheck = typeof settings.minFreeDiskBytes === 'number' && settings.minFreeDiskBytes > 0;
+    /** @type {Awaited<ReturnType<typeof ipc.list>> | null} */
+    let latestList = needsDiskCheck ? await ipc.list() : null;
+    if (latestList) {
+      const diskCheck = checkMinFreeDisk(latestList.free, settings);
+      if (!diskCheck.ok) {
+        throw new Error(diskCheck.reason);
+      }
     }
 
     if (urlCheck.isMagnet || settings.requireApprovalForAdd) {
@@ -281,20 +285,23 @@ export function createDownloadTools(deps) {
       if (!approval?.approved) {
         throw new Error(`Approval denied for download_add${approval?.reason ? `: ${approval.reason}` : '.'}`);
       }
-      if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+      const liveSettings = deps.getSettings();
+      if (ctx?.getSecurity?.().readOnly || liveSettings.readOnly) {
         throw new Error('download_add blocked: Local Download entered Read-Only mode while awaiting approval.');
       }
-      if (urlCheck.isMagnet && !deps.getSettings().allowTorrents) {
+      if (urlCheck.isMagnet && !liveSettings.allowTorrents) {
         throw new Error('download_add blocked: magnet downloads were disabled while awaiting approval.');
       }
-      const listAfter = await ipc.list();
-      const postDiskCheck = checkMinFreeDisk(listAfter.free, deps.getSettings());
-      if (!postDiskCheck.ok) {
-        throw new Error(`download_add blocked after approval: ${postDiskCheck.reason}`);
+      if (typeof liveSettings.minFreeDiskBytes === 'number' && liveSettings.minFreeDiskBytes > 0) {
+        latestList = await ipc.list();
+        const postDiskCheck = checkMinFreeDisk(latestList.free, liveSettings);
+        if (!postDiskCheck.ok) {
+          throw new Error(`download_add blocked after approval: ${postDiskCheck.reason}`);
+        }
       }
     }
 
-    const existingIds = new Set(listBefore.downloads.map((d) => d.id));
+    const existingIds = new Set((latestList?.downloads ?? []).map((d) => d.id));
     const addRes = await ipc.add({
       url: urlCheck.url,
       dir: dirRes.dir,
@@ -344,6 +351,10 @@ export function createDownloadTools(deps) {
     const deadline = Date.now() + opts.timeoutMs;
     /** @type {Map<number, Record<string, unknown>>} */
     const latestRecords = new Map();
+    const basePollMs = Math.max(10, Math.min(250, opts.pollIntervalMs));
+    const maxPollMs = Math.min(2_000, Math.max(opts.pollIntervalMs, basePollMs * 8));
+    let currentPollMs = basePollMs;
+    let prevProgressSig = '';
 
     while (true) {
       if (opts.signal?.aborted) {
@@ -401,7 +412,14 @@ export function createDownloadTools(deps) {
         };
       }
 
-      await sleepWithSignal(Math.min(opts.pollIntervalMs, remaining), opts.signal);
+      const progressSig = `${completedCount}:${totalDownloaded}`;
+      if (progressSig !== prevProgressSig) {
+        prevProgressSig = progressSig;
+        currentPollMs = basePollMs;
+      } else {
+        currentPollMs = Math.min(maxPollMs, currentPollMs * 2);
+      }
+      await sleepWithSignal(Math.min(currentPollMs, remaining), opts.signal);
     }
   };
 
