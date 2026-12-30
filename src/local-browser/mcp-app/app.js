@@ -9,6 +9,7 @@ import {
   extractStructured,
   extractToolError,
   setBadge,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /**
@@ -49,7 +50,13 @@ import {
  * @property {Array<{ id: string, timestamp: string, toolName: string, mimeType: string, optimizedBytes: number }>} [screenshots]
  */
 
-const app = new App({ name: 'Local Browser MCP Inspector', version: '3.2.0' }, {});
+const app = new App(
+  {
+    name: 'Local Browser MCP Inspector',
+    version: /** @type {any} */ (globalThis).__LMCP_VERSION__ || '3.4.0',
+  },
+  {}
+);
 
 /** @type {StructuredToolData | null} */
 let currentResultData = null;
@@ -80,7 +87,7 @@ function selectTab(tab) {
   }
 }
 
-document.querySelector('nav.tabs[role="tablist"]')?.addEventListener('keydown', (ev) => {
+document.querySelector('.tabs[role="tablist"]')?.addEventListener('keydown', (ev) => {
   const e = /** @type {KeyboardEvent} */ (ev);
   const tabs = /** @type {const} */ (['trace', 'shots', 'status']);
   const current = tabs.findIndex((t) => document.activeElement?.id === `tab-btn-${t}`);
@@ -445,7 +452,12 @@ app.ontoolcancelled = () => {
   setStatusBadge('Cancelled', 'warn');
 };
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 app.onclose = () => {
+  autoRefreshHandle?.stop();
+  autoRefreshHandle = null;
   setStatusBadge('Disconnected', 'err');
   disablePanelActions();
 };
@@ -500,6 +512,9 @@ async function main() {
     }
     if (!caps?.serverTools) {
       $('btn-refresh')?.classList.add('hidden');
+    } else {
+      autoRefreshHandle?.stop();
+      autoRefreshHandle = startAutoRefresh(() => refreshServerState(), 15_000);
     }
 
     setStatusBadge('Connected', 'ok');

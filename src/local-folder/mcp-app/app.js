@@ -123,8 +123,8 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Mounted folders' }, [
+          el('table', { 'aria-label': 'Mounted folders' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Alias']),
@@ -215,8 +215,8 @@ async function loadDirectory(mount, relPath) {
       );
     }
     wrap.appendChild(
-      el('div', { className: 'table-wrap' }, [
-        el('table', {}, [
+      el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Directory contents' }, [
+        el('table', { 'aria-label': 'Directory contents' }, [
           el('thead', {}, [el('tr', {}, [el('th', { scope: 'col' }, ['Name']), el('th', { scope: 'col' }, ['Type'])])]),
           tbody,
         ]),
@@ -260,7 +260,6 @@ let autoRefreshHandle = null;
 
 connectApp({
   name: 'Local Folder & Mounts',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {FolderState} */ (data);

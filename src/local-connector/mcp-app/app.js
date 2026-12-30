@@ -12,6 +12,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /**
@@ -174,8 +175,8 @@ function render(st) {
       }
 
       wrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Configured connections' }, [
+          el('table', { 'aria-label': 'Configured connections' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Connection']),
@@ -255,8 +256,8 @@ function render(st) {
         );
       }
       fedWrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'External MCP servers' }, [
+          el('table', { 'aria-label': 'External MCP servers' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Server']),
@@ -326,9 +327,11 @@ async function refreshState() {
 
 $('btn-refresh')?.addEventListener('click', () => void refreshState());
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 connectApp({
   name: 'Local Connector',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {ConnectorPanelState} */ (data);
@@ -338,6 +341,8 @@ connectApp({
     }
   },
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-status'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -350,6 +355,8 @@ connectApp({
 })
   .then((ctx) => {
     callServerTool = ctx.callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

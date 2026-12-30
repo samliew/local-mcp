@@ -325,11 +325,11 @@ export function renderTerminalDashboardView(state) {
         </summary>
         <div class="sec-body">
           ${presetsHtml}
-          <div class="row mt-10">
+          <form class="row mt-10" id="terminal-preset-form" novalidate>
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" data-no-autosave="true" />
             <input type="text" id="preset-cmd" aria-label="Preset command" placeholder="Command (e.g. npm test)" data-no-autosave="true" />
             <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
-          </div>
+          </form>
           <script type="application/json" id="terminal-presets-data">${JSON.stringify(presets).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
@@ -406,6 +406,14 @@ export function renderTerminalDashboardView(state) {
       'sec-terminal-audit',
     ],
     helperJs: `
+      document.addEventListener('submit', (ev) => {
+        const form = ev.target;
+        if (form instanceof HTMLFormElement && form.id === 'terminal-preset-form') {
+          ev.preventDefault();
+          const btn = form.querySelector('[data-action="add-preset"]');
+          if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click();
+        }
+      });
       ${renderPresetEditorClientJs({
         presetsDataElId: 'terminal-presets-data',
         presetsEndpoint: '/api/terminal/presets',

@@ -564,8 +564,10 @@ export function renderToolTogglesHtml(
           const tooltip = desc && reason ? desc + ' ' + reason : reason || desc;
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
           const roAllowedAttr = g.key === 'read' || t.readOnlyAllowed ? ' data-ro-allowed="true"' : '';
-          return `<label class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}"${roAllowedAttr} data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+          const toolSlug = String(t.name || '').replace(/[^a-zA-Z0-9_-]/g, '-');
+          const toolInputId = `tool-toggle-${escapeHtml(toolSlug)}`;
+          return `<label for="${toolInputId}" class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
+            <span class="switch switch-sm"><input id="${toolInputId}" type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}"${roAllowedAttr} data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
@@ -578,11 +580,13 @@ export function renderToolTogglesHtml(
         : allToggleableEnabled
           ? 'Disable all unlocked tools in ' + g.label + '.'
           : 'Enable all unlocked tools in ' + g.label + '.';
+      const groupSlug = String(g.key || '').replace(/[^a-zA-Z0-9_-]/g, '-');
+      const groupInputId = `tool-group-toggle-${escapeHtml(groupSlug)}`;
       return `<div class="subpanel" data-tool-group="${escapeHtml(g.key)}">
         <div class="subpanel-title subpanel-title-toggle">
           <span>${escapeHtml(g.label)} (${items.length})</span>
-          <label class="tool-group-toggle${allBlocked ? ' disabled' : ' cursor-pointer'}" data-tooltip="${escapeHtml(groupTooltip)}">
-            <span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto" aria-label="Toggle all ${escapeHtml(g.label)} tools" data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}" ${allToggleableEnabled ? 'checked' : ''} ${allBlocked ? 'disabled' : ''} /><span class="slider"></span></span>
+          <label for="${groupInputId}" class="tool-group-toggle${allBlocked ? ' disabled' : ' cursor-pointer'}" data-tooltip="${escapeHtml(groupTooltip)}">
+            <span class="switch switch-sm"><input id="${groupInputId}" type="checkbox" role="switch" class="w-auto" aria-label="Toggle all ${escapeHtml(g.label)} tools" data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}" ${allToggleableEnabled ? 'checked' : ''} ${allBlocked ? 'disabled' : ''} /><span class="slider"></span></span>
           </label>
         </div>
         <div class="tool-toggle-grid">${chips}</div>
@@ -723,9 +727,9 @@ export function renderServiceStatusCardHtml(opts) {
   const reloadTip = opts.reloadTooltip || `Reload ${label} settings without restarting the daemon.`;
   const restartTip = opts.restartTooltip || `Fully stop and restart the ${label} service.`;
   const repairTip = opts.repairTooltip || `Run diagnostics and auto-repair for ${label}.`;
-  return `<div class="${cardCls}">
+  return `<div class="${cardCls}" role="region" aria-label="Service Status">
               <h2>Service Status</h2>
-              <div class="metric"${metricIdAttr}>${escapeHtml(opts.statusLabel)}</div>${detailHtml}
+              <div class="metric"${metricIdAttr} aria-label="Service Status: ${escapeHtml(opts.statusLabel)}">${escapeHtml(opts.statusLabel)}</div>${detailHtml}
               <div class="controls">${toggleHtml}
                 <button type="button"${reloadIdAttr} class="btn" data-action="restart-service" data-service="${sid}" data-mode="quick" data-tooltip="${escapeHtml(reloadTip)}"${disabledRestartAttr}>${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
                 <button type="button"${restartIdAttr} class="btn btn-danger-hover" data-action="restart-service" data-service="${sid}" data-mode="full" data-tooltip="${escapeHtml(restartTip)}"${disabledRestartAttr}>${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
@@ -839,7 +843,7 @@ export function renderFormModalHtml(opts) {
   return `<dialog id="${id}" class="lmcp-form-dialog${sizeClass}${extraClass}" aria-labelledby="${id}-title">
       <div class="lmcp-form-dialog-header">
         <div>
-          <h3 id="${id}-title" class="lmcp-form-dialog-title">${title}</h3>
+          <h2 id="${id}-title" class="lmcp-form-dialog-title">${title}</h2>
           ${subtitleHtml}
         </div>
         <button type="button" class="btn btn-sm lmcp-form-dialog-close" data-lmcp-modal-close aria-label="Close ${title}">${ICONS.x}</button>
@@ -1126,151 +1130,6 @@ export function renderTaskAgentClientScript(opts) {
   }).replace(/</g, '\\u003c');
   return `<script>if (typeof window.lmcpInitTaskAgent === 'function') window.lmcpInitTaskAgent(${cfgJson});</script>`;
 }
-
-/**
- * Reusable browser-side drag-and-drop + arrow-button fallback ordering helper
- * (`window.lmcpRenderFallbackOrderList`) shared by all Task Agent service dashboards.
- */
-export const TASK_AGENT_FALLBACK_CLIENT_JS = `
-      window.lmcpRenderFallbackOrderList = (function () {
-        const lastKeys = new Map();
-        const esc = (v) => String(v == null ? '' : v)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#39;');
-        return function renderFallbackOrderList(opts) {
-          const el = document.getElementById(opts.containerId);
-          if (!el) return;
-          const items = opts.items || [];
-          const configuredOrder = opts.configuredOrder || [];
-          const itemMap = new Map(items.map((p) => [p.id, p]));
-          const enabledOrdered = [];
-          const seen = new Set();
-          for (const id of configuredOrder) {
-            const item = itemMap.get(id);
-            if (item && item.enabled && !seen.has(id)) {
-              seen.add(id);
-              enabledOrdered.push(item);
-            }
-          }
-          for (const item of items) {
-            if (item.enabled && !seen.has(item.id)) {
-              seen.add(item.id);
-              enabledOrdered.push(item);
-            }
-          }
-          const summaryEl = document.getElementById(opts.containerId + '-summary');
-          if (summaryEl) {
-            if (!enabledOrdered.length) {
-              summaryEl.textContent = 'None enabled';
-            } else {
-              const topNames = enabledOrdered.slice(0, 3).map((p) => p.name);
-              const extra = enabledOrdered.length - topNames.length;
-              summaryEl.textContent = topNames.join(' → ') + (extra > 0 ? ' (+' + extra + ')' : '');
-            }
-          }
-          const disabledIds = items.filter((p) => !p.enabled).map((p) => p.id);
-          const sig = JSON.stringify(enabledOrdered.map((p) => [p.id, p.online, p.configured]));
-          if (sig === lastKeys.get(opts.containerId) && el.children.length > 0) return;
-          lastKeys.set(opts.containerId, sig);
-
-          if (!enabledOrdered.length) {
-            el.innerHTML = '<div class="meta">No enabled providers. Enable a provider on the <a href="/">Shared</a> dashboard to include it here.</div>';
-            return;
-          }
-
-          const activeMoveBtn = document.activeElement instanceof HTMLButtonElement && el.contains(document.activeElement)
-            ? { id: document.activeElement.getAttribute('data-id'), dir: document.activeElement.getAttribute('data-move') }
-            : null;
-          el.innerHTML = enabledOrdered.map((p, idx) => {
-            const ready = p.kind === 'local' ? p.online : p.configured;
-            const dotClass = ready ? 'dot ok' : (p.kind === 'local' ? 'dot' : 'dot warn');
-            const statusText = ready ? 'Ready' : (p.kind === 'local' ? 'Offline' : 'Not configured');
-            return '<div class="fallback-item" draggable="true" data-fallback-id="' + esc(p.id) + '">'
-              + '<div class="fallback-item-left">'
-              + '<span class="drag-handle" aria-hidden="true">⠿</span>'
-              + '<span class="rank-pill">#' + (idx + 1) + '</span>'
-              + '<span class="' + dotClass + '" title="' + esc(statusText) + '" aria-label="' + esc(statusText) + '"></span>'
-              + '<span>' + esc(p.name) + '</span>'
-              + '<span class="meta">(' + esc(statusText) + ')</span>'
-              + '</div>'
-              + '<div class="fallback-arrows">'
-              + '<button type="button" class="btn" data-move="up" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' up"' + (idx === 0 ? ' disabled' : '') + '>${ICONS.arrowUp}</button>'
-              + '<button type="button" class="btn" data-move="down" data-id="' + esc(p.id) + '" aria-label="Move ' + esc(p.name) + ' down"' + (idx === enabledOrdered.length - 1 ? ' disabled' : '') + '>${ICONS.arrowDown}</button>'
-              + '</div>'
-              + '</div>';
-          }).join('');
-          if (activeMoveBtn && activeMoveBtn.id && activeMoveBtn.dir) {
-            const restored = el.querySelector('button[data-id="' + CSS.escape(activeMoveBtn.id) + '"][data-move="' + CSS.escape(activeMoveBtn.dir) + '"]');
-            if (restored instanceof HTMLButtonElement && !restored.disabled) {
-              restored.focus();
-            } else {
-              const alt = el.querySelector('button[data-id="' + CSS.escape(activeMoveBtn.id) + '"]:not(:disabled)');
-              if (alt instanceof HTMLButtonElement) alt.focus();
-            }
-          }
-
-          const persistOrder = async (nextEnabledIds) => {
-            const merged = [...nextEnabledIds, ...disabledIds.filter((id) => !nextEnabledIds.includes(id))];
-            await opts.onOrderChange(merged);
-          };
-
-          let dragSrcId = null;
-          el.querySelectorAll('.fallback-item').forEach((row) => {
-            row.addEventListener('dragstart', (ev) => {
-              dragSrcId = row.getAttribute('data-fallback-id');
-              row.classList.add('dragging');
-              if (ev.dataTransfer) {
-                ev.dataTransfer.effectAllowed = 'move';
-                ev.dataTransfer.setData('text/plain', dragSrcId || '');
-              }
-            });
-            row.addEventListener('dragend', () => {
-              row.classList.remove('dragging');
-              el.querySelectorAll('.fallback-item').forEach((r) => r.classList.remove('drag-over'));
-            });
-            row.addEventListener('dragover', (ev) => {
-              ev.preventDefault();
-              if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
-              row.classList.add('drag-over');
-            });
-            row.addEventListener('dragleave', () => {
-              row.classList.remove('drag-over');
-            });
-            row.addEventListener('drop', (ev) => {
-              ev.preventDefault();
-              row.classList.remove('drag-over');
-              const targetId = row.getAttribute('data-fallback-id');
-              const srcId = dragSrcId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
-              if (!srcId || !targetId || srcId === targetId) return;
-              const ids = enabledOrdered.map((p) => p.id);
-              const fromIdx = ids.indexOf(srcId);
-              const toIdx = ids.indexOf(targetId);
-              if (fromIdx === -1 || toIdx === -1) return;
-              ids.splice(fromIdx, 1);
-              ids.splice(toIdx, 0, srcId);
-              void persistOrder(ids);
-            });
-          });
-
-          el.querySelectorAll('button[data-move]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-              const id = btn.getAttribute('data-id');
-              const dir = btn.getAttribute('data-move');
-              const ids = enabledOrdered.map((p) => p.id);
-              const idx = ids.indexOf(id);
-              if (idx === -1) return;
-              const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
-              if (swapIdx < 0 || swapIdx >= ids.length) return;
-              [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
-              void persistOrder(ids);
-            });
-          });
-        };
-      })();
-`;
 
 /**
  * Generates the client `<script>` shared by Local Terminal and Local Desktop dashboards:
@@ -1676,7 +1535,7 @@ export function renderToolsetProfileControlHtml(opts) {
     `    <option value="full"${current === 'full' ? ' selected' : ''}>Full (all tools)</option>`,
     `    <option value="compact"${current === 'compact' ? ' selected' : ''}>Compact (core tools)</option>`,
     '  </select>',
-    `  <span id="${statusId}" class="sr-only" role="status" aria-live="polite"></span>`,
+    `  <span id="${statusId}" class="visually-hidden" role="status" aria-live="polite"></span>`,
     '</div>',
   ].join('\n');
 }
@@ -1700,8 +1559,7 @@ export function renderTelemetrySparklineHtml(opts) {
   const nums = Array.isArray(opts.values) ? opts.values.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
   const latest = nums.length > 0 ? `${nums[nums.length - 1]}${safeUnit}` : '—';
   const dataJson = escapeHtml(JSON.stringify(nums.slice(-60)));
-  const canvasA11y =
-    nums.length > 0 ? `role="img" aria-label="${safeTitle} sparkline (${latest})"` : 'aria-hidden="true"';
+  const canvasA11y = nums.length > 0 ? ` role="img" aria-label="${safeTitle} sparkline (${latest})"` : '';
   const emptyFallback = nums.length > 0 ? '' : '<span class="meta">No data yet</span>';
   return [
     `<div class="telemetry-sparkline-card" data-sparkline-id="${safeId}" data-sparkline-values="${dataJson}" data-sparkline-unit="${safeUnit}">`,
@@ -1709,7 +1567,7 @@ export function renderTelemetrySparklineHtml(opts) {
     `    <span class="telemetry-sparkline-title">${safeTitle}</span>`,
     `    <strong class="telemetry-sparkline-latest">${latest}</strong>`,
     '  </div>',
-    `  <div id="sparkline-${safeId}" class="telemetry-sparkline-canvas" ${canvasA11y}>${emptyFallback}</div>`,
+    `  <div id="sparkline-${safeId}" class="telemetry-sparkline-canvas"${canvasA11y}>${emptyFallback}</div>`,
     '</div>',
   ].join('\n');
 }

@@ -502,7 +502,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
         readOnly: false,
         mdm: notInstalledMdm.getSnapshot(),
       });
-      assert.match(dlHtml, /<h2>Service Status<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
+      assert.match(dlHtml, /<h2>Service Status<\/h2>\s*<div class="metric"[^>]*>NOT INSTALLED<\/div>/);
       assert.match(dlHtml, /<h2>Downloader Plugin<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
 
       // TUI Overview: service row shows NOT INSTALLED (not RUNNING)

@@ -7,6 +7,7 @@ import {
   connectApp,
   disablePanelActions,
   el,
+  getMcpAppVersion,
   initTabs,
   renderReadOnlyNotice,
   setBadge,
@@ -447,7 +448,7 @@ $('btn-toggle-global-ro')?.addEventListener('click', async () => {
 
 connectApp({
   name: 'Local-MCP Control Center',
-  version: '3.2.0',
+  version: getMcpAppVersion(),
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {ControlCenterState} */ (data);

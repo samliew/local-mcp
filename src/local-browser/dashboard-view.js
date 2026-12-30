@@ -31,47 +31,6 @@ export function renderBrowserDashboardView(navItems, state = {}) {
     currentProfile,
     disabled: readOnly,
   });
-  const enhancementScript = `<script>
-(function () {
-  const wired = new WeakSet();
-  function wireToolsetProfile() {
-    document.querySelectorAll('select[data-toolset-profile-service]').forEach((sel) => {
-      if (!(sel instanceof HTMLSelectElement) || wired.has(sel)) return;
-      wired.add(sel);
-      let inFlight = false;
-      let prevVal = sel.value;
-      sel.addEventListener('change', async () => {
-        if (inFlight) { sel.value = prevVal; return; }
-        const nextVal = sel.value;
-        const svcId = sel.getAttribute('data-toolset-profile-service') || 'browser';
-        const statusEl = document.getElementById('toolset-profile-status-' + svcId);
-        const prevDisabled = Boolean(sel.disabled);
-        inFlight = true;
-        sel.disabled = true;
-        if (statusEl) statusEl.textContent = 'Updating toolset profile...';
-        try {
-          await window.lmcpPostJson('/api/settings', { services: { [svcId]: { toolsetProfile: nextVal } } });
-          prevVal = nextVal;
-          if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
-          if (typeof window.lmcpRefreshBrowserStatus === 'function') {
-            await window.lmcpRefreshBrowserStatus();
-          } else if (typeof window.lmcpRefreshView === 'function') {
-            await window.lmcpRefreshView();
-          }
-        } catch (err) {
-          sel.value = prevVal;
-          if (statusEl) statusEl.textContent = 'Failed to update toolset profile.';
-        } finally {
-          inFlight = false;
-          sel.disabled = prevDisabled;
-        }
-      });
-    });
-  }
-  wireToolsetProfile();
-  document.addEventListener('lmcp:view-refreshed', wireToolsetProfile);
-})();
-</script>`;
   const injectedBanner = `<div class="browser-profile-bar" data-browser-dedicated-view="true" aria-label="${escapeHtml('Local Browser Toolset Profile')}">${profileControl}</div>`;
   const secAccessMarker =
     '<div class="subpanel">\n            <div class="subpanel-title">Access &amp; Network Safety</div>';
@@ -83,8 +42,5 @@ export function renderBrowserDashboardView(navItems, state = {}) {
   } else {
     outHtml = `${outHtml}\n${injectedBanner}`;
   }
-  if (outHtml.includes('</main>')) {
-    return outHtml.replace('</main>', `</main>\n${enhancementScript}`);
-  }
-  return `${outHtml}\n${enhancementScript}`;
+  return outHtml;
 }

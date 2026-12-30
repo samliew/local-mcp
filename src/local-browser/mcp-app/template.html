@@ -63,7 +63,7 @@
       </div>
     </header>
 
-    <nav class="tabs" role="tablist" aria-label="Inspector views">
+    <div class="tabs" role="tablist" aria-label="Inspector views">
       <button
         id="tab-btn-trace"
         role="tab"
@@ -97,7 +97,7 @@
       >
         Policy &amp; Approvals
       </button>
-    </nav>
+    </div>
 
     <main>
       <section id="panel-trace" role="tabpanel" aria-labelledby="tab-btn-trace">
@@ -107,8 +107,8 @@
           <div id="trace-summary" class="card"></div>
           <div id="trace-steps-card" class="card hidden">
             <h2>Execution Steps</h2>
-            <div class="table-wrap">
-              <table>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Execution Steps">
+              <table aria-label="Execution Steps">
                 <thead>
                   <tr>
                     <th scope="col">#</th>

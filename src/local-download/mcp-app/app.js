@@ -12,6 +12,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /**
@@ -207,8 +208,8 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Download queue' }, [
+          el('table', { 'aria-label': 'Download queue' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['File']),
@@ -310,9 +311,11 @@ $('btn-add-dl')?.addEventListener('click', async () => {
   }
 });
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 connectApp({
   name: 'Local Download Queue',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {DownloadState} */ (data);
@@ -320,6 +323,8 @@ connectApp({
     render(st);
   },
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-plugin'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -332,6 +337,8 @@ connectApp({
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

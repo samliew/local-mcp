@@ -830,7 +830,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
           meshcentral: mcSnap,
           meshcentralSettings: { ...DEFAULT_MESHCENTRAL_SETTINGS },
         });
-        assert.match(deskHtml, /<h2>Service Status<\/h2>\s*<div class="metric">RUNNING<\/div>/);
+        assert.match(deskHtml, /<h2>Service Status<\/h2>\s*<div class="metric"[^>]*>RUNNING<\/div>/);
 
         const rdCardStart = deskHtml.indexOf('<h2>Remote Plugin</h2>');
         assert.notEqual(rdCardStart, -1);

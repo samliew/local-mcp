@@ -145,7 +145,7 @@ export function renderFolderDashboardView(state) {
   const semMounts = state.semanticIndex?.mounts ?? [];
   const semRowsHtml =
     semMounts.length > 0
-      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table aria-label="Mounted folders"><thead><tr><th scope="col">Mount</th><th scope="col">Files</th><th scope="col">Chunks</th><th scope="col">Vectors</th><th scope="col">Updated</th></tr></thead><tbody>${semMounts
+      ? `<div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Semantic Index Mounts"><table aria-label="Semantic Index Mounts"><thead><tr><th scope="col">Mount</th><th scope="col">Files</th><th scope="col">Chunks</th><th scope="col">Vectors</th><th scope="col">Updated</th></tr></thead><tbody>${semMounts
           .map((m) => {
             const semTs = renderLocalTimestampAttrs(m.lastUpdatedAt, { mode: 'datetime', emptyText: 'Not indexed' });
             return `<tr><td><code>${escapeHtml(m.mount)}</code></td><td>${m.fileCount}</td><td>${m.chunkCount}</td><td>${m.embeddedChunks}${m.vectorDims ? ` (${m.vectorDims}d)` : ''}</td><td${semTs.attrs ? ` ${semTs.attrs}` : ''}>${escapeHtml(semTs.text)}</td></tr>`;
@@ -410,12 +410,12 @@ export function renderFolderDashboardView(state) {
         </summary>
         <div class="sec-body">
           ${mountsHtml}
-          <div class="row mt-10">
+          <form class="row mt-10" id="folder-mount-form" novalidate>
             <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
             <label for="manual-mount-ro" class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" role="switch" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount</button>
             ${state.isLoopback === false || state.isSameMachine === false ? '' : '<button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>'}
-          </div>
+          </form>
         </div>
       </details>
     </div>
@@ -520,13 +520,13 @@ export function renderFolderDashboardView(state) {
         </summary>
         <div class="sec-body">
           ${presetsHtml}
-          <div class="row mt-10">
+          <form class="row mt-10" id="folder-preset-form" novalidate>
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" class="max-w-160" />
             <input type="text" id="preset-cmd" class="search-input" aria-label="Preset command" placeholder="Command (e.g. npm test)" />
             <input type="text" id="preset-cwd" aria-label="Optional mount alias" placeholder="Optional mount alias" class="max-w-160" />
             <button type="button" class="btn" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
             <button type="button" class="btn btn-sm" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest</button>
-          </div>
+          </form>
           <script type="application/json" id="folder-presets-data">${JSON.stringify(state.presets).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
@@ -630,6 +630,19 @@ export function renderFolderDashboardView(state) {
       if (typeof window.lmcpInitCollapsibleSections === 'function') {
         window.lmcpInitCollapsibleSections(${JSON.stringify(collapsedSections).replace(/</g, '\\u003c')});
       }
+      document.addEventListener('submit', (ev) => {
+        const form = ev.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        if (form.id === 'folder-mount-form') {
+          ev.preventDefault();
+          const btn = form.querySelector('[data-action="add-mount"]');
+          if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click();
+        } else if (form.id === 'folder-preset-form') {
+          ev.preventDefault();
+          const btn = form.querySelector('[data-action="add-preset"]');
+          if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click();
+        }
+      });
     `,
     extraChangeJs: `
       if (action === 'toggle-security-switch' && target instanceof HTMLInputElement) {
@@ -749,7 +762,10 @@ export function renderFolderDashboardView(state) {
           const roInput = document.getElementById('manual-mount-ro');
           const folderPath = pathInput && 'value' in pathInput ? pathInput.value.trim() : '';
           const readOnly = roInput && 'checked' in roInput ? Boolean(roInput.checked) : false;
-          if (!folderPath) throw new Error('Enter a folder path');
+          if (!folderPath) {
+            if (pathInput instanceof HTMLElement) pathInput.focus();
+            throw new Error('Enter a folder path');
+          }
           await window.lmcpPostJson('/api/folder/mounts/add', { path: folderPath, readOnly });
           if (pathInput instanceof HTMLInputElement) pathInput.value = '';
           window.showToast('Mounted folder');

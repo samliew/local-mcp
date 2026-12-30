@@ -122,19 +122,23 @@ function render(st) {
         tbody.appendChild(row);
       }
 
-      const table = el('div', { className: 'table-wrap' }, [
-        el('table', {}, [
-          el('thead', {}, [
-            el('tr', {}, [
-              el('th', { scope: 'col' }, ['Connection']),
-              el('th', { scope: 'col' }, ['Mode']),
-              el('th', { scope: 'col' }, ['Health']),
-              el('th', { scope: 'col' }, ['Actions']),
+      const table = el(
+        'div',
+        { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Database connections' },
+        [
+          el('table', { 'aria-label': 'Database connections' }, [
+            el('thead', {}, [
+              el('tr', {}, [
+                el('th', { scope: 'col' }, ['Connection']),
+                el('th', { scope: 'col' }, ['Mode']),
+                el('th', { scope: 'col' }, ['Health']),
+                el('th', { scope: 'col' }, ['Actions']),
+              ]),
             ]),
+            tbody,
           ]),
-          tbody,
-        ]),
-      ]);
+        ]
+      );
       wrap.appendChild(table);
     }
   }
@@ -183,7 +187,6 @@ let autoRefreshHandle = null;
 
 connectApp({
   name: 'Local DB',
-  version: '3.2.0',
   onToolResult: (result) => {
     if (result && typeof result === 'object') {
       const st = /** @type {DbPanelState} */ (result);

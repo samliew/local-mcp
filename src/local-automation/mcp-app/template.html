@@ -28,7 +28,7 @@
 
     <div id="readonly-notice" class="notice hidden" role="status"></div>
 
-    <nav class="tabs" role="tablist" aria-label="Local Automation sections">
+    <div class="tabs" role="tablist" aria-label="Local Automation sections">
       <button
         id="tab-btn-workflows"
         class="tab-btn active"
@@ -61,25 +61,27 @@
       >
         Recent Runs
       </button>
-    </nav>
+    </div>
 
-    <section id="panel-workflows" role="tabpanel" aria-labelledby="tab-btn-workflows">
-      <div class="card">
-        <div id="workflows-wrap" class="empty">Loading workflows…</div>
-      </div>
-    </section>
+    <main>
+      <section id="panel-workflows" role="tabpanel" aria-labelledby="tab-btn-workflows">
+        <div class="card">
+          <div id="workflows-wrap" class="empty">Loading workflows…</div>
+        </div>
+      </section>
 
-    <section id="panel-schedules" class="hidden" role="tabpanel" aria-labelledby="tab-btn-schedules">
-      <div class="card">
-        <div id="schedules-wrap" class="empty">Loading schedules…</div>
-      </div>
-    </section>
+      <section id="panel-schedules" class="hidden" role="tabpanel" aria-labelledby="tab-btn-schedules">
+        <div class="card">
+          <div id="schedules-wrap" class="empty">Loading schedules…</div>
+        </div>
+      </section>
 
-    <section id="panel-runs" class="hidden" role="tabpanel" aria-labelledby="tab-btn-runs">
-      <div class="card">
-        <div id="runs-wrap" class="empty">Loading runs…</div>
-      </div>
-    </section>
+      <section id="panel-runs" class="hidden" role="tabpanel" aria-labelledby="tab-btn-runs">
+        <div class="card">
+          <div id="runs-wrap" class="empty">Loading runs…</div>
+        </div>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

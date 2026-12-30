@@ -11,6 +11,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
 
 /**
@@ -132,6 +133,17 @@ function render(st) {
             ['View']
           )
         );
+        /** @type {ReturnType<typeof setTimeout> | null} */
+        let confirmTimer = null;
+        const resetKillConfirm = () => {
+          if (confirmTimer) {
+            clearTimeout(confirmTimer);
+            confirmTimer = null;
+          }
+          killBtn.dataset.confirming = '0';
+          killBtn.textContent = 'End';
+          killBtn.setAttribute('aria-label', `End session ${s.id}`);
+        };
         const killBtn = /** @type {HTMLButtonElement} */ (
           el(
             'button',
@@ -139,8 +151,24 @@ function render(st) {
               type: 'button',
               className: 'sm danger',
               disabled: !mutable,
+              'aria-label': `End session ${s.id}`,
+              'data-confirming': '0',
               onclick: async () => {
                 if (!callServerTool || !canMutate(currentState)) return;
+                if (killBtn.dataset.confirming !== '1') {
+                  killBtn.dataset.confirming = '1';
+                  killBtn.textContent = 'Confirm?';
+                  killBtn.setAttribute('aria-label', `Confirm ending session ${s.id}`);
+                  confirmTimer = setTimeout(() => {
+                    if (killBtn.isConnected) resetKillConfirm();
+                    else confirmTimer = null;
+                  }, 4000);
+                  return;
+                }
+                if (confirmTimer) {
+                  clearTimeout(confirmTimer);
+                  confirmTimer = null;
+                }
                 viewBtn.disabled = true;
                 killBtn.disabled = true;
                 try {
@@ -149,6 +177,7 @@ function render(st) {
                   await refreshState();
                 } catch (err) {
                   showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+                  if (killBtn.isConnected) resetKillConfirm();
                 } finally {
                   if (callServerTool !== null) {
                     if (viewBtn.isConnected) viewBtn.disabled = false;
@@ -176,8 +205,8 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Terminal sessions' }, [
+          el('table', { 'aria-label': 'Terminal sessions' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['ID']),
@@ -303,9 +332,11 @@ $('btn-run-exec')?.addEventListener('click', async () => {
   }
 });
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 connectApp({
   name: 'Local Terminal',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {TerminalState} */ (data);
@@ -313,6 +344,8 @@ connectApp({
     render(st);
   },
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-status'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -325,6 +358,8 @@ connectApp({
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

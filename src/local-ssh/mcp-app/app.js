@@ -70,8 +70,8 @@ function render(st) {
         tbody.appendChild(row);
       }
       wrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'SSH hosts' }, [
+          el('table', { 'aria-label': 'SSH hosts' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Host']),

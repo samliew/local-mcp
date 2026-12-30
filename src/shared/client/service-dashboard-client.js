@@ -1007,10 +1007,15 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       }
     });
     if (card) {
+      const offClass = card.getAttribute('data-ro-off-class') || 'status-info';
       card.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
-      card.classList.add(val ? 'status-warn' : 'status-info');
+      card.classList.add(val ? 'status-warn' : offClass);
     }
-    if (metricEl) metricEl.textContent = val ? 'READ-ONLY' : 'STANDARD';
+    if (metricEl) {
+      const offLabel =
+        (card && card.getAttribute('data-ro-off-label')) || metricEl.getAttribute('data-ro-off-label') || 'STANDARD';
+      metricEl.textContent = val ? 'READ-ONLY' : offLabel;
+    }
     return () => {
       if (btn) {
         if (prevDataValue !== null) btn.setAttribute('data-value', prevDataValue);
@@ -1333,9 +1338,10 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       if (nextChecked) currentDisabledTools.delete(tool);
       else currentDisabledTools.add(tool);
       syncToolGroupCheckboxes(target.closest('.subpanel[data-tool-group]') || document);
+      const prevDisabled = target.disabled;
       target.disabled = true;
       void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
-        target.disabled = false;
+        target.disabled = prevDisabled;
         if (!ok) {
           target.checked = !nextChecked;
           if (pill) pill.classList.toggle('disabled', nextChecked);
@@ -1771,45 +1777,6 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
     }
   });
 
-  const wiredToolsetProfiles = new WeakSet();
-  function wireToolsetProfileControls() {
-    document.querySelectorAll('select[data-toolset-profile-service]').forEach((sel) => {
-      if (!(sel instanceof HTMLSelectElement) || wiredToolsetProfiles.has(sel)) return;
-      wiredToolsetProfiles.add(sel);
-      let inFlight = false;
-      let prevVal = sel.value;
-      sel.addEventListener('change', async () => {
-        if (inFlight) {
-          sel.value = prevVal;
-          return;
-        }
-        const nextVal = sel.value;
-        const svcId = sel.getAttribute('data-toolset-profile-service') || SERVICE_ID;
-        const statusEl = document.getElementById('toolset-profile-status-' + svcId);
-        const prevDisabled = Boolean(sel.disabled);
-        inFlight = true;
-        sel.disabled = true;
-        if (statusEl) statusEl.textContent = 'Updating toolset profile...';
-        try {
-          await window.lmcpPostJson('/api/settings', { services: { [svcId]: { toolsetProfile: nextVal } } });
-          prevVal = nextVal;
-          if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
-          window.showToast('Toolset profile updated to ' + nextVal, { type: 'success' });
-          await refreshView();
-        } catch (err) {
-          sel.value = prevVal;
-          if (statusEl) statusEl.textContent = 'Failed to update toolset profile.';
-          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          inFlight = false;
-          sel.disabled = prevDisabled;
-        }
-      });
-    });
-  }
-  wireToolsetProfileControls();
-  window.addEventListener('lmcp:view-refreshed', wireToolsetProfileControls);
-
   const hydratedSparklines = new WeakMap();
   function lmcpInitSparklines() {
     document.querySelectorAll('.telemetry-sparkline-card[data-sparkline-id]').forEach((card) => {
@@ -1829,7 +1796,8 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       }
       if (vals.length === 0) {
         canvas.removeAttribute('role');
-        canvas.setAttribute('aria-hidden', 'true');
+        canvas.removeAttribute('aria-hidden');
+        canvas.removeAttribute('aria-label');
         canvas.innerHTML = '<span class="meta">No data yet</span>';
         return;
       }

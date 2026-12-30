@@ -361,7 +361,7 @@ test('renderFolderDashboardView extracts tool names without [object Object] and 
   assert.match(html, /href="\/#sec-shared-connector"/);
   assert.match(expandDashboardClientBundles(html), /dashboardSetupDismissedPages/);
   assert.match(html, /id="sec-overview"/);
-  assert.match(html, /id="folder-svc-status">RUNNING</);
+  assert.match(html, /id="folder-svc-status"[^>]*>RUNNING</);
   assert.match(html, /id="folder-mounts-count">1</);
   assert.match(html, /id="folder-sec-posture">PROTECTED</);
   assert.match(html, /id="btn-folder-overview-readonly"/);

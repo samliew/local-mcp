@@ -33,7 +33,7 @@
 
     <div id="readonly-notice" class="notice hidden" role="status"></div>
 
-    <nav class="tabs" role="tablist" aria-label="Local Desktop sections">
+    <div class="tabs" role="tablist" aria-label="Local Desktop sections">
       <button
         id="tab-btn-overview"
         class="tab-btn active"
@@ -66,43 +66,45 @@
       >
         Remote Plugin
       </button>
-    </nav>
+    </div>
 
-    <section id="panel-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
-      <div id="kpi-grid" class="kv-grid"></div>
-      <div class="card">
-        <h2>Capture &amp; Clipboard Safety</h2>
-        <div id="safety-list" class="empty">Loading…</div>
-      </div>
-    </section>
-
-    <section id="panel-clipboard" class="hidden" role="tabpanel" aria-labelledby="tab-btn-clipboard">
-      <div class="card">
-        <div class="row-between" style="margin-bottom: 8px">
-          <h2>System Clipboard</h2>
-          <button id="btn-read-clip" type="button">Read Clipboard</button>
+    <main>
+      <section id="panel-overview" role="tabpanel" aria-labelledby="tab-btn-overview">
+        <div id="kpi-grid" class="kv-grid"></div>
+        <div class="card">
+          <h2>Capture &amp; Clipboard Safety</h2>
+          <div id="safety-list" class="empty">Loading…</div>
         </div>
-        <div id="clip-preview" class="log-box">Click Read Clipboard to inspect current text.</div>
-        <div class="clip-bar">
-          <input
-            id="input-clip"
-            type="text"
-            aria-label="Text to write to clipboard"
-            placeholder="Write text to clipboard…"
-            disabled
-          />
-          <button id="btn-write-clip" class="primary" type="button" disabled>Write</button>
-        </div>
-      </div>
-    </section>
+      </section>
 
-    <section id="panel-remote" class="hidden" role="tabpanel" aria-labelledby="tab-btn-remote">
-      <div id="remote-kpi" class="kv-grid"></div>
-      <div class="card">
-        <h2>Active Remote Sessions</h2>
-        <div id="shares-wrap" class="empty">No active remote sessions.</div>
-      </div>
-    </section>
+      <section id="panel-clipboard" class="hidden" role="tabpanel" aria-labelledby="tab-btn-clipboard">
+        <div class="card">
+          <div class="row-between" style="margin-bottom: 8px">
+            <h2>System Clipboard</h2>
+            <button id="btn-read-clip" type="button">Read Clipboard</button>
+          </div>
+          <div id="clip-preview" class="log-box">Click Read Clipboard to inspect current text.</div>
+          <div class="clip-bar">
+            <input
+              id="input-clip"
+              type="text"
+              aria-label="Text to write to clipboard"
+              placeholder="Write text to clipboard…"
+              disabled
+            />
+            <button id="btn-write-clip" class="primary" type="button" disabled>Write</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-remote" class="hidden" role="tabpanel" aria-labelledby="tab-btn-remote">
+        <div id="remote-kpi" class="kv-grid"></div>
+        <div class="card">
+          <h2>Active Remote Sessions</h2>
+          <div id="shares-wrap" class="empty">No active remote sessions.</div>
+        </div>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

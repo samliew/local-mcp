@@ -620,7 +620,7 @@ export function initTabs(tabIds, onSelect) {
     $(`tab-btn-${id}`)?.addEventListener('click', () => selectTab(id));
   }
 
-  document.querySelector('nav.tabs[role="tablist"]')?.addEventListener('keydown', (ev) => {
+  document.querySelector('.tabs[role="tablist"]')?.addEventListener('keydown', (ev) => {
     const e = /** @type {KeyboardEvent} */ (ev);
     const current = tabIds.findIndex((t) => document.activeElement?.id === `tab-btn-${t}`);
     if (current === -1) return;
@@ -655,6 +655,16 @@ export function disablePanelActions(keepEnabledIds = []) {
 }
 
 /**
+ * Returns the package version injected at build time via `globalThis.__LMCP_VERSION__`.
+ *
+ * @returns {string}
+ */
+export function getMcpAppVersion() {
+  const injected = /** @type {{ __LMCP_VERSION__?: unknown }} */ (globalThis).__LMCP_VERSION__;
+  return typeof injected === 'string' && injected ? injected : '3.4.0';
+}
+
+/**
  * Connects a lightweight MCP App client instance, binds host theme & CSS variables,
  * and returns a typed `callTool` helper.
  *
@@ -669,7 +679,7 @@ export function disablePanelActions(keepEnabledIds = []) {
  * @returns {Promise<{ app: App, callTool: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null> }>}
  */
 export async function connectApp(opts) {
-  const app = new App({ name: opts.name, version: opts.version ?? '3.4.0' }, {});
+  const app = new App({ name: opts.name, version: opts.version ?? getMcpAppVersion() }, {});
 
   /** @param {Record<string, unknown> | undefined} ctx */
   function applyHostContext(ctx) {

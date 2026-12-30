@@ -1,5 +1,5 @@
 // @ts-check
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import * as sass from 'sass';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
+const PKG_VERSION = String(JSON.parse(readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version || '0.0.0');
 const TEMPLATE_PATH = path.join(ROOT_DIR, 'src', 'local-browser', 'mcp-app', 'template.html');
 const ENTRY_PATH = path.join(ROOT_DIR, 'src', 'local-browser', 'mcp-app', 'app.js');
 const OUTPUT_PATH = path.join(ROOT_DIR, 'src', 'local-browser', 'mcp-app', 'inspector.html');
@@ -189,6 +190,9 @@ export async function buildMcpAppHtml(opts) {
       target: ['es2022'],
       minify: true,
       legalComments: 'none',
+      define: {
+        'globalThis.__LMCP_VERSION__': JSON.stringify(PKG_VERSION),
+      },
     }),
   ]);
 
