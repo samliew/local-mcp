@@ -43,6 +43,7 @@ import {
   validateDownloadUrl,
   validateMagnetUrl,
 } from './policy.js';
+import { validateDownloadSchedule } from './scheduler.js';
 
 const TERMINAL_DOWNLOAD_STATUSES = new Set(['Complete', 'Error', 'Stopped']);
 const ACTIVE_DEDUPE_STATUSES = new Set(['Queued', 'Downloading', 'Stopped', 'Complete']);
@@ -77,6 +78,8 @@ const VIDEO_QUALITIES = /** @type {const} */ ([
  * @property {() => import('./archive.js').ArchiveExecFileFn | undefined} [getArchiveExecFileFn]
  * @property {() => NodeJS.Platform} [getPlatform]
  * @property {() => string | undefined} [getHomeDir]
+ * @property {() => ReturnType<import('./scheduler.js').DownloadScheduler['getStatus']> | null} [getSchedule]
+ * @property {(cfg: import('./scheduler.js').DownloadScheduleConfig) => Promise<ReturnType<import('./scheduler.js').DownloadScheduler['getStatus']> & { ok: true }>} [setSchedule]
  */
 
 /**
@@ -1958,15 +1961,16 @@ export function createDownloadTools(deps) {
       name: 'download_schedule_set',
       category: 'write',
       requiredScope: 'download:write',
-      description: 'Configure active download time-window scheduling (currently UNSUPPORTED by the MDM sidecar IPC).',
+      description:
+        'Configure active download time-window scheduling enforced via croner calling queueControl(start_queue | stop_queue).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
           enabled: { type: 'boolean' },
-          startHour: { type: 'number', minimum: 0, maximum: 23 },
-          endHour: { type: 'number', minimum: 0, maximum: 23 },
+          startHour: { type: 'integer', minimum: 0, maximum: 23 },
+          endHour: { type: 'integer', minimum: 0, maximum: 23 },
           timezone: { type: 'string', maxLength: 64 },
         },
         required: ['enabled'],
@@ -1974,21 +1978,30 @@ export function createDownloadTools(deps) {
       zodSchema: z
         .object({
           enabled: z.boolean(),
-          startHour: z.number().min(0).max(23).optional(),
-          endHour: z.number().min(0).max(23).optional(),
+          startHour: z.number().int().min(0).max(23).optional(),
+          endHour: z.number().int().min(0).max(23).optional(),
           timezone: z.string().max(64).optional(),
         })
         .strict(),
-      handler: async (_args, ctx) => {
+      handler: async (args, ctx) => {
         if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
           throw new Error('Read-Only Mode is active. download_schedule_set is blocked.');
         }
-        return {
-          isError: true,
-          code: 'UNSUPPORTED',
-          error:
-            'download_schedule_set is UNSUPPORTED: the Mister Download Manager sidecar does not expose a scheduling IPC endpoint.',
-        };
+        const cfg = validateDownloadSchedule({
+          enabled: Boolean(args.enabled),
+          ...(args.startHour !== undefined ? { startHour: Number(args.startHour) } : {}),
+          ...(args.endHour !== undefined ? { endHour: Number(args.endHour) } : {}),
+          ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
+        });
+        if (!deps.setSchedule) {
+          throw new Error('Download scheduler is not wired for this service instance.');
+        }
+        return deps.setSchedule({
+          enabled: cfg.enabled,
+          ...(cfg.startHour !== null ? { startHour: cfg.startHour } : {}),
+          ...(cfg.endHour !== null ? { endHour: cfg.endHour } : {}),
+          timezone: cfg.timezone,
+        });
       },
     },
     {

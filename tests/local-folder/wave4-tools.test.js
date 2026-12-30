@@ -206,3 +206,207 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     );
   });
 });
+
+describe('Phase 4.2 — DuckDB fast path & fallback', () => {
+  it('routes Parquet and >5 MiB CSV queries through DuckDB and falls back transparently to SQLite on failure', async (t) => {
+    const { DUCKDB_FAST_PATH_BYTES, dataQuery, shouldUseDuckDbFastPath } =
+      await import('../../src/shared/workers/data-worker-tasks.js');
+    const dir = await createTempDir('lmcp-w4-duckdb-', t);
+    const csvPath = path.join(dir, 'small.csv');
+    await writeFile(csvPath, 'id,region,amount\n1,APAC,100\n2,EMEA,50\n3,APAC,200\n', 'utf8');
+
+    // Routing predicate checks
+    assert.equal(
+      shouldUseDuckDbFastPath([{ format: 'csv', filePath: csvPath, mountRoot: dir, sizeBytes: 1024 }]),
+      false
+    );
+    assert.equal(
+      shouldUseDuckDbFastPath([
+        { format: 'csv', filePath: csvPath, mountRoot: dir, sizeBytes: DUCKDB_FAST_PATH_BYTES + 1 },
+      ]),
+      true
+    );
+    assert.equal(
+      shouldUseDuckDbFastPath([{ format: 'parquet', filePath: csvPath, mountRoot: dir, sizeBytes: 100 }]),
+      true
+    );
+    assert.equal(
+      shouldUseDuckDbFastPath([
+        { format: 'xlsx', filePath: csvPath, mountRoot: dir, sizeBytes: DUCKDB_FAST_PATH_BYTES + 1 },
+      ]),
+      false
+    );
+
+    // Explicitly invoke DuckDB engine on CSV (same code path as >5 MiB CSV)
+    const duckRes = await dataQuery({
+      tables: [
+        { name: 'data', filePath: csvPath, mountRoot: dir, format: 'csv', sizeBytes: DUCKDB_FAST_PATH_BYTES + 1 },
+      ],
+      sql: 'SELECT region, SUM(amount) AS total FROM data GROUP BY region ORDER BY total DESC',
+    });
+    assert.equal(duckRes.engine, 'duckdb-memory');
+    assert.equal(duckRes.rowCount, 2);
+    assert.equal(duckRes.rows[0].region, 'APAC');
+    assert.equal(duckRes.rows[0].total, 300);
+
+    // Transparent fallback to SQLite when DuckDB fails (e.g. buffer-only table)
+    const fallbackRes = await dataQuery({
+      engine: 'duckdb',
+      tables: [
+        {
+          name: 'data',
+          buffer: Buffer.from('id,region,amount\n1,APAC,100\n', 'utf8'),
+          format: 'csv',
+        },
+      ],
+      sql: 'SELECT region, amount FROM data',
+    });
+    assert.equal(fallbackRes.engine, 'sqlite-memory');
+    assert.equal(fallbackRes.rowCount, 1);
+    assert.equal(fallbackRes.rows[0].region, 'APAC');
+  });
+});
+
+describe('Phase 4.3 — read_document upgrades', () => {
+  it('supports bounded plain-text reads, markdown format, early PDF page slicing, and opt-in OCR handling', async (t) => {
+    const dir = await createTempDir('lmcp-w4-doc-', t);
+    const bigTxt = 'A'.repeat(20_000);
+    await writeFile(path.join(dir, 'big.txt'), bigTxt, 'utf8');
+    await writeFile(path.join(dir, 'multi.pdf'), await makeSamplePdf(4));
+    // Blank PDF (no text) to exercise opt-in ocr handling
+    const blankDoc = await PDFDocument.create();
+    blankDoc.addPage([200, 200]);
+    await writeFile(path.join(dir, 'blank.pdf'), await blankDoc.save());
+
+    const svc = new LocalFolderService({
+      initialMounts: [{ name: 'ws', rootPath: dir, readOnly: true, addedAt: new Date().toISOString() }],
+      enableWatcher: false,
+      readOnly: true,
+    });
+    await svc.start();
+    t.after(async () => {
+      await svc.stop();
+    });
+
+    // Bounded plain-text read
+    const txtRes = /** @type {any} */ (
+      await svc.callTool(
+        'read_document',
+        { mount: 'ws', path: 'big.txt', maxChars: 250, format: 'markdown' },
+        READ_AUTH
+      )
+    );
+    assert.equal(txtRes.outputFormat, 'markdown');
+    assert.equal(txtRes.truncated, true);
+    assert.equal(txtRes.text.length, 250);
+
+    // PDF early page slicing + markdown headings
+    const pdfRes = /** @type {any} */ (
+      await svc.callTool(
+        'read_document',
+        { mount: 'ws', path: 'multi.pdf', pageStart: 2, pageEnd: 3, format: 'markdown' },
+        READ_AUTH
+      )
+    );
+    assert.equal(pdfRes.outputFormat, 'markdown');
+    assert.equal(pdfRes.totalPages, 4);
+    assert.deepEqual(pdfRes.pageRange, [2, 3]);
+    assert.match(pdfRes.text, /## Page 2/);
+    assert.match(pdfRes.text, /## Page 3/);
+    assert.doesNotMatch(pdfRes.text, /## Page 1/);
+    assert.doesNotMatch(pdfRes.text, /## Page 4/);
+
+    // Opt-in OCR on empty PDF does not crash even if canvas/traineddata unavailable
+    const ocrRes = /** @type {any} */ (
+      await svc.callTool('read_document', { mount: 'ws', path: 'blank.pdf', ocr: true }, READ_AUTH)
+    );
+    assert.equal(ocrRes.format, 'pdf');
+    assert.equal(ocrRes.ocrAttempted, true);
+  });
+});
+
+describe('Phase 4.5 — MCP App browse metadata, preview & search', () => {
+  it('enriches folder_app_list_dir with size/mtime, exposes indexStatus, preview, and search', async (t) => {
+    const dir = await createTempDir('lmcp-w4-app-', t);
+    await writeFile(path.join(dir, 'hello.md'), '# Hello\nsearchable token xyzzy123\n', 'utf8');
+    await writeFile(path.join(dir, '.env'), 'SECRET=1\n', 'utf8');
+
+    const svc = new LocalFolderService({
+      initialMounts: [{ name: 'ws', rootPath: dir, readOnly: true, addedAt: new Date().toISOString() }],
+      enableWatcher: false,
+      readOnly: true,
+      secretGuardEnabled: true,
+    });
+    await svc.start();
+    t.after(async () => {
+      await svc.stop();
+    });
+
+    const state = /** @type {any} */ (await svc.callTool('folder_app_get_state', {}, READ_AUTH));
+    assert.ok(state.indexStatus);
+    assert.equal(typeof state.indexStatus.mode, 'string');
+    assert.equal(typeof state.indexStatus.files, 'number');
+
+    const listing = /** @type {any} */ (await svc.callTool('folder_app_list_dir', { mount: 'ws' }, READ_AUTH));
+    const hello = listing.items.find((/** @type {any} */ i) => i.name === 'hello.md');
+    assert.ok(hello);
+    assert.equal(typeof hello.size, 'number');
+    assert.ok(hello.size > 0);
+    assert.equal(typeof hello.mtime, 'string');
+
+    const preview = /** @type {any} */ (
+      await svc.callTool('folder_app_preview_file', { mount: 'ws', path: 'hello.md' }, READ_AUTH)
+    );
+    assert.equal(preview.truncated, false);
+    assert.match(preview.content, /xyzzy123/);
+
+    await assert.rejects(
+      () => svc.callTool('folder_app_preview_file', { mount: 'ws', path: '.env' }, READ_AUTH),
+      /Secret Guard/
+    );
+
+    const searchRes = /** @type {any} */ (
+      await svc.callTool('folder_app_search', { query: 'xyzzy123', mount: 'ws' }, READ_AUTH)
+    );
+    assert.ok(searchRes);
+    assert.ok(Array.isArray(searchRes.results));
+  });
+});
+
+describe('Phase 4.6 — file_outline / read_symbol coverage', () => {
+  it('extracts structured outlines for JSONC, YAML, Python, Go, and Rust', async () => {
+    const { extractAstOutline, extractSymbolBodies } = await import('../../src/local-folder/tools/code-intel.js');
+
+    const jsonc = '{\n  // comment\n  "name": "demo",\n  "scripts": {\n    "test": "node --test"\n  }\n}\n';
+    const jsoncOut = extractAstOutline(jsonc, 'config.jsonc');
+    assert.ok(jsoncOut.some((e) => e.name === 'name' && e.kind === 'key'));
+    assert.ok(jsoncOut.some((e) => e.name === 'scripts.test' && e.kind === 'key'));
+
+    const yaml = 'service: api\ndatabase:\n  host: localhost\n  port: 5432\n';
+    const yamlOut = extractAstOutline(yaml, 'config.yaml');
+    assert.ok(yamlOut.some((e) => e.name === 'service' && e.kind === 'key'));
+    assert.ok(yamlOut.some((e) => e.name === 'database.host' && e.kind === 'key'));
+
+    const py = 'class Worker:\n    def run(self):\n        return 1\n\nasync def main():\n    pass\n';
+    const pyOut = extractAstOutline(py, 'app.py');
+    assert.ok(pyOut.some((e) => e.name === 'Worker' && e.kind === 'class'));
+    assert.ok(pyOut.some((e) => e.name === 'Worker.run' && e.kind === 'method'));
+    assert.ok(pyOut.some((e) => e.name === 'main' && e.kind === 'function'));
+
+    const go =
+      'type Server struct {\n\tPort int\n}\n\nfunc (s *Server) Start() error {\n\treturn nil\n}\n\nfunc NewServer() *Server {\n\treturn &Server{}\n}\n';
+    const goOut = extractAstOutline(go, 'server.go');
+    assert.ok(goOut.some((e) => e.name === 'Server' && e.kind === 'struct'));
+    assert.ok(goOut.some((e) => e.name === 'Server.Start' && e.kind === 'method'));
+    assert.ok(goOut.some((e) => e.name === 'NewServer' && e.kind === 'function'));
+    const goSym = extractSymbolBodies(go, 'server.go', 'NewServer');
+    assert.equal(goSym.length, 1);
+    assert.match(goSym[0].content, /return &Server\{\}/);
+
+    const rs =
+      'pub struct Config {\n    pub port: u16,\n}\n\npub async fn start(cfg: Config) {\n    println!("{}", cfg.port);\n}\n';
+    const rsOut = extractAstOutline(rs, 'lib.rs');
+    assert.ok(rsOut.some((e) => e.name === 'Config' && e.kind === 'struct'));
+    assert.ok(rsOut.some((e) => e.name === 'start' && e.kind === 'function'));
+  });
+});

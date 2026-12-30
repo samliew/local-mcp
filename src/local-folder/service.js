@@ -1,5 +1,7 @@
 // @ts-check
 import { watch } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { createPanelHtmlLoader, McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
@@ -235,19 +237,33 @@ export class LocalFolderService extends McpServiceBase {
     const buildPanelState = (
       /** @type {Record<string, unknown>} */ ctx,
       /** @type {string | undefined} */ activeTab
-    ) => ({
-      isLocalhost: Boolean(ctx.isLocalhost),
-      ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
-      readOnly: this.readOnly || this._isGlobalReadOnly(),
-      secretGuardEnabled: this.secretGuardEnabled,
-      shellEnabled: this.shellEnabled,
-      mounts: this.mounts.listMounts(),
-      dashboardUrl:
-        typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl
-          ? `${ctx.dashboardUrl}/folder`
-          : 'http://127.0.0.1:8933/folder',
-      ...(activeTab ? { activeTab } : {}),
-    });
+    ) => {
+      const mounts = this.mounts.listMounts();
+      const allowedMounts = mounts.map((m) => m.name);
+      const rawIdx = this.semanticIndex.getStatus({ allowedMounts });
+      const idxMounts = Array.isArray(rawIdx?.mounts) ? rawIdx.mounts : [];
+      const indexedFiles = idxMounts.reduce((sum, m) => sum + Number(m.fileCount ?? 0), 0);
+      const indexedChunks = idxMounts.reduce((sum, m) => sum + Number(m.chunkCount ?? 0), 0);
+      return {
+        isLocalhost: Boolean(ctx.isLocalhost),
+        ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
+        readOnly: this.readOnly || this._isGlobalReadOnly(),
+        secretGuardEnabled: this.secretGuardEnabled,
+        shellEnabled: this.shellEnabled,
+        mounts,
+        indexStatus: {
+          mode: rawIdx?.embeddingsMode ?? 'keyword',
+          files: indexedFiles,
+          chunks: indexedChunks,
+          enabled: Boolean(rawIdx?.enabled ?? true),
+        },
+        dashboardUrl:
+          typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl
+            ? `${ctx.dashboardUrl}/folder`
+            : 'http://127.0.0.1:8933/folder',
+        ...(activeTab ? { activeTab } : {}),
+      };
+    };
 
     this.registerTool({
       name: 'folder_open_panel',
@@ -320,7 +336,7 @@ export class LocalFolderService extends McpServiceBase {
       category: 'read',
       requiredScope: 'folder:read',
       readOnlyAllowed: true,
-      description: 'Internal read-only directory listing for the Local Folder & Mounts panel.',
+      description: 'Internal read-only directory listing with size and mtime for the Local Folder & Mounts panel.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -345,7 +361,153 @@ export class LocalFolderService extends McpServiceBase {
       handler: async (args, ctx) => {
         const listTool = this._tools.get('list_directory');
         if (!listTool) throw new Error('list_directory tool unavailable.');
-        return listTool.handler(args, ctx);
+        const res = /** @type {Record<string, any>} */ (await listTool.handler(args, ctx));
+        const items = Array.isArray(res?.items) ? res.items : [];
+        const baseRel = typeof res?.path === 'string' ? res.path : typeof args?.path === 'string' ? args.path : '';
+        const resolvedBase = await ctx.mounts.resolvePath({
+          mount: typeof args?.mount === 'string' ? args.mount : undefined,
+          path: baseRel,
+          mustExist: true,
+        });
+        const enriched = await Promise.all(
+          items.map(async (/** @type {Record<string, any>} */ item) => {
+            const name = String(item.name || '');
+            const isDir = item.type === 'dir' || item.type === 'directory';
+            if (!name) return item;
+            try {
+              const info = await stat(path.join(resolvedBase.absPath, name));
+              return {
+                ...item,
+                size: isDir ? undefined : info.size,
+                mtime: info.mtime.toISOString(),
+              };
+            } catch {
+              return item;
+            }
+          })
+        );
+        return {
+          ...res,
+          items: enriched,
+        };
+      },
+    });
+
+    this.registerTool({
+      name: 'folder_app_preview_file',
+      title: 'Preview File for Folder Panel',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only bounded file preview for small text and Markdown files in the Folder panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().min(1),
+        maxBytes: z.number().int().min(256).max(65536).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          path: { type: 'string' },
+          maxBytes: { type: 'integer', minimum: 256, maximum: 65536 },
+        },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
+          mount: typeof args?.mount === 'string' ? args.mount : undefined,
+          path: String(args?.path || ''),
+          mustExist: true,
+        });
+        const sec = ctx.getSecurity();
+        const guard = checkSecretGuard(relPath, { enabled: sec.secretGuardEnabled !== false });
+        if (guard.blocked) {
+          throw new Error(`Access blocked by Secret Guard: ${guard.reason || relPath}`);
+        }
+        const info = await stat(absPath);
+        if (!info.isFile()) {
+          throw new Error(`Path is not a file: ${relPath}`);
+        }
+        const maxBytes = Math.min(65536, Math.max(256, Number(args?.maxBytes ?? 16384)));
+        const toRead = Math.min(info.size, maxBytes);
+        const fh = await open(absPath, 'r');
+        try {
+          const buf = Buffer.allocUnsafe(toRead);
+          let totalRead = 0;
+          while (totalRead < toRead) {
+            const { bytesRead } = await fh.read(buf, totalRead, toRead - totalRead, totalRead);
+            if (bytesRead === 0) break;
+            totalRead += bytesRead;
+          }
+          const slice = buf.subarray(0, totalRead);
+          if (slice.includes(0)) {
+            throw new Error(`Binary file cannot be previewed: ${relPath}`);
+          }
+          return {
+            mount: mount.name,
+            path: relPath,
+            size: info.size,
+            mtime: info.mtime.toISOString(),
+            truncated: totalRead < info.size,
+            content: slice.toString('utf8'),
+          };
+        } finally {
+          await fh.close();
+        }
+      },
+    });
+
+    this.registerTool({
+      name: 'folder_app_search',
+      title: 'Quick Search for Folder Panel',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only semantic/keyword search for the Local Folder & Mounts panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      zodSchema: z.object({
+        query: z.string().min(1).max(500),
+        mount: z.string().optional(),
+        limit: z.number().int().min(1).max(15).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          mount: { type: 'string' },
+          limit: { type: 'integer', minimum: 1, maximum: 15 },
+        },
+        required: ['query'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const allowedMounts = ctx.mounts.listMounts().map((/** @type {{ name: string }} */ m) => m.name);
+        return await this.semanticIndex.search({
+          query: String(args.query || ''),
+          mount: typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined,
+          allowedMounts,
+          limit: typeof args.limit === 'number' ? args.limit : 8,
+          signal: ctx?.signal,
+        });
       },
     });
   }

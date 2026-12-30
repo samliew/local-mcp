@@ -682,6 +682,12 @@ export class LocalBrowserMcpOrchestrator {
       llmRouter: this.llmRouter,
       mdmManager: this.mdmManager,
       getDownloadSettings: () => this.settingsStore.getReadOnly().services.download,
+      schedule: initialSettings.services.download.schedule ?? undefined,
+      onScheduleChange: (schedule) => {
+        this.settingsStore.update({
+          services: { download: { ...this.settingsStore.getReadOnly().services.download, schedule } },
+        });
+      },
       getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'download'),
       isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
     });

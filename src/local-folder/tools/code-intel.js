@@ -35,6 +35,34 @@ function getTypeScript() {
   }
   return _tsMod ?? null;
 }
+
+/** @type {typeof import('jsonc-parser') | null | undefined} */
+let _jsoncMod = undefined;
+/** @returns {typeof import('jsonc-parser') | null} */
+function getJsoncParser() {
+  if (_jsoncMod === undefined) {
+    try {
+      _jsoncMod = _require('jsonc-parser');
+    } catch {
+      _jsoncMod = null;
+    }
+  }
+  return _jsoncMod ?? null;
+}
+
+/** @type {typeof import('yaml') | null | undefined} */
+let _yamlMod = undefined;
+/** @returns {typeof import('yaml') | null} */
+function getYamlParser() {
+  if (_yamlMod === undefined) {
+    try {
+      _yamlMod = _require('yaml');
+    } catch {
+      _yamlMod = null;
+    }
+  }
+  return _yamlMod ?? null;
+}
 import { z } from 'zod';
 import { LruCache } from '../../shared/perf.js';
 import { processRegistry } from '../../shared/process-registry.js';
@@ -493,7 +521,334 @@ function extractMarkdownOutline(content) {
 }
 
 /**
- * Extracts a structural outline (AST for JS/TS, headings for Markdown, fallback regex for Python/Go/Rust/JSON).
+ * Builds an array of starting character offsets for each 1-based line number.
+ *
+ * @param {string} content
+ * @returns {number[]}
+ */
+function buildLineStarts(content) {
+  const starts = [0];
+  for (let i = 0; i < content.length; i++) {
+    if (content.charCodeAt(i) === 10) {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+/**
+ * Converts a character offset to a 1-based line number using binary search.
+ *
+ * @param {number[]} lineStarts
+ * @param {number} offset
+ * @returns {number}
+ */
+function offsetToLine(lineStarts, offset) {
+  let lo = 0;
+  let hi = lineStarts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (lineStarts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+/**
+ * Extracts structured key outlines for JSON and JSONC files using `jsonc-parser`.
+ *
+ * @param {string} content
+ * @returns {SymbolOutlineEntry[]}
+ */
+function extractJsoncOutline(content) {
+  const jsonc = getJsoncParser();
+  const lines = content.split(/\r?\n/);
+  if (!jsonc) {
+    /** @type {SymbolOutlineEntry[]} */
+    const fallback = [];
+    const keyRe = /^\s{0,2}"([^"]{1,80})"\s*:/;
+    for (let i = 0; i < lines.length && fallback.length < 200; i++) {
+      const m = lines[i].match(keyRe);
+      if (m)
+        fallback.push({ line: i + 1, endLine: i + 1, kind: 'key', name: m[1], text: lines[i].trim().slice(0, 120) });
+    }
+    return fallback;
+  }
+  const tree = jsonc.parseTree(content);
+  if (!tree || tree.type !== 'object' || !Array.isArray(tree.children)) return [];
+  const lineStarts = buildLineStarts(content);
+  /** @type {SymbolOutlineEntry[]} */
+  const out = [];
+  for (const prop of tree.children) {
+    if (out.length >= 200) break;
+    if (prop.type !== 'property' || !Array.isArray(prop.children) || prop.children.length < 2) continue;
+    const keyNode = prop.children[0];
+    const valNode = prop.children[1];
+    const keyName = String(keyNode.value ?? '');
+    const startLine = offsetToLine(lineStarts, prop.offset);
+    const endLine = offsetToLine(lineStarts, Math.max(prop.offset, prop.offset + prop.length - 1));
+    out.push({
+      line: startLine,
+      endLine: Math.max(startLine, endLine),
+      kind: 'key',
+      name: keyName,
+      text: (lines[startLine - 1] || '').trim().slice(0, 120),
+    });
+    if (valNode.type === 'object' && Array.isArray(valNode.children)) {
+      for (const childProp of valNode.children) {
+        if (out.length >= 200) break;
+        if (childProp.type !== 'property' || !Array.isArray(childProp.children) || childProp.children.length < 1) {
+          continue;
+        }
+        const childKey = String(childProp.children[0].value ?? '');
+        const cStart = offsetToLine(lineStarts, childProp.offset);
+        const cEnd = offsetToLine(lineStarts, Math.max(childProp.offset, childProp.offset + childProp.length - 1));
+        out.push({
+          line: cStart,
+          endLine: Math.max(cStart, cEnd),
+          kind: 'key',
+          name: `${keyName}.${childKey}`,
+          text: (lines[cStart - 1] || '').trim().slice(0, 120),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts structured key outlines for YAML files using `yaml`.
+ *
+ * @param {string} content
+ * @returns {SymbolOutlineEntry[]}
+ */
+function extractYamlOutline(content) {
+  const yaml = getYamlParser();
+  const lines = content.split(/\r?\n/);
+  if (!yaml) return [];
+  const lineCounter = new yaml.LineCounter();
+  const doc = yaml.parseDocument(content, { lineCounter });
+  if (!doc || !yaml.isMap(doc.contents)) return [];
+  /** @type {SymbolOutlineEntry[]} */
+  const out = [];
+  for (const item of doc.contents.items) {
+    if (out.length >= 200) break;
+    const keyNode = item.key;
+    const valNode = item.value;
+    const keyName = yaml.isScalar(keyNode) ? String(keyNode.value ?? '') : String(keyNode ?? '');
+    if (!keyName) continue;
+    const startOffset =
+      keyNode && typeof keyNode === 'object' && 'range' in keyNode && Array.isArray(keyNode.range)
+        ? keyNode.range[0]
+        : 0;
+    const endOffset =
+      valNode && typeof valNode === 'object' && 'range' in valNode && Array.isArray(valNode.range)
+        ? Math.max(startOffset, valNode.range[1] - 1)
+        : startOffset;
+    const startLine = lineCounter.linePos(startOffset).line;
+    const endLine = lineCounter.linePos(endOffset).line;
+    out.push({
+      line: startLine,
+      endLine: Math.max(startLine, endLine),
+      kind: 'key',
+      name: keyName,
+      text: (lines[startLine - 1] || '').trim().slice(0, 120),
+    });
+    if (yaml.isMap(valNode)) {
+      for (const childItem of valNode.items) {
+        if (out.length >= 200) break;
+        const cKeyNode = childItem.key;
+        const cValNode = childItem.value;
+        const childName = yaml.isScalar(cKeyNode) ? String(cKeyNode.value ?? '') : String(cKeyNode ?? '');
+        if (!childName) continue;
+        const cStartOff =
+          cKeyNode && typeof cKeyNode === 'object' && 'range' in cKeyNode && Array.isArray(cKeyNode.range)
+            ? cKeyNode.range[0]
+            : startOffset;
+        const cEndOff =
+          cValNode && typeof cValNode === 'object' && 'range' in cValNode && Array.isArray(cValNode.range)
+            ? Math.max(cStartOff, cValNode.range[1] - 1)
+            : cStartOff;
+        const cStartLine = lineCounter.linePos(cStartOff).line;
+        const cEndLine = lineCounter.linePos(cEndOff).line;
+        out.push({
+          line: cStartLine,
+          endLine: Math.max(cStartLine, cEndLine),
+          kind: 'key',
+          name: `${keyName}.${childName}`,
+          text: (lines[cStartLine - 1] || '').trim().slice(0, 120),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts indent-aware class/function/method outlines for Python files.
+ *
+ * @param {string} content
+ * @returns {SymbolOutlineEntry[]}
+ */
+function extractPythonOutline(content) {
+  const lines = content.split(/\r?\n/);
+  /** @type {Array<{ line: number, endLine: number, kind: string, name: string, text: string, indent: number }>} */
+  const raw = [];
+  /** @type {Array<{ name: string, indent: number }>} */
+  const classStack = [];
+  const pyRe = /^([ \t]*)(?:async\s+)?(class|def)\s+([A-Za-z_][A-Za-z0-9_]*)\b/;
+
+  for (let i = 0; i < lines.length && raw.length < 200; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.replace(/\t/g, '    ').match(/^ */)?.[0].length ?? 0;
+    while (classStack.length > 0 && indent <= classStack[classStack.length - 1].indent) {
+      classStack.pop();
+    }
+    const m = line.match(pyRe);
+    if (!m) continue;
+    const kindWord = m[2];
+    const symName = m[3];
+    const parentClass = classStack.length > 0 ? classStack[classStack.length - 1].name : '';
+    const isMethod = kindWord === 'def' && parentClass.length > 0;
+    const fullName = isMethod ? `${parentClass}.${symName}` : symName;
+    const kind = kindWord === 'class' ? 'class' : isMethod ? 'method' : 'function';
+    raw.push({
+      line: i + 1,
+      endLine: lines.length,
+      kind,
+      name: fullName,
+      text: trimmed.slice(0, 120),
+      indent,
+    });
+    if (kindWord === 'class') {
+      classStack.push({ name: symName, indent });
+    }
+  }
+
+  for (let idx = 0; idx < raw.length; idx++) {
+    const cur = raw[idx];
+    let endLine = lines.length;
+    for (let j = cur.line; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (!t || t.startsWith('#')) continue;
+      const ind = lines[j].replace(/\t/g, '    ').match(/^ */)?.[0].length ?? 0;
+      if (ind <= cur.indent) {
+        endLine = j;
+        break;
+      }
+    }
+    cur.endLine = Math.max(cur.line, endLine);
+  }
+  return raw.map(({ line, endLine, kind, name, text }) => ({ line, endLine, kind, name, text }));
+}
+
+/**
+ * Finds the 1-based closing brace line for a block starting at `startLineIdx` (0-based).
+ *
+ * @param {string[]} lines
+ * @param {number} startLineIdx
+ * @returns {number}
+ */
+function findClosingBraceLine(lines, startLineIdx) {
+  let depth = 0;
+  let sawOpen = false;
+  for (let i = startLineIdx; i < lines.length; i++) {
+    const line = lines[i];
+    for (let c = 0; c < line.length; c++) {
+      const ch = line[c];
+      if (ch === '/' && line[c + 1] === '/') break;
+      if (ch === '{') {
+        depth += 1;
+        sawOpen = true;
+      } else if (ch === '}' && sawOpen) {
+        depth -= 1;
+        if (depth === 0) return i + 1;
+      }
+    }
+  }
+  return startLineIdx + 1;
+}
+
+/**
+ * Extracts brace-aware outlines for Go (`.go`) and Rust (`.rs`) source files.
+ *
+ * @param {string} content
+ * @param {'.go' | '.rs'} ext
+ * @returns {SymbolOutlineEntry[]}
+ */
+function extractBraceLangOutline(content, ext) {
+  const lines = content.split(/\r?\n/);
+  /** @type {SymbolOutlineEntry[]} */
+  const out = [];
+  for (let i = 0; i < lines.length && out.length < 200; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('//')) continue;
+
+    if (ext === '.go') {
+      const methodMatch = trimmed.match(
+        /^func\s+\((?:[^)]*\s+)?\*?([A-Za-z_][A-Za-z0-9_]*)\)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/
+      );
+      const funcMatch = !methodMatch ? trimmed.match(/^func\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/) : null;
+      const typeMatch = trimmed.match(/^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface|\S+)/);
+      if (methodMatch) {
+        out.push({
+          line: i + 1,
+          endLine: findClosingBraceLine(lines, i),
+          kind: 'method',
+          name: `${methodMatch[1]}.${methodMatch[2]}`,
+          text: trimmed.slice(0, 120),
+        });
+      } else if (funcMatch) {
+        out.push({
+          line: i + 1,
+          endLine: findClosingBraceLine(lines, i),
+          kind: 'function',
+          name: funcMatch[1],
+          text: trimmed.slice(0, 120),
+        });
+      } else if (typeMatch) {
+        const kind = typeMatch[2] === 'struct' ? 'struct' : typeMatch[2] === 'interface' ? 'interface' : 'type';
+        out.push({
+          line: i + 1,
+          endLine: typeMatch[2] === 'struct' || typeMatch[2] === 'interface' ? findClosingBraceLine(lines, i) : i + 1,
+          kind,
+          name: typeMatch[1],
+          text: trimmed.slice(0, 120),
+        });
+      }
+    } else {
+      const rsMatch = trimmed.match(
+        /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|impl|mod|type|const)\s+(?:<[^>]+>\s+)?([A-Za-z_][A-Za-z0-9_]*)/
+      );
+      if (rsMatch) {
+        const rawKind = rsMatch[1];
+        const kind = rawKind === 'fn' ? 'function' : rawKind;
+        const hasBlock =
+          rawKind === 'fn' ||
+          rawKind === 'struct' ||
+          rawKind === 'enum' ||
+          rawKind === 'trait' ||
+          rawKind === 'impl' ||
+          rawKind === 'mod';
+        out.push({
+          line: i + 1,
+          endLine: hasBlock && line.includes('{') ? findClosingBraceLine(lines, i) : i + 1,
+          kind,
+          name: rsMatch[2],
+          text: trimmed.slice(0, 120),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts a structural outline (AST for JS/TS, headings for Markdown, structured keys for JSON/JSONC/YAML,
+ * indent/brace-aware outlines for Python/Go/Rust).
  *
  * @param {string} content
  * @param {string} [filePath]
@@ -515,6 +870,14 @@ export function extractAstOutline(content, filePath = '', statMeta = undefined) 
     result = extractTsJsOutline(content, filePath);
   } else if (MD_EXTS.has(ext)) {
     result = extractMarkdownOutline(content);
+  } else if (ext === '.json' || ext === '.jsonc') {
+    result = extractJsoncOutline(content);
+  } else if (ext === '.yaml' || ext === '.yml') {
+    result = extractYamlOutline(content);
+  } else if (ext === '.py') {
+    result = extractPythonOutline(content);
+  } else if (ext === '.go' || ext === '.rs') {
+    result = extractBraceLangOutline(content, ext);
   } else if (ext === '.html' || ext === '.htm' || ext === '.css') {
     const { Lang, parse: astParse } = getAstGrep();
     const lang = ext === '.css' ? Lang.Css : Lang.Html;
@@ -537,21 +900,14 @@ export function extractAstOutline(content, filePath = '', statMeta = undefined) 
     const lines = content.split(/\r?\n/);
     /** @type {SymbolOutlineEntry[]} */
     const out = [];
-    const isJson = ext === '.json';
     const symbolRe =
       /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:def\s+(\w+)|func\s+(?:\([^)]*\)\s*)?(\w+)|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+(\w+))/;
-    const jsonKeyRe = /^\s{0,2}"([^"]{1,80})"\s*:/;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (isJson) {
-        const m = line.match(jsonKeyRe);
-        if (m) out.push({ line: i + 1, endLine: i + 1, kind: 'key', name: m[1], text: line.trim().slice(0, 120) });
-      } else {
-        const m = line.match(symbolRe);
-        if (m) {
-          const name = m[1] || m[2] || m[3] || line.trim().slice(0, 40);
-          out.push({ line: i + 1, endLine: i + 1, kind: 'symbol', name, text: line.trim().slice(0, 120) });
-        }
+      const m = line.match(symbolRe);
+      if (m) {
+        const name = m[1] || m[2] || m[3] || line.trim().slice(0, 40);
+        out.push({ line: i + 1, endLine: i + 1, kind: 'symbol', name, text: line.trim().slice(0, 120) });
       }
     }
     for (let idx = 0; idx < out.length; idx++) {

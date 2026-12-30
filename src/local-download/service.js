@@ -13,6 +13,7 @@ import { validateWithZod } from '../shared/schemas.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 import { MdmCliClient, MdmIpcClient } from './mdm-client.js';
 import { sanitizeDownloadArgsForAudit, sanitizeUrlForAudit } from './policy.js';
+import { DownloadScheduler } from './scheduler.js';
 import { createDownloadTaskAgentTools } from './task-agent.js';
 import { createDownloadTools } from './tools.js';
 
@@ -28,7 +29,7 @@ const FAST_BYPASS_TOOL_NAMES = new Set(['download_pause', 'download_status', 'do
  */
 export class LocalDownloadService extends McpServiceBase {
   /**
-   * @param {{ enabled?: boolean, trayEnabled?: boolean, readOnly?: boolean, toolsetProfile?: 'full' | 'compact', disabledTools?: string[], auditLog?: import('../shared/audit-log.js').AuditLog | null, approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null, approvalTimeoutMs?: number, llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null, mdmManager?: import('./mdm-manager.js').MdmManager | null, ipcClient?: MdmIpcClient | null, cliClient?: MdmCliClient | null, getDownloadSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings, isGlobalReadOnly?: () => boolean, lookupFn?: import('node:dns/promises').lookup, probeFn?: typeof import('../shared/ssrf-guard.js').pinnedProbe, archiveExecFileFn?: import('./archive.js').ArchiveExecFileFn, platform?: NodeJS.Platform, homeDir?: string }} [options]
+   * @param {{ enabled?: boolean, trayEnabled?: boolean, readOnly?: boolean, toolsetProfile?: 'full' | 'compact', disabledTools?: string[], auditLog?: import('../shared/audit-log.js').AuditLog | null, approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null, approvalTimeoutMs?: number, llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null, mdmManager?: import('./mdm-manager.js').MdmManager | null, ipcClient?: MdmIpcClient | null, cliClient?: MdmCliClient | null, getDownloadSettings?: () => import('../shared/settings-store.js').DownloadServiceSettings, getTaskAgentSettings?: () => import('../shared/settings-store.js').TaskAgentSettings, isGlobalReadOnly?: () => boolean, lookupFn?: import('node:dns/promises').lookup, probeFn?: typeof import('../shared/ssrf-guard.js').pinnedProbe, archiveExecFileFn?: import('./archive.js').ArchiveExecFileFn, platform?: NodeJS.Platform, homeDir?: string, schedule?: import('./scheduler.js').DownloadScheduleConfig, onScheduleChange?: (schedule: import('./scheduler.js').NormalizedDownloadSchedule) => void | Promise<void> }} [options]
    */
   constructor(options = {}) {
     super({
@@ -61,6 +62,13 @@ export class LocalDownloadService extends McpServiceBase {
       (this._mdm
         ? this._mdm.getCliClient()
         : new MdmCliClient({ cliBin: () => this._mdm?.getSnapshot().cliBin ?? null, dataDir: dataDir || '.' }));
+
+    this._scheduler = new DownloadScheduler({
+      queueControl: (action) => this._ipcClient.queueControl(action),
+      onPersist: options.onScheduleChange ?? null,
+    });
+    /** @type {import('./scheduler.js').DownloadScheduleConfig | null} */
+    this._initialSchedule = options.schedule ?? null;
 
     this._lookupFn = options.lookupFn;
     this._probeFn = options.probeFn;
@@ -99,6 +107,8 @@ export class LocalDownloadService extends McpServiceBase {
         getArchiveExecFileFn: () => this._archiveExecFileFn,
         getPlatform: () => this._platform ?? process.platform,
         getHomeDir: () => this._homeDir,
+        getSchedule: () => this._scheduler.getStatus(),
+        setSchedule: (cfg) => this._scheduler.applySchedule(cfg),
       }),
       ...createDownloadTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
@@ -248,8 +258,19 @@ export class LocalDownloadService extends McpServiceBase {
    */
   async start() {
     await super.start();
-    if (!this.enabled || !this._mdm) return;
+    if (!this.enabled) return;
     const dlSettings = this._getDownloadSettings();
+    const initialSchedule =
+      this._initialSchedule ??
+      /** @type {import('./scheduler.js').DownloadScheduleConfig | undefined} */ (
+        /** @type {Record<string, unknown>} */ (dlSettings).schedule
+      );
+    if (initialSchedule && typeof initialSchedule === 'object') {
+      await this._scheduler.applySchedule(initialSchedule, { persist: false }).catch(() => {
+        // Ignore invalid persisted schedule during startup; operator can overwrite via download_schedule_set.
+      });
+    }
+    if (!this._mdm) return;
     if (!dlSettings.enabled || !dlSettings.autoStartSidecar) return;
 
     const startPromise = this._mdm.start().catch(() => {
@@ -264,15 +285,25 @@ export class LocalDownloadService extends McpServiceBase {
   }
 
   /**
-   * Stops Local Download and cleanly stops the MDM sidecar (and any active streaming CLI child trees).
+   * Stops Local Download, tears down active schedule cron jobs, and cleanly stops the MDM sidecar.
    *
    * @returns {Promise<void>}
    */
   async stop() {
+    this._scheduler.stop();
     await super.stop();
     if (this._mdm) {
       await this._mdm.stop();
     }
+  }
+
+  /**
+   * Alias for `stop()` to ensure cron jobs and sidecar resources are released.
+   *
+   * @returns {Promise<void>}
+   */
+  async close() {
+    await this.stop();
   }
 
   /**

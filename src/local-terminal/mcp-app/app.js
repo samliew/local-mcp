@@ -103,7 +103,20 @@ function render(st) {
       sel.value = selectedSessionId;
     }
   }
-  if (readBtn) readBtn.disabled = !selectedSessionId || !callServerTool;
+  const hasSession = Boolean(selectedSessionId && callServerTool);
+  if (readBtn) readBtn.disabled = !hasSession;
+  const ctrlCBtn = /** @type {HTMLButtonElement | null} */ ($('btn-ctrl-c'));
+  const clearOutBtn = /** @type {HTMLButtonElement | null} */ ($('btn-clear-output'));
+  const searchInput = /** @type {HTMLInputElement | null} */ ($('input-search-scrollback'));
+  const searchMode = /** @type {HTMLSelectElement | null} */ ($('search-mode'));
+  const searchBtn = /** @type {HTMLButtonElement | null} */ ($('btn-search-scrollback'));
+  const clearSearchBtn = /** @type {HTMLButtonElement | null} */ ($('btn-clear-search'));
+  if (ctrlCBtn) ctrlCBtn.disabled = !mutable || !selectedSessionId || !callServerTool;
+  if (clearOutBtn) clearOutBtn.disabled = !selectedSessionId;
+  if (searchInput) searchInput.disabled = !hasSession;
+  if (searchMode) searchMode.disabled = !hasSession;
+  if (searchBtn) searchBtn.disabled = !hasSession;
+  if (clearSearchBtn) clearSearchBtn.disabled = !hasSession;
   if (writeInput) writeInput.disabled = !mutable || !selectedSessionId;
   if (writeBtn) writeBtn.disabled = !mutable || !selectedSessionId;
 
@@ -255,9 +268,85 @@ async function refreshState() {
   }
 }
 
+/**
+ * Searches the selected session scrollback via `terminal_search_scrollback`.
+ */
+async function runScrollbackSearch() {
+  const box = $('terminal-output');
+  const inp = /** @type {HTMLInputElement | null} */ ($('input-search-scrollback'));
+  const modeSel = /** @type {HTMLSelectElement | null} */ ($('search-mode'));
+  const query = inp?.value.trim() ?? '';
+  if (!box || !callServerTool || !selectedSessionId) return;
+  if (!query) {
+    await loadSessionOutput(selectedSessionId);
+    return;
+  }
+  const mode =
+    modeSel?.value === 'fuzzy' || modeSel?.value === 'regex' || modeSel?.value === 'substring'
+      ? modeSel.value
+      : 'substring';
+  const seq = ++outputReqSeq;
+  try {
+    const res = await callServerTool('terminal_search_scrollback', {
+      sessionId: selectedSessionId,
+      query,
+      mode,
+    });
+    if (seq !== outputReqSeq) return;
+    const matches = Array.isArray(res?.matches) ? res.matches : [];
+    if (matches.length === 0) {
+      box.textContent = `No matches for "${query}" (${mode}).`;
+      return;
+    }
+    const header = `Matched ${matches.length} line(s) for "${query}" (${mode}):\n`;
+    box.textContent =
+      header + matches.map((m) => `L${Number(m?.lineNumber ?? 0)}: ${String(m?.text ?? '')}`).join('\n');
+    box.scrollTop = 0;
+  } catch (err) {
+    if (seq !== outputReqSeq) return;
+    box.textContent = `Search error: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 $('btn-refresh')?.addEventListener('click', () => void refreshState());
 $('btn-read-output')?.addEventListener('click', () => {
   if (selectedSessionId) void loadSessionOutput(selectedSessionId);
+});
+$('btn-clear-output')?.addEventListener('click', () => {
+  const box = $('terminal-output');
+  if (box) box.textContent = '';
+});
+$('btn-ctrl-c')?.addEventListener('click', async () => {
+  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-ctrl-c'));
+  if (!callServerTool || !selectedSessionId || !canMutate(currentState)) return;
+  if (btn) btn.disabled = true;
+  try {
+    await callServerTool('terminal_write', { sessionId: selectedSessionId, input: '\x03' });
+    showToast('Sent Ctrl+C');
+    await loadSessionOutput(selectedSessionId);
+  } catch (err) {
+    showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (btn && btn.isConnected)
+      btn.disabled = !(callServerTool !== null && canMutate(currentState) && selectedSessionId);
+  }
+});
+$('btn-search-scrollback')?.addEventListener('click', () => void runScrollbackSearch());
+$('btn-clear-search')?.addEventListener('click', () => {
+  const inp = /** @type {HTMLInputElement | null} */ ($('input-search-scrollback'));
+  if (inp) inp.value = '';
+  if (selectedSessionId) void loadSessionOutput(selectedSessionId);
+});
+$('input-search-scrollback')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void runScrollbackSearch();
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault();
+    const inp = /** @type {HTMLInputElement | null} */ ($('input-search-scrollback'));
+    if (inp) inp.value = '';
+    if (selectedSessionId) void loadSessionOutput(selectedSessionId);
+  }
 });
 $('session-select')?.addEventListener('change', (ev) => {
   selectedSessionId = /** @type {HTMLSelectElement} */ (ev.target).value;

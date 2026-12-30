@@ -62,7 +62,7 @@ export const BROWSER_STATE_RECIPE_TOOL_DEFS = [
   },
   {
     name: 'browser_state_save',
-    description: 'Save a named Playwright storage-state JSON snapshot under ~/.local-mcp/storage-states/.',
+    description: 'Save a named Playwright storage-state JSON snapshot under profiles/<engine>/states/<name>.json.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',

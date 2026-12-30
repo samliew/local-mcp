@@ -5,6 +5,7 @@ import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
 import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
+import { fuzzySearchItems } from '../shared/fuzzy-search.js';
 import { runWithConcurrency } from '../shared/mcp-service-base.js';
 import { validateMountPathSafety } from '../shared/path-safety.js';
 import { resolvePresetArgs, runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
@@ -860,6 +861,7 @@ export function createTerminalTools(options = {}) {
           sessionId: z.string().min(1),
           query: z.string().min(1).max(256),
           isRegex: z.boolean().optional(),
+          mode: z.enum(['substring', 'regex', 'fuzzy']).optional(),
           maxMatches: z.number().int().min(1).max(200).optional(),
           contextLines: z.number().int().min(0).max(5).optional(),
         })
@@ -870,6 +872,11 @@ export function createTerminalTools(options = {}) {
           sessionId: { type: 'string' },
           query: { type: 'string' },
           isRegex: { type: 'boolean' },
+          mode: {
+            type: 'string',
+            enum: ['substring', 'regex', 'fuzzy'],
+            description: 'Search mode: substring (default), regex, or fuzzy (linear-time typo-tolerant via uFuzzy).',
+          },
           maxMatches: { type: 'number', description: 'Max matching lines to return (1-200, default: 50).' },
           contextLines: { type: 'number', description: 'Context lines around each match (0-5, default: 0).' },
         },
@@ -885,7 +892,10 @@ export function createTerminalTools(options = {}) {
         const query = String(args.query || '');
         if (!sessionId || !query) throw new Error('sessionId and query are required.');
         if (query.length > 256) throw new Error('Search query exceeds 256 characters.');
-        const isRegex = Boolean(args.isRegex);
+        const explicitMode =
+          args.mode === 'fuzzy' || args.mode === 'regex' || args.mode === 'substring' ? args.mode : undefined;
+        const mode = explicitMode ?? (args.isRegex ? 'regex' : 'substring');
+        const isRegex = mode === 'regex';
         const maxMatches = Math.min(200, Math.max(1, Math.floor(Number(args.maxMatches) || 50)));
         const contextLines = Math.min(5, Math.max(0, Math.floor(Number(args.contextLines) || 0)));
         const readRes = ctx.pty.readSession(sessionId, {
@@ -899,8 +909,12 @@ export function createTerminalTools(options = {}) {
         const matches = [];
         /** @type {number[]} */
         let hitIndices;
-        if (isRegex) {
+        if (mode === 'regex') {
           hitIndices = await runRegexSearchInWorker(query, lines, maxMatches);
+        } else if (mode === 'fuzzy') {
+          const indexed = lines.map((text, idx) => ({ idx, text }));
+          const fuzzyHits = fuzzySearchItems(query, indexed, (item) => item.text, { limit: maxMatches });
+          hitIndices = fuzzyHits.map((h) => h.item.idx);
         } else {
           hitIndices = [];
           const needle = query.toLowerCase();
@@ -925,6 +939,7 @@ export function createTerminalTools(options = {}) {
         return {
           sessionId,
           query,
+          mode,
           isRegex,
           matchCount: matches.length,
           truncated: matches.length >= maxMatches,

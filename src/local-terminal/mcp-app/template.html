@@ -85,9 +85,38 @@
               <label for="session-select">Session:</label>
               <select id="session-select"></select>
             </div>
-            <button id="btn-read-output" type="button" disabled>Reload Output</button>
+            <div class="actions">
+              <button id="btn-ctrl-c" class="sm" type="button" title="Send Ctrl+C (SIGINT)" disabled>Ctrl+C</button>
+              <button id="btn-clear-output" class="sm" type="button" title="Clear output view" disabled>Clear</button>
+              <button id="btn-read-output" class="sm" type="button" disabled>Reload</button>
+            </div>
           </div>
-          <div id="terminal-output" class="log-box" role="log" aria-live="polite">Select a session to view output.</div>
+          <div class="cmd-bar" style="margin-top: 0; margin-bottom: 8px">
+            <input
+              id="input-search-scrollback"
+              type="search"
+              aria-label="Search session scrollback"
+              placeholder="Search scrollback…"
+              disabled
+            />
+            <select id="search-mode" aria-label="Scrollback search mode" disabled>
+              <option value="substring">Substring</option>
+              <option value="fuzzy">Fuzzy</option>
+              <option value="regex">Regex</option>
+            </select>
+            <button id="btn-search-scrollback" class="sm" type="button" disabled>Filter</button>
+            <button id="btn-clear-search" class="sm" type="button" disabled>Reset</button>
+          </div>
+          <div
+            id="terminal-output"
+            class="log-box"
+            role="log"
+            aria-live="polite"
+            tabindex="0"
+            aria-label="Terminal session output"
+          >
+            Select a session to view output.
+          </div>
           <div class="cmd-bar">
             <input
               id="input-write"

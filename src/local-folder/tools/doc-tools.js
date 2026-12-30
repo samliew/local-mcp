@@ -1,5 +1,5 @@
 // @ts-check
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { runCpuTask } from '../../shared/worker-pool.js';
@@ -7,7 +7,47 @@ import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024; // 25 MiB
 const DOCUMENT_TIMEOUT_MS = 15_000;
+const PLAIN_TEXT_READ_SLACK_BYTES = 4096;
 const OFFICE_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp', '.rtf']);
+
+/**
+ * Reads at most `maxChars * 4 + slack` bytes from a plain-text file using a bounded file-descriptor read,
+ * avoiding loading an entire 25 MiB file into memory when `maxChars` is small.
+ *
+ * @param {string} absPath
+ * @param {number} fileSize
+ * @param {number} maxChars
+ * @returns {Promise<{ text: string, truncated: boolean, isBinary: boolean }>}
+ */
+async function readBoundedPlainText(absPath, fileSize, maxChars) {
+  const byteBudget = Math.min(fileSize, maxChars * 4 + PLAIN_TEXT_READ_SLACK_BYTES);
+  if (byteBudget === 0) {
+    return { text: '', truncated: false, isBinary: false };
+  }
+  const fh = await open(absPath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(byteBudget);
+    let totalRead = 0;
+    while (totalRead < byteBudget) {
+      const { bytesRead } = await fh.read(buf, totalRead, byteBudget - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    const slice = buf.subarray(0, totalRead);
+    if (slice.includes(0)) {
+      return { text: '', truncated: false, isBinary: true };
+    }
+    const decoded = slice.toString('utf8');
+    const truncated = totalRead < fileSize || decoded.length > maxChars;
+    return {
+      text: decoded.slice(0, maxChars),
+      truncated,
+      isBinary: false,
+    };
+  } finally {
+    await fh.close();
+  }
+}
 
 /**
  * Returns a `Uint8Array` backed by an exact-sized `ArrayBuffer` suitable for zero-copy transfer.
@@ -34,6 +74,8 @@ function toTransferableUint8Array(buf) {
  *   pageStart?: number,
  *   pageEnd?: number,
  *   maxChars: number,
+ *   format?: 'text' | 'markdown',
+ *   ocr?: boolean,
  *   signal?: AbortSignal,
  * }} opts
  * @returns {Promise<{
@@ -42,6 +84,10 @@ function toTransferableUint8Array(buf) {
  *   metadata: Record<string, unknown>,
  *   truncated: boolean,
  *   text: string,
+ *   outputFormat?: 'text' | 'markdown',
+ *   ocrAttempted?: boolean,
+ *   ocrUsed?: boolean,
+ *   ocrError?: string,
  * }>}
  */
 async function extractDocumentInWorker(opts) {
@@ -72,6 +118,8 @@ async function extractDocumentInWorker(opts) {
         pageStart: opts.pageStart,
         pageEnd: opts.pageEnd,
         maxChars: opts.maxChars,
+        format: opts.format,
+        ocr: opts.ocr,
       },
       {
         signal: taskAc.signal,
@@ -109,7 +157,7 @@ export function createDocTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description:
-        'Extract text and metadata from a local PDF, Office document (.docx, .xlsx, .pptx, .odt, .ods, .odp, .rtf), or text document under a mounted root, with optional page range and maxChars pagination.',
+        'Extract text or Markdown and metadata from a local PDF, Office document (.docx, .xlsx, .pptx, .odt, .ods, .odp, .rtf), or text document under a mounted root, with bounded reads, PDF page range slicing, maxChars pagination, and optional OCR fallback for scanned PDFs.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
@@ -119,6 +167,15 @@ export function createDocTools() {
           pageStart: { type: 'integer', minimum: 1, description: 'First 1-based page to return (PDF).' },
           pageEnd: { type: 'integer', minimum: 1, description: 'Last 1-based page to return (PDF).' },
           maxChars: { type: 'integer', minimum: 200, maximum: 200000, description: 'Maximum characters to return.' },
+          format: {
+            type: 'string',
+            enum: ['text', 'markdown'],
+            description: 'Output format: "text" (default) or "markdown" (uses AST conversion for Office docs).',
+          },
+          ocr: {
+            type: 'boolean',
+            description: 'Optional OCR fallback via tesseract.js when a PDF yields empty or near-empty text.',
+          },
         },
         required: ['path'],
       },
@@ -128,6 +185,8 @@ export function createDocTools() {
         pageStart: z.number().int().min(1).optional(),
         pageEnd: z.number().int().min(1).optional(),
         maxChars: z.number().int().min(200).max(200_000).optional(),
+        format: z.enum(['text', 'markdown']).optional(),
+        ocr: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
@@ -148,6 +207,8 @@ export function createDocTools() {
         }
 
         const maxChars = Number(args.maxChars ?? 30_000);
+        const outputFormat = args.format === 'markdown' ? 'markdown' : 'text';
+        const ocr = args.ocr === true;
         const ext = path.extname(absPath).toLowerCase();
 
         if (OFFICE_EXTENSIONS.has(ext)) {
@@ -159,12 +220,14 @@ export function createDocTools() {
             kind: 'office',
             buffer: buf,
             maxChars,
+            format: outputFormat,
             signal: ctx?.signal,
           });
           return {
             mount: mount.name,
             path: relPath,
             format: ext.slice(1),
+            outputFormat: extracted.outputFormat ?? outputFormat,
             totalPages: extracted.totalPages,
             metadata: extracted.metadata,
             truncated: extracted.truncated,
@@ -173,19 +236,18 @@ export function createDocTools() {
         }
 
         if (ext !== '.pdf') {
-          const rawBuf = await readFile(absPath);
-          if (rawBuf.includes(0)) {
+          const bounded = await readBoundedPlainText(absPath, info.size, maxChars);
+          if (bounded.isBinary) {
             throw new Error(`Binary file detected: ${relPath}`);
           }
-          const raw = rawBuf.toString('utf8');
-          const truncated = raw.length > maxChars;
           return {
             mount: mount.name,
             path: relPath,
             format: ext.replace(/^\./, '') || 'text',
+            outputFormat,
             totalPages: 1,
-            truncated,
-            text: raw.slice(0, maxChars),
+            truncated: bounded.truncated,
+            text: bounded.text,
           };
         }
 
@@ -199,6 +261,8 @@ export function createDocTools() {
           pageStart: args.pageStart !== undefined ? Number(args.pageStart) : undefined,
           pageEnd: args.pageEnd !== undefined ? Number(args.pageEnd) : undefined,
           maxChars,
+          format: outputFormat,
+          ocr,
           signal: ctx?.signal,
         });
 
@@ -206,10 +270,13 @@ export function createDocTools() {
           mount: mount.name,
           path: relPath,
           format: 'pdf',
+          outputFormat: extracted.outputFormat ?? outputFormat,
           totalPages: extracted.totalPages,
           pageRange: extracted.pageRange,
           metadata: extracted.metadata,
           truncated: extracted.truncated,
+          ...(extracted.ocrAttempted ? { ocrAttempted: true, ocrUsed: Boolean(extracted.ocrUsed) } : {}),
+          ...(extracted.ocrError ? { ocrError: extracted.ocrError } : {}),
           text: extracted.text,
         };
       },

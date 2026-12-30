@@ -94,6 +94,11 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',
+  'browser_screenshot_diff',
+  'browser_profile_list',
+  'browser_state_list',
+  'browser_state_export',
+  'browser_recipe_list',
 ]);
 
 const BLOCKED_SCHEMES = new Set([
