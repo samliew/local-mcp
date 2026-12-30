@@ -68,7 +68,7 @@ export function createConnectorTaskAgentTools(deps) {
       readOnlyAllowed: true,
       isTaskAgentTool: true,
       description:
-        'Autonomous local/cloud LLM sub-agent over safe Local Connector tools (list, inspect, test, Saved Actions, REST/GraphQL/pagination/batch calls, webhooks). Excludes config-mutating tools and always requires ApprovalQueue confirmation.',
+        'Autonomous LLM sub-agent over safe Local Connector tools (inspect, test, Saved Actions, REST/GraphQL/batch, webhooks). Excludes config mutations; requires ApprovalQueue confirmation.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({

@@ -431,7 +431,7 @@ export function createDownloadTools(deps) {
       category: 'read',
       requiredScope: 'download:read',
       description:
-        'Returns Mister Download Manager sidecar state, installed version, active/queued/complete/error download counts, total speed (bytes/s), free disk space, queues, categories, and configured download folder.',
+        'Returns Mister Download Manager state, version, active/queued/complete/error counts, total speed (bytes/s), free disk space, queues, categories, and download folder.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({}).strict(),
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -585,7 +585,7 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Adds a validated HTTP(S), FTP(S), or magnet URL to Mister Download Manager (starting immediately or queueing with later=true). Enforces SSRF redirect pre-resolution, directory confinement, free-disk floor, and ApprovalQueue rules.',
+        'Adds an HTTP(S), FTP(S), or magnet URL to Mister Download Manager (or queues with later=true). Enforces SSRF redirect checks, folder confinement, disk floor, and ApprovalQueue.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
@@ -908,7 +908,7 @@ export function createDownloadTools(deps) {
       category: 'read',
       requiredScope: 'download:read',
       description:
-        'Pre-flight SSRF-safe inspection of an HTTP(S) URL (HEAD with Range: bytes=0-0 fallback), returning final redirected URL, suggested filename, MIME type, contentLength, resumable flag, and whether it fits on disk.',
+        'Pre-flight SSRF-safe inspection of an HTTP(S) URL (HEAD + Range fallback), returning final URL, filename, MIME type, contentLength, resumable flag, and disk fit.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
@@ -1185,7 +1185,7 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Single-call composite workflow: validates and adds a URL, waits for completion while streaming progress notifications, and returns the final download record. Aborting stops waiting without pausing the transfer unless pause_on_abort=true.',
+        'Validates and adds a URL, streams progress until completion, and returns the final record. Aborting stops waiting without pausing unless pause_on_abort=true.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
@@ -1317,7 +1317,7 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Safe list-only maintenance (never deletes files on disk): removes MDM list entries for completed, missing (Complete with exists=false), or error downloads, with optional category filter and dry_run preview.',
+        'List-only maintenance (never deletes disk files): removes MDM entries for completed, missing, or error downloads, with optional category filter and dry_run preview.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
@@ -1383,7 +1383,7 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Downloads video, audio, or subtitles via MDM yt-dlp/ffmpeg with quality presets or explicit format selectors, streaming progress notifications and enforcing allowMediaDownload, SSRF, disk-space, and folder confinement rules.',
+        'Downloads video, audio, or subtitles via MDM yt-dlp/ffmpeg with quality presets or format selectors, streaming progress and enforcing allowMediaDownload, SSRF, disk, and folder rules.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
@@ -1601,7 +1601,7 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Safely extracts a completed .zip, .tar, .tar.gz, or .tgz download into a subfolder inside an allowed download root after rejecting Zip-Slip/Tar-Slip traversal, symlinks, hardlinks, and zip bombs. Always requires ApprovalQueue confirmation.',
+        'Extracts a completed .zip/.tar/.tar.gz/.tgz download into an allowed subfolder after rejecting Zip-Slip/Tar-Slip, symlinks, hardlinks, and zip bombs. Requires ApprovalQueue approval.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({

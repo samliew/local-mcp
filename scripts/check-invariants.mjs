@@ -9,11 +9,30 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const MAX_AGENTS_BYTES = 8 * 1024;
+const MAX_AGENTS_BYTES = 5 * 1024;
+const MAX_RULES_BYTES = 5 * 1024;
 const MAX_CONTEXT_BYTES = 12 * 1024;
 const MAX_ARCHITECTURE_BYTES = 12 * 1024;
+const MAX_REQUIREMENTS_BYTES = 10 * 1024;
 const MAX_TASK_BYTES = 8 * 1024;
 const MAX_SKILL_BYTES = 6 * 1024;
+const MAX_ACTIVE_PLANS = 4;
+const MAX_TOOL_DESC_CHARS = 200;
+const LEGACY_MKDTEMP_SYNC_TESTS = new Set([
+  'tests/local-automation/scheduler-and-service.test.js',
+  'tests/local-automation/webhook-trigger.test.js',
+  'tests/local-automation/workflow-runner.test.js',
+  'tests/local-connector/mcp-federation.test.js',
+  'tests/local-folder/code-intel-doc-tools.test.js',
+  'tests/local-folder/mount-watcher.test.js',
+  'tests/local-folder/snapshot-archive-git.test.js',
+  'tests/local-ssh/tunnels-and-fs.test.js',
+  'tests/shared/audit-store.test.js',
+  'tests/shared/cross-service-edge-cases.test.js',
+  'tests/shared/p1-performance-optimisations.test.js',
+  'tests/shared/settings-store.test.js',
+  'tests/shared/state-presets-transactions.test.js',
+]);
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
 const REQUIRED_ANNOTATIONS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 
@@ -239,6 +258,16 @@ export async function checkInvariants() {
     'spec/task.md',
     MAX_TASK_BYTES,
     'Archive completed milestones into spec/archive/ and keep only active/queued items in spec/task.md.'
+  );
+  await checkDocSize(
+    'spec/rules.md',
+    MAX_RULES_BYTES,
+    'Keep spec/rules.md focused on canonical architecture/security guardrails; graduate mechanical checks into check-invariants.mjs.'
+  );
+  await checkDocSize(
+    'spec/requirements.md',
+    MAX_REQUIREMENTS_BYTES,
+    'Keep spec/requirements.md domain-scoped and concise.'
   );
 
   // Cap every on-demand skill SKILL.md under 6 KB to keep skill loading lean
@@ -761,6 +790,134 @@ export async function checkInvariants() {
         rule: 'no-edge-test-files',
         message: `Fragmented \`*-edge.test.js\` file detected: ${testRel}.`,
         fix: 'Merge edge-case tests into the primary `*.test.js` suite for that module.',
+      });
+    }
+  }
+
+  // Active plan hygiene: cap active plans and forbid version numbers in plan filenames
+  const activePlans = await collectFiles(path.join(ROOT, 'spec'), (rel) =>
+    /^spec\/implementation-plan-.*\.md$/.test(rel)
+  );
+  if (activePlans.length > MAX_ACTIVE_PLANS) {
+    issues.push({
+      file: 'spec/',
+      line: 1,
+      rule: 'active-plan-count',
+      message: `Found ${activePlans.length} active plans in spec/ (max ${MAX_ACTIVE_PLANS}).`,
+      fix: 'Move completed implementation plans into spec/done/.',
+    });
+  }
+  for (const planRel of activePlans) {
+    const base = path.basename(planRel);
+    if (/(?:^|[-_])v\d+|\d+\.\d+/i.test(base)) {
+      issues.push({
+        file: planRel,
+        line: 1,
+        rule: 'no-versioned-plan-filename',
+        message: `Version number detected in active plan filename: ${base}.`,
+        fix: 'Rename the plan without version numbers (e.g. spec/implementation-plan-<topic>.md).',
+      });
+    }
+  }
+
+  // Ban innerHTML in MCP App client scripts
+  const mcpAppJs = await collectFiles(
+    path.join(ROOT, 'src'),
+    (rel) => /\/mcp-app\/[^/]+\.js$/.test(rel) && !rel.endsWith('.bundle.js')
+  );
+  for (const rel of mcpAppJs) {
+    const lines = (await readFile(path.join(ROOT, rel), 'utf8')).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (isCommentLine(trimmed)) continue;
+      if (/\.innerHTML\b/.test(trimmed)) {
+        issues.push({
+          file: rel,
+          line: i + 1,
+          rule: 'no-innerhtml-in-mcp-app',
+          message: 'Forbidden `.innerHTML` usage in MCP App client script.',
+          fix: 'Build DOM nodes via `src/shared/mcp-app-shell.js` helpers instead of `innerHTML`.',
+        });
+      }
+    }
+  }
+
+  // Ban duplicate beforeunload listeners in service dashboard views (owned by dashboard-shell.js)
+  const svcViews = await collectFiles(path.join(ROOT, 'src'), (rel) =>
+    /^src\/local-[^/]+\/dashboard-view\.js$/.test(rel)
+  );
+  for (const rel of svcViews) {
+    const lines = (await readFile(path.join(ROOT, rel), 'utf8')).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (isCommentLine(trimmed)) continue;
+      if (/\bbeforeunload\b/.test(trimmed)) {
+        issues.push({
+          file: rel,
+          line: i + 1,
+          rule: 'no-duplicate-beforeunload',
+          message: 'Duplicate `beforeunload` listener in service dashboard view.',
+          fix: 'Rely on `dashboard-shell.js` for shared SSE `beforeunload` cleanup.',
+        });
+      }
+    }
+  }
+
+  // Ensure validateOutboundUrl() return value is never discarded unchecked
+  for (const rel of srcJsFiles) {
+    const lines = (await readFile(path.join(ROOT, rel), 'utf8')).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (isCommentLine(trimmed)) continue;
+      if (/^(?:await\s+)?validateOutboundUrl\(/.test(trimmed)) {
+        issues.push({
+          file: rel,
+          line: i + 1,
+          rule: 'validate-outbound-url-checked',
+          message: 'Bare `validateOutboundUrl()` call discards `{ ok, reason }` return value.',
+          fix: 'Assign the result and check `res.ok` explicitly (`validateOutboundUrl` does not throw).',
+        });
+      }
+    }
+  }
+
+  // Ratchet raw mkdtempSync() in tests/ so new suites use createTempDir()
+  for (const testRel of testFiles) {
+    if (LEGACY_MKDTEMP_SYNC_TESTS.has(testRel)) continue;
+    const lines = (await readFile(path.join(ROOT, testRel), 'utf8')).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (isCommentLine(trimmed)) continue;
+      if (/\bmkdtempSync\s*\(/.test(trimmed)) {
+        issues.push({
+          file: testRel,
+          line: i + 1,
+          rule: 'no-raw-mkdtemp',
+          message: 'Raw `mkdtempSync()` call in test file.',
+          fix: 'Use `createTempDir()` from `tests/helpers/test-utils.js` for Windows 8.3-safe realpath temp dirs.',
+        });
+      }
+    }
+  }
+
+  // Cap MCP tool description length to keep tools/list context lean
+  const toolDefFiles = await collectFiles(
+    path.join(ROOT, 'src'),
+    (rel) => rel.endsWith('/tools.js') || rel.endsWith('/task-agent.js') || rel === 'src/shared/unified-mcp.js'
+  );
+  const descRe = /name:\s*['"]([a-z0-9_]+)['"][\s\S]{0,200}?description:\s*(['"`])([\s\S]*?)\2/g;
+  for (const rel of toolDefFiles) {
+    const content = await readFile(path.join(ROOT, rel), 'utf8');
+    let m;
+    while ((m = descRe.exec(content)) !== null) {
+      if (m[1].length < 3 || m[3].length <= MAX_TOOL_DESC_CHARS) continue;
+      const line = content.slice(0, m.index).split(/\r?\n/).length;
+      issues.push({
+        file: rel,
+        line,
+        rule: 'mcp-tool-desc-budget',
+        message: `MCP tool "${m[1]}" description is ${m[3].length} chars (max ${MAX_TOOL_DESC_CHARS}).`,
+        fix: 'Tighten the tool description to a concise single sentence without losing safety caveats.',
       });
     }
   }

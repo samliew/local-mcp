@@ -516,7 +516,7 @@ export function createDesktopTaskAgentTools(deps) {
       requiredScope: 'desktop:write',
       isTaskAgentTool: true,
       description:
-        'Captures the desktop screen, uses a vision-capable Task Agent LLM to summarize the visible blocker, requests operator approval with that summary, displays a desktop toast, and mints a short-lived remote desktop share link (requires an active Task Agent LLM provider).',
+        'Captures the screen, summarises the blocker via vision Task Agent LLM, requests operator approval, shows a desktop toast, and mints a short-lived remote share link.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: GuidedHandoffArgsSchema,
       inputSchema: zodToToolInputSchema(GuidedHandoffArgsSchema),
@@ -708,7 +708,7 @@ export function createDesktopTaskAgentTools(deps) {
       requiredScope: 'desktop:read',
       isTaskAgentTool: true,
       description:
-        'Gathers MeshCentral status, TLS certificate info, device enrollment, recent events, and redacted process logs, then uses the Task Agent LLM to diagnose issues and recommend fixes (requires an active Task Agent LLM provider).',
+        'Gathers MeshCentral status, TLS cert, device enrollment, events, and redacted logs, then uses the Task Agent LLM to diagnose issues and recommend fixes.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: DiagnoseArgsSchema,
       inputSchema: zodToToolInputSchema(DiagnoseArgsSchema),
@@ -842,7 +842,7 @@ export function createDesktopTaskAgentTools(deps) {
       readOnlyAllowed: false,
       isTaskAgentTool: true,
       description:
-        'Runs an autonomous vision-action loop (screenshot -> vision LLM -> mouse/keyboard) to complete a desktop goal. Requires Desktop Input Control, Screen Capture, Read-Only OFF, and upfront operator approval.',
+        'Runs an autonomous vision-action loop (screenshot -> vision LLM -> input) for a desktop goal. Requires Desktop Input, Screen Capture, Read-Only OFF, and operator approval.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,

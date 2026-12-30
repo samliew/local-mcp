@@ -5,7 +5,7 @@ description: Build, edit, or audit local-mcp loopback dashboard views, shared SC
 
 # Dashboard and MCP App UI
 
-Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle sync across all `local-mcp` dashboards and MCP App panels.
+Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle sync across all `local-mcp` dashboards and MCP App panels. Static parity checks (`no-inline-style-tag`, `max-font-weight`, `min-font-size`, `no-undefined-css-var`, `no-btn-sm-class`, `dashboard-parity-*`, `dashboard-table-label`, `render-tool-toggles-groups`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`) are enforced by `npm run check:invariants`.
 
 ## When to Use
 
@@ -14,10 +14,8 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 
 ## Steps
 
-1. **Styles & bundles:** Put CSS in `src/shared/css/common.scss` (no inline `<style>`). Keep `font-weight <= 500`, `font-size >= 12px`, `color-scheme: dark`, AA contrast on `.btn.primary`/`.btn.danger:hover`, and run `npm run build` after `common.scss` or `mcp-app/` edits.
-   - **Mobile (`<=640px`) & touch:** Compact single-row topbar, no double-padding on `.sec-body`, `16px` mobile inputs, larger hit areas under `@media (pointer: coarse)`.
-   - **Icons, tooltips & colour:** Use `dashboard-icons.js` (`renderIconButton`) for `.btn-icon` row actions. Use `popover="hint"` tooltips, `--svc-accent`, `.overview-card.status-{ok,warn,err}`, `.btn-danger-hover`, `.nav-status-dot`, `.lock-hint`, compact `<details>` Setup Guide, and flat `.tool-toggle-grid` (keep `.pill.disabled`).
-2. **Idiomorph morph safety:** Refreshes use `window.Idiomorph.morph` via `refreshView()`. Client widgets inside refreshed sections must listen to `lmcp:view-refreshed` (with `WeakSet` listener guards), check `el.children.length > 0` in signature caches, preserve open `<dialog open>` / `<details>`, avoid morphing active inputs, and add `data-idiomorph-ignore` on live panes/stateful buttons.
+1. **Styles, mobile & visual tokens:** Put CSS in `src/shared/css/common.scss` and run `npm run build` after SCSS or `mcp-app/` edits (checked by `build:check`). Keep `color-scheme: dark`, AA contrast on `.btn.primary`/`.btn.danger:hover`, compact single-row mobile (`<=640px`) topbar, `16px` mobile inputs, and larger `@media (pointer: coarse)` hit areas. Use `dashboard-icons.js` (`renderIconButton`), universal styled tooltips, `--svc-accent`, `.overview-card.status-{ok,warn,err}`, `.btn-danger-hover`, `.nav-status-dot`, `.lock-hint`, compact `<details>` Setup Guide, and flat `.tool-toggle-grid` (keep `.pill.disabled`).
+2. **Idiomorph morph safety:** Client widgets inside `refreshView()` sections must listen to `lmcp:view-refreshed` (with `WeakSet` guards), check `el.children.length > 0` in signature caches, preserve open `<dialog open>` / `<details>`, avoid morphing active inputs, and add `data-idiomorph-ignore` on live panes/stateful buttons.
 3. **Shared helpers, modals, toasts & copy:**
    - Use `window.lmcpPostJson`, `window.lmcpConfirm`/`window.lmcpPrompt`, `window.lmcpCopyWithToast(text, { successMessage, errorMessage })`, and `renderLocalTimestampAttrs()`/`window.lmcpLocalizeTimestamps`.
    - Keep `#toast` as `popover="manual"` (`showPopover()`/`hidePopover()`, `inset: auto 20px 20px auto; margin: 0;`) so toasts render above `<dialog>`.
@@ -26,14 +24,11 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
    - Confirm-gated checkboxes: `data-no-autosave="true"`, prompt only `false -> true`, revert on cancel/POST failure.
    - Double-escape regex classes (`\\s+`, `\\d`) and newlines (`\\n`) in inline `<script>` templates; verify with `tests/shared/dashboard-script-syntax.test.js`.
    - Use plain English for Security Posture labels/tooltips (avoid jargon like `IMDS`, `TOFU`, `worker`).
-4. **MCP App safety, live refresh & LAN visibility:** Never use `innerHTML` in `src/*/mcp-app/app.js` (use `mcp-app-shell.js` builders); gate mutations via `canMutate()`; use `startAutoRefresh(fn, intervalMs)` (pauses on `document.hidden`, guards in-flight overlap, stops in `onClose`). Pass `isSameMachine: sameMachine` into SSR views: hide host-screen buttons when `false`, keep headless actions visible, and show `install-meshagent`/`uninstall-meshagent` when `elevatedHelper.taskInstalled` or `method === 'scheduled-task'`.
-5. **API catalog, CSP & checks:** Sync `api-docs-catalog.js` with `/api/*`. Send HTML via `sendHtml()`/`sendDashboardHtml()`, scoping `HUB_HTML_CSP` (`img-src https:`) to `/hub`. Check `1440px` + `390px` after CSS/view edits.
+4. **MCP App live refresh & LAN visibility:** Gate mutations via `canMutate()`; use `startAutoRefresh(fn, intervalMs)` (pauses on `document.hidden`, guards in-flight overlap, stops in `onClose`). Pass `isSameMachine: sameMachine` into SSR views: hide host-screen buttons when `false`, keep headless actions visible, and show `install-meshagent`/`uninstall-meshagent` when `elevatedHelper.taskInstalled` or `method === 'scheduled-task'`.
+5. **API catalog & visual check:** Sync `api-docs-catalog.js` with `/api/*`, send HTML via `sendHtml()`/`sendDashboardHtml()`, and check `1440px` + `390px` viewports after CSS/view edits.
 
 ## Gotchas
 
-- **9-service dedicated views & shared helpers:** All 9 services (including `src/local-browser/dashboard-view.js`, typing `navItems` as `Parameters<typeof renderDashboardHtml>[0]`) have dedicated `dashboard-view.js` modules. Use `renderToolsetProfileControlHtml` (`44px` target, `role="status"`, `WeakSet` guard) and place `renderTelemetrySparklineHtml` directly after `renderTelemetrySection(...)` (service views close cards with `</details>`, not `</section>`).
-- **Stale bundles:** Editing `common.scss` or `mcp-app/app.js` without `npm run build` fails `build:check`.
+- **9-service views & sparkline placement:** All 9 services have dedicated `dashboard-view.js` modules (type `navItems` as `Parameters<typeof renderDashboardHtml>[0]`). Use `renderToolsetProfileControlHtml` (`44px` target, `role="status"`, `WeakSet` guard) and place `renderTelemetrySparklineHtml` directly after `renderTelemetrySection(...)` (cards close with `</details>`, not `</section>`).
 - **Read-Only pill state:** Compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable toggle when Global Read-Only is ON, and mark disabled tools `.pill tool-toggle-item disabled`.
 - **Browser SSE filter:** Use allowlist `tr && tr !== 'browser'` for `/browser` audit events.
-- **Per-Tool Access, carets & toggles:** Always pass explicit `groups` to `renderToolTogglesHtml()`. Use `sec-details` + `section-summary`, `.toggle-list`/`.switch`, and `title: 'Local <Name>'`.
-- **Duplicate `beforeunload`:** `dashboard-shell.js` owns SSE `beforeunload` cleanup; avoid redundant `beforeunload` listeners.

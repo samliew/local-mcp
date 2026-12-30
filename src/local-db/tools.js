@@ -307,7 +307,7 @@ export function createDbTools(deps) {
       requiredScope: 'db:read',
       readOnlyAllowed: true,
       description:
-        'Execute a single read-only SELECT / WITH SQL query against a named connection. Enforces sql-guard, read-only transactions, blockedTables, redactedColumns, row caps (max 1,000), and a 64 KiB output cap.',
+        'Execute a read-only SELECT/WITH SQL query on a named connection. Enforces sql-guard, read-only transactions, blockedTables, redactedColumns, max 1,000 rows, and 64 KiB cap.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -425,7 +425,7 @@ export function createDbTools(deps) {
       requiredScope: 'db:write',
       readOnlyAllowed: false,
       description:
-        'Execute a single write or DDL SQL statement against a connection that has allowWrites enabled. Always requires explicit operator approval via ApprovalQueue with an SQL preview; destructive DDL (DROP, TRUNCATE, ALTER) cannot be session-granted.',
+        'Execute a write or DDL SQL statement on an allowWrites connection. Requires ApprovalQueue approval with SQL preview; destructive DDL (DROP/TRUNCATE/ALTER) cannot be session-granted.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -749,7 +749,7 @@ export function createDbTools(deps) {
       acceptedScopes: ['db:read', 'db:write'],
       readOnlyAllowed: true,
       description:
-        'Execute a strictly allowlisted Redis read or write command against a named Redis connection. Enforces blockedKeyPrefixes on all key arguments, safe INFO sections only, Read-Only Mode, and ApprovalQueue gating on writes.',
+        'Execute an allowlisted Redis read/write command on a named connection. Enforces blockedKeyPrefixes, safe INFO sections, Read-Only Mode, and ApprovalQueue gating on writes.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
