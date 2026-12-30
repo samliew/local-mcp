@@ -27,6 +27,11 @@ async function setupWorkerPipe(tmpDir, _maxCapabilities) {
 
   /** @type {net.Socket | null} */
   let serverSocket = null;
+  /** @type {() => void} */
+  let resolveConnected = () => {};
+  const serverConnected = new Promise((resolve) => {
+    resolveConnected = () => resolve(undefined);
+  });
   /** @type {Map<number, { resolve: (v: any) => void, reject: (e: any) => void }>} */
   const pending = new Map();
   let nextId = 1;
@@ -35,6 +40,7 @@ async function setupWorkerPipe(tmpDir, _maxCapabilities) {
 
   const server = net.createServer((sock) => {
     serverSocket = sock;
+    resolveConnected();
     const parser = createNdjsonParser((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (typeof msg.id === 'number' && pending.has(msg.id)) {
@@ -67,9 +73,11 @@ async function setupWorkerPipe(tmpDir, _maxCapabilities) {
       bootstrapPath,
       platform: 'linux',
       watchdogIntervalMs: 0,
+      loadNodePtyFn: async () => null,
       onExit: () => {},
     })
   );
+  await serverConnected;
 
   /**
    * @param {string} method
@@ -84,6 +92,7 @@ async function setupWorkerPipe(tmpDir, _maxCapabilities) {
 
   const closeAll = async () => {
     await worker.stop();
+    serverSocket?.destroy();
     await new Promise((resolve) => server.close(() => resolve(undefined)));
   };
 
@@ -120,7 +129,11 @@ describe('ElevatedHelper uncovered error and fallback branches', () => {
           isElevatedFn: async () => false,
           isInteractiveFn: () => true,
           taskName: 'TestTask',
-          getTaskStatusFn: async () => ({ installed: true, allowElevatedTerminal: true }),
+          getTaskStatusFn: async () => ({
+            installed: true,
+            allowElevatedTerminal: true,
+            maxCapabilities: ['terminal.exec', 'terminal.pty'],
+          }),
           execFileFn: async (/** @type {string} */ file) => {
             if (String(file).toLowerCase().includes('icacls')) return { stdout: '', stderr: '' };
             throw new Error('schtasks failed');
@@ -238,10 +251,7 @@ describe('elevated-worker uncovered RPC, PTY fallback, and CLI branches', () => 
         await env.call('terminal.pty.create', {
           sessionId: 'pty1',
           shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
-          args:
-            process.platform === 'win32'
-              ? ['/c', 'echo hi && ping -n 3 127.0.0.1 >nul']
-              : ['-c', 'echo hi; echo err >&2; sleep 5'],
+          args: process.platform === 'win32' ? ['/c', 'echo hi && more'] : ['-c', 'echo hi; echo err >&2; sleep 5'],
           cwd: tmpDir,
         })
       );

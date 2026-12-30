@@ -12,6 +12,7 @@ describe('local-ssh wave4 completeness', () => {
   it('expands glob Include directives via tinyglobby', async (t) => {
     const dir = await createTempDir('lmcp-ssh-glob-', t);
     const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
     const sshDir = path.join(dir, '.ssh');
     const confDir = path.join(sshDir, 'conf.d');
     await fs.mkdir(confDir, { recursive: true });
@@ -26,6 +27,7 @@ describe('local-ssh wave4 completeness', () => {
       'utf8'
     );
     process.env.HOME = dir;
+    process.env.USERPROFILE = dir;
     try {
       const mainCfg = `Include ${path.join(confDir, '*.conf')}\nHost main\n  HostName main.example.test\n`;
       const parsed = await parseSshConfig(mainCfg, { baseDir: sshDir });
@@ -34,6 +36,8 @@ describe('local-ssh wave4 completeness', () => {
     } finally {
       if (prevHome === undefined) delete process.env.HOME;
       else process.env.HOME = prevHome;
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = prevUserProfile;
     }
   });
 
