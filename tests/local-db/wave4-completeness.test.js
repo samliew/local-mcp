@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { createDbTools } from '../../src/local-db/tools.js';
+import { closeSqliteHandles } from '../../src/local-db/drivers/sqlite-driver.js';
 import { DbConnectionStore } from '../../src/local-db/connection-store.js';
 import { createTempDir } from '../helpers/test-utils.js';
 
@@ -43,6 +44,7 @@ function createSqliteFixture(filePath, ddlStatements) {
 
 describe('local-db wave4 completeness', () => {
   it('exports RFC 4180 CSV via papaparse with quoting, nulls, and JSON objects', async (t) => {
+    t.after(() => closeSqliteHandles());
     const dir = await createTempDir('lmcp-db-csv-', t);
     const dbFile = path.join(dir, 'csv.sqlite');
     createSqliteFixture(dbFile, [
@@ -94,6 +96,7 @@ describe('local-db wave4 completeness', () => {
   });
 
   it('introspects and diffs multiple tables with db_schema_diff (p-limit)', async (t) => {
+    t.after(() => closeSqliteHandles());
     const dir = await createTempDir('lmcp-db-diff-', t);
     const dbA = path.join(dir, 'a.sqlite');
     const dbB = path.join(dir, 'b.sqlite');
@@ -135,6 +138,7 @@ describe('local-db wave4 completeness', () => {
   });
 
   it('supports savedQueries CRUD and blocks mutations in read-only mode', async (t) => {
+    t.after(() => closeSqliteHandles());
     const dir = await createTempDir('lmcp-db-saved-', t);
     const dbFile = path.join(dir, 'saved.sqlite');
     createSqliteFixture(dbFile, ['CREATE TABLE nums (n INTEGER);', 'INSERT INTO nums VALUES (1), (2), (3);']);
@@ -178,6 +182,7 @@ describe('local-db wave4 completeness', () => {
   });
 
   it('exports tsv, jsonl, and neutralises formula injection when escapeFormulas is enabled', async (t) => {
+    t.after(() => closeSqliteHandles());
     const dir = await createTempDir('lmcp-db-exp2-', t);
     const dbFile = path.join(dir, 'exp2.sqlite');
     createSqliteFixture(dbFile, [
@@ -228,6 +233,7 @@ describe('local-db wave4 completeness', () => {
   });
 
   it('persists savedQueries via savedQueryStore and enforces fail-closed scopes with wildcard support on write run', async (t) => {
+    t.after(() => closeSqliteHandles());
     const dir = await createTempDir('lmcp-db-sq-sec-', t);
     const dbFile = path.join(dir, 'sqsec.sqlite');
     createSqliteFixture(dbFile, ['CREATE TABLE t (id INTEGER PRIMARY KEY);']);

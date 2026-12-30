@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createDbTools } from '../../src/local-db/tools.js';
+import { closeSqliteHandles } from '../../src/local-db/drivers/sqlite-driver.js';
 import { createTtlCache } from '../../src/shared/cache.js';
 import { createTempDir } from '../helpers/test-utils.js';
 
@@ -42,6 +43,7 @@ function toolMap(tools) {
 }
 
 test('saved query lifecycle, write guards, approval revalidation, and schema diff', async (t) => {
+  t.after(() => closeSqliteHandles());
   const dir = await createTempDir('db-deep-', t);
   const dbPathA = path.join(dir, 'a.sqlite');
   const dbPathB = path.join(dir, 'b.sqlite');
