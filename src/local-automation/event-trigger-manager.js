@@ -15,6 +15,8 @@ export class AutomationEventTriggerManager {
    *   eventBus?: import('../shared/internal-event-bus.js').InternalEventBus,
    *   getWorkflows: () => import('./schema.js').WorkflowDefinition[],
    *   runWorkflow: (wf: import('./schema.js').WorkflowDefinition, opts: { trigger: 'file_watch' | 'download_complete' | 'connector_webhook', inputs: Record<string, unknown>, allowUnattendedWrite: boolean }) => Promise<unknown>,
+   *   isReadOnly?: () => boolean,
+   *   maxWebhookRetries?: number,
    *   selfLoopCooldownMs?: number,
    *   maxConcurrentPerWorkflow?: number,
    * }} options
@@ -23,6 +25,8 @@ export class AutomationEventTriggerManager {
     this._eventBus = options.eventBus ?? sharedEventBus;
     this._getWorkflows = options.getWorkflows;
     this._runWorkflow = options.runWorkflow;
+    this._isReadOnly = options.isReadOnly ?? (() => false);
+    this._maxWebhookRetries = Math.max(1, Math.floor(Number(options.maxWebhookRetries) || 3));
     this._selfLoopCooldownMs = options.selfLoopCooldownMs ?? DEFAULT_SELF_LOOP_COOLDOWN_MS;
     this._maxConcurrent = Math.min(MAX_CONCURRENT_TRIGGERED_RUNS, Math.max(1, options.maxConcurrentPerWorkflow ?? 1));
 
@@ -118,13 +122,48 @@ export class AutomationEventTriggerManager {
    * @param {Record<string, unknown>} payload
    */
   _handleConnectorWebhook(payload) {
+    // Hold dispatch while Read-Only mode is active so pending events can be replayed later.
+    if (this._isReadOnly()) return;
     const connId = String(payload.connectionId || '');
+    const eventType = String(payload.eventType || '');
+    const eventId = typeof payload.eventId === 'string' ? payload.eventId : '';
+    const matched = [];
     for (const wf of this._getWorkflows()) {
       const trig = wf.triggers?.connectorWebhook;
       if (!wf.enabled || !trig?.enabled) continue;
       if (trig.connectionId && trig.connectionId !== connId) continue;
-      void this._dispatch(wf, 'connector_webhook', payload, Boolean(trig.allowUnattendedWrite));
+      if (trig.eventType && trig.eventType !== eventType) continue;
+      matched.push({ wf, allowUnattendedWrite: Boolean(trig.allowUnattendedWrite) });
     }
+    if (matched.length === 0) return;
+
+    void (async () => {
+      /** @type {string[]} */
+      const errors = [];
+      let ranAny = false;
+      for (const item of matched) {
+        const res = await this._dispatchWithOutcome(item.wf, 'connector_webhook', payload, item.allowUnattendedWrite);
+        if (res.skipped) continue;
+        ranAny = true;
+        if (!res.ok) errors.push(res.error || `Workflow "${item.wf.id}" failed.`);
+      }
+      if (!eventId || !ranAny) return;
+      if (errors.length === 0) {
+        this._eventBus.publish('connector_webhook_result', {
+          eventId,
+          connectionId: connId,
+          ok: true,
+        });
+      } else {
+        this._eventBus.publish('connector_webhook_result', {
+          eventId,
+          connectionId: connId,
+          ok: false,
+          error: errors.join('; ').slice(0, 1000),
+          maxRetries: this._maxWebhookRetries,
+        });
+      }
+    })();
   }
 
   /**
@@ -134,17 +173,34 @@ export class AutomationEventTriggerManager {
    * @param {boolean} allowUnattendedWrite
    */
   async _dispatch(wf, trigger, inputs, allowUnattendedWrite) {
+    await this._dispatchWithOutcome(wf, trigger, inputs, allowUnattendedWrite);
+  }
+
+  /**
+   * @param {import('./schema.js').WorkflowDefinition} wf
+   * @param {'file_watch' | 'download_complete' | 'connector_webhook'} trigger
+   * @param {Record<string, unknown>} inputs
+   * @param {boolean} allowUnattendedWrite
+   * @returns {Promise<{ ok: boolean, skipped?: boolean, error?: string }>}
+   */
+  async _dispatchWithOutcome(wf, trigger, inputs, allowUnattendedWrite) {
     const cur = this._inFlightCounts.get(wf.id) ?? 0;
-    if (cur >= this._maxConcurrent) return;
+    if (cur >= this._maxConcurrent) return { ok: true, skipped: true };
     this._inFlightCounts.set(wf.id, cur + 1);
     try {
-      await this._runWorkflow(wf, {
-        trigger,
-        inputs,
-        allowUnattendedWrite: allowUnattendedWrite === true,
-      });
-    } catch {
-      // Errors are recorded by the workflow runner
+      const res = /** @type {any} */ (
+        await this._runWorkflow(wf, {
+          trigger,
+          inputs,
+          allowUnattendedWrite: allowUnattendedWrite === true,
+        })
+      );
+      if (res && typeof res === 'object' && res.status === 'failed') {
+        return { ok: false, error: String(res.error || 'Workflow failed.') };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
       const next = (this._inFlightCounts.get(wf.id) ?? 1) - 1;
       if (next <= 0) this._inFlightCounts.delete(wf.id);

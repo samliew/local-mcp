@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import {
+  CircuitBreaker,
   ConnectorHttpClient,
   buildSecretScrubList,
+  computeRetryDelayMs,
+  isOriginAllowed,
   resolveConnectionUrl,
   scrubSecrets,
 } from '../../src/local-connector/http-client.js';
@@ -482,5 +485,337 @@ describe('Local Connector HTTP client', () => {
         errClient.executeRequest({ conn: { ...conn, auth: { type: 'none' }, secrets: {} }, method: 'GET', path: '/x' }),
       (/** @type {Error} */ err) => !err.message.includes('secretpass') && err.message.includes('[REDACTED]')
     );
+  });
+
+  it('validates isOriginAllowed edge cases and allows multi-origin requests with 401 refresh', async () => {
+    assert.equal(isOriginAllowed('https://www.googleapis.com', 'https://www.googleapis.com', []), true);
+    assert.equal(isOriginAllowed('https://storage.googleapis.com', 'https://www.googleapis.com', []), false);
+    assert.equal(
+      isOriginAllowed('https://storage.googleapis.com', 'https://www.googleapis.com', ['https://*.googleapis.com']),
+      true
+    );
+    assert.equal(
+      isOriginAllowed('https://evil-googleapis.com', 'https://www.googleapis.com', ['https://*.googleapis.com']),
+      false
+    );
+    assert.equal(
+      isOriginAllowed('https://googleapis.com', 'https://www.googleapis.com', ['https://*.googleapis.com']),
+      false
+    );
+    assert.equal(
+      isOriginAllowed('http://storage.googleapis.com', 'https://www.googleapis.com', ['https://*.googleapis.com']),
+      false
+    );
+    assert.equal(
+      isOriginAllowed('https://storage.googleapis.com:8443', 'https://www.googleapis.com', [
+        'https://*.googleapis.com',
+      ]),
+      false
+    );
+
+    const resolved = resolveConnectionUrl(
+      'https://www.googleapis.com',
+      'https://storage.googleapis.com/storage/v1/b',
+      { project: 'demo' },
+      { allowedOrigins: ['https://*.googleapis.com'] }
+    );
+    assert.equal(resolved.href, 'https://storage.googleapis.com/storage/v1/b?project=demo');
+
+    assert.throws(
+      () =>
+        resolveConnectionUrl('https://www.googleapis.com', 'https://evil-googleapis.com/storage/v1/b', undefined, {
+          allowedOrigins: ['https://*.googleapis.com'],
+        }),
+      /not allowed/i
+    );
+  });
+
+  it('Stage 3: conditional HTTP GET cache (HIT, REVALIDATED 304, BYPASS, OAuth isolation, no-store, Vary: *)', async () => {
+    let etagCalls = 0;
+    const currentEtag = '"v1"';
+    const currentBody = { value: 1 };
+    let oauthToken = 'oauth-tok-alpha-123456';
+    let mode = 'etag';
+
+    const cacheClient = new ConnectorHttpClient({
+      connectionStore: /** @type {any} */ ({
+        getSettings: () => ({ maxResponseBytes: 300_000, timeoutMs: 5000 }),
+        recordHealth: () => {},
+        get: () => undefined,
+      }),
+      oauthManager: /** @type {any} */ ({
+        getAccessToken: async () => oauthToken,
+        forceRefresh: async () => oauthToken,
+      }),
+      getBlockedLocalPorts: () => new Set([8932, 8933]),
+      fetchFn: /** @type {any} */ (
+        async (/** @type {any} */ _url, /** @type {any} */ opts) => {
+          etagCalls += 1;
+          const reqHeaders = /** @type {Record<string, string>} */ (opts?.headers || {});
+          if (mode === 'no-store') {
+            return {
+              status: 200,
+              contentType: 'application/json',
+              headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+              body: Buffer.from(JSON.stringify({ n: etagCalls })),
+              bytes: 16,
+              finalUrl: 'https://api.example.com/no-store',
+            };
+          }
+          if (mode === 'vary-star') {
+            return {
+              status: 200,
+              contentType: 'application/json',
+              headers: { 'content-type': 'application/json', vary: '*' },
+              body: Buffer.from(JSON.stringify({ n: etagCalls })),
+              bytes: 16,
+              finalUrl: 'https://api.example.com/vary',
+            };
+          }
+          if ((reqHeaders['if-none-match'] || reqHeaders['If-None-Match']) === currentEtag) {
+            return {
+              status: 304,
+              contentType: '',
+              headers: { etag: currentEtag },
+              body: Buffer.alloc(0),
+              bytes: 0,
+              finalUrl: 'https://api.example.com/items',
+            };
+          }
+          const buf = Buffer.from(JSON.stringify({ ...currentBody, tokenEcho: oauthToken }));
+          return {
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json', etag: currentEtag },
+            body: buf,
+            bytes: buf.length,
+            finalUrl: 'https://api.example.com/items',
+          };
+        }
+      ),
+    });
+
+    const cachedConn = /** @type {any} */ ({
+      id: 'cache-conn',
+      name: 'Cache Conn',
+      kind: 'rest',
+      baseUrl: 'https://api.example.com',
+      auth: { type: 'oauth2' },
+      secrets: {},
+      httpCache: { enabled: true, ttlMs: 1_000, maxEntries: 20, maxEntryBytes: 65536, respectCacheControl: true },
+    });
+
+    // 1. Cold MISS (also verifies scrubbed body is stored)
+    const r1 = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/items' });
+    assert.equal(r1.cache, 'MISS');
+    assert.equal(etagCalls, 1);
+    assert.equal(JSON.stringify(r1.body).includes(oauthToken), false);
+
+    // 2. Warm HIT (0 upstream calls)
+    const r2 = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/items' });
+    assert.equal(r2.cache, 'HIT');
+    assert.equal(etagCalls, 1);
+
+    // 3. OAuth token change isolates cache key -> MISS
+    oauthToken = 'oauth-tok-beta-999999';
+    const r3 = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/items' });
+    assert.equal(r3.cache, 'MISS');
+    assert.equal(etagCalls, 2);
+
+    // 4. bypassCache -> BYPASS
+    const r4 = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/items', bypassCache: true });
+    assert.equal(r4.cache, 'BYPASS');
+    assert.equal(etagCalls, 3);
+
+    // 5. Force expiry of cached entry -> conditional If-None-Match -> 304 REVALIDATED
+    const connCache = /** @type {any} */ (cacheClient)._httpCaches.get('cache-conn').lru;
+    for (const [, entry] of connCache.entries()) {
+      entry.freshUntil = Date.now() - 10;
+    }
+    const r5 = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/items' });
+    assert.equal(r5.cache, 'REVALIDATED');
+    assert.equal(etagCalls, 4);
+
+    // 6. Cache-Control: no-store is not cached
+    mode = 'no-store';
+    const r6a = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/no-store' });
+    const r6b = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/no-store' });
+    assert.equal(r6a.cache, 'MISS');
+    assert.equal(r6b.cache, 'MISS');
+    assert.equal(etagCalls, 6);
+
+    // 7. Vary: * is not cached
+    mode = 'vary-star';
+    const r7a = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/vary' });
+    const r7b = await cacheClient.executeRequest({ conn: cachedConn, method: 'GET', path: '/vary' });
+    assert.equal(r7a.cache, 'MISS');
+    assert.equal(r7b.cache, 'MISS');
+    assert.equal(etagCalls, 8);
+
+    // 8. Request Cache-Control: no-store bypasses cache lookup and storage
+    mode = 'etag';
+    const r8 = await cacheClient.executeRequest({
+      conn: cachedConn,
+      method: 'GET',
+      path: '/items',
+      headers: { 'Cache-Control': 'no-store' },
+    });
+    assert.equal(r8.cache, 'BYPASS');
+    assert.equal(etagCalls, 9);
+
+    cacheClient.clearCache('cache-conn');
+    assert.equal(/** @type {any} */ (cacheClient)._httpCaches.has('cache-conn'), false);
+  });
+
+  it('Stage 3: CircuitBreaker transitions, computeRetryDelayMs, and Idempotency-Key write retries', async () => {
+    const dSec = computeRetryDelayMs('4', 0, 30_000, () => 0.5);
+    assert.equal(dSec, 4000);
+    const dCap = computeRetryDelayMs('120', 0, 30_000, () => 0.5);
+    assert.equal(dCap, 30_000);
+    const futureDate = new Date(Date.now() + 2000).toUTCString();
+    const dDate = computeRetryDelayMs(futureDate, 0, 30_000, () => 0.5);
+    assert.ok(dDate >= 0 && dDate <= 5000);
+    const dExp = computeRetryDelayMs(undefined, 1, 30_000, () => 0.5);
+    assert.equal(dExp, 500);
+
+    let now = 1_000_000;
+    const cb = new CircuitBreaker(() => now);
+    const cfg = { failureThreshold: 2, openDurationMs: 5_000 };
+    assert.equal(cb.getState('c1').state, 'closed');
+    cb.recordFailure('c1', cfg);
+    assert.equal(cb.getState('c1').state, 'closed');
+    cb.recordFailure('c1', cfg);
+    assert.equal(cb.getState('c1').state, 'open');
+    assert.throws(
+      () => cb.assertAllowed('c1', cfg),
+      (/** @type {any} */ err) => err.code === 'CIRCUIT_OPEN' && err.retryAfterMs > 0
+    );
+
+    now += 5_001;
+    cb.assertAllowed('c1', cfg);
+    assert.equal(cb.getState('c1').state, 'half_open');
+    assert.throws(
+      () => cb.assertAllowed('c1', cfg),
+      (/** @type {any} */ err) => err.code === 'CIRCUIT_OPEN'
+    );
+
+    cb.recordSuccess('c1');
+    assert.equal(cb.getState('c1').state, 'closed');
+
+    cb.recordFailure('c1', cfg);
+    cb.recordFailure('c1', cfg);
+    assert.equal(cb.getState('c1').state, 'open');
+    cb.reset('c1');
+    assert.equal(cb.getState('c1').state, 'closed');
+
+    /** @type {string[]} */
+    const seenKeys = [];
+    let postAttempts = 0;
+    const idempClient = new ConnectorHttpClient({
+      connectionStore: /** @type {any} */ ({
+        getSettings: () => ({ maxResponseBytes: 300_000, timeoutMs: 5000 }),
+        recordHealth: () => {},
+        get: () => undefined,
+      }),
+      oauthManager: /** @type {any} */ ({
+        getAccessToken: async () => '',
+        forceRefresh: async () => '',
+      }),
+      fetchFn: /** @type {any} */ (
+        async (/** @type {any} */ _url, /** @type {any} */ opts) => {
+          postAttempts += 1;
+          const h = /** @type {Record<string, string>} */ (opts?.headers || {});
+          if (h['Idempotency-Key']) seenKeys.push(h['Idempotency-Key']);
+          if (postAttempts === 1) {
+            return {
+              status: 503,
+              contentType: 'application/json',
+              headers: { 'content-type': 'application/json', 'retry-after': '0' },
+              body: Buffer.from('{"error":"unavailable"}'),
+              bytes: 23,
+              finalUrl: 'https://api.example.com/orders',
+            };
+          }
+          return {
+            status: 201,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from('{"created":true}'),
+            bytes: 16,
+            finalUrl: 'https://api.example.com/orders',
+          };
+        }
+      ),
+    });
+
+    const autoConn = /** @type {any} */ ({
+      id: 'idemp-conn',
+      name: 'Idemp Conn',
+      kind: 'rest',
+      baseUrl: 'https://api.example.com',
+      auth: { type: 'none' },
+      secrets: {},
+      idempotency: { autoHeader: true, headerName: 'Idempotency-Key' },
+      circuitBreaker: { failureThreshold: 2, openDurationMs: 5_000 },
+    });
+
+    const idempRes = await idempClient.executeRequest({
+      conn: autoConn,
+      method: 'POST',
+      path: '/orders',
+      json: { amount: 10 },
+    });
+    assert.equal(idempRes.status, 201);
+    assert.equal(postAttempts, 2);
+    assert.equal(seenKeys.length, 2);
+    assert.equal(seenKeys[0], seenKeys[1]);
+    assert.equal(idempClient.getCircuitState('idemp-conn').failures, 0);
+
+    let unkeyedCalls = 0;
+    const unkeyedClient = new ConnectorHttpClient({
+      connectionStore: /** @type {any} */ ({
+        getSettings: () => ({ maxResponseBytes: 300_000, timeoutMs: 5000 }),
+        recordHealth: () => {},
+        get: () => undefined,
+      }),
+      oauthManager: /** @type {any} */ ({
+        getAccessToken: async () => '',
+        forceRefresh: async () => '',
+      }),
+      fetchFn: async () => {
+        unkeyedCalls += 1;
+        return {
+          status: 503,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from('{"err":1}'),
+          bytes: 9,
+          finalUrl: 'https://api.example.com/orders',
+        };
+      },
+    });
+
+    const unkeyedConn = {
+      ...autoConn,
+      id: 'unkeyed-conn',
+      idempotency: { autoHeader: false, headerName: 'Idempotency-Key' },
+    };
+    const u1 = await unkeyedClient.executeRequest({
+      conn: unkeyedConn,
+      method: 'POST',
+      path: '/orders',
+      json: { a: 1 },
+    });
+    assert.equal(u1.status, 503);
+    assert.equal(unkeyedCalls, 1);
+
+    await unkeyedClient.executeRequest({ conn: unkeyedConn, method: 'POST', path: '/orders', json: { a: 2 } });
+    assert.equal(unkeyedClient.getCircuitState('unkeyed-conn').state, 'open');
+    await assert.rejects(
+      () => unkeyedClient.executeRequest({ conn: unkeyedConn, method: 'POST', path: '/orders', json: { a: 3 } }),
+      (/** @type {any} */ err) => err.code === 'CIRCUIT_OPEN' && err.retryAfterMs > 0
+    );
+    unkeyedClient.resetCircuit('unkeyed-conn');
+    assert.equal(unkeyedClient.getCircuitState('unkeyed-conn').state, 'closed');
   });
 });

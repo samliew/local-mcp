@@ -99,6 +99,7 @@ export const WorkflowDownloadCompleteTriggerSchema = z.object({
 export const WorkflowConnectorWebhookTriggerSchema = z.object({
   enabled: z.boolean().default(false),
   connectionId: z.string().min(1).max(80),
+  eventType: z.string().max(120).optional(),
   allowUnattendedWrite: z.boolean().default(false),
 });
 

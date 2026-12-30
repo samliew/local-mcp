@@ -251,6 +251,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {unknown} [defaultBody]
  * @property {boolean} [readOnly]
  * @property {'off' | 'writes' | 'always'} [requireApproval]
+ * @property {Record<string, unknown>} [pathParams]
+ * @property {Record<string, unknown>} [queryParams]
+ * @property {Record<string, unknown>} [requestBodySchema]
  */
 
 /**
@@ -262,7 +265,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
 
 /**
  * @typedef {Object} ConnectorAuthOAuth2
- * @property {'authorization_code' | 'client_credentials'} grant
+ * @property {'authorization_code' | 'client_credentials' | 'jwt_bearer'} grant
  * @property {string} [authorizeUrl]
  * @property {string} tokenUrl
  * @property {string[]} scopes
@@ -270,6 +273,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} usePkce
  * @property {'client_secret_post' | 'client_secret_basic'} tokenAuthMethod
  * @property {Record<string, string>} [extraAuthParams]
+ * @property {string} [serviceAccountEmail]
+ * @property {string} [subject]
+ * @property {string} [privateKeyId]
  */
 
 /**
@@ -285,6 +291,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} [username]
  * @property {string} [password]
  * @property {string} [clientSecret]
+ * @property {string} [privateKey]
  * @property {string} [accessToken]
  * @property {string} [refreshToken]
  * @property {number} [expiresAt]
@@ -314,6 +321,10 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} [allowPrivate]
  * @property {'ntfy' | 'discord' | 'telegram' | 'generic'} [webhookTemplateType]
  * @property {string} baseUrl
+ * @property {string[]} [allowedOrigins]
+ * @property {{ enabled?: boolean, ttlMs?: number, maxEntries?: number, maxEntryBytes?: number, respectCacheControl?: boolean }} [httpCache]
+ * @property {{ enabled?: boolean, failureThreshold?: number, openDurationMs?: number }} [circuitBreaker]
+ * @property {{ autoHeader?: boolean, headerName?: string }} [idempotency]
  * @property {boolean} enabled
  * @property {boolean} readOnly
  * @property {boolean} [allowRemoteMcp]
@@ -322,10 +333,31 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {ConnectorAction[]} actions
  * @property {Record<string, string>} defaultHeaders
  * @property {number} rateLimitPerMin
+ * @property {string} [credentialId]
  * @property {ConnectorAuth} auth
  * @property {ConnectorSecrets} secrets
  * @property {string} createdAt
  * @property {string} updatedAt
+ */
+
+/**
+ * @typedef {Object} ConnectorCredentialProfile
+ * @property {string} id
+ * @property {string} name
+ * @property {ConnectorAuth} auth
+ * @property {string[]} allowedTokenOrigins
+ * @property {ConnectorSecrets} secrets
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ */
+
+/**
+ * @typedef {Omit<ConnectorCredentialProfile, 'secrets'> & {
+ *   secretsConfigured: Record<string, boolean>,
+ *   oauthConnected: boolean,
+ *   envKeys?: string[],
+ *   expiresAt?: number,
+ * }} PublicConnectorCredentialProfile
  */
 
 /**
@@ -349,11 +381,13 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {number} defaultRateLimitPerMin
  * @property {TaskAgentSettings} taskAgent
  * @property {ConnectorConnection[]} connections
+ * @property {ConnectorCredentialProfile[]} [credentialProfiles]
  */
 
 /**
- * @typedef {Omit<ConnectorServiceSettings, 'connections'> & {
+ * @typedef {Omit<ConnectorServiceSettings, 'connections' | 'credentialProfiles'> & {
  *   connections: PublicConnectorConnection[],
+ *   credentialProfiles?: PublicConnectorCredentialProfile[],
  * }} PublicConnectorServiceSettings
  */
 
@@ -656,6 +690,7 @@ export const DEFAULT_CONNECTOR_SETTINGS = {
     cloudFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.cloudFallbackOrder],
   },
   connections: [],
+  credentialProfiles: [],
 };
 
 export const DEFAULT_SSH_SETTINGS = {
@@ -1410,6 +1445,7 @@ const CONNECTOR_SECRET_STRING_KEYS = /** @type {const} */ ([
   'username',
   'password',
   'clientSecret',
+  'privateKey',
   'accessToken',
   'refreshToken',
   'webhookUrl',
@@ -1542,6 +1578,22 @@ function normalizeConnectorAction(raw) {
   if (typeof a.requireApproval === 'string' && VALID_CONNECTOR_APPROVALS.has(a.requireApproval)) {
     out.requireApproval = /** @type {'off' | 'writes' | 'always'} */ (a.requireApproval);
   }
+  /** @type {{ pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }} */
+  const schemaBag = {};
+  if (a.pathParams && typeof a.pathParams === 'object' && !Array.isArray(a.pathParams)) {
+    schemaBag.pathParams = /** @type {Record<string, unknown>} */ (a.pathParams);
+  }
+  if (a.queryParams && typeof a.queryParams === 'object' && !Array.isArray(a.queryParams)) {
+    schemaBag.queryParams = /** @type {Record<string, unknown>} */ (a.queryParams);
+  }
+  if (a.requestBodySchema && typeof a.requestBodySchema === 'object' && !Array.isArray(a.requestBodySchema)) {
+    schemaBag.requestBodySchema = /** @type {Record<string, unknown>} */ (a.requestBodySchema);
+  }
+  if (Object.keys(schemaBag).length > 0 && Buffer.byteLength(JSON.stringify(schemaBag), 'utf8') <= 16_384) {
+    if (schemaBag.pathParams) out.pathParams = schemaBag.pathParams;
+    if (schemaBag.queryParams) out.queryParams = schemaBag.queryParams;
+    if (schemaBag.requestBodySchema) out.requestBodySchema = schemaBag.requestBodySchema;
+  }
   return out;
 }
 
@@ -1551,7 +1603,77 @@ function normalizeConnectorAction(raw) {
  * @param {unknown} raw
  * @returns {ConnectorAuth}
  */
-function normalizeConnectorAuth(raw) {
+/**
+ * Normalizes optional per-connection HTTP GET cache config.
+ * @param {unknown} raw
+ * @returns {ConnectorConnection['httpCache'] | undefined}
+ */
+/**
+ * @param {unknown} value
+ * @param {number} min
+ * @param {number} max
+ * @param {number} fallback
+ * @returns {number}
+ */
+function clampInt(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+/**
+ * Normalizes optional per-connection HTTP cache config.
+ * @param {unknown} raw
+ * @returns {ConnectorConnection['httpCache'] | undefined}
+ */
+function normalizeConnectorHttpCache(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = /** @type {Record<string, unknown>} */ (raw);
+  const enabled = Boolean(r.enabled);
+  const ttlMs = clampInt(r.ttlMs, 1_000, 3_600_000, 60_000);
+  const maxEntries = clampInt(r.maxEntries, 10, 500, 100);
+  const maxEntryBytes = clampInt(r.maxEntryBytes, 1_024, 2_097_152, 262_144);
+  const respectCacheControl = typeof r.respectCacheControl === 'boolean' ? r.respectCacheControl : true;
+  return { enabled, ttlMs, maxEntries, maxEntryBytes, respectCacheControl };
+}
+
+/**
+ * Normalizes optional per-connection circuit breaker config.
+ * @param {unknown} raw
+ * @returns {ConnectorConnection['circuitBreaker'] | undefined}
+ */
+function normalizeConnectorCircuitBreaker(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = /** @type {Record<string, unknown>} */ (raw);
+  const enabled = typeof r.enabled === 'boolean' ? r.enabled : true;
+  const failureThreshold = clampInt(r.failureThreshold, 1, 100, 5);
+  const openDurationMs = clampInt(r.openDurationMs, 5_000, 300_000, 30_000);
+  return { enabled, failureThreshold, openDurationMs };
+}
+
+/**
+ * Normalizes optional per-connection idempotency header config.
+ * @param {unknown} raw
+ * @returns {ConnectorConnection['idempotency'] | undefined}
+ */
+function normalizeConnectorIdempotency(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = /** @type {Record<string, unknown>} */ (raw);
+  const autoHeader = Boolean(r.autoHeader);
+  const rawName = typeof r.headerName === 'string' ? r.headerName.trim() : '';
+  const lower = rawName.toLowerCase();
+  const isForbidden = lower === 'authorization' || lower === 'cookie' || lower === 'host' || lower.startsWith('proxy-');
+  const headerName =
+    rawName && !isForbidden && /^[A-Za-z0-9-]+$/.test(rawName) && rawName.length <= 120 ? rawName : 'Idempotency-Key';
+  return { autoHeader, headerName };
+}
+
+/**
+ * Normalizes connection auth config.
+ * @param {unknown} raw
+ * @returns {ConnectorAuth}
+ */
+export function normalizeConnectorAuth(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { type: 'none' };
   }
@@ -1570,7 +1692,12 @@ function normalizeConnectorAuth(raw) {
   }
   if (type === 'oauth2' && a.oauth2 && typeof a.oauth2 === 'object' && !Array.isArray(a.oauth2)) {
     const oa = /** @type {Record<string, unknown>} */ (a.oauth2);
-    const grant = oa.grant === 'client_credentials' ? 'client_credentials' : 'authorization_code';
+    const grant =
+      oa.grant === 'client_credentials'
+        ? 'client_credentials'
+        : oa.grant === 'jwt_bearer'
+          ? 'jwt_bearer'
+          : 'authorization_code';
     const authorizeUrl =
       typeof oa.authorizeUrl === 'string' && oa.authorizeUrl.trim() ? oa.authorizeUrl.trim() : undefined;
     const tokenUrl = typeof oa.tokenUrl === 'string' ? oa.tokenUrl.trim() : '';
@@ -1600,6 +1727,13 @@ function normalizeConnectorAuth(raw) {
       usePkce,
       tokenAuthMethod,
       ...(extraAuthParams ? { extraAuthParams } : {}),
+      ...(typeof oa.serviceAccountEmail === 'string' && oa.serviceAccountEmail.trim()
+        ? { serviceAccountEmail: oa.serviceAccountEmail.trim().slice(0, 320) }
+        : {}),
+      ...(typeof oa.subject === 'string' && oa.subject.trim() ? { subject: oa.subject.trim().slice(0, 320) } : {}),
+      ...(typeof oa.privateKeyId === 'string' && oa.privateKeyId.trim()
+        ? { privateKeyId: oa.privateKeyId.trim().slice(0, 128) }
+        : {}),
     };
   }
   return out;
@@ -1635,7 +1769,46 @@ export function toPublicConnectorConnection(conn) {
     ...rest,
     actions: Array.isArray(rest.actions) ? rest.actions.map((a) => ({ ...a })) : [],
     pathAllowlist: Array.isArray(rest.pathAllowlist) ? [...rest.pathAllowlist] : [],
+    ...(Array.isArray(rest.allowedOrigins) && rest.allowedOrigins.length > 0
+      ? { allowedOrigins: [...rest.allowedOrigins] }
+      : {}),
     defaultHeaders: { ...(rest.defaultHeaders ?? {}) },
+    secretsConfigured,
+    oauthConnected,
+    ...(envKeys.length > 0 ? { envKeys } : {}),
+    ...(typeof s.expiresAt === 'number' && s.expiresAt > 0 ? { expiresAt: s.expiresAt } : {}),
+  };
+}
+
+/**
+ * Strips secrets from a single `ConnectorCredentialProfile` for safe public exposure.
+ *
+ * @param {ConnectorCredentialProfile} profile
+ * @returns {PublicConnectorCredentialProfile}
+ */
+export function toPublicConnectorCredentialProfile(profile) {
+  const { secrets, ...rest } = profile;
+  const s = secrets ?? {};
+  /** @type {Record<string, boolean>} */
+  const secretsConfigured = {};
+  for (const k of CONNECTOR_SECRET_STRING_KEYS) {
+    if (typeof s[k] === 'string' && s[k].length > 0) {
+      secretsConfigured[k] = true;
+    }
+  }
+  const envKeys =
+    s.env && typeof s.env === 'object' && !Array.isArray(s.env)
+      ? Object.keys(s.env)
+          .filter((k) => typeof s.env?.[k] === 'string' && s.env[k].length > 0)
+          .sort()
+      : [];
+  if (envKeys.length > 0) {
+    secretsConfigured.env = true;
+  }
+  const oauthConnected = Boolean(s.accessToken || s.refreshToken);
+  return {
+    ...rest,
+    allowedTokenOrigins: Array.isArray(rest.allowedTokenOrigins) ? [...rest.allowedTokenOrigins] : [],
     secretsConfigured,
     oauthConnected,
     ...(envKeys.length > 0 ? { envKeys } : {}),
@@ -1657,10 +1830,21 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
     ? safeBase.connections.map((c) => ({
         ...c,
         pathAllowlist: [...(c.pathAllowlist ?? [])],
+        ...(Array.isArray(c.allowedOrigins) && c.allowedOrigins.length > 0
+          ? { allowedOrigins: [...c.allowedOrigins] }
+          : {}),
         actions: (c.actions ?? []).map((a) => ({ ...a })),
         defaultHeaders: { ...(c.defaultHeaders ?? {}) },
         auth: normalizeConnectorAuth(c.auth),
         secrets: mergeConnectorSecrets(undefined, c.secrets),
+      }))
+    : [];
+  const baseProfiles = Array.isArray(safeBase.credentialProfiles)
+    ? safeBase.credentialProfiles.map((pr) => ({
+        ...pr,
+        allowedTokenOrigins: Array.isArray(pr.allowedTokenOrigins) ? [...pr.allowedTokenOrigins] : [],
+        auth: normalizeConnectorAuth(pr.auth),
+        secrets: mergeConnectorSecrets(undefined, pr.secrets),
       }))
     : [];
 
@@ -1687,6 +1871,7 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
         : DEFAULT_CONNECTOR_SETTINGS.defaultRateLimitPerMin,
     taskAgent: mergeTaskAgentSettings(safeBase.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
     connections: baseConnections,
+    credentialProfiles: baseProfiles,
   };
 
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
@@ -1742,7 +1927,7 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
       const actions = [];
       const seenActionIds = new Set();
       for (const rawAct of rawActions) {
-        if (actions.length >= 50) break;
+        if (actions.length >= 100) break;
         const act = normalizeConnectorAction(rawAct);
         if (act && !seenActionIds.has(act.id)) {
           seenActionIds.add(act.id);
@@ -1838,6 +2023,45 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
           : existing?.allowPrivate !== undefined
             ? { allowPrivate: existing.allowPrivate }
             : {}),
+        ...(rc.allowedOrigins !== undefined
+          ? (() => {
+              const ao = normalizeStringList(rc.allowedOrigins, []);
+              return ao.length > 0 ? { allowedOrigins: ao.slice(0, 50) } : {};
+            })()
+          : existing?.allowedOrigins && existing.allowedOrigins.length > 0
+            ? { allowedOrigins: [...existing.allowedOrigins] }
+            : {}),
+        ...(rc.httpCache !== undefined
+          ? (() => {
+              const hc = normalizeConnectorHttpCache(rc.httpCache);
+              return hc ? { httpCache: hc } : {};
+            })()
+          : existing?.httpCache
+            ? { httpCache: { ...existing.httpCache } }
+            : {}),
+        ...(rc.circuitBreaker !== undefined
+          ? (() => {
+              const cb = normalizeConnectorCircuitBreaker(rc.circuitBreaker);
+              return cb ? { circuitBreaker: cb } : {};
+            })()
+          : existing?.circuitBreaker
+            ? { circuitBreaker: { ...existing.circuitBreaker } }
+            : {}),
+        ...(rc.idempotency !== undefined
+          ? (() => {
+              const idem = normalizeConnectorIdempotency(rc.idempotency);
+              return idem ? { idempotency: idem } : {};
+            })()
+          : existing?.idempotency
+            ? { idempotency: { ...existing.idempotency } }
+            : {}),
+        ...(rc.credentialId !== undefined
+          ? typeof rc.credentialId === 'string' && CONNECTOR_SLUG_RE.test(rc.credentialId.trim().toLowerCase())
+            ? { credentialId: rc.credentialId.trim().toLowerCase() }
+            : {}
+          : existing?.credentialId
+            ? { credentialId: existing.credentialId }
+            : {}),
         auth: rc.auth !== undefined ? normalizeConnectorAuth(rc.auth) : normalizeConnectorAuth(existing?.auth),
         secrets: mergeConnectorSecrets(rc.secrets, existing?.secrets),
         createdAt: typeof rc.createdAt === 'string' && rc.createdAt ? rc.createdAt : (existing?.createdAt ?? nowIso),
@@ -1846,6 +2070,38 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
       normalized.push(mergedConn);
     }
     next.connections = normalized;
+  }
+  if (Array.isArray(p.credentialProfiles)) {
+    const existingProfById = new Map(baseProfiles.map((pr) => [pr.id, pr]));
+    /** @type {ConnectorCredentialProfile[]} */
+    const normalizedProfiles = [];
+    const seenProfIds = new Set();
+    for (const rawProf of p.credentialProfiles) {
+      if (normalizedProfiles.length >= 100) break;
+      if (!rawProf || typeof rawProf !== 'object' || Array.isArray(rawProf)) continue;
+      const rp = /** @type {Record<string, unknown>} */ (rawProf);
+      const id = typeof rp.id === 'string' ? rp.id.trim().toLowerCase() : '';
+      if (!CONNECTOR_SLUG_RE.test(id) || seenProfIds.has(id)) continue;
+      seenProfIds.add(id);
+      const existing = existingProfById.get(id);
+      const nowIso = new Date().toISOString();
+      const allowedTokenOrigins =
+        rp.allowedTokenOrigins !== undefined
+          ? normalizeStringList(rp.allowedTokenOrigins, existing?.allowedTokenOrigins ?? []).slice(0, 50)
+          : [...(existing?.allowedTokenOrigins ?? [])];
+      /** @type {ConnectorCredentialProfile} */
+      const mergedProf = {
+        id,
+        name: typeof rp.name === 'string' && rp.name.trim() ? rp.name.trim().slice(0, 120) : (existing?.name ?? id),
+        auth: rp.auth !== undefined ? normalizeConnectorAuth(rp.auth) : normalizeConnectorAuth(existing?.auth),
+        allowedTokenOrigins,
+        secrets: mergeConnectorSecrets(rp.secrets, existing?.secrets),
+        createdAt: typeof rp.createdAt === 'string' && rp.createdAt ? rp.createdAt : (existing?.createdAt ?? nowIso),
+        updatedAt: typeof rp.updatedAt === 'string' && rp.updatedAt ? rp.updatedAt : nowIso,
+      };
+      normalizedProfiles.push(mergedProf);
+    }
+    next.credentialProfiles = normalizedProfiles;
   }
 
   return next;
@@ -3150,6 +3406,9 @@ export class SettingsStore {
       connections: Array.isArray(connectorSvc.connections)
         ? connectorSvc.connections.map((c) => toPublicConnectorConnection(c))
         : [],
+      credentialProfiles: Array.isArray(connectorSvc.credentialProfiles)
+        ? connectorSvc.credentialProfiles.map((pr) => toPublicConnectorCredentialProfile(pr))
+        : [],
     };
     const dbSvc = services?.db ?? DEFAULT_DB_SETTINGS;
     /** @type {PublicDbServiceSettings} */
@@ -3229,6 +3488,46 @@ export class SettingsStore {
         connector: {
           ...this._current.services.connector,
           connections: nextConns,
+        },
+      },
+    };
+    this._refreshSnapshots();
+    await this.save();
+    return structuredClone(updated);
+  }
+
+  /**
+   * Atomically updates secrets for a single shared connector credential profile
+   * without clobbering concurrent updates. Empty string clears a field; `undefined`
+   * leaves it unchanged.
+   *
+   * @param {string} profileId
+   * @param {Partial<ConnectorSecrets>} secretPatch
+   * @returns {Promise<ConnectorCredentialProfile>}
+   */
+  async setConnectorCredentialSecrets(profileId, secretPatch) {
+    const id = String(profileId || '')
+      .trim()
+      .toLowerCase();
+    const profiles = this._current.services.connector.credentialProfiles ?? [];
+    const idx = profiles.findIndex((pr) => pr.id === id);
+    if (idx === -1) {
+      throw new Error(`Connector credential profile "${id}" not found.`);
+    }
+    const updated = {
+      ...profiles[idx],
+      secrets: mergeConnectorSecrets(secretPatch, profiles[idx].secrets),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextProfiles = [...profiles];
+    nextProfiles[idx] = updated;
+    this._current = {
+      ...this._current,
+      services: {
+        ...this._current.services,
+        connector: {
+          ...this._current.services.connector,
+          credentialProfiles: nextProfiles,
         },
       },
     };

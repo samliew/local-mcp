@@ -1,4 +1,6 @@
 // @ts-check
+import crypto from 'node:crypto';
+import { validateConnectionAgainstProfile } from './credential-store.js';
 import {
   DEFAULT_CONNECTOR_SETTINGS,
   mergeConnectorSecrets,
@@ -10,7 +12,7 @@ import { getConnectorPreset } from './presets.js';
 
 export const CONNECTOR_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const MAX_CONNECTIONS = 100;
-export const MAX_ACTIONS_PER_CONNECTION = 50;
+export const MAX_ACTIONS_PER_CONNECTION = 100;
 
 const VALID_KINDS = new Set(['rest', 'graphql', 'webhook', 'mcp-stdio', 'mcp-http']);
 const UNSAFE_COMMAND_RE = /[;&|`$<>!()\r\n\0]/;
@@ -95,6 +97,151 @@ export function validateConnectorHeaders(raw, label = 'headers') {
  *
  * @param {string} rawUrl
  * @param {boolean} [allowEmpty=false]
+ * @returns {string}
+ */
+
+export const MAX_ALLOWED_ORIGINS = 50;
+
+/**
+ * Validates and normalizes an HTTPS-only `allowedOrigins` entry.
+ * Accepts exact `https://host[:port]` or wildcard subdomain `https://*.<domain>` (>= 2 DNS labels, no port).
+ *
+ * @param {string} entry
+ * @returns {string}
+ */
+export function validateAllowedOrigin(entry) {
+  const raw = String(entry ?? '').trim();
+  if (!raw) throw new Error('allowedOrigins entry cannot be empty.');
+  if (raw === '*' || raw === 'https://*' || /[\s\r\n\0]/.test(raw)) {
+    throw new Error(`Invalid allowedOrigins entry "${raw}".`);
+  }
+  const lower = raw.toLowerCase();
+  if (!lower.startsWith('https://')) {
+    throw new Error(`allowedOrigins entry "${raw}" must use https://.`);
+  }
+  const rest = lower.slice('https://'.length);
+  if (rest.includes('@') || rest.includes('?') || rest.includes('#')) {
+    throw new Error(`allowedOrigins entry "${raw}" must not contain credentials, query, or fragment.`);
+  }
+  const slashIdx = rest.indexOf('/');
+  if (slashIdx !== -1) {
+    if (slashIdx !== rest.length - 1) {
+      throw new Error(`allowedOrigins entry "${raw}" must not contain a path.`);
+    }
+  }
+  const hostPort = slashIdx !== -1 ? rest.slice(0, -1) : rest;
+  if (!hostPort) throw new Error(`Invalid allowedOrigins entry "${raw}".`);
+
+  if (hostPort.startsWith('*.')) {
+    if (hostPort.includes(':')) {
+      throw new Error(`Wildcard allowedOrigins entry "${raw}" must not specify a port.`);
+    }
+    const domain = hostPort.slice(2);
+    if (!domain || domain.includes('*')) {
+      throw new Error(`Invalid wildcard allowedOrigins entry "${raw}".`);
+    }
+    const labels = domain.split('.');
+    if (labels.length < 2 || labels.some((l) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) {
+      throw new Error(
+        `Wildcard allowedOrigins entry "${raw}" must have at least two valid DNS labels (e.g. https://*.googleapis.com).`
+      );
+    }
+    return `https://*.${domain}`;
+  }
+
+  if (hostPort.includes('*')) {
+    throw new Error(`Invalid wildcard placement in allowedOrigins entry "${raw}".`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(`https://${hostPort}`);
+  } catch {
+    throw new Error(`Invalid allowedOrigins entry "${raw}".`);
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== '/' ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(`Invalid allowedOrigins entry "${raw}".`);
+  }
+  return parsed.origin.toLowerCase();
+}
+
+/**
+ * Parses and validates a Google Service Account JSON string or object.
+ *
+ * @param {string | Record<string, unknown>} raw
+ * @returns {{ serviceAccountEmail: string, privateKey: string, privateKeyId?: string, tokenUrl: string }}
+ */
+export function parseServiceAccountJson(raw) {
+  /** @type {Record<string, unknown>} */
+  let obj;
+  if (typeof raw === 'string') {
+    try {
+      obj = /** @type {Record<string, unknown>} */ (JSON.parse(raw));
+    } catch {
+      throw new Error('Invalid Service Account JSON: failed to parse JSON.');
+    }
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    obj = raw;
+  } else {
+    throw new Error('Service Account JSON must be a JSON string or object.');
+  }
+  if (obj.type !== 'service_account') {
+    throw new Error('Invalid Service Account JSON: "type" must be "service_account".');
+  }
+  const clientEmail = typeof obj.client_email === 'string' ? obj.client_email.trim() : '';
+  if (!clientEmail || !clientEmail.includes('@') || /[\r\n\0\s]/.test(clientEmail)) {
+    throw new Error('Invalid Service Account JSON: valid "client_email" is required.');
+  }
+  const rawTokenUri =
+    typeof obj.token_uri === 'string' && obj.token_uri.trim()
+      ? obj.token_uri.trim()
+      : 'https://oauth2.googleapis.com/token';
+  let parsedToken;
+  try {
+    parsedToken = new URL(rawTokenUri);
+  } catch {
+    throw new Error('Invalid Service Account JSON: "token_uri" must be a valid URL.');
+  }
+  if (parsedToken.protocol !== 'https:') {
+    throw new Error('Invalid Service Account JSON: "token_uri" must use https://.');
+  }
+  const privateKey = typeof obj.private_key === 'string' ? obj.private_key.trim() : '';
+  if (!privateKey) {
+    throw new Error('Invalid Service Account JSON: "private_key" is required.');
+  }
+  let keyObj;
+  try {
+    keyObj = crypto.createPrivateKey(privateKey);
+  } catch {
+    throw new Error('Invalid Service Account JSON: "private_key" could not be parsed as a PEM private key.');
+  }
+  if (keyObj.asymmetricKeyType !== 'rsa') {
+    throw new Error(
+      `Invalid Service Account JSON: expected RSA private key (got ${String(keyObj.asymmetricKeyType || 'unknown')}).`
+    );
+  }
+  const privateKeyId =
+    typeof obj.private_key_id === 'string' && obj.private_key_id.trim()
+      ? obj.private_key_id.trim().slice(0, 128)
+      : undefined;
+  return {
+    serviceAccountEmail: clientEmail.slice(0, 320),
+    privateKey,
+    ...(privateKeyId ? { privateKeyId } : {}),
+    tokenUrl: rawTokenUri,
+  };
+}
+
+/**
+ * Validate and normalize an HTTP(S) base URL.
+ * @param {string} rawUrl
+ * @param {boolean} [allowEmpty]
  * @returns {string}
  */
 export function validateBaseUrl(rawUrl, allowEmpty = false) {
@@ -198,6 +345,24 @@ export function validateConnectorAction(raw) {
     }
     action.requireApproval = /** @type {'off' | 'writes' | 'always'} */ (ra);
   }
+  /** @type {{ pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }} */
+  const schemaBag = {};
+  for (const field of /** @type {const} */ (['pathParams', 'queryParams', 'requestBodySchema'])) {
+    if (raw[field] !== undefined) {
+      if (!raw[field] || typeof raw[field] !== 'object' || Array.isArray(raw[field])) {
+        throw new Error(`Action "${id}" field "${field}" must be a plain object.`);
+      }
+      schemaBag[field] = /** @type {Record<string, unknown>} */ (raw[field]);
+    }
+  }
+  if (Object.keys(schemaBag).length > 0) {
+    if (Buffer.byteLength(JSON.stringify(schemaBag), 'utf8') > 16_384) {
+      throw new Error(`Action "${id}" schema definitions exceed 16 KiB limit.`);
+    }
+    if (schemaBag.pathParams) action.pathParams = schemaBag.pathParams;
+    if (schemaBag.queryParams) action.queryParams = schemaBag.queryParams;
+    if (schemaBag.requestBodySchema) action.requestBodySchema = schemaBag.requestBodySchema;
+  }
   return action;
 }
 
@@ -208,14 +373,67 @@ export class ConnectionStore {
   /**
    * @param {{
    *   settingsStore: import('../shared/settings-store.js').SettingsStore,
+   *   credentialStore?: import('./credential-store.js').CredentialProfileStore | null,
    *   onChanged?: () => void,
    * }} options
    */
   constructor(options) {
     this._settingsStore = options.settingsStore;
+    this._credentialStore = options.credentialStore ?? null;
     this._onChanged = options.onChanged ?? (() => {});
     /** @type {Map<string, ConnectionHealth>} */
     this._healthMap = new Map();
+  }
+
+  /**
+   * Attaches a `CredentialProfileStore` after construction.
+   *
+   * @param {import('./credential-store.js').CredentialProfileStore | null} credentialStore
+   */
+  setCredentialStore(credentialStore) {
+    this._credentialStore = credentialStore;
+  }
+
+  /**
+   * Returns IDs of all connections currently referencing `profileId`.
+   *
+   * @param {string} profileId
+   * @returns {string[]}
+   */
+  getReferencingConnections(profileId) {
+    const norm = String(profileId || '')
+      .trim()
+      .toLowerCase();
+    if (!norm) return [];
+    return this.list()
+      .filter((c) => c.credentialId === norm)
+      .map((c) => c.id);
+  }
+
+  /**
+   * Resolves a connection's effective `auth` and `secrets` when bound to a shared
+   * credential profile via `credentialId`, validating `allowedTokenOrigins` before execution.
+   *
+   * @param {import('../shared/settings-store.js').ConnectorConnection} conn
+   * @returns {import('../shared/settings-store.js').ConnectorConnection}
+   */
+  resolveEffective(conn) {
+    if (!conn.credentialId || !this._credentialStore) {
+      return conn;
+    }
+    const profile = this._credentialStore.get(conn.credentialId);
+    if (!profile) {
+      throw new Error(`Credential profile "${conn.credentialId}" referenced by connection "${conn.id}" was not found.`);
+    }
+    validateConnectionAgainstProfile(conn, profile);
+    return {
+      ...conn,
+      auth: profile.auth,
+      secrets: {
+        ...(conn.secrets ?? {}),
+        ...(profile.secrets ?? {}),
+      },
+    };
   }
 
   /**
@@ -259,8 +477,22 @@ export class ConnectionStore {
   toPublic(conn) {
     const pub = toPublicConnectorConnection(conn);
     const webhookUrlMasked = conn.secrets?.webhookUrl ? maskWebhookUrl(conn.secrets.webhookUrl) : undefined;
+    const sharedProfile =
+      conn.credentialId && this._credentialStore ? this._credentialStore.get(conn.credentialId) : null;
+    const sharedOauthConnected = sharedProfile
+      ? Boolean(sharedProfile.secrets?.accessToken || sharedProfile.secrets?.refreshToken)
+      : false;
     return {
       ...pub,
+      ...(sharedProfile
+        ? {
+            oauthConnected: sharedOauthConnected,
+            credentialProfileName: sharedProfile.name,
+            ...(typeof sharedProfile.secrets?.expiresAt === 'number' && sharedProfile.secrets.expiresAt > 0
+              ? { expiresAt: sharedProfile.secrets.expiresAt }
+              : {}),
+          }
+        : {}),
       ...(webhookUrlMasked ? { webhookUrlMasked } : {}),
       health: this.getHealth(conn.id),
     };
@@ -490,11 +722,20 @@ export class ConnectionStore {
     } else if (auth.type === 'oauth2') {
       const oa = /** @type {Record<string, unknown>} */ (rawAuth.oauth2 ?? {});
       const poa = preset?.oauth2;
-      const grant = oa.grant === 'client_credentials' ? 'client_credentials' : (poa?.grant ?? 'authorization_code');
+      const grant =
+        oa.grant === 'client_credentials'
+          ? 'client_credentials'
+          : oa.grant === 'jwt_bearer'
+            ? 'jwt_bearer'
+            : oa.grant === 'authorization_code'
+              ? 'authorization_code'
+              : (poa?.grant ?? 'authorization_code');
       const authorizeUrl =
-        typeof oa.authorizeUrl === 'string' && oa.authorizeUrl.trim()
-          ? validateBaseUrl(oa.authorizeUrl)
-          : poa?.authorizeUrl;
+        grant === 'jwt_bearer'
+          ? undefined
+          : typeof oa.authorizeUrl === 'string' && oa.authorizeUrl.trim()
+            ? validateBaseUrl(oa.authorizeUrl)
+            : poa?.authorizeUrl;
       const tokenUrl = validateBaseUrl(
         typeof oa.tokenUrl === 'string' && oa.tokenUrl.trim() ? oa.tokenUrl : (poa?.tokenUrl ?? ''),
         false
@@ -502,8 +743,33 @@ export class ConnectionStore {
       const scopes = Array.isArray(oa.scopes)
         ? oa.scopes.map((s) => String(s).trim()).filter(Boolean)
         : [...(poa?.scopes ?? [])];
-      const clientId = typeof oa.clientId === 'string' ? oa.clientId.trim() : '';
-      const usePkce = typeof oa.usePkce === 'boolean' ? oa.usePkce : (poa?.usePkce ?? grant === 'authorization_code');
+      const clientId = grant === 'jwt_bearer' ? '' : typeof oa.clientId === 'string' ? oa.clientId.trim() : '';
+      const usePkce =
+        grant === 'jwt_bearer'
+          ? false
+          : typeof oa.usePkce === 'boolean'
+            ? oa.usePkce
+            : (poa?.usePkce ?? grant === 'authorization_code');
+      const serviceAccountEmail =
+        typeof oa.serviceAccountEmail === 'string' && oa.serviceAccountEmail.trim()
+          ? oa.serviceAccountEmail.trim().slice(0, 320)
+          : existing?.auth?.oauth2?.serviceAccountEmail;
+      if (serviceAccountEmail && (!serviceAccountEmail.includes('@') || /[\r\n\0\s]/.test(serviceAccountEmail))) {
+        throw new Error('oauth2.serviceAccountEmail must be a valid email address.');
+      }
+      const subject =
+        oa.subject !== undefined
+          ? typeof oa.subject === 'string' && oa.subject.trim()
+            ? oa.subject.trim().slice(0, 320)
+            : undefined
+          : existing?.auth?.oauth2?.subject;
+      if (subject && (!subject.includes('@') || /[\r\n\0\s]/.test(subject))) {
+        throw new Error('oauth2.subject must be a valid email address.');
+      }
+      const privateKeyId =
+        typeof oa.privateKeyId === 'string' && oa.privateKeyId.trim()
+          ? oa.privateKeyId.trim().slice(0, 128)
+          : existing?.auth?.oauth2?.privateKeyId;
       const tokenAuthMethod =
         oa.tokenAuthMethod === 'client_secret_basic'
           ? 'client_secret_basic'
@@ -541,6 +807,9 @@ export class ConnectionStore {
         usePkce,
         tokenAuthMethod,
         ...(extraAuthParams ? { extraAuthParams: { ...extraAuthParams } } : {}),
+        ...(serviceAccountEmail ? { serviceAccountEmail } : {}),
+        ...(subject ? { subject } : {}),
+        ...(privateKeyId ? { privateKeyId } : {}),
       };
     }
 
@@ -560,12 +829,143 @@ export class ConnectionStore {
             .filter(Boolean)
         : [...(existing?.pathAllowlist ?? [])];
 
+    /** @type {string[] | undefined} */
+    let allowedOrigins;
+    const rawOrigins =
+      rawInput.allowedOrigins !== undefined
+        ? rawInput.allowedOrigins
+        : existing
+          ? existing.allowedOrigins
+          : preset?.allowedOrigins;
+    if (rawOrigins !== undefined) {
+      if (!Array.isArray(rawOrigins)) {
+        throw new Error('allowedOrigins must be an array of HTTPS origin strings.');
+      }
+      const seenOrigins = new Set();
+      /** @type {string[]} */
+      const normalizedOrigins = [];
+      for (const entry of rawOrigins) {
+        const s = String(entry ?? '').trim();
+        if (!s) continue;
+        const norm = validateAllowedOrigin(s);
+        if (!seenOrigins.has(norm)) {
+          seenOrigins.add(norm);
+          normalizedOrigins.push(norm);
+        }
+      }
+      if (normalizedOrigins.length > MAX_ALLOWED_ORIGINS) {
+        throw new Error(`Maximum of ${MAX_ALLOWED_ORIGINS} allowedOrigins entries per connection.`);
+      }
+      if (normalizedOrigins.length > 0) allowedOrigins = normalizedOrigins;
+    }
+
+    // Invalidate cached accessToken/expiresAt when OAuth identity/scopes/grant/tokenUrl change
+    const prevOa = existing?.auth?.oauth2;
+    const nextOa = auth.oauth2;
+    const oauthConfigChanged = Boolean(
+      prevOa &&
+      nextOa &&
+      (prevOa.grant !== nextOa.grant ||
+        prevOa.tokenUrl !== nextOa.tokenUrl ||
+        prevOa.serviceAccountEmail !== nextOa.serviceAccountEmail ||
+        prevOa.subject !== nextOa.subject ||
+        prevOa.scopes.join(' ') !== nextOa.scopes.join(' '))
+    );
+
     const rateLimitPerMin =
       typeof rawInput.rateLimitPerMin === 'number' && Number.isFinite(rawInput.rateLimitPerMin)
         ? Math.min(600, Math.max(1, Math.round(rawInput.rateLimitPerMin)))
         : (existing?.rateLimitPerMin ?? currentSettings.defaultRateLimitPerMin);
 
     const nowIso = new Date().toISOString();
+    /** @type {import('../shared/settings-store.js').ConnectorConnection['httpCache'] | undefined} */
+    let httpCache = existing?.httpCache ? { ...existing.httpCache } : undefined;
+    if (rawInput.httpCache !== undefined) {
+      if (rawInput.httpCache === null) {
+        httpCache = undefined;
+      } else if (typeof rawInput.httpCache === 'object' && !Array.isArray(rawInput.httpCache)) {
+        const hc = /** @type {Record<string, unknown>} */ (rawInput.httpCache);
+        const ttl = Number(hc.ttlMs ?? httpCache?.ttlMs ?? 60_000);
+        const maxE = Number(hc.maxEntries ?? httpCache?.maxEntries ?? 100);
+        const maxB = Number(hc.maxEntryBytes ?? httpCache?.maxEntryBytes ?? 262_144);
+        httpCache = {
+          enabled: typeof hc.enabled === 'boolean' ? hc.enabled : Boolean(httpCache?.enabled),
+          ttlMs: Number.isFinite(ttl) ? Math.min(3_600_000, Math.max(1_000, Math.floor(ttl))) : 60_000,
+          maxEntries: Number.isFinite(maxE) ? Math.min(500, Math.max(10, Math.floor(maxE))) : 100,
+          maxEntryBytes: Number.isFinite(maxB) ? Math.min(2_097_152, Math.max(1_024, Math.floor(maxB))) : 262_144,
+          respectCacheControl:
+            typeof hc.respectCacheControl === 'boolean'
+              ? hc.respectCacheControl
+              : (httpCache?.respectCacheControl ?? true),
+        };
+      }
+    }
+
+    /** @type {import('../shared/settings-store.js').ConnectorConnection['circuitBreaker'] | undefined} */
+    let circuitBreaker = existing?.circuitBreaker ? { ...existing.circuitBreaker } : undefined;
+    if (rawInput.circuitBreaker !== undefined) {
+      if (rawInput.circuitBreaker === null) {
+        circuitBreaker = undefined;
+      } else if (typeof rawInput.circuitBreaker === 'object' && !Array.isArray(rawInput.circuitBreaker)) {
+        const cb = /** @type {Record<string, unknown>} */ (rawInput.circuitBreaker);
+        const thr = Number(cb.failureThreshold ?? circuitBreaker?.failureThreshold ?? 5);
+        const openMs = Number(cb.openDurationMs ?? circuitBreaker?.openDurationMs ?? 30_000);
+        circuitBreaker = {
+          enabled: typeof cb.enabled === 'boolean' ? cb.enabled : (circuitBreaker?.enabled ?? true),
+          failureThreshold: Number.isFinite(thr) ? Math.min(100, Math.max(1, Math.floor(thr))) : 5,
+          openDurationMs: Number.isFinite(openMs) ? Math.min(300_000, Math.max(5_000, Math.floor(openMs))) : 30_000,
+        };
+      }
+    }
+
+    /** @type {import('../shared/settings-store.js').ConnectorConnection['idempotency'] | undefined} */
+    let idempotency = existing?.idempotency ? { ...existing.idempotency } : undefined;
+    if (rawInput.idempotency !== undefined) {
+      if (rawInput.idempotency === null) {
+        idempotency = undefined;
+      } else if (typeof rawInput.idempotency === 'object' && !Array.isArray(rawInput.idempotency)) {
+        const idem = /** @type {Record<string, unknown>} */ (rawInput.idempotency);
+        const rawHeaderName =
+          typeof idem.headerName === 'string' && idem.headerName.trim()
+            ? idem.headerName.trim()
+            : (idempotency?.headerName ?? 'Idempotency-Key');
+        if (!HEADER_NAME_RE.test(rawHeaderName) || rawHeaderName.length > 120) {
+          throw new Error(`Invalid idempotency headerName "${rawHeaderName}".`);
+        }
+        const lowerIdemHeader = rawHeaderName.toLowerCase();
+        if (FORBIDDEN_HEADER_NAMES.has(lowerIdemHeader) || lowerIdemHeader.startsWith('proxy-')) {
+          throw new Error(`Forbidden idempotency headerName "${rawHeaderName}".`);
+        }
+        idempotency = {
+          autoHeader: typeof idem.autoHeader === 'boolean' ? idem.autoHeader : Boolean(idempotency?.autoHeader),
+          headerName: rawHeaderName,
+        };
+      }
+    }
+
+    /** @type {string | undefined} */
+    let credentialId = existing?.credentialId;
+    if (rawInput.credentialId !== undefined) {
+      if (rawInput.credentialId === null || rawInput.credentialId === '') {
+        credentialId = undefined;
+      } else if (typeof rawInput.credentialId === 'string') {
+        const cid = rawInput.credentialId.trim().toLowerCase();
+        if (!CONNECTOR_SLUG_RE.test(cid)) {
+          throw new Error('credentialId must be a lowercase slug (a-z, 0-9, hyphens).');
+        }
+        credentialId = cid;
+      } else {
+        throw new Error('credentialId must be a string or null.');
+      }
+    }
+    if (credentialId && this._credentialStore) {
+      const profile = this._credentialStore.get(credentialId);
+      if (!profile) {
+        throw new Error(`Credential profile "${credentialId}" not found.`);
+      }
+      validateConnectionAgainstProfile({ id, baseUrl, allowedOrigins, kind }, profile);
+    }
+
     /** @type {import('../shared/settings-store.js').ConnectorConnection} */
     const nextConn = {
       id,
@@ -574,6 +974,10 @@ export class ConnectionStore {
       kind,
       ...(webhookTemplateType ? { webhookTemplateType } : {}),
       baseUrl,
+      ...(allowedOrigins ? { allowedOrigins } : {}),
+      ...(httpCache ? { httpCache } : {}),
+      ...(circuitBreaker ? { circuitBreaker } : {}),
+      ...(idempotency ? { idempotency } : {}),
       enabled: typeof rawInput.enabled === 'boolean' ? rawInput.enabled : (existing?.enabled ?? true),
       readOnly: typeof rawInput.readOnly === 'boolean' ? rawInput.readOnly : (existing?.readOnly ?? false),
       allowRemoteMcp:
@@ -595,10 +999,22 @@ export class ConnectionStore {
       ...(readOnlyTools ? { readOnlyTools } : {}),
       ...(trustUpstreamAnnotations !== undefined ? { trustUpstreamAnnotations } : {}),
       ...(allowPrivate !== undefined ? { allowPrivate } : {}),
+      ...(credentialId ? { credentialId } : {}),
       auth,
-      secrets: opts.allowSecrets
-        ? mergeConnectorSecrets(rawInput.secrets, existing?.secrets)
-        : mergeConnectorSecrets(undefined, existing?.secrets),
+      secrets: mergeConnectorSecrets(
+        oauthConfigChanged
+          ? {
+              ...(opts.allowSecrets && rawInput.secrets && typeof rawInput.secrets === 'object'
+                ? rawInput.secrets
+                : {}),
+              accessToken: '',
+              expiresAt: 0,
+            }
+          : opts.allowSecrets
+            ? rawInput.secrets
+            : undefined,
+        existing?.secrets
+      ),
       createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
@@ -628,7 +1044,14 @@ export class ConnectionStore {
    * @returns {Promise<import('../shared/settings-store.js').ConnectorConnection>}
    */
   async setSecrets(id, secretPatch) {
-    const updated = await this._settingsStore.setConnectorSecrets(id, secretPatch);
+    const patch =
+      secretPatch &&
+      typeof secretPatch === 'object' &&
+      secretPatch.privateKey !== undefined &&
+      secretPatch.accessToken === undefined
+        ? { ...secretPatch, accessToken: '', expiresAt: 0 }
+        : secretPatch;
+    const updated = await this._settingsStore.setConnectorSecrets(id, patch);
     this._onChanged();
     return updated;
   }
@@ -785,6 +1208,17 @@ export class ConnectionStore {
       if (s.username && s.password) {
         const b64 = Buffer.from(`${s.username}:${s.password}`, 'utf8').toString('base64');
         if (b64.length >= 8) out.add(b64);
+      }
+    }
+    if (this._credentialStore) {
+      for (const val of this._credentialStore.getAllSecretValues()) {
+        if (val.length >= 8) out.add(val);
+      }
+      for (const pr of this._credentialStore.list()) {
+        if (pr.secrets?.username && pr.secrets?.password) {
+          const b64 = Buffer.from(`${pr.secrets.username}:${pr.secrets.password}`, 'utf8').toString('base64');
+          if (b64.length >= 8) out.add(b64);
+        }
       }
     }
     return [...out];

@@ -718,6 +718,8 @@ export class LocalBrowserMcpOrchestrator {
       readOnly: initialSettings.services.connector.readOnly,
       disabledTools: initialSettings.services.connector.disabledTools,
       auditLog: this.auditLog,
+      auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
+      getAuditStore: () => /** @type {any} */ (this.auditLog)._store ?? null,
       approvalQueue: this.approvalQueue,
       llmRouter: this.llmRouter,
       settingsStore: this.settingsStore,
@@ -740,6 +742,11 @@ export class LocalBrowserMcpOrchestrator {
       getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
       isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
       isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
+      folderMountResolver: {
+        resolvePath: (input) => this.folderService.mounts.resolvePath(input),
+        isFolderReadOnly: () => Boolean(this.folderService.readOnly || this.settingsStore.getReadOnly().readOnlyMode),
+        isSecretGuardEnabled: () => Boolean(this.folderService.secretGuardEnabled),
+      },
     });
     this.registry.register(this.browserService);
     this.registry.register(this.folderService);
@@ -1840,8 +1847,21 @@ export class LocalBrowserMcpOrchestrator {
             proxy: this.proxy.getStats(),
             telemetry: this.connectorService.getTelemetry(),
             connectorSettings: this.settingsStore.getPublic().services.connector,
-            connections: this.connectorService.getConnectionStore().listPublic(),
+            connections: this.connectorService
+              .getConnectionStore()
+              .listPublic()
+              .map((c) => ({ ...c, circuit: this.connectorService.getCircuitState(c.id) })),
             federatedServers: this.connectorService.getMcpFederation().getStatus(),
+            webhookEvents: this.connectorService.listInboundWebhookEvents({ limit: 50 }),
+            credentialProfiles: this.connectorService.listCredentialProfiles(),
+            publicOrigin: (() => {
+              const pubUrl = allUrls.sharedPublicMcp || allUrls.sharedLocalMcp || '';
+              try {
+                return pubUrl ? new URL(pubUrl).origin : '';
+              } catch {
+                return '';
+              }
+            })(),
             taskAgent: resolveTaskAgentSettings(s, 'connector'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'connector' }).catch(() => null),
             userSettings: this.settingsStore.getPublic(),
@@ -1858,6 +1878,13 @@ export class LocalBrowserMcpOrchestrator {
           return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
         },
         connectorSetSecrets: async (id, secrets) => {
+          if (secrets && typeof secrets === 'object' && 'serviceAccountJson' in secrets && secrets.serviceAccountJson) {
+            const saved = await this.connectorService.importServiceAccountJson(
+              id,
+              /** @type {string | Record<string, unknown>} */ (secrets.serviceAccountJson)
+            );
+            return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
+          }
           const saved = await this.connectorService.getConnectionStore().setSecrets(id, secrets);
           return { connection: this.connectorService.getConnectionStore().toPublic(saved) };
         },
@@ -2228,6 +2255,63 @@ export class LocalBrowserMcpOrchestrator {
           const tools = await this.connectorService.getMcpFederation().refreshTools(id);
           this.connectorService._syncProjectedMcpTools();
           return { id, toolCount: tools.length, tools: tools.map((t) => t.upstreamName) };
+        },
+        connectorPolicyDryRun: async (payload) => {
+          return this.connectorService.policyDryRun(payload);
+        },
+        connectorPlayground: async (payload) => {
+          return this.connectorService.executePlaygroundRequest(payload);
+        },
+        connectorClearCache: async (connectionId) => {
+          return this.connectorService.clearHttpCache(connectionId);
+        },
+        connectorResetCircuit: async (connectionId) => {
+          return this.connectorService.resetCircuit(connectionId);
+        },
+        connectorAckWebhookEvent: async (eventId) => {
+          const event = this.connectorService.ackInboundWebhookEvent(eventId);
+          if (!event) throw new Error(`Inbound webhook event "${eventId}" not found.`);
+          return { event };
+        },
+        connectorReplayWebhookEvent: async (eventId) => {
+          const event = this.connectorService.replayInboundWebhookEvent(eventId);
+          if (!event) throw new Error(`Inbound webhook event "${eventId}" not found.`);
+          return { event };
+        },
+        connectorListCredentials: async () => {
+          return { credentialProfiles: this.connectorService.listCredentialProfiles() };
+        },
+        connectorUpsertCredential: async (profileInput) => {
+          const saved = await this.connectorService.upsertCredentialProfile(profileInput);
+          return { credentialProfile: saved };
+        },
+        connectorSetCredentialSecrets: async (id, secrets) => {
+          const saved = await this.connectorService.setCredentialProfileSecrets(id, secrets);
+          return { credentialProfile: saved };
+        },
+        connectorDeleteCredential: async (id) => {
+          await this.connectorService.deleteCredentialProfile(id);
+          return { deleted: true, id };
+        },
+        connectorCreateCredentialFromConnection: async (payload) => {
+          const connectionId = typeof payload?.connectionId === 'string' ? payload.connectionId : '';
+          return this.connectorService.createCredentialProfileFromConnection(connectionId, {
+            id:
+              typeof payload?.profileId === 'string'
+                ? payload.profileId
+                : typeof payload?.id === 'string'
+                  ? payload.id
+                  : undefined,
+            name:
+              typeof payload?.profileName === 'string'
+                ? payload.profileName
+                : typeof payload?.name === 'string'
+                  ? payload.name
+                  : undefined,
+            allowedTokenOrigins: Array.isArray(payload?.allowedTokenOrigins)
+              ? payload.allowedTokenOrigins.map(String)
+              : undefined,
+          });
         },
         disconnectConnectorMcp: async (id) => {
           await this.connectorService.getMcpFederation().disconnect(id);

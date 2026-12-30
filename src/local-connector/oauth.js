@@ -35,10 +35,51 @@ function timingSafeEqualStr(a, b) {
  * Manages OAuth 2.0 Authorization Code (+ PKCE S256) and Client Credentials flows
  * for Local Connector connections, with single-flight token refresh locking.
  */
+
+/**
+ * Signs an RFC 7523 RS256 JWT bearer assertion for Google Service Accounts using Node's `node:crypto`.
+ *
+ * @param {{
+ *   clientEmail: string,
+ *   privateKey: string,
+ *   privateKeyId?: string,
+ *   tokenUrl: string,
+ *   scopes: string[],
+ *   subject?: string,
+ *   nowSec?: number,
+ * }} opts
+ * @returns {string}
+ */
+export function signJwtBearerAssertion(opts) {
+  const now = opts.nowSec !== undefined ? Math.floor(opts.nowSec) : Math.floor(Date.now() / 1000);
+  const header = {
+    alg: 'RS256',
+    typ: 'JWT',
+    ...(opts.privateKeyId ? { kid: opts.privateKeyId } : {}),
+  };
+  const payload = {
+    iss: opts.clientEmail,
+    scope: opts.scopes.join(' '),
+    aud: opts.tokenUrl,
+    iat: now,
+    exp: now + 3600,
+    ...(opts.subject ? { sub: opts.subject } : {}),
+  };
+  const headerB64 = base64UrlEncode(Buffer.from(JSON.stringify(header), 'utf8'));
+  const payloadB64 = base64UrlEncode(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(signingInput);
+  signer.end();
+  const signature = signer.sign(opts.privateKey);
+  return `${signingInput}.${base64UrlEncode(signature)}`;
+}
+
 export class ConnectorOAuthManager {
   /**
    * @param {{
    *   connectionStore: import('./connection-store.js').ConnectionStore,
+   *   credentialStore?: import('./credential-store.js').CredentialProfileStore | null,
    *   getBlockedLocalPorts?: () => Set<number>,
    *   fetchFn?: typeof pinnedFetch,
    *   now?: () => number,
@@ -47,14 +88,53 @@ export class ConnectorOAuthManager {
    */
   constructor(options) {
     this._store = options.connectionStore;
+    this._credentialStore = options.credentialStore ?? null;
     this._getBlockedLocalPorts = options.getBlockedLocalPorts;
     this._fetchFn = options.fetchFn ?? pinnedFetch;
     this._now = options.now ?? (() => Date.now());
     this._onTokenRefreshed = options.onTokenRefreshed ?? (() => {});
-    /** @type {Map<string, { connectionId: string, verifier?: string, redirectUri: string, expiresAt: number }>} */
+    /** @type {Map<string, { connectionId: string, profileId?: string, verifier?: string, redirectUri: string, expiresAt: number }>} */
     this._pending = new Map();
     /** @type {Map<string, Promise<string>>} */
     this._refreshInFlight = new Map();
+  }
+
+  /**
+   * Resolves the effective OAuth auth/secrets target and single-flight lock key for a connection.
+   * When `conn.credentialId` is set, locks and persists against `cred:${profileId}`.
+   *
+   * @param {import('../shared/settings-store.js').ConnectorConnection} conn
+   * @returns {{
+   *   lockKey: string,
+   *   profileId: string | null,
+   *   effectiveConn: import('../shared/settings-store.js').ConnectorConnection,
+   * }}
+   */
+  _resolveOAuthTarget(conn) {
+    const latest = this._store.get(conn.id) ?? conn;
+    if (latest.credentialId && this._credentialStore) {
+      const profile = this._credentialStore.get(latest.credentialId);
+      if (!profile) {
+        throw new Error(`Credential profile "${latest.credentialId}" referenced by "${latest.id}" not found.`);
+      }
+      return {
+        lockKey: `cred:${profile.id}`,
+        profileId: profile.id,
+        effectiveConn: {
+          ...latest,
+          auth: profile.auth,
+          secrets: {
+            ...(latest.secrets ?? {}),
+            ...(profile.secrets ?? {}),
+          },
+        },
+      };
+    }
+    return {
+      lockKey: latest.id,
+      profileId: null,
+      effectiveConn: latest,
+    };
   }
 
   /**
@@ -77,10 +157,12 @@ export class ConnectorOAuthManager {
    * @returns {{ url: string, state: string }}
    */
   startAuthorization(conn, redirectUri) {
-    if (conn.auth.type !== 'oauth2' || !conn.auth.oauth2) {
+    const target = this._resolveOAuthTarget(conn);
+    const effective = target.effectiveConn;
+    if (effective.auth.type !== 'oauth2' || !effective.auth.oauth2) {
       throw new Error(`Connection "${conn.id}" is not configured for OAuth 2.0.`);
     }
-    const oa = conn.auth.oauth2;
+    const oa = effective.auth.oauth2;
     if (oa.grant !== 'authorization_code') {
       throw new Error(`Connection "${conn.id}" uses "${oa.grant}" grant; browser authorization is not required.`);
     }
@@ -114,6 +196,7 @@ export class ConnectorOAuthManager {
 
     this._pending.set(state, {
       connectionId: conn.id,
+      ...(target.profileId ? { profileId: target.profileId } : {}),
       ...(verifier ? { verifier } : {}),
       redirectUri,
       expiresAt: this._now() + PENDING_TTL_MS,
@@ -201,18 +284,35 @@ export class ConnectorOAuthManager {
     }
 
     const conn = this._store.get(pending.connectionId);
-    if (!conn || conn.auth.type !== 'oauth2' || !conn.auth.oauth2) {
-      return { ok: false, error: `Connection "${pending.connectionId}" no longer exists or is not OAuth 2.0.` };
+    if (!conn) {
+      return { ok: false, error: `Connection "${pending.connectionId}" no longer exists.` };
+    }
+    let target;
+    try {
+      target = this._resolveOAuthTarget(conn);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), connectionId: conn.id };
+    }
+    const effective = target.effectiveConn;
+    if (effective.auth.type !== 'oauth2' || !effective.auth.oauth2) {
+      return { ok: false, error: `Connection "${pending.connectionId}" is not configured for OAuth 2.0.` };
     }
 
     try {
-      const tokenPayload = await this._exchangeToken(conn, {
+      const tokenPayload = await this._exchangeToken(effective, {
         grant_type: 'authorization_code',
         code,
         redirect_uri: pending.redirectUri,
         ...(pending.verifier ? { code_verifier: pending.verifier } : {}),
       });
-      await this._store.setSecrets(conn.id, tokenPayload);
+      const profileId = pending.profileId ?? target.profileId;
+      if (profileId && this._credentialStore) {
+        await this._credentialStore.setSecrets(profileId, tokenPayload);
+        this._onTokenRefreshed(`cred:${profileId}`);
+      } else {
+        await this._store.setSecrets(conn.id, tokenPayload);
+        this._onTokenRefreshed(conn.id);
+      }
       return { ok: true, connectionId: conn.id };
     } catch (err) {
       return {
@@ -231,39 +331,67 @@ export class ConnectorOAuthManager {
    * @returns {Promise<string>}
    */
   async getAccessToken(conn) {
-    if (conn.auth.type !== 'oauth2' || !conn.auth.oauth2) {
+    const target = this._resolveOAuthTarget(conn);
+    const effective = target.effectiveConn;
+    if (effective.auth.type !== 'oauth2' || !effective.auth.oauth2) {
       throw new Error(`Connection "${conn.id}" is not configured for OAuth 2.0.`);
     }
-    const latest = this._store.get(conn.id) ?? conn;
-    const accessToken = latest.secrets?.accessToken;
-    const expiresAt = latest.secrets?.expiresAt;
+    const accessToken = effective.secrets?.accessToken;
+    const expiresAt = effective.secrets?.expiresAt;
     const now = this._now();
     if (accessToken && (!expiresAt || expiresAt - REFRESH_SKEW_MS > now)) {
       return accessToken;
     }
-    return this.forceRefresh(latest);
+    return this.forceRefresh(conn);
   }
 
   /**
    * Forces an OAuth token refresh (or Client Credentials fetch) using single-flight locking
-   * so concurrent requests for the same connection share a single refresh call.
+   * so concurrent requests for the same connection or shared credential profile share a single refresh call.
    *
    * @param {import('../shared/settings-store.js').ConnectorConnection} conn
    * @returns {Promise<string>}
    */
   async forceRefresh(conn) {
-    const existingFlight = this._refreshInFlight.get(conn.id);
+    const initialTarget = this._resolveOAuthTarget(conn);
+    const lockKey = initialTarget.lockKey;
+    const existingFlight = this._refreshInFlight.get(lockKey);
     if (existingFlight) return existingFlight;
 
     const flight = (async () => {
-      const latest = this._store.get(conn.id) ?? conn;
+      const target = this._resolveOAuthTarget(conn);
+      const latest = target.effectiveConn;
       const oa = latest.auth.oauth2;
       if (!oa) {
         throw new Error(`Connection "${conn.id}" is missing oauth2 configuration.`);
       }
       /** @type {Record<string, string>} */
       let formParams;
-      if (oa.grant === 'client_credentials') {
+      if (oa.grant === 'jwt_bearer') {
+        if (!oa.serviceAccountEmail) {
+          throw new Error(`Connection "${conn.id}" is missing oauth2.serviceAccountEmail for jwt_bearer grant.`);
+        }
+        const privateKey = latest.secrets?.privateKey;
+        if (!privateKey) {
+          throw new Error(`Connection "${conn.id}" is missing privateKey secret for jwt_bearer grant.`);
+        }
+        if (!Array.isArray(oa.scopes) || oa.scopes.length === 0) {
+          throw new Error(`Connection "${conn.id}" requires at least one OAuth scope for jwt_bearer grant.`);
+        }
+        const assertion = signJwtBearerAssertion({
+          clientEmail: oa.serviceAccountEmail,
+          privateKey,
+          privateKeyId: oa.privateKeyId,
+          tokenUrl: oa.tokenUrl,
+          scopes: oa.scopes,
+          subject: oa.subject,
+          nowSec: Math.floor(this._now() / 1000),
+        });
+        formParams = {
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion,
+        };
+      } else if (oa.grant === 'client_credentials') {
         formParams = {
           grant_type: 'client_credentials',
           ...(oa.scopes.length > 0 ? { scope: oa.scopes.join(' ') } : {}),
@@ -281,17 +409,22 @@ export class ConnectorOAuthManager {
         };
       }
       const tokenPatch = await this._exchangeToken(latest, formParams);
-      await this._store.setSecrets(latest.id, tokenPatch);
-      this._onTokenRefreshed(latest.id);
+      if (target.profileId && this._credentialStore) {
+        await this._credentialStore.setSecrets(target.profileId, tokenPatch);
+        this._onTokenRefreshed(`cred:${target.profileId}`);
+      } else {
+        await this._store.setSecrets(latest.id, tokenPatch);
+        this._onTokenRefreshed(latest.id);
+      }
       if (!tokenPatch.accessToken) {
         throw new Error(`OAuth token exchange for "${latest.id}" did not return an access_token.`);
       }
       return tokenPatch.accessToken;
     })().finally(() => {
-      this._refreshInFlight.delete(conn.id);
+      this._refreshInFlight.delete(lockKey);
     });
 
-    this._refreshInFlight.set(conn.id, flight);
+    this._refreshInFlight.set(lockKey, flight);
     return flight;
   }
 
@@ -307,7 +440,7 @@ export class ConnectorOAuthManager {
     const revokeUrl = preset?.oauth2?.revokeUrl;
     const tokenToRevoke = conn.secrets?.refreshToken || conn.secrets?.accessToken;
     let revokedRemotely = false;
-    if (revokeUrl && tokenToRevoke) {
+    if (revokeUrl && tokenToRevoke && conn.auth?.oauth2?.grant !== 'jwt_bearer') {
       try {
         const parsedRevoke = new URL(revokeUrl);
         const isLoopbackRevoke =
@@ -380,12 +513,14 @@ export class ConnectorOAuthManager {
       accept: 'application/json',
     };
     const clientSecret = conn.secrets?.clientSecret || '';
-    if (oa.tokenAuthMethod === 'client_secret_basic') {
-      const encoded = Buffer.from(`${oa.clientId}:${clientSecret}`, 'utf8').toString('base64');
-      headers.authorization = `Basic ${encoded}`;
-    } else {
-      if (oa.clientId) params.set('client_id', oa.clientId);
-      if (clientSecret) params.set('client_secret', clientSecret);
+    if (oa.grant !== 'jwt_bearer') {
+      if (oa.tokenAuthMethod === 'client_secret_basic') {
+        const encoded = Buffer.from(`${oa.clientId}:${clientSecret}`, 'utf8').toString('base64');
+        headers.authorization = `Basic ${encoded}`;
+      } else {
+        if (oa.clientId) params.set('client_id', oa.clientId);
+        if (clientSecret) params.set('client_secret', clientSecret);
+      }
     }
 
     const res = await this._fetchFn(oa.tokenUrl, {
@@ -413,7 +548,14 @@ export class ConnectorOAuthManager {
 
     if (res.status < 200 || res.status >= 300) {
       let errCode = String(data.error_description || data.error || `HTTP ${res.status}`);
-      for (const secretVal of [clientSecret, formParams.refresh_token, formParams.code, formParams.code_verifier]) {
+      for (const secretVal of [
+        clientSecret,
+        conn.secrets?.privateKey,
+        formParams.assertion,
+        formParams.refresh_token,
+        formParams.code,
+        formParams.code_verifier,
+      ]) {
         if (typeof secretVal === 'string' && secretVal.length >= 4 && errCode.includes(secretVal)) {
           errCode = errCode.split(secretVal).join('[REDACTED]');
         }

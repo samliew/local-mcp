@@ -8,18 +8,26 @@
 import { z } from 'zod';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
+import { checkSecretGuard } from '../shared/secret-guard.js';
 import { validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { CONNECTOR_SLUG_RE, maskWebhookUrl } from './connection-store.js';
-import { resolveConnectionUrl } from './http-client.js';
+import { isOriginAllowed, projectResponse, resolveConnectionUrl } from './http-client.js';
 import { decide, isWriteMethod, normalizeRequestPath } from './policy.js';
 import { InboundWebhookQueue } from './inbound-webhook-queue.js';
-import { parseOpenApiOperations, runBoundedWebSocket } from './openapi-ws-tools.js';
+import {
+  parseOpenApiOperations,
+  runBoundedWebSocket,
+  toConnectorActionSlug,
+  validateAgainstJsonSchema,
+} from './openapi-ws-tools.js';
 import { getConnectorPreset, listConnectorPresets } from './presets.js';
 
 const HTTP_METHODS = /** @type {const} */ (['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
 const HeadersSchema = z.record(z.string(), z.string()).optional();
 const QuerySchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional();
+const SelectSchema = z.array(z.string().min(1).max(120)).max(50).optional();
+const MaxItemsSchema = z.number().int().min(1).max(10_000).optional();
 
 const AuthInputSchema = z
   .object({
@@ -34,7 +42,7 @@ const AuthInputSchema = z
       .optional(),
     oauth2: z
       .object({
-        grant: z.enum(['authorization_code', 'client_credentials']).optional(),
+        grant: z.enum(['authorization_code', 'client_credentials', 'jwt_bearer']).optional(),
         authorizeUrl: z.string().max(2048).optional(),
         tokenUrl: z.string().max(2048),
         scopes: z.array(z.string().max(120)).max(50).optional(),
@@ -42,8 +50,48 @@ const AuthInputSchema = z
         usePkce: z.boolean().optional(),
         tokenAuthMethod: z.enum(['client_secret_post', 'client_secret_basic']).optional(),
         extraAuthParams: z.record(z.string(), z.string()).optional(),
+        serviceAccountEmail: z.string().max(320).optional(),
+        subject: z.string().max(320).optional(),
+        privateKeyId: z.string().max(128).optional(),
       })
       .strict()
+      .optional(),
+  })
+  .strict()
+  .optional();
+
+const HttpCacheInputSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    ttlMs: z.number().int().min(1_000).max(3_600_000).optional(),
+    maxEntries: z.number().int().min(10).max(500).optional(),
+    maxEntryBytes: z
+      .number()
+      .int()
+      .min(1024)
+      .max(2 * 1024 * 1024)
+      .optional(),
+    respectCacheControl: z.boolean().optional(),
+  })
+  .strict()
+  .optional();
+
+const CircuitBreakerInputSchema = z
+  .object({
+    failureThreshold: z.number().int().min(1).max(100).optional(),
+    openDurationMs: z.number().int().min(5_000).max(300_000).optional(),
+  })
+  .strict()
+  .optional();
+
+const IdempotencyInputSchema = z
+  .object({
+    autoHeader: z.boolean().optional(),
+    headerName: z
+      .string()
+      .regex(/^[A-Za-z0-9-]+$/)
+      .min(1)
+      .max(64)
       .optional(),
   })
   .strict()
@@ -122,6 +170,13 @@ export function renderActionPath(template, params) {
  * @property {(event: 'apiCall' | 'writeBlocked' | 'approvalRequested') => void} [onMetric]
  * @property {() => void} [onConnectionsChanged]
  * @property {(id: string) => Promise<void> | void} [onConnectionDeleted]
+ * @property {InboundWebhookQueue} [webhookQueue]
+ * @property {() => import('./credential-store.js').CredentialProfileStore} [getCredentialStore]
+ * @property {() => {
+ *   resolvePath: (input: { mount?: string, path?: string, mustExist?: boolean }) => Promise<{ mount: { name: string, readOnly: boolean, allowRemoteMcp?: boolean }, absPath: string, relPath: string }>,
+ *   isFolderReadOnly?: () => boolean,
+ *   isSecretGuardEnabled?: () => boolean,
+ * } | null} [getFolderMountResolver]
  */
 
 /**
@@ -267,6 +322,31 @@ export function createConnectorTools(deps) {
   }
 
   /**
+   * Fails closed unless `ctx.scopes` explicitly includes every required scope.
+   *
+   * @param {any} ctx
+   * @param {string[]} requiredScopes
+   * @param {string} toolName
+   */
+  function assertDualScopes(ctx, requiredScopes, toolName) {
+    const raw = ctx?.scopes;
+    const scopeSet = raw instanceof Set ? raw : Array.isArray(raw) ? new Set(raw.map((s) => String(s))) : new Set();
+    const missing = requiredScopes.filter((s) => !scopeSet.has(s));
+    if (missing.length > 0) {
+      throw new Error(`${toolName} requires scopes [${requiredScopes.join(', ')}] (missing: ${missing.join(', ')}).`);
+    }
+  }
+
+  /**
+   * Ensures the shared CredentialProfileStore is available.
+   */
+  function requireCredentialStore() {
+    const cs = deps.getCredentialStore?.();
+    if (!cs) throw new Error('Shared credential profiles are not available in this service instance.');
+    return cs;
+  }
+
+  /**
    * Attaches `inputSchema` derived from `zodSchema` for every tool entry.
    *
    * @param {Array<Omit<import('../shared/mcp-service-base.js').McpToolEntry, 'inputSchema'> & { zodSchema: import('zod').ZodTypeAny }>} list
@@ -303,7 +383,12 @@ export function createConnectorTools(deps) {
           .filter((c) => isRemoteAllowed(c, ctx));
         if (args.kind) items = items.filter((c) => c.kind === args.kind);
         if (args.enabledOnly) items = items.filter((c) => c.enabled);
-        return { count: items.length, connections: items };
+        const httpClient = deps.getHttpClient();
+        const enriched = items.map((c) => ({
+          ...c,
+          circuit: httpClient.getCircuitState(c.id),
+        }));
+        return { count: enriched.length, connections: enriched };
       },
     },
 
@@ -323,7 +408,12 @@ export function createConnectorTools(deps) {
         if (!pub || !isRemoteAllowed(pub, ctx)) {
           throw new Error(`Connection "${args.id}" not found or not available to remote clients.`);
         }
-        return { connection: pub };
+        return {
+          connection: {
+            ...pub,
+            circuit: deps.getHttpClient().getCircuitState(pub.id),
+          },
+        };
       },
     },
 
@@ -361,12 +451,17 @@ export function createConnectorTools(deps) {
           presetId: z.string().max(64).optional(),
           kind: z.enum(['rest', 'graphql']).optional(),
           baseUrl: z.string().min(1).max(2048).optional(),
+          credentialId: z.string().regex(CONNECTOR_SLUG_RE).nullable().optional(),
           auth: AuthInputSchema,
           defaultHeaders: HeadersSchema,
           pathAllowlist: z.array(z.string().max(256)).max(100).optional(),
           readOnly: z.boolean().optional(),
           requireApproval: z.enum(['off', 'writes', 'always']).optional(),
           rateLimitPerMin: z.number().int().min(1).max(600).optional(),
+          allowedOrigins: z.array(z.string().max(256)).max(32).optional(),
+          httpCache: HttpCacheInputSchema,
+          circuitBreaker: CircuitBreakerInputSchema,
+          idempotency: IdempotencyInputSchema,
           enabled: z.boolean().optional(),
         })
         .strict(),
@@ -411,12 +506,17 @@ export function createConnectorTools(deps) {
           id: z.string().regex(CONNECTOR_SLUG_RE),
           name: z.string().min(1).max(120).optional(),
           baseUrl: z.string().min(1).max(2048).optional(),
+          credentialId: z.string().regex(CONNECTOR_SLUG_RE).nullable().optional(),
           auth: AuthInputSchema,
           defaultHeaders: HeadersSchema,
           pathAllowlist: z.array(z.string().max(256)).max(100).optional(),
           readOnly: z.boolean().optional(),
           requireApproval: z.enum(['off', 'writes', 'always']).optional(),
           rateLimitPerMin: z.number().int().min(1).max(600).optional(),
+          allowedOrigins: z.array(z.string().max(256)).max(32).optional(),
+          httpCache: HttpCacheInputSchema,
+          circuitBreaker: CircuitBreakerInputSchema,
+          idempotency: IdempotencyInputSchema,
           enabled: z.boolean().optional(),
         })
         .strict(),
@@ -633,6 +733,24 @@ export function createConnectorTools(deps) {
         }
 
         const preset = conn.presetId ? getConnectorPreset(conn.presetId) : null;
+        if (conn.auth?.type === 'oauth2' && conn.auth.oauth2?.grant === 'jwt_bearer' && !preset?.test?.path) {
+          const started = Date.now();
+          try {
+            await deps.getOAuthManager().forceRefresh(conn);
+            store.recordHealth(conn.id, { lastTestOk: true, lastError: null });
+            return {
+              ok: true,
+              id: conn.id,
+              grant: 'jwt_bearer',
+              durationMs: Date.now() - started,
+              note: 'Service Account JWT assertion signed and access token minted.',
+            };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            store.recordHealth(conn.id, { lastTestOk: false, lastError: msg });
+            return { ok: false, id: conn.id, grant: 'jwt_bearer', error: msg };
+          }
+        }
         const testPath = preset?.test?.path || '/';
         try {
           const res = await deps.getHttpClient().executeRequest({
@@ -685,6 +803,10 @@ export function createConnectorTools(deps) {
             .min(1024)
             .max(10 * 1024 * 1024)
             .optional(),
+          bypassCache: z.boolean().optional(),
+          idempotencyKey: z.string().min(1).max(256).optional(),
+          select: SelectSchema,
+          maxItems: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -724,6 +846,10 @@ export function createConnectorTools(deps) {
           contentType,
           ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
           ...(typeof args.maxResponseBytes === 'number' ? { maxBytes: args.maxResponseBytes } : {}),
+          ...(args.bypassCache ? { bypassCache: true } : {}),
+          ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}),
+          ...(Array.isArray(args.select) ? { select: /** @type {string[]} */ (args.select) } : {}),
+          ...(typeof args.maxItems === 'number' ? { maxItems: args.maxItems } : {}),
           signal: ctx?.signal,
         });
       },
@@ -754,6 +880,8 @@ export function createConnectorTools(deps) {
             .min(1024)
             .max(10 * 1024 * 1024)
             .optional(),
+          select: SelectSchema,
+          maxItems: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -789,6 +917,8 @@ export function createConnectorTools(deps) {
           json: payload,
           ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
           ...(typeof args.maxResponseBytes === 'number' ? { maxBytes: args.maxResponseBytes } : {}),
+          ...(Array.isArray(args.select) ? { select: /** @type {string[]} */ (args.select) } : {}),
+          ...(typeof args.maxItems === 'number' ? { maxItems: args.maxItems } : {}),
           signal: ctx?.signal,
         });
       },
@@ -822,6 +952,8 @@ export function createConnectorTools(deps) {
             .max(4 * 1024 * 1024)
             .optional(),
           timeoutMs: z.number().int().min(500).max(120_000).optional(),
+          select: SelectSchema,
+          maxItems: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -885,7 +1017,15 @@ export function createConnectorTools(deps) {
           }
 
           totalBytes += res.bytes;
-          pages.push({ page, status: res.status, ok: res.ok, bytes: res.bytes, body: res.body });
+          const pageBody =
+            (Array.isArray(args.select) && args.select.length > 0) || typeof args.maxItems === 'number'
+              ? projectResponse(
+                  res.body,
+                  /** @type {string[] | undefined} */ (args.select),
+                  /** @type {number | undefined} */ (args.maxItems)
+                )
+              : res.body;
+          pages.push({ page, status: res.status, ok: res.ok, bytes: res.bytes, body: pageBody });
           if (!res.ok || page >= maxPages) break;
           if (totalBytes >= aggregateCap) {
             truncatedByCap = true;
@@ -896,35 +1036,46 @@ export function createConnectorTools(deps) {
           if (mode === 'link_header') {
             const nextRaw = parseNextLinkHeader(res.headers.link);
             if (!nextRaw) break;
-            const nextUrl = new URL(nextRaw, resolveConnectionUrl(conn.baseUrl, currentPath, currentQuery));
-            if (nextUrl.origin !== baseOrigin) {
+            const nextUrl = new URL(
+              nextRaw,
+              resolveConnectionUrl(conn.baseUrl, currentPath, currentQuery, { allowedOrigins: conn.allowedOrigins })
+            );
+            if (!isOriginAllowed(nextUrl.origin, baseOrigin, conn.allowedOrigins)) {
               throw new Error(
                 `Pagination next link origin "${nextUrl.origin}" does not match connection origin "${baseOrigin}".`
               );
             }
-            const basePathClean = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
-            const relPathname =
-              basePathClean && basePathClean !== '/' && nextUrl.pathname.startsWith(basePathClean)
-                ? nextUrl.pathname.slice(basePathClean.length) || '/'
-                : nextUrl.pathname;
-            currentPath = `${relPathname}${nextUrl.search}`;
+            if (nextUrl.origin !== baseOrigin) {
+              currentPath = nextUrl.toString();
+            } else {
+              const basePathClean = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
+              const relPathname =
+                basePathClean && basePathClean !== '/' && nextUrl.pathname.startsWith(basePathClean)
+                  ? nextUrl.pathname.slice(basePathClean.length) || '/'
+                  : nextUrl.pathname;
+              currentPath = `${relPathname}${nextUrl.search}`;
+            }
             currentQuery = undefined;
           } else if (mode === 'json_next_url') {
             const field = typeof args.nextUrlField === 'string' && args.nextUrlField ? args.nextUrlField : 'next';
             const nextRaw = getNestedField(res.body, field);
             if (typeof nextRaw !== 'string' || !nextRaw.trim()) break;
             const nextUrl = new URL(nextRaw.trim(), conn.baseUrl);
-            if (nextUrl.origin !== baseOrigin) {
+            if (!isOriginAllowed(nextUrl.origin, baseOrigin, conn.allowedOrigins)) {
               throw new Error(
                 `Pagination next URL origin "${nextUrl.origin}" does not match connection origin "${baseOrigin}".`
               );
             }
-            const basePathClean = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
-            const relPathname =
-              basePathClean && basePathClean !== '/' && nextUrl.pathname.startsWith(basePathClean)
-                ? nextUrl.pathname.slice(basePathClean.length) || '/'
-                : nextUrl.pathname;
-            currentPath = `${relPathname}${nextUrl.search}`;
+            if (nextUrl.origin !== baseOrigin) {
+              currentPath = nextUrl.toString();
+            } else {
+              const basePathClean = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
+              const relPathname =
+                basePathClean && basePathClean !== '/' && nextUrl.pathname.startsWith(basePathClean)
+                  ? nextUrl.pathname.slice(basePathClean.length) || '/'
+                  : nextUrl.pathname;
+              currentPath = `${relPathname}${nextUrl.search}`;
+            }
             currentQuery = undefined;
           } else {
             const cursorField =
@@ -969,6 +1120,8 @@ export function createConnectorTools(deps) {
                   headers: HeadersSchema,
                   body: z.unknown().optional(),
                   timeoutMs: z.number().int().min(500).max(120_000).optional(),
+                  bypassCache: z.boolean().optional(),
+                  idempotencyKey: z.string().min(1).max(256).optional(),
                 })
                 .strict()
             )
@@ -1066,6 +1219,8 @@ export function createConnectorTools(deps) {
                   : typeof args.timeoutMs === 'number'
                     ? { timeoutMs: args.timeoutMs }
                     : {}),
+                ...(item.bypassCache ? { bypassCache: true } : {}),
+                ...(typeof item.idempotencyKey === 'string' ? { idempotencyKey: item.idempotencyKey } : {}),
                 signal: ctx?.signal,
               });
               totalBytes += res.bytes;
@@ -1187,6 +1342,9 @@ export function createConnectorTools(deps) {
           headers: HeadersSchema,
           body: z.unknown().optional(),
           timeoutMs: z.number().int().min(500).max(120_000).optional(),
+          skipValidation: z.boolean().optional(),
+          select: SelectSchema,
+          maxItems: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -1195,6 +1353,53 @@ export function createConnectorTools(deps) {
         const action = (conn.actions ?? []).find((a) => a.id === args.actionId);
         if (!action) {
           throw new Error(`Saved Action "${args.actionId}" not found on connection "${conn.id}".`);
+        }
+
+        // Pre-flight OpenAPI schema validation (runs before network/approval)
+        if (!args.skipValidation) {
+          /** @type {string[]} */
+          const validationErrors = [];
+          const paramsMap = /** @type {Record<string, unknown>} */ (args.params ?? {});
+          const queryMap = /** @type {Record<string, unknown>} */ (args.query ?? {});
+          if (action.pathParams && typeof action.pathParams === 'object') {
+            for (const [paramName, rawSchema] of Object.entries(action.pathParams)) {
+              const pSchema = /** @type {Record<string, unknown>} */ (rawSchema ?? {});
+              const val = paramsMap[paramName];
+              if (val === undefined) {
+                if (pSchema.required === true)
+                  validationErrors.push(`params.${paramName}: required path parameter is missing.`);
+              } else {
+                const res = validateAgainstJsonSchema(val, pSchema, `params.${paramName}`);
+                if (!res.ok) validationErrors.push(...res.errors);
+              }
+            }
+          }
+          if (action.queryParams && typeof action.queryParams === 'object') {
+            for (const [paramName, rawSchema] of Object.entries(action.queryParams)) {
+              const qSchema = /** @type {Record<string, unknown>} */ (rawSchema ?? {});
+              const val = queryMap[paramName];
+              if (val === undefined) {
+                if (qSchema.required === true)
+                  validationErrors.push(`query.${paramName}: required query parameter is missing.`);
+              } else {
+                const res = validateAgainstJsonSchema(val, qSchema, `query.${paramName}`);
+                if (!res.ok) validationErrors.push(...res.errors);
+              }
+            }
+          }
+          if (action.requestBodySchema && typeof action.requestBodySchema === 'object') {
+            if (args.body === undefined) {
+              if (Array.isArray(action.requestBodySchema.required) && action.requestBodySchema.required.length > 0) {
+                validationErrors.push('body: request body is required.');
+              }
+            } else {
+              const res = validateAgainstJsonSchema(args.body, action.requestBodySchema, 'body');
+              if (!res.ok) validationErrors.push(...res.errors);
+            }
+          }
+          if (validationErrors.length > 0) {
+            throw new Error(`Pre-flight validation failed for action "${action.id}": ${validationErrors.join('; ')}`);
+          }
         }
 
         const renderedPath = renderActionPath(
@@ -1237,6 +1442,9 @@ export function createConnectorTools(deps) {
               : { json: args.body }
             : {}),
           contentType,
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+          ...(Array.isArray(args.select) ? { select: /** @type {string[]} */ (args.select) } : {}),
+          ...(typeof args.maxItems === 'number' ? { maxItems: args.maxItems } : {}),
           signal: ctx?.signal,
         });
       },
@@ -1266,6 +1474,8 @@ export function createConnectorTools(deps) {
           expired,
           scopes: isOAuth ? (conn.auth.oauth2?.scopes ?? []) : [],
           grantType: isOAuth ? (conn.auth.oauth2?.grant ?? 'authorization_code') : null,
+          hasPrivateKey: isOAuth && Boolean(conn.secrets?.privateKey),
+          serviceAccountEmail: isOAuth ? (conn.auth.oauth2?.serviceAccountEmail ?? null) : null,
         };
       },
     },
@@ -1285,6 +1495,10 @@ export function createConnectorTools(deps) {
         const conn = getVisibleConn(String(args.connectionId), ctx);
         if (conn.auth.type !== 'oauth2') {
           throw new Error(`Connection "${conn.id}" does not use OAuth 2.0 authentication.`);
+        }
+        const grant = conn.auth.oauth2?.grant ?? 'authorization_code';
+        if (grant !== 'authorization_code') {
+          throw new Error(`Connection "${conn.id}" uses "${grant}" grant; browser sign-in is not required.`);
         }
         const baseDash = deps.getDashboardUrl().replace(/\/+$/, '');
         return {
@@ -1310,6 +1524,7 @@ export function createConnectorTools(deps) {
           connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
           spec: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
           url: z.string().url().optional(),
+          save: z.boolean().optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -1325,6 +1540,45 @@ export function createConnectorTools(deps) {
           spec: /** @type {string | Record<string, unknown> | undefined} */ (args.spec),
           url: typeof args.url === 'string' ? args.url : undefined,
         });
+        if (args.save) {
+          if (typeof args.connectionId !== 'string' || !args.connectionId) {
+            throw new Error('connectionId is required when save is true.');
+          }
+          const conn = getVisibleConn(args.connectionId, ctx);
+          /** @type {Map<string, import('../shared/settings-store.js').ConnectorAction>} */
+          const byId = new Map();
+          for (const existing of conn.actions ?? []) {
+            byId.set(existing.id, existing);
+          }
+          let savedCount = 0;
+          for (const op of parsed.actions) {
+            if (byId.size >= 100) break;
+            let slug = toConnectorActionSlug(op.id);
+            let suffix = 2;
+            while (byId.has(slug) && byId.get(slug)?.pathTemplate !== op.path && suffix < 100) {
+              const tail = `-${suffix++}`;
+              slug = `${slug.slice(0, 48 - tail.length)}${tail}`;
+            }
+            const method = /** @type {import('../shared/settings-store.js').ConnectorAction['method']} */ (op.method);
+            /** @type {import('../shared/settings-store.js').ConnectorAction} */
+            const action = {
+              id: slug,
+              name: (op.summary || op.id).slice(0, 120),
+              ...(op.summary ? { description: op.summary.slice(0, 500) } : {}),
+              method,
+              pathTemplate: op.path,
+              readOnly: method === 'GET' || method === 'HEAD' || method === 'OPTIONS',
+              ...(op.pathParams ? { pathParams: op.pathParams } : {}),
+              ...(op.queryParams ? { queryParams: op.queryParams } : {}),
+              ...(op.requestBodySchema ? { requestBodySchema: op.requestBodySchema } : {}),
+            };
+            byId.set(slug, action);
+            savedCount += 1;
+          }
+          await deps.getStore().upsert({ id: conn.id, actions: Array.from(byId.values()) }, { allowSecrets: false });
+          deps.onConnectionsChanged?.();
+          return { ok: true, saved: true, connectionId: conn.id, savedCount, ...parsed };
+        }
         return { ok: true, ...parsed };
       },
     },
@@ -1393,20 +1647,444 @@ export function createConnectorTools(deps) {
       category: 'read',
       requiredScope: 'connector:read',
       readOnlyAllowed: true,
-      description: 'List recent HMAC-verified inbound webhook events from the bounded connector ring buffer.',
+      description:
+        'List persisted HMAC-verified inbound webhook events with optional connection, status, eventType, and sinceMs filters.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
           connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          status: z.enum(['pending', 'dispatched', 'failed', 'dead_letter', 'acked']).optional(),
+          eventType: z.string().max(120).optional(),
+          sinceMs: z.number().int().nonnegative().optional(),
           limit: z.number().int().min(1).max(200).optional(),
         })
         .strict(),
       handler: async (args) => {
         const events = webhookQueue.list({
           connectionId: typeof args.connectionId === 'string' ? args.connectionId : undefined,
+          status: /** @type {any} */ (args.status),
+          eventType: typeof args.eventType === 'string' ? args.eventType : undefined,
+          sinceMs: typeof args.sinceMs === 'number' ? args.sinceMs : undefined,
           limit: args.limit !== undefined ? Number(args.limit) : 50,
         });
         return { count: events.length, events };
+      },
+    },
+
+    // 23. connection_webhook_event_ack
+    {
+      name: 'connection_webhook_event_ack',
+      title: 'Acknowledge Inbound Webhook Event',
+      category: 'write',
+      requiredScope: 'connector:write',
+      description: 'Mark a persisted inbound webhook event as acknowledged (acked).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          eventId: z.string().min(1).max(120),
+        })
+        .strict(),
+      handler: async (args) => {
+        if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_webhook_event_ack is blocked.');
+        const updated = webhookQueue.ack(String(args.eventId));
+        if (!updated) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        return { ok: true, event: updated };
+      },
+    },
+
+    // 24. connection_webhook_event_replay
+    {
+      name: 'connection_webhook_event_replay',
+      title: 'Replay Inbound Webhook Event',
+      category: 'write',
+      requiredScope: 'connector:write',
+      description:
+        'Re-dispatch a persisted inbound webhook event (including dead_letter or failed events) to automation triggers.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      zodSchema: z
+        .object({
+          eventId: z.string().min(1).max(120),
+        })
+        .strict(),
+      handler: async (args) => {
+        if (deps.getReadOnly()) {
+          throw new Error('Read-Only Mode is active. connection_webhook_event_replay is blocked.');
+        }
+        const replayed = webhookQueue.replay(String(args.eventId));
+        if (!replayed) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        return { ok: true, event: replayed };
+      },
+    },
+    // 25. credentials_list
+    {
+      name: 'credentials_list',
+      title: 'List Shared Credential Profiles',
+      category: 'read',
+      requiredScope: 'connector:read',
+      readOnlyAllowed: true,
+      description:
+        'List all shared Local Connector credential profiles (redacted) with their allowed token origins and dependent connection IDs.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z.object({}).strict(),
+      handler: async () => {
+        const cs = requireCredentialStore();
+        const profiles = cs.listPublic().map((profile) => ({
+          ...profile,
+          dependentIds: deps.getStore().getReferencingConnections(profile.id),
+        }));
+        return { count: profiles.length, credentialProfiles: profiles };
+      },
+    },
+
+    // 26. credential_add
+    {
+      name: 'credential_add',
+      title: 'Add Shared Credential Profile',
+      category: 'write',
+      requiredScope: 'connector:write',
+      readOnlyAllowed: false,
+      description:
+        'Create a shared credential profile (non-secret metadata and allowedTokenOrigins only; secrets must be entered in the dashboard).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      zodSchema: z
+        .object({
+          id: z.string().regex(CONNECTOR_SLUG_RE),
+          name: z.string().min(1).max(120),
+          auth: AuthInputSchema,
+          allowedTokenOrigins: z.array(z.string().min(1).max(256)).min(1).max(32),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        const cs = requireCredentialStore();
+        if (cs.get(String(args.id))) {
+          throw new Error(`Credential profile "${args.id}" already exists. Use credential_update to modify it.`);
+        }
+        await requireConfigApproval(ctx, 'credential_add', {
+          id: args.id,
+          name: args.name,
+          allowedTokenOrigins: args.allowedTokenOrigins,
+        });
+        if (cs.get(String(args.id))) {
+          throw new Error(`Credential profile "${args.id}" was created while awaiting approval.`);
+        }
+        const saved = await cs.upsert(args);
+        deps.onConnectionsChanged?.();
+        const dashboardUrl = `${deps.getDashboardUrl().replace(/\/+$/, '')}/connector#sec-connector-credentials`;
+        return {
+          credentialProfile: saved,
+          dashboardUrl,
+          nextStep: 'Open dashboardUrl in your local browser to enter profile secrets or complete OAuth sign-in.',
+        };
+      },
+    },
+
+    // 27. credential_update
+    {
+      name: 'credential_update',
+      title: 'Update Shared Credential Profile',
+      category: 'write',
+      requiredScope: 'connector:write',
+      readOnlyAllowed: false,
+      description: 'Update non-secret fields (name, auth config, allowedTokenOrigins) on a shared credential profile.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          id: z.string().regex(CONNECTOR_SLUG_RE),
+          name: z.string().min(1).max(120).optional(),
+          auth: AuthInputSchema,
+          allowedTokenOrigins: z.array(z.string().min(1).max(256)).min(1).max(32).optional(),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        const cs = requireCredentialStore();
+        const existing = cs.get(String(args.id));
+        if (!existing) throw new Error(`Credential profile "${args.id}" not found.`);
+        await requireConfigApproval(ctx, 'credential_update', {
+          id: existing.id,
+          fields: Object.keys(args).filter((k) => k !== 'id'),
+        });
+        const merged = {
+          id: existing.id,
+          name: args.name ?? existing.name,
+          auth: args.auth ?? existing.auth,
+          allowedTokenOrigins: args.allowedTokenOrigins ?? existing.allowedTokenOrigins,
+        };
+        const saved = await cs.upsert(merged);
+        deps.onConnectionsChanged?.();
+        return { credentialProfile: saved };
+      },
+    },
+
+    // 28. credential_delete
+    {
+      name: 'credential_delete',
+      title: 'Delete Shared Credential Profile',
+      category: 'write',
+      requiredScope: 'connector:write',
+      readOnlyAllowed: false,
+      description:
+        'Delete a shared credential profile. Blocked if any connection still references it (returns dependentIds).',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: z.object({ id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
+      handler: async (args, ctx) => {
+        const cs = requireCredentialStore();
+        const existing = cs.get(String(args.id));
+        if (!existing) throw new Error(`Credential profile "${args.id}" not found.`);
+        await requireConfigApproval(ctx, 'credential_delete', { id: existing.id, name: existing.name });
+        await cs.delete(existing.id);
+        deps.onConnectionsChanged?.();
+        return { deleted: true, id: existing.id };
+      },
+    },
+
+    // 29. credential_create_from_connection
+    {
+      name: 'credential_create_from_connection',
+      title: 'Promote Connection Credentials to Shared Profile',
+      category: 'write',
+      requiredScope: 'connector:write',
+      readOnlyAllowed: false,
+      description:
+        'Promote an existing connection’s inline auth and secrets into a new shared credential profile and link the connection to it.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      zodSchema: z
+        .object({
+          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          profileId: z.string().regex(CONNECTOR_SLUG_RE),
+          profileName: z.string().min(1).max(120).optional(),
+          allowedTokenOrigins: z.array(z.string().min(1).max(256)).min(1).max(32).optional(),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        const cs = requireCredentialStore();
+        const store = deps.getStore();
+        const conn = getVisibleConn(String(args.connectionId), ctx);
+        if (conn.kind === 'webhook') {
+          throw new Error(
+            `Connection "${conn.id}" is a webhook and cannot be promoted to a shared credential profile.`
+          );
+        }
+        if (conn.credentialId) {
+          throw new Error(`Connection "${conn.id}" already references credential profile "${conn.credentialId}".`);
+        }
+        if (cs.get(String(args.profileId))) {
+          throw new Error(`Credential profile "${args.profileId}" already exists.`);
+        }
+        await requireConfigApproval(ctx, 'credential_create_from_connection', {
+          connectionId: conn.id,
+          profileId: args.profileId,
+        });
+        const baseOrigin = new URL(conn.baseUrl).origin;
+        const derivedOrigins =
+          Array.isArray(args.allowedTokenOrigins) && args.allowedTokenOrigins.length > 0
+            ? args.allowedTokenOrigins
+            : Array.from(new Set([baseOrigin, ...(conn.allowedOrigins ?? [])]));
+        const profile = await cs.upsert({
+          id: String(args.profileId),
+          name: String(args.profileName || `${conn.name} Credentials`),
+          auth: conn.auth,
+          allowedTokenOrigins: derivedOrigins,
+        });
+        if (conn.secrets && Object.keys(conn.secrets).length > 0) {
+          await cs.setSecrets(profile.id, conn.secrets);
+        }
+        const updatedConn = await store.upsert({ ...conn, credentialId: profile.id }, { allowSecrets: false });
+        deps.onConnectionsChanged?.();
+        return {
+          credentialProfile: cs.listPublic().find((p) => p.id === profile.id) ?? profile,
+          connection: store.toPublic(updatedConn),
+        };
+      },
+    },
+
+    // 30. connection_upload_file
+    {
+      name: 'connection_upload_file',
+      title: 'Stream File Upload to Connection',
+      category: 'write',
+      requiredScope: 'connector:write',
+      readOnlyAllowed: false,
+      description:
+        'Stream a file from a mounted Local Folder directory directly to an API connection endpoint as multipart/form-data or raw binary. Requires both connector:write and folder:read scopes.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      zodSchema: z
+        .object({
+          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          method: z.enum(['POST', 'PUT', 'PATCH']).default('POST'),
+          path: z.string().min(1).max(2048),
+          query: QuerySchema,
+          headers: HeadersSchema,
+          mount: z.string().min(1).max(120).optional(),
+          filePath: z.string().min(1).max(1024),
+          mode: z.enum(['multipart', 'binary']).default('multipart'),
+          fieldName: z.string().min(1).max(120).optional(),
+          filename: z.string().min(1).max(255).optional(),
+          contentType: z.string().min(1).max(200).optional(),
+          extraFields: z.record(z.string(), z.string()).optional(),
+          maxUploadBytes: z
+            .number()
+            .int()
+            .min(1)
+            .max(250 * 1024 * 1024)
+            .optional(),
+          timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        assertDualScopes(ctx, ['connector:write', 'folder:read'], 'connection_upload_file');
+        const resolver = deps.getFolderMountResolver?.();
+        if (!resolver) {
+          throw new Error('Local Folder mount bridge is not available.');
+        }
+        const conn = getVisibleConn(String(args.connectionId), ctx);
+        if (conn.kind === 'webhook') {
+          throw new Error(`Connection "${conn.id}" is a webhook connection and does not support file uploads.`);
+        }
+
+        const resolved = await resolver.resolvePath({
+          mount: typeof args.mount === 'string' ? args.mount : undefined,
+          path: String(args.filePath),
+          mustExist: true,
+        });
+        if (!isRemoteAllowed(resolved.mount, ctx)) {
+          throw new Error(`Mount "${resolved.mount.name}" is not available to remote clients.`);
+        }
+        const secretCheck = checkSecretGuard(resolved.relPath, {
+          isWrite: false,
+          enabled: resolver.isSecretGuardEnabled ? resolver.isSecretGuardEnabled() : true,
+        });
+        if (secretCheck.blocked) {
+          throw new Error(secretCheck.reason || `Secret Guard blocked reading "${resolved.relPath}".`);
+        }
+
+        const method = String(args.method || 'POST').toUpperCase();
+        const reqPath = String(args.path);
+        const { liveConn } = await enforcePolicyAndApproval({
+          conn,
+          toolName: 'connection_upload_file',
+          method,
+          path: reqPath,
+          ctx,
+          summaryExtra: {
+            mount: resolved.mount.name,
+            filePath: resolved.relPath,
+            mode: args.mode ?? 'multipart',
+          },
+        });
+
+        deps.onMetric?.('apiCall');
+        return deps.getHttpClient().executeUploadStream({
+          conn: liveConn,
+          method: /** @type {'POST' | 'PUT' | 'PATCH'} */ (method),
+          path: reqPath,
+          query: /** @type {Record<string, string | number | boolean> | undefined} */ (args.query),
+          headers: /** @type {Record<string, string> | undefined} */ (args.headers),
+          canonicalPath: resolved.absPath,
+          filename: typeof args.filename === 'string' ? args.filename : undefined,
+          mode: args.mode === 'binary' ? 'binary' : 'multipart',
+          fieldName: typeof args.fieldName === 'string' ? args.fieldName : undefined,
+          contentType: typeof args.contentType === 'string' ? args.contentType : undefined,
+          extraFields: /** @type {Record<string, string> | undefined} */ (args.extraFields),
+          maxUploadBytes: typeof args.maxUploadBytes === 'number' ? args.maxUploadBytes : undefined,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          signal: ctx?.signal,
+        });
+      },
+    },
+
+    // 31. connection_download_file
+    {
+      name: 'connection_download_file',
+      title: 'Stream File Download from Connection',
+      category: 'write',
+      requiredScope: 'connector:read',
+      readOnlyAllowed: false,
+      description:
+        'Stream an API response directly into a mounted Local Folder path via atomic .part rename, returning metadata and SHA-256 only. Requires both connector:read and folder:write scopes.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      zodSchema: z
+        .object({
+          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          method: z.enum(['GET', 'POST']).default('GET'),
+          path: z.string().min(1).max(2048),
+          query: QuerySchema,
+          headers: HeadersSchema,
+          mount: z.string().min(1).max(120).optional(),
+          filePath: z.string().min(1).max(1024),
+          overwrite: z.boolean().default(false),
+          maxDownloadBytes: z
+            .number()
+            .int()
+            .min(1)
+            .max(500 * 1024 * 1024)
+            .optional(),
+          timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+        })
+        .strict(),
+      handler: async (args, ctx) => {
+        assertDualScopes(ctx, ['connector:read', 'folder:write'], 'connection_download_file');
+        if (deps.getReadOnly()) {
+          throw new Error('Read-Only Mode is active. connection_download_file is blocked.');
+        }
+        const resolver = deps.getFolderMountResolver?.();
+        if (!resolver) {
+          throw new Error('Local Folder mount bridge is not available.');
+        }
+        if (resolver.isFolderReadOnly?.()) {
+          throw new Error('Local Folder Read-Only Mode is active. connection_download_file is blocked.');
+        }
+        const conn = getVisibleConn(String(args.connectionId), ctx);
+        if (conn.kind === 'webhook') {
+          throw new Error(`Connection "${conn.id}" is a webhook connection and does not support file downloads.`);
+        }
+
+        const resolved = await resolver.resolvePath({
+          mount: typeof args.mount === 'string' ? args.mount : undefined,
+          path: String(args.filePath),
+          mustExist: false,
+        });
+        if (!isRemoteAllowed(resolved.mount, ctx)) {
+          throw new Error(`Mount "${resolved.mount.name}" is not available to remote clients.`);
+        }
+        if (resolved.mount.readOnly) {
+          throw new Error(`Mount "${resolved.mount.name}" is read-only. connection_download_file is blocked.`);
+        }
+        const secretCheck = checkSecretGuard(resolved.relPath, {
+          isWrite: true,
+          enabled: resolver.isSecretGuardEnabled ? resolver.isSecretGuardEnabled() : true,
+        });
+        if (secretCheck.blocked) {
+          throw new Error(secretCheck.reason || `Secret Guard blocked writing "${resolved.relPath}".`);
+        }
+
+        const method = String(args.method || 'GET').toUpperCase();
+        const reqPath = String(args.path);
+        const { liveConn } = await enforcePolicyAndApproval({
+          conn,
+          toolName: 'connection_download_file',
+          method,
+          path: reqPath,
+          ctx,
+          summaryExtra: {
+            mount: resolved.mount.name,
+            filePath: resolved.relPath,
+            overwrite: Boolean(args.overwrite),
+          },
+        });
+
+        deps.onMetric?.('apiCall');
+        return deps.getHttpClient().executeDownloadStream({
+          conn: liveConn,
+          method: /** @type {'GET' | 'POST'} */ (method),
+          path: reqPath,
+          query: /** @type {Record<string, string | number | boolean> | undefined} */ (args.query),
+          headers: /** @type {Record<string, string> | undefined} */ (args.headers),
+          destPath: resolved.absPath,
+          overwrite: Boolean(args.overwrite),
+          maxDownloadBytes: typeof args.maxDownloadBytes === 'number' ? args.maxDownloadBytes : undefined,
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          signal: ctx?.signal,
+        });
       },
     },
   ]);

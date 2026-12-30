@@ -269,6 +269,22 @@ export class AuditStore {
         expires_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_webhook_replays_expires ON webhook_replays (expires_at);
+
+      CREATE TABLE IF NOT EXISTS inbound_webhook_events (
+        id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL,
+        event_type TEXT NOT NULL DEFAULT '',
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        payload_json TEXT NOT NULL DEFAULT '',
+        signature_valid INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        received_at INTEGER NOT NULL,
+        processed_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_inbound_wh_conn_status_time
+        ON inbound_webhook_events (connection_id, status, received_at DESC);
     `);
 
     const cols = /** @type {Array<{ name: string }>} */ (this._db.prepare('PRAGMA table_info(audit_entries)').all());
@@ -306,6 +322,25 @@ export class AuditStore {
       WHERE webhook_replays.expires_at <= ?
     `);
     this._pruneWebhookReplaysStmt = this._db.prepare('DELETE FROM webhook_replays WHERE expires_at <= ?');
+    this._insertInboundWhStmt = this._db.prepare(`
+      INSERT INTO inbound_webhook_events (
+        id, connection_id, event_type, headers_json, payload_json,
+        signature_valid, status, attempts, last_error, received_at, processed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this._getInboundWhStmt = this._db.prepare('SELECT * FROM inbound_webhook_events WHERE id = ? LIMIT 1');
+    this._updateInboundWhStmt = this._db.prepare(`
+      UPDATE inbound_webhook_events
+      SET status = ?, attempts = ?, last_error = ?, processed_at = ?
+      WHERE id = ?
+    `);
+    this._pruneInboundWhOldStmt = this._db.prepare('DELETE FROM inbound_webhook_events WHERE received_at < ?');
+    this._pruneInboundWhExcessStmt = this._db.prepare(`
+      DELETE FROM inbound_webhook_events
+      WHERE id NOT IN (
+        SELECT id FROM inbound_webhook_events ORDER BY received_at DESC LIMIT ?
+      )
+    `);
   }
 
   /**
@@ -915,6 +950,135 @@ export class AuditStore {
       avg: Math.round((sum / values.length) * 100) / 100,
       max: Math.round(values[values.length - 1] * 100) / 100,
     };
+  }
+
+  /**
+   * Persists an inbound connector webhook event into SQLite.
+   *
+   * @param {{
+   *   id: string,
+   *   connectionId: string,
+   *   eventType?: string,
+   *   headersJson: string,
+   *   payloadJson: string,
+   *   signatureValid?: boolean,
+   *   status?: string,
+   *   attempts?: number,
+   *   lastError?: string | null,
+   *   receivedAtMs: number,
+   *   processedAtMs?: number | null,
+   * }} row
+   */
+  insertInboundWebhookEvent(row) {
+    this._insertInboundWhStmt?.run(
+      String(row.id),
+      String(row.connectionId),
+      String(row.eventType ?? ''),
+      String(row.headersJson ?? '{}'),
+      String(row.payloadJson ?? ''),
+      row.signatureValid === false ? 0 : 1,
+      String(row.status ?? 'pending'),
+      Math.max(0, Math.floor(Number(row.attempts) || 0)),
+      row.lastError ? String(row.lastError).slice(0, 1000) : null,
+      Math.floor(Number(row.receivedAtMs) || Date.now()),
+      row.processedAtMs !== null && row.processedAtMs !== undefined && Number.isFinite(Number(row.processedAtMs))
+        ? Math.floor(Number(row.processedAtMs))
+        : null
+    );
+  }
+
+  /**
+   * Retrieves a single persisted inbound connector webhook event by id.
+   *
+   * @param {string} id
+   * @returns {Record<string, unknown> | null}
+   */
+  getInboundWebhookEvent(id) {
+    const safeId = String(id ?? '').trim();
+    if (!safeId) return null;
+    const row = /** @type {Record<string, unknown> | undefined} */ (this._getInboundWhStmt?.get(safeId));
+    return row ?? null;
+  }
+
+  /**
+   * Queries persisted inbound connector webhook events with optional filters.
+   *
+   * @param {{
+   *   connectionId?: string,
+   *   status?: string,
+   *   eventType?: string,
+   *   sinceMs?: number,
+   *   limit?: number,
+   * }} [opts]
+   * @returns {Array<Record<string, unknown>>}
+   */
+  listInboundWebhookEvents(opts = {}) {
+    /** @type {string[]} */
+    const where = [];
+    /** @type {Array<string | number>} */
+    const params = [];
+    if (typeof opts.connectionId === 'string' && opts.connectionId.trim()) {
+      where.push('connection_id = ?');
+      params.push(opts.connectionId.trim());
+    }
+    if (typeof opts.status === 'string' && opts.status.trim()) {
+      where.push('status = ?');
+      params.push(opts.status.trim());
+    }
+    if (typeof opts.eventType === 'string' && opts.eventType.trim()) {
+      where.push('event_type = ?');
+      params.push(opts.eventType.trim());
+    }
+    if (opts.sinceMs !== null && opts.sinceMs !== undefined && Number.isFinite(Number(opts.sinceMs))) {
+      where.push('received_at >= ?');
+      params.push(Math.floor(Number(opts.sinceMs)));
+    }
+    const limit = clampInt(opts.limit, 1, 500, 50);
+    const clause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    params.push(limit);
+    return /** @type {Array<Record<string, unknown>>} */ (
+      this._db
+        .prepare(`SELECT * FROM inbound_webhook_events ${clause} ORDER BY received_at DESC LIMIT ?`)
+        .all(...params)
+    );
+  }
+
+  /**
+   * Updates status, attempts, last_error, and processed_at for an inbound webhook event.
+   *
+   * @param {string} id
+   * @param {{ status: string, attempts: number, lastError?: string | null, processedAtMs?: number | null }} patch
+   * @returns {boolean}
+   */
+  updateInboundWebhookEventStatus(id, patch) {
+    const safeId = String(id ?? '').trim();
+    if (!safeId) return false;
+    const res = this._updateInboundWhStmt?.run(
+      String(patch.status),
+      Math.max(0, Math.floor(Number(patch.attempts) || 0)),
+      patch.lastError ? String(patch.lastError).slice(0, 1000) : null,
+      patch.processedAtMs !== null && patch.processedAtMs !== undefined && Number.isFinite(Number(patch.processedAtMs))
+        ? Math.floor(Number(patch.processedAtMs))
+        : null,
+      safeId
+    );
+    return Number(res?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Prunes old or excess inbound webhook events (retention: 14 days & latest 2,000 rows).
+   *
+   * @param {{ maxRows?: number, retentionDays?: number, nowMs?: number }} [opts]
+   * @returns {number}
+   */
+  pruneInboundWebhookEvents(opts = {}) {
+    const maxRows = clampInt(opts.maxRows, 10, 20_000, 2000);
+    const retentionDays = clampInt(opts.retentionDays, 1, 365, 14);
+    const nowMs = Number.isFinite(Number(opts.nowMs)) ? Math.floor(Number(opts.nowMs)) : Date.now();
+    const cutoff = nowMs - retentionDays * 86_400_000;
+    const r1 = this._pruneInboundWhOldStmt?.run(cutoff);
+    const r2 = this._pruneInboundWhExcessStmt?.run(maxRows);
+    return Number(r1?.changes ?? 0) + Number(r2?.changes ?? 0);
   }
 
   /** Closes the SQLite database connection cleanly. */

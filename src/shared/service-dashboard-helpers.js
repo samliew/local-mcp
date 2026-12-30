@@ -851,6 +851,48 @@ export function renderFormModalHtml(opts) {
 }
 
 /**
+ * Renders an accessible WAI-ARIA tabbed panel container for use inside `<dialog>` modals.
+ *
+ * @param {{
+ *   groupId: string,
+ *   ariaLabel?: string,
+ *   tabs: Array<{ id: string, label: string, bodyHtml: string, active?: boolean }>,
+ * }} opts
+ * @returns {string}
+ */
+export function renderModalTabsHtml(opts) {
+  const groupId = escapeHtml(opts.groupId);
+  const ariaLabel = escapeHtml(opts.ariaLabel || 'Configuration sections');
+  const tabs = Array.isArray(opts.tabs) ? opts.tabs : [];
+  const activeIdx = Math.max(
+    0,
+    tabs.findIndex((t) => t.active)
+  );
+  const buttonsHtml = tabs
+    .map((tab, idx) => {
+      const tid = escapeHtml(tab.id);
+      const isSelected = idx === activeIdx;
+      return `<button type="button" id="${tid}-btn" class="lmcp-tab-btn" role="tab" aria-selected="${isSelected ? 'true' : 'false'}" aria-controls="${tid}" tabindex="${isSelected ? '0' : '-1'}" data-lmcp-tab="${tid}" data-lmcp-tab-group="${groupId}"><span>${escapeHtml(tab.label)}</span><span class="lmcp-tab-error-dot hidden" data-tab-error-dot="${tid}" aria-hidden="true"></span></button>`;
+    })
+    .join('\n          ');
+  const panelsHtml = tabs
+    .map((tab, idx) => {
+      const tid = escapeHtml(tab.id);
+      const isSelected = idx === activeIdx;
+      return `<div id="${tid}" class="lmcp-tab-panel" role="tabpanel" aria-labelledby="${tid}-btn" data-lmcp-tab-panel="${groupId}"${isSelected ? '' : ' hidden'}>
+          ${tab.bodyHtml}
+        </div>`;
+    })
+    .join('\n        ');
+  return `<div class="lmcp-modal-tabs-wrap" data-lmcp-tabs-root="${groupId}">
+        <div class="lmcp-modal-tabs" role="tablist" aria-label="${ariaLabel}" data-lmcp-tablist="${groupId}">
+          ${buttonsHtml}
+        </div>
+        ${panelsHtml}
+      </div>`;
+}
+
+/**
  * Computes a compact inline summary string for enabled Task Agent providers in priority order.
  *
  * @param {Array<{ id: string, name: string, enabled?: boolean }> | undefined} items
