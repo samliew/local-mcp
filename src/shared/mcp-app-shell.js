@@ -669,7 +669,7 @@ export function disablePanelActions(keepEnabledIds = []) {
  * @returns {Promise<{ app: App, callTool: (name: string, args?: Record<string, unknown>) => Promise<Record<string, unknown> | null> }>}
  */
 export async function connectApp(opts) {
-  const app = new App({ name: opts.name, version: opts.version ?? '3.3.1' }, {});
+  const app = new App({ name: opts.name, version: opts.version ?? '3.4.0' }, {});
 
   /** @param {Record<string, unknown> | undefined} ctx */
   function applyHostContext(ctx) {
