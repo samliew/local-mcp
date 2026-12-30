@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import pLimit from 'p-limit';
+import Papa from 'papaparse';
 import { createTtlCache } from '../shared/cache.js';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { scrubSecretsDeep } from '../shared/audit-log.js';
@@ -29,34 +31,21 @@ import {
 const MAX_EXPORT_BYTES = 5 * 1024 * 1024; // 5 MiB
 
 /**
- * Escapes a single CSV cell per RFC 4180.
- *
- * @param {unknown} val
- * @returns {string}
- */
-function csvCell(val) {
-  if (val === null || val === undefined) return '';
-  const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
-/**
- * Serialises rows to CSV text.
+ * Serialises rows to RFC 4180 CSV text via `papaparse`.
  *
  * @param {string[]} columns
  * @param {Array<Record<string, unknown>>} rows
  * @returns {string}
  */
 function rowsToCsv(columns, rows) {
-  const header = columns.map(csvCell).join(',');
-  const lines = [header];
-  for (const row of rows) {
-    lines.push(columns.map((c) => csvCell(row[c])).join(','));
-  }
-  return `${lines.join('\n')}\n`;
+  const data = rows.map((row) =>
+    columns.map((c) => {
+      const val = row[c];
+      if (val === null || val === undefined) return '';
+      return typeof val === 'object' ? JSON.stringify(val) : val;
+    })
+  );
+  return `${Papa.unparse({ fields: columns, data }, { newline: '\n' })}\n`;
 }
 
 /**
@@ -1212,9 +1201,16 @@ export function createDbTools(deps) {
           /** @type {Array<{ from: string, to: string, label: string }>} */
           const relations = [];
           const blocked = new Set((c.blockedTables ?? []).map((t) => t.toLowerCase()));
-          for (const t of schemas.slice(0, 60)) {
-            if (isTableBlocked(blocked, t.name, t.schema)) continue;
-            const desc = await withDbAuthCooldown(c, getAuthCooldown(), () => describeDbTable(c, t.name, t.schema));
+          const targetTables = schemas.slice(0, 60).filter((t) => !isTableBlocked(blocked, t.name, t.schema));
+          const limit = pLimit(4);
+          const descriptions = await Promise.all(
+            targetTables.map((t) =>
+              limit(() => withDbAuthCooldown(c, getAuthCooldown(), () => describeDbTable(c, t.name, t.schema)))
+            )
+          );
+          for (let i = 0; i < targetTables.length; i += 1) {
+            const t = targetTables[i];
+            const desc = descriptions[i];
             tables[t.name] = (desc.columns ?? []).map((/** @type {any} */ col) => ({
               name: String(col.name),
               type: String(col.type || 'TEXT').replace(/\s+/g, '_'),

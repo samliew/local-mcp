@@ -385,7 +385,7 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
     });
 
     try {
-      assert.equal(svc.listRegisteredTools().length, 26);
+      assert.equal(svc.listRegisteredTools().length, 27);
 
       // 1. Scope enforcement: download:read cannot invoke download:write
       await assert.rejects(

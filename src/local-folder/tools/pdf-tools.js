@@ -1,13 +1,16 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { access, mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { access, lstat, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
 import { z } from 'zod';
 import { runCpuTask } from '../../shared/worker-pool.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MiB
 const WORKER_TIMEOUT_MS = 15_000;
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 
 /**
  * Runs a PDF worker task with a 15 s timeout and caller `AbortSignal` forwarding.
@@ -517,6 +520,150 @@ export function createPdfTools() {
           sizeBytes: result.buffer.byteLength,
           stampedPages: result.stampedPages,
           totalPages: result.totalPages,
+        };
+      },
+    },
+    {
+      name: 'pdf_split',
+      category: 'write',
+      requiredScope: 'folder:write',
+      readOnlyAllowed: false,
+      description:
+        'Split a page range (e.g. pages: "1-3" or "1,3,5-7", or startPage/endPage) from a local PDF into a new PDF written atomically to outputPath inside a mounted root.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
+          path: { type: 'string', description: 'Relative path to the source PDF.' },
+          outputPath: { type: 'string', description: 'Relative destination path for the split PDF.' },
+          pages: {
+            type: 'string',
+            description: 'Optional 1-based page selection string (e.g. "1-3" or "1,3,5-7").',
+          },
+          startPage: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive start page.' },
+          endPage: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive end page.' },
+        },
+        required: ['path', 'outputPath'],
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().min(1),
+        outputPath: z.string().min(1),
+        pages: z.string().min(1).optional(),
+        startPage: z.number().int().min(1).optional(),
+        endPage: z.number().int().min(1).optional(),
+      }),
+      handler: async (args, ctx) => {
+        const mountArg = typeof args.mount === 'string' ? args.mount : undefined;
+        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.outputPath) });
+        const loaded = await loadValidatedPdf(ctx, { mount: mountArg, path: String(args.path) });
+        const pagesArg = typeof args.pages === 'string' ? args.pages.trim() : undefined;
+        const startPageArg = typeof args.startPage === 'number' ? args.startPage : undefined;
+        const endPageArg = typeof args.endPage === 'number' ? args.endPage : undefined;
+        if (!pagesArg && startPageArg === undefined && endPageArg === undefined) {
+          throw new Error('Provide either pages (e.g. "1-3") or startPage/endPage.');
+        }
+
+        const rangeSummary =
+          pagesArg ||
+          `${startPageArg !== undefined ? startPageArg : 1}-${endPageArg !== undefined ? endPageArg : 'end'}`;
+
+        await maybeApprovePdfWrite(
+          ctx,
+          dest.sec,
+          'pdf_split',
+          dest.mount.name,
+          dest.relPath,
+          `${dest.existedBefore ? 'Overwrite' : 'Create'} split PDF ${dest.relPath}`,
+          {
+            Source: `${loaded.mountName}/${loaded.relPath}`,
+            Destination: `${dest.mount.name}/${dest.relPath}`,
+            Pages: rangeSummary,
+          }
+        );
+
+        if (loaded.mountRoot) {
+          const rawCandidate = path.resolve(loaded.mountRoot, String(args.path));
+          const rawLst = await lstat(rawCandidate).catch(() => null);
+          if (rawLst?.isSymbolicLink()) {
+            throw new Error(`Source PDF must not be a symlink: ${loaded.relPath}`);
+          }
+        }
+        const fh = await open(loaded.absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
+        let srcBytes;
+        try {
+          const st = await fh.stat();
+          if (!st.isFile()) {
+            throw new Error(`Path is not a regular file: ${loaded.relPath}`);
+          }
+          if (st.size > MAX_PDF_BYTES) {
+            throw new Error(`PDF exceeds ${MAX_PDF_BYTES} byte limit (${st.size} bytes).`);
+          }
+          srcBytes = await fh.readFile();
+        } finally {
+          await fh.close();
+        }
+
+        const srcDoc = await PDFDocument.load(srcBytes, { ignoreEncryption: false });
+        const totalPages = srcDoc.getPageCount();
+        /** @type {number[]} */
+        const selectedPages = [];
+
+        if (pagesArg) {
+          for (const rawPart of pagesArg.split(',')) {
+            const part = rawPart.trim();
+            if (!part) continue;
+            const rangeMatch = /^(\d+)-(\d+)$/.exec(part);
+            if (rangeMatch) {
+              const a = Number(rangeMatch[1]);
+              const b = Number(rangeMatch[2]);
+              if (a < 1 || b < a || b > totalPages) {
+                throw new Error(`Invalid page range "${part}" for PDF with ${totalPages} page(s).`);
+              }
+              for (let p = a; p <= b; p++) selectedPages.push(p);
+            } else if (/^\d+$/.test(part)) {
+              const p = Number(part);
+              if (p < 1 || p > totalPages) {
+                throw new Error(`Page ${p} is out of range for PDF with ${totalPages} page(s).`);
+              }
+              selectedPages.push(p);
+            } else {
+              throw new Error(`Invalid page specification "${part}". Use formats like "1-3" or "1,3,5-7".`);
+            }
+          }
+        } else {
+          const start = startPageArg ?? 1;
+          const end = endPageArg ?? totalPages;
+          if (start < 1 || end < start || end > totalPages) {
+            throw new Error(`Invalid page range ${start}-${end} for PDF with ${totalPages} page(s).`);
+          }
+          for (let p = start; p <= end; p++) selectedPages.push(p);
+        }
+
+        if (selectedPages.length === 0) {
+          throw new Error('No pages selected to split.');
+        }
+
+        const outDoc = await PDFDocument.create();
+        const copied = await outDoc.copyPages(
+          srcDoc,
+          selectedPages.map((p) => p - 1)
+        );
+        for (const page of copied) {
+          outDoc.addPage(page);
+        }
+        const outBytes = await outDoc.save();
+        await writeBytesAtomically(dest.absPath, outBytes);
+
+        return {
+          ok: true,
+          mount: dest.mount.name,
+          path: dest.relPath,
+          sizeBytes: outBytes.byteLength,
+          sourcePages: totalPages,
+          pageCount: selectedPages.length,
+          pages: selectedPages,
         };
       },
     },

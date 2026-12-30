@@ -40,6 +40,28 @@ import {
 import { evaluatePredicate, hasDynamicStepReference, interpolateValue } from './template-engine.js';
 
 /**
+ * Sleeps for `ms` milliseconds, resolving immediately if `signal` aborts.
+ *
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+function sleepAbortable(ms, signal) {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
  * Unforgeable in-process approval grant store keyed by an opaque symbol/object token.
  * External JSON-RPC callers cannot fabricate or serialize this token.
  * @type {WeakMap<object, { workflowRunId: string, allowedStepIds: Set<string>, expiresAt: number }>}
@@ -582,14 +604,38 @@ export class WorkflowRunner {
         );
       }
 
-      const interpolatedArgs = /** @type {Record<string, unknown>} */ (interpolateValue(step.args, evalCtx));
       const maxAttempts = info.isReadOnly ? 1 + (step.retries ?? 0) : 1;
+      const baseBackoffMs = Math.max(0, Math.min(30_000, Number(step.retryBackoffMs ?? 0) || 0));
       let attempts = 0;
       /** @type {unknown} */
       let lastErr = null;
       /** @type {unknown} */
       let output = null;
       let succeeded = false;
+
+      /** @param {Record<string, unknown>} stepArgs @param {AbortSignal} signal */
+      const invokeOnce = async (stepArgs, signal) => {
+        const rawResult = await this._dispatchTool(step.service, step.tool, stepArgs, {
+          scopes: callerScopes,
+          signal,
+          workflowRunId: runId,
+          stepId: step.id,
+          grantToken: !info.isReadOnly ? grantToken : null,
+          trigger,
+          ...(opts.isRemoteClient ? { isRemoteClient: true } : {}),
+        });
+        if (rawResult && typeof rawResult === 'object' && /** @type {any} */ (rawResult).isError === true) {
+          const errOutput = unwrapToolOutput(rawResult);
+          const errText =
+            typeof errOutput === 'string'
+              ? errOutput
+              : errOutput && typeof errOutput === 'object' && 'error' in errOutput
+                ? String(/** @type {any} */ (errOutput).error)
+                : JSON.stringify(errOutput ?? 'Tool returned isError=true');
+          throw new Error(errText || 'Tool returned isError=true');
+        }
+        return unwrapToolOutput(rawResult);
+      };
 
       while (attempts < maxAttempts) {
         attempts += 1;
@@ -605,26 +651,29 @@ export class WorkflowRunner {
         }, stepTimeout);
 
         try {
-          const rawResult = await this._dispatchTool(step.service, step.tool, interpolatedArgs, {
-            scopes: callerScopes,
-            signal: stepAbort.signal,
-            workflowRunId: runId,
-            stepId: step.id,
-            grantToken: !info.isReadOnly ? grantToken : null,
-            trigger,
-            ...(opts.isRemoteClient ? { isRemoteClient: true } : {}),
-          });
-          if (rawResult && typeof rawResult === 'object' && /** @type {any} */ (rawResult).isError === true) {
-            const errOutput = unwrapToolOutput(rawResult);
-            const errText =
-              typeof errOutput === 'string'
-                ? errOutput
-                : errOutput && typeof errOutput === 'object' && 'error' in errOutput
-                  ? String(/** @type {any} */ (errOutput).error)
-                  : JSON.stringify(errOutput ?? 'Tool returned isError=true');
-            throw new Error(errText || 'Tool returned isError=true');
+          if (step.forEach) {
+            const rawItems = interpolateValue(step.forEach.items, evalCtx);
+            const itemsList = Array.isArray(rawItems)
+              ? rawItems
+              : rawItems === undefined || rawItems === null
+                ? []
+                : [rawItems];
+            const maxItems = Math.max(1, Math.min(50, step.forEach.maxItems ?? 20));
+            const bounded = itemsList.slice(0, maxItems);
+            const itemLimit = pLimit(Math.max(1, Math.min(MAX_PARALLEL_BRANCHES, step.forEach.concurrency ?? 1)));
+            output = await Promise.all(
+              bounded.map((item, index) =>
+                itemLimit(async () => {
+                  const itemCtx = { ...evalCtx, item, index };
+                  const itemArgs = /** @type {Record<string, unknown>} */ (interpolateValue(step.args, itemCtx));
+                  return invokeOnce(itemArgs, stepAbort.signal);
+                })
+              )
+            );
+          } else {
+            const interpolatedArgs = /** @type {Record<string, unknown>} */ (interpolateValue(step.args, evalCtx));
+            output = await invokeOnce(interpolatedArgs, stepAbort.signal);
           }
-          output = unwrapToolOutput(rawResult);
           let serializedBytes;
           try {
             serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
@@ -649,6 +698,10 @@ export class WorkflowRunner {
           lastErr = err;
           if (/** @type {any} */ (err)?.nonRetryable || runController.signal.aborted) {
             break;
+          }
+          if (attempts < maxAttempts && baseBackoffMs > 0) {
+            const delayMs = Math.min(30_000, baseBackoffMs * 2 ** (attempts - 1));
+            await sleepAbortable(delayMs, runController.signal);
           }
         } finally {
           clearTimeout(stepTimer);
@@ -692,7 +745,7 @@ export class WorkflowRunner {
         return;
       }
 
-      // Failed step: propagate to downstream if onError === 'continue', else abort run
+      // Failed step: propagate to downstream if onError === 'continue' or onErrorStepId is configured, else abort run
       stepResults[step.id] = {
         stepId: step.id,
         service: step.service,
@@ -707,7 +760,7 @@ export class WorkflowRunner {
       completedSteps += 1;
       opts.onProgress?.({ progress: completedSteps, total: totalSteps, message: `Failed ${step.id}` });
 
-      if (step.onError !== 'continue') {
+      if (step.onError !== 'continue' && !step.onErrorStepId) {
         const fatalErr = new Error(`Step "${step.id}" failed: ${errMsg || 'unknown error'}`);
         if (!runController.signal.aborted) {
           failedByStep = true;
@@ -723,6 +776,10 @@ export class WorkflowRunner {
         const inDegree = new Map();
         /** @type {Map<string, string[]>} */
         const dependents = new Map();
+        /** @type {Map<string, string[]>} */
+        const errorHandlersByStep = new Map();
+        /** @type {Set<string>} */
+        const errorHandlerTargets = new Set();
         for (const step of workflow.steps) {
           const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
           inDegree.set(step.id, deps.length);
@@ -734,11 +791,22 @@ export class WorkflowRunner {
             }
             list.push(step.id);
           }
+          if (step.onErrorStepId && stepMap.has(step.onErrorStepId) && step.onErrorStepId !== step.id) {
+            let handlers = errorHandlersByStep.get(step.id);
+            if (!handlers) {
+              handlers = [];
+              errorHandlersByStep.set(step.id, handlers);
+            }
+            handlers.push(step.onErrorStepId);
+            errorHandlerTargets.add(step.onErrorStepId);
+          }
         }
 
         const limit = pLimit(this._maxParallel);
         let settledCount = 0;
         let finished = false;
+        /** @type {Set<string>} */
+        const enqueuedOrSettled = new Set();
         await new Promise((resolve, reject) => {
           /** @param {unknown} err */
           const failRun = (err) => {
@@ -747,22 +815,58 @@ export class WorkflowRunner {
             reject(err);
           };
 
+          const checkDone = () => {
+            if (finished) return;
+            settledCount += 1;
+            if (settledCount >= totalSteps) {
+              finished = true;
+              resolve(undefined);
+            }
+          };
+
           /** @param {string} stepId */
           const enqueue = (stepId) => {
-            if (finished) return;
+            if (finished || enqueuedOrSettled.has(stepId)) return;
+            enqueuedOrSettled.add(stepId);
             void limit(async () => {
               if (finished) return;
               await executeStep(stepId);
             }).then(
               () => {
                 if (finished) return;
-                settledCount += 1;
-                if (settledCount >= totalSteps) {
-                  finished = true;
-                  resolve(undefined);
-                  return;
+                checkDone();
+                if (finished) return;
+                const res = stepResults[stepId];
+                const failed = Boolean(res && !res.ok && !res.skipped);
+                for (const handlerId of errorHandlersByStep.get(stepId) ?? []) {
+                  if (failed) {
+                    enqueue(handlerId);
+                  } else if (!enqueuedOrSettled.has(handlerId)) {
+                    enqueuedOrSettled.add(handlerId);
+                    const hStep = stepMap.get(handlerId);
+                    if (hStep) {
+                      stepResults[handlerId] = {
+                        stepId: handlerId,
+                        service: hStep.service,
+                        tool: hStep.tool,
+                        ok: false,
+                        skipped: true,
+                        durationMs: 0,
+                        attempts: 0,
+                      };
+                      stepContext[handlerId] = { ok: false, skipped: true, error: null, output: null };
+                      completedSteps += 1;
+                      opts.onProgress?.({
+                        progress: completedSteps,
+                        total: totalSteps,
+                        message: `Skipped ${handlerId}`,
+                      });
+                      checkDone();
+                    }
+                  }
                 }
                 for (const nextId of dependents.get(stepId) ?? []) {
+                  if (errorHandlerTargets.has(nextId)) continue;
                   const nextDeg = (inDegree.get(nextId) ?? 1) - 1;
                   inDegree.set(nextId, nextDeg);
                   if (nextDeg === 0) {
@@ -777,6 +881,7 @@ export class WorkflowRunner {
           };
 
           for (const step of workflow.steps) {
+            if (errorHandlerTargets.has(step.id)) continue;
             if ((inDegree.get(step.id) ?? 0) === 0) {
               enqueue(step.id);
             }

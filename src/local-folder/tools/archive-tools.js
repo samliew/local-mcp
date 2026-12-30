@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
-import { extractArchiveSafely } from '../../shared/archive-utils.js';
+import { extractArchiveSafely, listArchiveEntries } from '../../shared/archive-utils.js';
 import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
@@ -367,6 +367,84 @@ export function createArchiveTools() {
           entryCount: extracted.entryCount,
           totalBytes: extracted.totalBytes,
           files: extracted.files,
+        };
+      },
+    },
+    {
+      name: 'archive_list',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description:
+        'Safely list entries in a .zip, .tar, .tar.gz, or .tgz archive inside a mounted folder without extracting (with Zip-Slip/Tar-Slip and Secret Guard checks).',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Mount name.' },
+          archivePath: { type: 'string', description: 'Relative path to the archive inside the mount.' },
+          maxEntries: { type: 'number', description: 'Optional max entries to return (default: 500, max: 2000).' },
+        },
+        required: ['mount', 'archivePath'],
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const mountName = String(args.mount || '').trim();
+        const archiveResolved = await ctx.mounts.resolvePath({
+          mount: mountName,
+          path: String(args.archivePath || '').trim(),
+        });
+        if (sgEnabled && checkSecretGuard(archiveResolved.relPath).blocked) {
+          throw new Error('Secret Guard blocked archive_list path.');
+        }
+
+        // Reject trailing symlinks and non-regular files before inspecting.
+        const mountObj = ctx.mounts?.getMount?.(mountName);
+        if (mountObj?.rootPath) {
+          const rawCandidate = path.resolve(mountObj.rootPath, String(args.archivePath || '').trim());
+          const rawLst = await lstat(rawCandidate).catch(() => null);
+          if (rawLst?.isSymbolicLink()) {
+            throw new Error(`Archive source must not be a symlink: ${archiveResolved.relPath}`);
+          }
+        }
+        const fh = await open(archiveResolved.absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
+        try {
+          const st = await fh.stat();
+          if (!st.isFile()) {
+            throw new Error(`Archive source is not a regular file: ${archiveResolved.relPath}`);
+          }
+        } finally {
+          await fh.close();
+        }
+
+        const maxEntries = Math.min(MAX_ARCHIVE_EXTRACT_ENTRIES, Math.max(1, Number(args.maxEntries) || 500));
+        const inspected = await listArchiveEntries(archiveResolved.absPath, { maxEntries });
+
+        const unsafeEntries = [...inspected.unsafeEntries];
+        const entries = inspected.entries.map((entry) => {
+          if (!sgEnabled) return entry;
+          const entryPath = String(entry.path || '').replace(/\\/g, '/');
+          if (checkSecretGuard(entryPath, { enabled: true }).blocked) {
+            const reason = `Secret Guard blocked archive entry "${entryPath}".`;
+            if (entry.safe) {
+              unsafeEntries.push({ path: entryPath, type: entry.type, reason });
+            }
+            return { ...entry, safe: false, reason };
+          }
+          return entry;
+        });
+
+        return {
+          ok: true,
+          mount: mountName,
+          archivePath: archiveResolved.relPath,
+          format: inspected.format,
+          entryCount: inspected.entryCount,
+          totalUncompressedBytes: inspected.totalUncompressedBytes,
+          truncated: inspected.truncated,
+          unsafeEntries,
+          entries,
         };
       },
     },

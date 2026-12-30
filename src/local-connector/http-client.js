@@ -92,7 +92,83 @@ function toPlainJson(node) {
 }
 
 /**
- * Projects a scrubbed response payload down to selected dot-paths and/or caps array lengths.
+ * Applies a single dot-path (optionally containing `*` array wildcards such as `items.*.id`)
+ * from `src` into null-prototype `target`, respecting `FORBIDDEN_PROJECTION_KEYS` and `cap`.
+ *
+ * @param {unknown} src
+ * @param {Record<string, unknown>} target
+ * @param {string[]} segments
+ * @param {number | undefined} cap
+ * @param {number} idx
+ */
+function projectWildcardPath(src, target, segments, cap, idx = 0) {
+  if (src === null || src === undefined || typeof src !== 'object') return;
+  const seg = segments[idx];
+  if (FORBIDDEN_PROJECTION_KEYS.has(seg)) return;
+  const isLeaf = idx === segments.length - 1;
+
+  if (seg === '*') {
+    if (!Array.isArray(src)) return;
+    const sliced = cap !== undefined ? src.slice(0, cap) : src;
+    for (let i = 0; i < sliced.length; i++) {
+      const elem = sliced[i];
+      if (isLeaf) {
+        target[String(i)] = elem;
+      } else {
+        if (!Array.isArray(target)) return;
+        let child = target[i];
+        if (!child || typeof child !== 'object' || Array.isArray(child)) {
+          child = Object.create(null);
+          target[i] = child;
+        }
+        projectWildcardPath(elem, /** @type {Record<string, unknown>} */ (child), segments, cap, idx + 1);
+      }
+    }
+    return;
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(src, seg)) return;
+  const next = /** @type {Record<string, unknown>} */ (src)[seg];
+  if (isLeaf) {
+    target[seg] = Array.isArray(next) && cap !== undefined ? next.slice(0, cap) : next;
+    return;
+  }
+  const nextSeg = segments[idx + 1];
+  if (nextSeg === '*') {
+    if (!Array.isArray(next)) return;
+    const existing = Object.prototype.hasOwnProperty.call(target, seg) ? target[seg] : undefined;
+    const arr = Array.isArray(existing) ? existing : [];
+    const sliced = cap !== undefined ? next.slice(0, cap) : next;
+    if (idx + 1 === segments.length - 1) {
+      target[seg] = sliced;
+      return;
+    }
+    for (let i = 0; i < sliced.length; i++) {
+      let child = arr[i];
+      if (!child || typeof child !== 'object' || Array.isArray(child)) {
+        child = Object.create(null);
+        arr[i] = child;
+      }
+      projectWildcardPath(sliced[i], /** @type {Record<string, unknown>} */ (child), segments, cap, idx + 2);
+    }
+    target[seg] = arr;
+    return;
+  }
+  if (next === null || next === undefined || typeof next !== 'object') return;
+  const existing = Object.prototype.hasOwnProperty.call(target, seg) ? target[seg] : undefined;
+  const child =
+    existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? /** @type {Record<string, unknown>} */ (existing)
+      : /** @type {Record<string, unknown>} */ (Object.create(null));
+  projectWildcardPath(next, child, segments, cap, idx + 1);
+  if (Object.keys(child).length > 0) {
+    target[seg] = child;
+  }
+}
+
+/**
+ * Projects a scrubbed response payload down to selected dot-paths (including `*` array wildcards
+ * such as `items.*.id`) and/or caps array lengths.
  * Must always run strictly AFTER `scrubSecretsDeep()`.
  *
  * @param {unknown} data
@@ -132,10 +208,14 @@ export function projectResponse(data, select, maxItems) {
     }
     const bag = /** @type {Record<string, unknown>} */ (Object.create(null));
     for (const segments of parsedPaths) {
-      const val = readSafePath(item, segments);
-      if (val !== undefined) {
-        const cappedVal = Array.isArray(val) && cap !== undefined ? val.slice(0, cap) : val;
-        writeSafePath(bag, segments, cappedVal);
+      if (segments.includes('*')) {
+        projectWildcardPath(item, bag, segments, cap, 0);
+      } else {
+        const val = readSafePath(item, segments);
+        if (val !== undefined) {
+          const cappedVal = Array.isArray(val) && cap !== undefined ? val.slice(0, cap) : val;
+          writeSafePath(bag, segments, cappedVal);
+        }
       }
     }
     return toPlainJson(bag);

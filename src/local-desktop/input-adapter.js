@@ -563,10 +563,20 @@ export class DesktopInputAdapter {
     await this._backend.mouseButton(button, phase);
   }
 
-  /** @param {number} notches */
-  async _dispatchMouseScroll(notches) {
+  /**
+   * @param {number} notches
+   * @param {number} [deltaX=0]
+   */
+  async _dispatchMouseScroll(notches, deltaX = 0) {
     if (this._shouldUseElevatedPipe()) {
-      await this._elevatedHelper?.request('desktop.input.mouseScroll', { notches });
+      await this._elevatedHelper?.request('desktop.input.mouseScroll', deltaX ? { notches, deltaX } : { notches });
+      return;
+    }
+    if (deltaX) {
+      await /** @type {(notches: number, deltaX?: number) => Promise<void>} */ (this._backend.mouseScroll)(
+        notches,
+        deltaX
+      );
       return;
     }
     await this._backend.mouseScroll(notches);
@@ -627,6 +637,7 @@ export class DesktopInputAdapter {
    *   expectedBounds?: { width: number, height: number } | null,
    *   steps?: number,
    *   deltaY?: number,
+   *   deltaX?: number,
    *   allowElevated?: boolean,
    *   signal?: AbortSignal,
    * }} params
@@ -676,15 +687,24 @@ export class DesktopInputAdapter {
 
     try {
       if (params.action === 'scroll') {
-        const clamped = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
+        const clampedY = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
+        const hasDeltaX = params.deltaX !== undefined;
+        const clampedX = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaX ?? 0)));
         /** @type {{ x: number, y: number } | undefined} */
         let scrollPt;
         if (params.x !== undefined && params.y !== undefined) {
           scrollPt = resolvePt(params.x, params.y);
           await this._dispatchMouseMove(scrollPt.x, scrollPt.y);
         }
-        await this._dispatchMouseScroll(clamped);
-        return { ok: true, action: 'scroll', deltaY: clamped, ...(scrollPt ?? {}), elevated: this.isElevated };
+        await this._dispatchMouseScroll(clampedY, clampedX);
+        return {
+          ok: true,
+          action: 'scroll',
+          deltaY: clampedY,
+          ...(hasDeltaX || clampedX !== 0 ? { deltaX: clampedX } : {}),
+          ...(scrollPt ?? {}),
+          elevated: this.isElevated,
+        };
       }
 
       if (params.action === 'drag') {

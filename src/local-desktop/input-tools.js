@@ -36,6 +36,7 @@ const desktopMouseSchema = z.object({
   expectedBounds: boundsSchema.optional(),
   steps: z.number().int().min(1).max(50).optional(),
   deltaY: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
+  deltaX: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
 });
 
 const desktopKeyboardSchema = z.object({
@@ -63,6 +64,7 @@ const batchStepSchema = z.discriminatedUnion('kind', [
     expectedBounds: boundsSchema.optional(),
     steps: z.number().int().min(1).max(50).optional(),
     deltaY: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
+    deltaX: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
   }),
   z.object({
     kind: z.literal('keyboard'),

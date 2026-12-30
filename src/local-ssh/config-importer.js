@@ -2,6 +2,7 @@
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { glob } from 'tinyglobby';
 import { expandHomePath, isUncOrNetworkPath } from '../shared/subprocess-runner.js';
 
 export { isUncOrNetworkPath };
@@ -135,16 +136,8 @@ export async function parseSshConfig(content, opts = {}) {
           warnings.push(`Skipped UNC Include path: ${pat}`);
           continue;
         }
-        if (pat.includes('*') || pat.includes('?')) {
-          warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
-          continue;
-        }
         if (depth >= MAX_INCLUDE_DEPTH) {
           warnings.push(`Skipped Include path exceeding max depth (${MAX_INCLUDE_DEPTH}): ${pat}`);
-          continue;
-        }
-        if (includeState.count >= MAX_INCLUDE_COUNT) {
-          warnings.push(`Skipped Include path exceeding max include count (${MAX_INCLUDE_COUNT}): ${pat}`);
           continue;
         }
         let expanded;
@@ -155,26 +148,57 @@ export async function parseSshConfig(content, opts = {}) {
           continue;
         }
         if (!expanded) continue;
-        const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
-        if (visited.has(resolved)) continue;
-        visited.add(resolved);
-        includeState.count += 1;
-        const reader = opts.readInclude ?? defaultReadInclude;
-        const included = await reader(resolved);
-        if (included !== null) {
-          if (Buffer.byteLength(included, 'utf8') > MAX_INCLUDE_FILE_BYTES) {
-            warnings.push(`Skipped Include file exceeding max size (${MAX_INCLUDE_FILE_BYTES} bytes): ${pat}`);
+
+        /** @type {string[]} */
+        let targetPaths;
+        if (pat.includes('*') || pat.includes('?')) {
+          if (opts.readInclude) {
+            warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
             continue;
           }
-          const sub = await parseSshConfig(included, {
-            baseDir: path.dirname(resolved),
-            readInclude: opts.readInclude,
-            _visited: visited,
-            _depth: depth + 1,
-            _includeState: includeState,
-          });
-          hosts.push(...sub.hosts);
-          warnings.push(...sub.warnings);
+          const absPattern = path.isAbsolute(expanded)
+            ? expanded.replace(/\\/g, '/')
+            : path.resolve(baseDir, expanded).replace(/\\/g, '/');
+          try {
+            const matched = await glob([absPattern], { onlyFiles: true, absolute: true, followSymbolicLinks: false });
+            targetPaths = matched.sort();
+          } catch {
+            warnings.push(`Failed to expand glob Include pattern: ${pat}`);
+            continue;
+          }
+        } else {
+          targetPaths = [path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded)];
+        }
+
+        const reader = opts.readInclude ?? defaultReadInclude;
+        for (const resolved of targetPaths) {
+          if (includeState.count >= MAX_INCLUDE_COUNT) {
+            warnings.push(`Skipped Include path exceeding max include count (${MAX_INCLUDE_COUNT}): ${pat}`);
+            break;
+          }
+          if (isUncOrNetworkPath(resolved)) {
+            warnings.push(`Skipped UNC Include path: ${resolved}`);
+            continue;
+          }
+          if (visited.has(resolved)) continue;
+          visited.add(resolved);
+          includeState.count += 1;
+          const included = await reader(resolved);
+          if (included !== null) {
+            if (Buffer.byteLength(included, 'utf8') > MAX_INCLUDE_FILE_BYTES) {
+              warnings.push(`Skipped Include file exceeding max size (${MAX_INCLUDE_FILE_BYTES} bytes): ${pat}`);
+              continue;
+            }
+            const sub = await parseSshConfig(included, {
+              baseDir: path.dirname(resolved),
+              readInclude: opts.readInclude,
+              _visited: visited,
+              _depth: depth + 1,
+              _includeState: includeState,
+            });
+            hosts.push(...sub.hosts);
+            warnings.push(...sub.warnings);
+          }
         }
       }
       continue;

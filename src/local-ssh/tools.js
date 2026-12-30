@@ -1,6 +1,7 @@
 // @ts-check
+import crypto from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { checkSecretGuard } from '../shared/secret-guard.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -814,6 +815,34 @@ export function createSshTools(options) {
             }
           };
           await walk(localAbs);
+        } else {
+          const client = options.getClient();
+          const walkRemote = async (/** @type {string} */ curRemote, /** @type {number} */ depth) => {
+            if (depth > 6 || planned.length >= maxFiles || totalBytes >= maxTotalBytes) return;
+            const listed = await client.sftpListDir(host, curRemote);
+            const entries = Array.isArray(listed?.entries) ? listed.entries : [];
+            for (const entry of entries) {
+              const name = String(entry?.name || '');
+              if (!name || name === '.' || name === '..' || name === '.git' || name === 'node_modules') continue;
+              const fullRemote = `${curRemote.replace(/\/+$/, '')}/${name}`;
+              const rel = path.posix.relative(remoteDir.replace(/\/+$/, '') || '/', fullRemote);
+              if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+              if (checkSecretGuard(rel).blocked) {
+                skippedSecrets.push(rel);
+                continue;
+              }
+              if (entry.type === 'symlink') continue;
+              if (entry.type === 'dir') {
+                await walkRemote(fullRemote, depth + 1);
+              } else if (entry.type === 'file') {
+                const size = Math.max(0, Number(entry.size) || 0);
+                if (planned.length >= maxFiles || totalBytes + size > maxTotalBytes) continue;
+                totalBytes += size;
+                planned.push({ relPath: rel, absPath: fullRemote, size });
+              }
+            }
+          };
+          await walkRemote(remoteDir, 0);
         }
 
         if (dryRun) {
@@ -893,6 +922,35 @@ export function createSshTools(options) {
             bytesTransferred += data.length;
             transferred += 1;
             onMetric('sftpWrite');
+          }
+        } else {
+          const client = options.getClient();
+          for (const item of planned) {
+            if (ctx?.signal?.aborted) break;
+            if (checkSecretGuard(item.relPath).blocked) continue;
+            const remainingBudget = maxTotalBytes - bytesTransferred;
+            if (remainingBudget <= 0) break;
+            const readLimit = Math.min(remainingBudget, MAX_TRANSFER_BYTES);
+            const res = await client.sftpReadBytes(host, item.absPath, { maxBytes: readLimit });
+            const data = Buffer.isBuffer(res) ? res : res.data;
+            const targetLocal = path.resolve(localAbs, item.relPath);
+            if (targetLocal !== localAbs && !targetLocal.startsWith(`${localAbs}${path.sep}`)) continue;
+            const targetDir = path.dirname(targetLocal);
+            await mounts.verifyWithinMount(targetDir, mount.name);
+            await mkdir(targetDir, { recursive: true });
+            await mounts.verifyWithinMount(targetLocal, mount.name);
+            const tmpPath = `${targetLocal}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+            try {
+              await writeFile(tmpPath, data);
+              await mounts.verifyWithinMount(targetLocal, mount.name);
+              await rename(tmpPath, targetLocal);
+            } catch (err) {
+              await rm(tmpPath, { force: true }).catch(() => {});
+              throw err;
+            }
+            bytesTransferred += data.length;
+            transferred += 1;
+            onMetric('sftpRead');
           }
         }
         return {

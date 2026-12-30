@@ -154,6 +154,18 @@ const terminalResizeSchema = z.object({
 const terminalKillSchema = z.object({
   sessionId: z.string().min(1),
 });
+const ALLOWED_TERMINAL_SIGNALS = /** @type {const} */ ([
+  'SIGINT',
+  'SIGTERM',
+  'SIGKILL',
+  'SIGHUP',
+  'SIGTSTP',
+  'SIGCONT',
+]);
+const terminalSignalSchema = z.object({
+  sessionId: z.string().min(1),
+  signal: z.enum(ALLOWED_TERMINAL_SIGNALS),
+});
 const terminalExecSchema = z.object({
   command: z.string().min(1),
   cwd: z.string().optional(),
@@ -372,6 +384,44 @@ export function createTerminalTools(options = {}) {
       handler: async (args, ctx) => {
         const killed = await ctx.pty.killSession(String(args.sessionId || ''));
         return { ok: true, killed };
+      },
+    },
+    {
+      name: 'terminal_signal',
+      category: 'write',
+      requiredScope: 'terminal:write',
+      readOnlyAllowed: false,
+      description:
+        'Send a POSIX signal (SIGINT, SIGTERM, SIGKILL, SIGHUP, SIGTSTP, or SIGCONT) to an active terminal session.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: terminalSignalSchema,
+      inputSchema: zodToToolInputSchema(terminalSignalSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          signal: { type: 'string' },
+          signaled: { type: 'boolean' },
+        },
+        required: ['ok', 'sessionId', 'signal', 'signaled'],
+      },
+      handler: async (args, ctx) => {
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
+        }
+        if (typeof ctx?.requireApproval === 'function') {
+          await ctx.requireApproval('terminal_signal', args);
+        }
+        const sessionId = String(args.sessionId || '');
+        const signal = /** @type {'SIGINT' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} */ (args.signal);
+        const res = await ctx.pty.signalSession(sessionId, signal);
+        return {
+          ok: true,
+          sessionId,
+          signal,
+          signaled: Boolean(res?.signaled ?? res),
+        };
       },
     },
     {

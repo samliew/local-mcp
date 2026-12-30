@@ -936,6 +936,28 @@ export class PtyManager {
   }
 
   /**
+   * Sends a POSIX signal to an active terminal session process.
+   *
+   * @param {string} id
+   * @param {'SIGINT' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} signal
+   * @returns {Promise<{ signaled: boolean, pid: number, signal: string }>}
+   */
+  async signalSession(id, signal) {
+    const allowed = new Set(['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGTSTP', 'SIGCONT']);
+    if (!allowed.has(signal)) {
+      throw new Error(`Unsupported signal "${signal}". Allowed: ${Array.from(allowed).join(', ')}.`);
+    }
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Unknown terminal session "${id}".`);
+    if (!s.alive) throw new Error(`Terminal session "${id}" has already exited (code ${s.exitCode ?? 0}).`);
+    if (typeof s.pid !== 'number' || s.pid <= 0) {
+      throw new Error(`Terminal session "${id}" does not have an active process ID.`);
+    }
+    process.kill(s.pid, signal);
+    return { signaled: true, pid: s.pid, signal };
+  }
+
+  /**
    * Executes a one-shot command cleanly with timeout and `AbortSignal` support.
    *
    * @param {string} command

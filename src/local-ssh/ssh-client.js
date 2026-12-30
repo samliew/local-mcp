@@ -186,6 +186,7 @@ export class ManagedSshClient {
         privateKey = await readFile(resolvedIdentityFile);
       }
     }
+    const agentSock = !secrets.password && !privateKey ? process.env.SSH_AUTH_SOCK || undefined : undefined;
     const keyHash = privateKey
       ? crypto
           .createHash('sha256')
@@ -200,6 +201,7 @@ export class ManagedSshClient {
       secrets.passphrase || '',
       keyHash,
       host.identityFile || '',
+      agentSock || '',
     ]);
 
     /** @type {{ error: Error | null, pendingPin: { fingerprint: string } | null }} */
@@ -214,6 +216,7 @@ export class ManagedSshClient {
       ...(secrets.password ? { password: secrets.password } : {}),
       ...(privateKey ? { privateKey } : {}),
       ...(secrets.passphrase ? { passphrase: secrets.passphrase } : {}),
+      ...(agentSock ? { agent: agentSock } : {}),
       hostVerifier: (/** @type {Buffer | string} */ hashedKey) => {
         const fp = computeHostKeyFingerprint(hashedKey);
         const existing = this._hostStore.getKnownHostKey(host.hostname, host.port);

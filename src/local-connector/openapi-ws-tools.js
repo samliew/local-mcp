@@ -1,6 +1,30 @@
 // @ts-check
 import { WebSocket as UndiciWebSocket } from 'undici';
+import YAML from 'yaml';
 import { getPinnedPool, pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
+
+/**
+ * Parses an OpenAPI document from JSON or YAML text.
+ * Tries JSON first for speed, then falls back to strict YAML parsing.
+ *
+ * @param {string} text
+ * @returns {Record<string, unknown>}
+ */
+function parseOpenApiText(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return /** @type {Record<string, unknown>} */ (parsed);
+    }
+  } catch {
+    // Fall back to YAML parsing below.
+  }
+  const parsed = YAML.parse(text, { merge: false });
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('OpenAPI spec must parse to a JSON or YAML object.');
+  }
+  return /** @type {Record<string, unknown>} */ (parsed);
+}
 
 const MAX_OPENAPI_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_OPENAPI_ACTIONS = 100;
@@ -557,12 +581,12 @@ export async function parseOpenApiOperations(input) {
     if (Buffer.byteLength(text, 'utf8') > MAX_OPENAPI_BYTES) {
       throw new Error(`OpenAPI spec exceeds ${MAX_OPENAPI_BYTES} bytes cap.`);
     }
-    doc = /** @type {Record<string, unknown>} */ (JSON.parse(text));
+    doc = parseOpenApiText(text);
   } else if (typeof input.spec === 'string') {
     if (Buffer.byteLength(input.spec, 'utf8') > MAX_OPENAPI_BYTES) {
       throw new Error(`OpenAPI spec exceeds ${MAX_OPENAPI_BYTES} bytes cap.`);
     }
-    doc = /** @type {Record<string, unknown>} */ (JSON.parse(input.spec));
+    doc = parseOpenApiText(input.spec);
   } else if (input.spec && typeof input.spec === 'object' && !Array.isArray(input.spec)) {
     const raw = JSON.stringify(input.spec);
     if (Buffer.byteLength(raw, 'utf8') > MAX_OPENAPI_BYTES) {

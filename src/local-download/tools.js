@@ -4,6 +4,8 @@
  * for `LocalDownloadService`.
  */
 import { execFile } from 'node:child_process';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
@@ -2091,6 +2093,76 @@ export function createDownloadTools(deps) {
           }
           throw err;
         }
+      },
+    },
+
+    // download_verify_checksum
+    {
+      name: 'download_verify_checksum',
+      category: 'read',
+      requiredScope: 'download:read',
+      readOnlyAllowed: true,
+      description:
+        'Stream a file inside the allowed download directory, compute its sha256, sha512, or md5 hash, and compare it timing-safely against an expected checksum.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          filePath: z.string().min(1),
+          expected: z.string().min(1),
+          algorithm: z.enum(['sha256', 'sha512', 'md5']).optional(),
+        })
+        .strict(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filePath: { type: 'string', description: 'Path to the file inside the allowed download directory.' },
+          expected: { type: 'string', description: 'Expected hex digest to verify against.' },
+          algorithm: {
+            type: 'string',
+            enum: ['sha256', 'sha512', 'md5'],
+            default: 'sha256',
+            description: 'Hash algorithm (default: sha256).',
+          },
+        },
+        required: ['filePath', 'expected'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const settings = deps.getSettings();
+        const resolved = resolveAllowedDownloadFile(String(args.filePath || ''), settings, pathOpts());
+        if (!resolved.ok) throw new Error(resolved.reason);
+
+        const algorithm = args.algorithm === 'sha512' || args.algorithm === 'md5' ? args.algorithm : 'sha256';
+        const expected = String(args.expected || '')
+          .trim()
+          .toLowerCase();
+        const hash = createHash(algorithm);
+        let bytes = 0;
+
+        await new Promise((resolve, reject) => {
+          const stream = createReadStream(resolved.filePath);
+          stream.on('data', (chunk) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            bytes += buf.length;
+            hash.update(buf);
+          });
+          stream.on('end', () => resolve(undefined));
+          stream.on('error', reject);
+        });
+
+        const actual = hash.digest('hex').toLowerCase();
+        const actualBuf = Buffer.from(actual, 'utf8');
+        const expectedBuf = Buffer.from(expected, 'utf8');
+        const match = actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+
+        return {
+          match,
+          algorithm,
+          actual,
+          expected,
+          filePath: resolved.filePath,
+          bytes,
+        };
       },
     },
   ];
