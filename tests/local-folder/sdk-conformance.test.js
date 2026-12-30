@@ -1,9 +1,8 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { waitFor } from '../helpers/test-utils.js';
-import os from 'node:os';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -17,7 +16,7 @@ import { LocalFolderService } from '../../src/local-folder/service.js';
  * @returns {Promise<{ client: Client, svc: LocalFolderService, dir: string, mountName: string }>}
  */
 export async function connectSdkClient(t) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-sdk-'));
+  const dir = await createTempDir('lmcp-sdk-');
   await writeFile(path.join(dir, 'a.js'), 'export function hello() {\n  return 1;\n}\n', 'utf8');
   await writeFile(path.join(dir, 'b.md'), '# Title\n\nbody\n', 'utf8');
   const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
@@ -195,7 +194,7 @@ test('resources: list, templates, read, secret guard, completion and subscriptio
   await client.unsubscribeResource({ uri: aUri });
   assert.equal(svc._subscriptions.size, 0);
 
-  const extra = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-extra-')));
+  const extra = await createTempDir('lmcp-extra-');
   t.after(() => rm(extra, { recursive: true, force: true }));
   svc.mounts.addMount(extra, { readOnly: true });
   await waitFor(() => listChanged > 0, {

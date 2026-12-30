@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
@@ -35,6 +34,7 @@ import { evaluatePredicate } from '../../src/local-automation/template-engine.js
 import { WorkflowRunner } from '../../src/local-automation/workflow-runner.js';
 import { sanitizeAndCapRows } from '../../src/local-db/drivers/driver-manager.js';
 import { buildRedisOptions } from '../../src/local-db/drivers/redis-driver.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Wave 1 audit remediation regressions', () => {
   it('SH-17: isPrivateLanIp matches IPv6 ULA (fc00::/7) and link-local (fe80::/10) without over-matching', () => {
@@ -289,8 +289,8 @@ describe('Wave 2 audit remediation regressions', () => {
     assert.equal(isSelfFederationUrl('https://api.example.com:8931/mcp', blocked), false);
   });
 
-  it('SE-10: webhook replay detection cannot be bypassed by mutating unsigned deliveryId', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-w2-wh-'));
+  it('SE-10: webhook replay detection cannot be bypassed by mutating unsigned deliveryId', async (t) => {
+    const dir = await createTempDir('lmcp-w2-wh-', t);
     try {
       const store = new WebhookSecretStore(path.join(dir, 'secrets.json'));
       const secret = store.generateSecret('wf-1');
@@ -373,8 +373,8 @@ describe('Wave 2 audit remediation regressions', () => {
 });
 
 describe('Wave 3 audit remediation — orchestrator lifecycle, audit store, config & gcloud', () => {
-  it('WorkflowStore resolves auditStore lazily via getAuditStore after construction', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-w3-wf-'));
+  it('WorkflowStore resolves auditStore lazily via getAuditStore after construction', async (t) => {
+    const tmpDir = await createTempDir('lmcp-w3-wf-', t);
     try {
       /** @type {AuditStore | null} */
       let lateStore = null;
@@ -407,14 +407,14 @@ describe('Wave 3 audit remediation — orchestrator lifecycle, audit store, conf
     }
   });
 
-  it('AuditStore escapes LIKE wildcards in filter.tool and inferService recognizes unprefixed folder tools', async () => {
+  it('AuditStore escapes LIKE wildcards in filter.tool and inferService recognizes unprefixed folder tools', async (t) => {
     assert.equal(inferService('read_file', '/mcp'), 'folder');
     assert.equal(inferService('git_status', '/mcp'), 'folder');
     assert.equal(inferService('batch_edit', '/mcp'), 'folder');
     assert.equal(inferService('semantic_search', '/mcp'), 'folder');
     assert.equal(inferService('pdf_fill_form', '/mcp'), 'folder');
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-w3-audit-'));
+    const tmpDir = await createTempDir('lmcp-w3-audit-', t);
     try {
       const store = new AuditStore(path.join(tmpDir, 'audit.db'));
       store.insert({
@@ -462,8 +462,8 @@ describe('Wave 3 audit remediation — orchestrator lifecycle, audit store, conf
     }
   });
 
-  it('parseConfig --data-dir preserves browserEngine profile directory naming', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-w3-cfg-'));
+  it('parseConfig --data-dir preserves browserEngine profile directory naming', async (t) => {
+    const tmpDir = await createTempDir('lmcp-w3-cfg-', t);
     try {
       await writeFile(path.join(tmpDir, 'config.json'), JSON.stringify({ browserEngine: 'msedge' }), 'utf8');
       const cfg = parseConfig(['--data-dir', tmpDir], {});

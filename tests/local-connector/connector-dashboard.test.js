@@ -1,10 +1,10 @@
 // @ts-check
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import { LocalConnectorService } from '../../src/local-connector/service.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
@@ -24,7 +24,7 @@ describe('Local Connector Dashboard & Secret Preservation', () => {
   let baseUrl = '';
 
   before(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-conn-dash-'));
+    tmpDir = await createTempDir('lmcp-conn-dash-');
     settingsStore = new SettingsStore(path.join(tmpDir, 'config.json'));
     await settingsStore.load();
     await settingsStore.update({ services: { connector: { enabled: true } } });

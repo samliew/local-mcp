@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -13,6 +13,7 @@ import { SettingsStore } from '../../src/shared/settings-store.js';
 import { TunnelHealthMonitor } from '../../src/shared/tunnel-health-monitor.js';
 import { TunnelManager } from '../../src/shared/tunnel-manager.js';
 import { runTunnelSetup } from '../../src/shared/tunnel-setup.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /** @param {string[]} urls */
 function makeStubSpawn(urls) {
@@ -198,8 +199,8 @@ test('parseConfig: supports --tunnel-health-interval and --no-tunnel-health-chec
   assert.equal(cfg3.tunnelSubcommand, 'setup');
 });
 
-test('runTunnelSetup: saves cloudflare-named config with 0600 permissions and redacts token', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-tunnel-setup-'));
+test('runTunnelSetup: saves cloudflare-named config with 0600 permissions and redacts token', async (t) => {
+  const tmpDir = await createTempDir('lmcp-tunnel-setup-', t);
   try {
     const cfg = parseConfig(['--data-dir', tmpDir], {});
     const keyring = new KeyringStore(cfg.keysFile);

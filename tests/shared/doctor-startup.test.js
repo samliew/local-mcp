@@ -2,10 +2,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -27,15 +26,15 @@ import {
   uninstallWindowsStartup,
 } from '../../src/shared/startup-installer.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
-import { getFreePort } from '../helpers/test-utils.js';
+import { createTempDir, getFreePort } from '../helpers/test-utils.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_SCRIPT = path.join(REPO_ROOT, 'bin', 'local-mcp.js');
 
 describe('Doctor diagnostics and Windows startup installer', () => {
-  it('runs doctor diagnostics cleanly with mocked Tailscale status and merged config settings', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-doc-'));
+  it('runs doctor diagnostics cleanly with mocked Tailscale status and merged config settings', async (t) => {
+    const tmpDir = await createTempDir('lbm-doc-', t);
     try {
       const config = parseConfig(
         [
@@ -84,8 +83,8 @@ describe('Doctor diagnostics and Windows startup installer', () => {
     }
   });
 
-  it('reports MeshCentral Remote Desktop doctor diagnostics for valid, warning, invalid, and disabled states', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-doc-mc-'));
+  it('reports MeshCentral Remote Desktop doctor diagnostics for valid, warning, invalid, and disabled states', async (t) => {
+    const tmpDir = await createTempDir('lbm-doc-mc-', t);
     try {
       const config = parseConfig(
         [
@@ -241,8 +240,8 @@ describe('Doctor diagnostics and Windows startup installer', () => {
     }
   });
 
-  it('installs and uninstalls hidden-window Windows Startup VBS launcher with CommandLineToArgvW escaping', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-startup-'));
+  it('installs and uninstalls hidden-window Windows Startup VBS launcher with CommandLineToArgvW escaping', async (t) => {
+    const tmpDir = await createTempDir('lbm-startup-', t);
     try {
       const vbs = buildStartupVbsContent({
         nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
@@ -305,8 +304,8 @@ describe('Doctor diagnostics and Windows startup installer', () => {
 });
 
 describe('CLI stop and daemon launcher hardening', () => {
-  it('exits cleanly on stop when no instance is running and Tailscale CLI is unavailable', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cli-stop-'));
+  it('exits cleanly on stop when no instance is running and Tailscale CLI is unavailable', async (t) => {
+    const tmpDir = await createTempDir('lbm-cli-stop-', t);
     const pwPort = await getFreePort();
     const proxyPort = await getFreePort();
     const dashPort = await getFreePort();
@@ -335,8 +334,8 @@ describe('CLI stop and daemon launcher hardening', () => {
     }
   });
 
-  it('launches --daemon with 0o600 redacted daemon.log and inserts --daemon-child before -- passthrough separator', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cli-daemon-'));
+  it('launches --daemon with 0o600 redacted daemon.log and inserts --daemon-child before -- passthrough separator', async (t) => {
+    const tmpDir = await createTempDir('lbm-cli-daemon-', t);
     const pwPort = await getFreePort();
     const proxyPort = await getFreePort();
     const dashPort = await getFreePort();
@@ -431,8 +430,8 @@ server.listen(port, '127.0.0.1');
     }
   });
 
-  it('prints MeshCentral status line in CLI status output when daemon is running', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cli-status-'));
+  it('prints MeshCentral status line in CLI status output when daemon is running', async (t) => {
+    const tmpDir = await createTempDir('lbm-cli-status-', t);
     const mkLocal = (/** @type {string} */ hostPort, /** @type {string} */ p = '') =>
       ['http:', '//', hostPort, p].join('');
     const mockStatus = {
@@ -480,8 +479,8 @@ server.listen(port, '127.0.0.1');
 });
 
 describe('runDoctor & formatDoctorReport edge cases', () => {
-  it('reports warnings/errors for stopped Tailscale and closed ports', async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-cov-'));
+  it('reports warnings/errors for stopped Tailscale and closed ports', async (t) => {
+    const tempDir = await createTempDir('lmcp-doc-cov-', t);
     try {
       const config = parseConfig(['--data-dir', tempDir]);
       const res = await runDoctor(config, {
@@ -508,8 +507,8 @@ describe('runDoctor & formatDoctorReport edge cases', () => {
     }
   });
 
-  it('handles open ports and running Tailscale status', async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-cov2-'));
+  it('handles open ports and running Tailscale status', async (t) => {
+    const tempDir = await createTempDir('lmcp-doc-cov2-', t);
     try {
       const config = parseConfig(['--data-dir', tempDir]);
       const res = await runDoctor(config, {
@@ -570,8 +569,8 @@ function makeDoctorConfig(tmpDir, extraArgs = []) {
 }
 
 describe('Doctor diagnostics branch coverage', () => {
-  it('covers keyring, Tailscale, ports, LLM, CDP, MeshCentral, and MDM branches', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-br-'));
+  it('covers keyring, Tailscale, ports, LLM, CDP, MeshCentral, and MDM branches', async (t) => {
+    const tmpDir = await createTempDir('lmcp-doc-br-', t);
     try {
       // 1. Corrupt keyring + unavailable Tailscale + busy port + LLM error + invalid CDP + disabled MC/MDM
       const cfg1 = makeDoctorConfig(tmpDir);
@@ -773,7 +772,7 @@ describe('Doctor diagnostics branch coverage', () => {
 // Merged from tests/shared/startup-installer-branches.test.js
 {
   describe('startup-installer branch coverage', () => {
-    it('covers getWindowsStartupDir, getWindowsStartupStatus, buildStartupVbsContent, install, and uninstall', async () => {
+    it('covers getWindowsStartupDir, getWindowsStartupStatus, buildStartupVbsContent, install, and uninstall', async (t) => {
       const dirWithEnv = getWindowsStartupDir({ APPDATA: 'C:\\Users\\Sam\\AppData\\Roaming' });
       assert.match(dirWithEnv, /Startup$/);
       const dirFallback = getWindowsStartupDir({});
@@ -794,7 +793,7 @@ describe('Doctor diagnostics branch coverage', () => {
         await assert.rejects(() => installWindowsStartup({ cliScript: 'cli.js' }), /Windows \(win32\) only/);
       }
 
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-startup-')));
+      const tmpDir = await createTempDir('lmcp-startup-', t);
       try {
         const before = getWindowsStartupStatus({ startupDir: tmpDir });
         assert.equal(before.supported, true);
@@ -815,14 +814,14 @@ describe('Doctor diagnostics branch coverage', () => {
       }
     });
 
-    it('covers elevated worker Scheduled Task and worker-policy.json helpers', async () => {
+    it('covers elevated worker Scheduled Task and worker-policy.json helpers', async (t) => {
       assert.match(getWorkerPolicyPath({ ProgramData: 'D:\\ProgramData' }), /worker-policy\.json$/);
 
       const nonWinStatus = await getElevatedWorkerTaskStatus({ platform: 'linux' });
       assert.equal(nonWinStatus.supported, false);
       assert.equal(nonWinStatus.installed, false);
 
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-pol-')));
+      const tmpDir = await createTempDir('lmcp-pol-', t);
       try {
         const polPath = path.join(tmpDir, 'worker-policy.json');
         assert.equal(await readWorkerPolicy({ policyPath: polPath }), null);

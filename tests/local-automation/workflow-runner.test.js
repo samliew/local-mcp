@@ -1,8 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, waitFor } from '../helpers/test-utils.js';
 import { validateWorkflowDefinition } from '../../src/local-automation/schema.js';
@@ -13,7 +11,7 @@ import { AuditLog } from '../../src/shared/audit-log.js';
 
 describe('Local Automation — WorkflowRunner', () => {
   it('executes DAG layers in topological order, supports when skip and onError continue', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-runner-1-'));
+    const tmpDir = await createTempDir('lmcp-runner-1-');
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       /** @type {string[]} */

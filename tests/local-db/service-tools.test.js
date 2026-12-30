@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
@@ -14,6 +13,7 @@ import { AuthCooldownTracker } from '../../src/shared/auth-cooldown.js';
 import { createTtlCache } from '../../src/shared/cache.js';
 import { SettingsStore } from '../../src/shared/settings-store.js';
 import { createDbTools } from '../../src/local-db/tools.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard view', () => {
   /** @type {string} */
@@ -32,7 +32,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
   let service;
 
   before(async () => {
-    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-db-svc-')));
+    tmpDir = await createTempDir('lmcp-db-svc-');
     exportDir = path.join(tmpDir, 'exports');
     dbPath = path.join(tmpDir, 'orders.db');
 
@@ -254,7 +254,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     let dbPath;
 
     before(async () => {
-      tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-db-br-')));
+      tmpDir = await createTempDir('lmcp-db-br-');
       dbPath = path.join(tmpDir, 'sample.db');
       const seed = new DatabaseSync(dbPath);
       seed.exec(`
@@ -625,7 +625,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     });
 
     it('invalidates schemaCache on upsert/delete/resetPool, re-filters blockedTables on cache hits, and propagates clientIp', async () => {
-      const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-db-cache-')));
+      const tmp = await createTempDir('lmcp-db-cache-');
       const file = path.join(tmp, 'cache.db');
       const seed = new DatabaseSync(file);
       seed.exec(`

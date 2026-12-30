@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -28,6 +28,7 @@ import { extractClientIp } from '../../src/shared/rate-limiter.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
 import { buildStartupVbsContent } from '../../src/shared/startup-installer.js';
 import { generateToken, redactToken, verifyToken } from '../../src/shared/keyring-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Adversarial Security Suite', () => {
   it('blocks SSRF bypass vectors including protocol-relative, hex IPv6-mapped IPv4, trailing dot, multicast, and DNS SSRF', async () => {
@@ -207,7 +208,7 @@ describe('Adversarial Security Suite', () => {
     );
   });
 
-  it('blocks extended IPv6 SSRF vectors, zone IDs, Read-Only tab mutations, Vertex host injection, quoted/token leaks, and unsafe transform paths/MIMEs', async () => {
+  it('blocks extended IPv6 SSRF vectors, zone IDs, Read-Only tab mutations, Vertex host injection, quoted/token leaks, and unsafe transform paths/MIMEs', async (t) => {
     const policy = {
       readOnlyMode: true,
       blockInternalUrls: true,
@@ -296,7 +297,7 @@ describe('Adversarial Security Suite', () => {
     assert.equal(recent[0].note.includes('ghp_abcdefghijklmnopqrstuvwxyz123456'), false);
     assert.match(recent[0].note, /\[REDACTED\]/);
 
-    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lbm-sec-transform-'));
+    const tmpRoot = await createTempDir('lbm-sec-transform-', t);
     try {
       const allowedRoot = path.join(tmpRoot, 'output');
       const outsideDir = path.join(tmpRoot, 'outside');

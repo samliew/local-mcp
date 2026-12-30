@@ -1,9 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   clearReadmeCache,
   loadReadmeHtml,
@@ -131,9 +131,9 @@ describe('markdown-renderer', () => {
     assert.ok(html.includes('<a href="/hub?tab=api">API</a>'));
   });
 
-  it('caches rendered README by mtimeMs and re-parses when file changes', async () => {
+  it('caches rendered README by mtimeMs and re-parses when file changes', async (t) => {
     clearReadmeCache();
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-md-'));
+    const tmpDir = await createTempDir('lmcp-md-', t);
     const mdPath = path.join(tmpDir, 'README.md');
     try {
       await writeFile(mdPath, '# First Version\n\n## Alpha\n', 'utf8');

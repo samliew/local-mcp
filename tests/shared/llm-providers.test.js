@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
@@ -15,6 +14,7 @@ import {
 } from '../../src/shared/llm-providers.js';
 import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
 import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Helper to create a mocked Fetch Response object.
@@ -44,8 +44,8 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
     assert.deepEqual(parsed[0].arguments, { element: 'Login', ref: 'e12' });
   });
 
-  it('auto-detects all local runners (LM Studio loaded models, Ollama /api/ps, custom local) and respects per-provider toggles', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-'));
+  it('auto-detects all local runners (LM Studio loaded models, Ollama /api/ps, custom local) and respects per-provider toggles', async (t) => {
+    const tmpDir = await createTempDir('lbm-llm-', t);
     try {
       const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         GEMINI_API_KEY: 'AIzaSyTestKey123456',
@@ -142,8 +142,8 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
     }
   });
 
-  it('automatically fails over from failing local runner to Google AI Studio, OpenRouter, OpenAI, Vertex ADC, and Anthropic', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-failover-'));
+  it('automatically fails over from failing local runner to Google AI Studio, OpenRouter, OpenAI, Vertex ADC, and Anthropic', async (t) => {
+    const tmpDir = await createTempDir('lbm-llm-failover-', t);
     try {
       const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         GEMINI_API_KEY: 'AIzaSyFailoverTest1234',
@@ -294,8 +294,8 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
     }
   });
 
-  it('sends Gemini keys via x-goog-api-key header, redacts errors, strips images for text-only fallback, deduplicates shared ports, and scopes agentModel', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-hardening-'));
+  it('sends Gemini keys via x-goog-api-key header, redacts errors, strips images for text-only fallback, deduplicates shared ports, and scopes agentModel', async (t) => {
+    const tmpDir = await createTempDir('lbm-llm-hardening-', t);
     try {
       const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         GEMINI_API_KEY: 'AIzaSySecretHeaderOnly99',
@@ -415,8 +415,8 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
     }
   });
 
-  it('redacts cached ADC/Bearer tokens, prevents stale probeAll cache overwrites, separates custom_local probeKey, joins array content, validates vertexLocation, and coalesces same-role turns', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-hardening2-'));
+  it('redacts cached ADC/Bearer tokens, prevents stale probeAll cache overwrites, separates custom_local probeKey, joins array content, validates vertexLocation, and coalesces same-role turns', async (t) => {
+    const tmpDir = await createTempDir('lbm-llm-hardening2-', t);
     try {
       const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {
         OPENAI_API_KEY: 'sk-openai-hardening-secret',
@@ -647,8 +647,8 @@ describe('LlmProviderRouter — local runners, cloud fallbacks & per-provider to
     }
   });
 
-  it('aborts _probeJson when a local provider returns more than 512 KiB', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-llm-cap-'));
+  it('aborts _probeJson when a local provider returns more than 512 KiB', async (t) => {
+    const tmpDir = await createTempDir('lbm-llm-cap-', t);
     try {
       const secrets = new LlmSecretsStore(path.join(tmpDir, 'secrets.json'));
       let cancelled = false;

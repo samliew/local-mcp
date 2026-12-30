@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir, waitFor } from '../helpers/test-utils.js';
@@ -83,7 +82,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
   });
 
   it('registers automation_* tools, projects macro_<id> tools, and renders /automation view', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-auto-svc-'));
+    const tmpDir = await createTempDir('lmcp-auto-svc-');
     try {
       const svc = new LocalAutomationService({
         enabled: true,
@@ -230,7 +229,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
   });
 
   it('allows read-only cron under Read-Only Mode, skips write cron, and catches up missedRunPolicy=run_once', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-sched-ro-'));
+    const tmpDir = await createTempDir('lmcp-sched-ro-');
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       /** @type {string[]} */
@@ -299,7 +298,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
   });
 
   it('exercises automation_* MCP tools, macro input types, schedule toggle, and WorkflowStore CRUD', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-auto-tools-'));
+    const tmpDir = await createTempDir('lmcp-auto-tools-');
     try {
       const svc = new LocalAutomationService({
         enabled: true,
@@ -463,7 +462,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
   });
 
   it('counts workflowRuns, scheduledRuns, and failedRuns exactly once per completed/failed run', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-auto-telem-'));
+    const tmpDir = await createTempDir('lmcp-auto-telem-');
     try {
       let shouldFail = false;
       const svc = new LocalAutomationService({

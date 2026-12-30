@@ -1,17 +1,17 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { buildPages } from '../../scripts/build-pages.mjs';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const TEST_PAGES_URL = ['https://', 'samliew', '.github.io', '/local-mcp/'].join('');
 const TEST_REPO_URL = ['https://', 'github', '.com', '/samliew/local-mcp'].join('');
 
 describe('scripts/build-pages.mjs', () => {
-  it('generates index.html, CSS assets, robots.txt, sitemap.xml, llms.txt, and .nojekyll', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'local-mcp-pages-'));
+  it('generates index.html, CSS assets, robots.txt, sitemap.xml, llms.txt, and .nojekyll', async (t) => {
+    const tmpDir = await createTempDir('local-mcp-pages-', t);
     try {
       const result = await buildPages({
         outDir: tmpDir,
@@ -61,8 +61,8 @@ describe('scripts/build-pages.mjs', () => {
     }
   });
 
-  it('omits google-site-verification meta tag when no token is provided', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'local-mcp-pages-notok-'));
+  it('omits google-site-verification meta tag when no token is provided', async (t) => {
+    const tmpDir = await createTempDir('local-mcp-pages-notok-', t);
     try {
       await buildPages({
         outDir: tmpDir,

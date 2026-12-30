@@ -1,8 +1,8 @@
 // @ts-check
+import { createTempDir } from '../helpers/test-utils.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
@@ -440,7 +440,7 @@ describe('MySQL driver (mocked mysql2/promise module)', () => {
 
 describe('SQLite driver edge branches', () => {
   it('handles missing/non-file/secret paths, BLOB/null/truncation cells, and write rollback', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-sq-edge-')));
+    const tmpDir = await createTempDir('lmcp-sq-edge-');
     try {
       assert.throws(() => resolveSafeSqlitePath(''), /missing filePath/);
       assert.throws(() => resolveSafeSqlitePath(tmpDir), /not a regular file/);

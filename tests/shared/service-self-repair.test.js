@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { constants as fsConstants } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -11,6 +11,7 @@ import { LocalDbService } from '../../src/local-db/service.js';
 import { MountWatcherManager } from '../../src/local-folder/mount-watcher.js';
 import { provisionTailscaleMeshCentralCert, resolveMeshCentralPaths } from '../../scripts/setup-meshcentral.mjs';
 import { SELF_REPAIR_SERVICE_IDS, SERVICE_LABELS, runServiceSelfRepair } from '../../src/shared/service-self-repair.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Runs `runServiceSelfRepair` with `isLoopback: true` by default in unit tests.
@@ -375,8 +376,8 @@ describe('service-self-repair', () => {
   });
 
   describe('download', () => {
-    it('creates missing download dir, restarts unhealthy installed MDM sidecar, and starts service', async () => {
-      const tmpBase = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-dl-')));
+    it('creates missing download dir, restarts unhealthy installed MDM sidecar, and starts service', async (t) => {
+      const tmpBase = await createTempDir('lmcp-ssr-dl-', t);
       try {
         const missingDir = path.join(tmpBase, 'nested-downloads');
         let mdmState = 'error';
@@ -415,8 +416,8 @@ describe('service-self-repair', () => {
       }
     });
 
-    it('warns without restarting when MDM is not installed', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-dl2-')));
+    it('warns without restarting when MDM is not installed', async (t) => {
+      const tmpDir = await createTempDir('lmcp-ssr-dl2-', t);
       try {
         let restarted = 0;
         const res = await repair('download', {
@@ -439,8 +440,8 @@ describe('service-self-repair', () => {
   });
 
   describe('folder', () => {
-    it('warns on missing mount and restarts inactive mount watcher', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-folder-')));
+    it('warns on missing mount and restarts inactive mount watcher', async (t) => {
+      const tmpDir = await createTempDir('lmcp-ssr-folder-', t);
       try {
         const missingDir = path.join(tmpDir, 'does-not-exist');
         let synced = 0;
@@ -623,7 +624,7 @@ describe('service-self-repair', () => {
       assert.equal(res.ok, false);
     });
 
-    it('covers missing/disabled/failed service lifecycle and remaining branch paths', async () => {
+    it('covers missing/disabled/failed service lifecycle and remaining branch paths', async (t) => {
       // 1. ensureServiceRunning: missing service, disabled service, no start/restart, start throws, stuck state, download transitions to not_installed
       const noSvc = await repair('connector', { connections: [] });
       assert.equal(findCheck(noSvc, 'connector_service')?.status, 'warn');
@@ -747,7 +748,7 @@ describe('service-self-repair', () => {
       assert.equal(findCheck(brNoPwWarn, 'playwright_sidecar')?.status, 'warn');
 
       // 3. download: ENOTDIR download dir, disabled MDM, healthy MDM, MDM stuck after restart, MDM restart throws
-      const tmpBase = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-cov-')));
+      const tmpBase = await createTempDir('lmcp-ssr-cov-', t);
       try {
         const blockerFile = path.join(tmpBase, 'not-a-dir');
         await writeFile(blockerFile, 'x', 'utf8');
@@ -995,7 +996,7 @@ describe('service-self-repair', () => {
       assert.equal(findCheck(dbSingleReset, 'db_conn:pg1')?.status, 'fixed');
     });
 
-    it('covers review fixes: CDP SSRF/ws, MDM stale lastError, cleanupStaleSessions 0, OAuth refreshToken, SQLite no pool reset, concurrent DB pings, MountWatcher restart, resetDbPool', async () => {
+    it('covers review fixes: CDP SSRF/ws, MDM stale lastError, cleanupStaleSessions 0, OAuth refreshToken, SQLite no pool reset, concurrent DB pings, MountWatcher restart, resetDbPool', async (t) => {
       // 1. CDP SSRF blocked for non-loopback host when allowRemoteCdp is false
       const ssrfRes = await repair('browser', {
         browserService: makeMockService('browser'),
@@ -1054,7 +1055,7 @@ describe('service-self-repair', () => {
       }
 
       // 3. MDM state === 'running' with stale lastError does NOT restart
-      const dlDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-mdm-')));
+      const dlDir = await createTempDir('lmcp-ssr-mdm-', t);
       try {
         let mdmRestarts = 0;
         const staleErrRes = await repair('download', {
@@ -1151,7 +1152,7 @@ describe('service-self-repair', () => {
       assert.equal(findCheck(dbRes, 'db_conn:pg2')?.status, 'ok');
 
       // 7. MountWatcherManager.syncMounts({ restart: true }) recreates live entry and propagates errors
-      const watchDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-mw-')));
+      const watchDir = await createTempDir('lmcp-ssr-mw-', t);
       try {
         let subCount = 0;
         let unsubCount = 0;
@@ -1205,7 +1206,7 @@ describe('service-self-repair', () => {
       await dbSvc.resetPool('missing-pg');
     });
 
-    it('covers per-service least-privilege EACCES/EPERM handling and manualCommand fallbacks', async () => {
+    it('covers per-service least-privilege EACCES/EPERM handling and manualCommand fallbacks', async (t) => {
       /** @param {string} code @param {string} msg */
       const mkFsErr = (code, msg) => Object.assign(new Error(msg), { code });
 
@@ -1355,7 +1356,7 @@ describe('service-self-repair', () => {
       assert.match(findCheck(dbSqliteEacces, 'db_conn:sq1')?.detail ?? '', /WAL/i);
 
       // 7. setup-meshcentral: tailscale cert operator Access denied surfaces manualCommand hint
-      const tmpMc = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssr-ts-')));
+      const tmpMc = await createTempDir('lmcp-ssr-ts-', t);
       try {
         const paths = resolveMeshCentralPaths(tmpMc);
         await mkdir(paths.dataDir, { recursive: true });

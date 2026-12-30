@@ -1,9 +1,9 @@
 // @ts-check
+import { createTempDir } from '../helpers/test-utils.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
+import { rm, writeFile, realpath } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
@@ -55,7 +55,7 @@ describe('MdmIpcClient', () => {
   let tmpDir;
 
   before(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-ipc-'));
+    tmpDir = await createTempDir('lmcp-mdm-ipc-');
   });
 
   after(async () => {
@@ -162,7 +162,7 @@ describe('MdmIpcClient', () => {
   });
 
   it('reloads ipc.json automatically after simulated MDM restart (denied and ECONNREFUSED)', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-reload-'));
+    const dir = await createTempDir('lmcp-mdm-reload-');
     let activeToken = 'token-v1-aaaaaaaa';
     const srv1 = await startMockIpcServer((msg) => {
       if (msg.token !== activeToken) return 'denied';
@@ -205,7 +205,7 @@ describe('MdmIpcClient', () => {
   });
 
   it('retries busy responses with backoff and maps structured errors without leaking tokens', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-busy-'));
+    const dir = await createTempDir('lmcp-mdm-busy-');
     const secretToken = 'super-secret-token-xyz987654';
     let calls = 0;
 
@@ -251,7 +251,7 @@ describe('MdmIpcClient', () => {
   });
 
   it('rejects oversized response lines exceeding maxLineBytes', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-big-'));
+    const dir = await createTempDir('lmcp-mdm-big-');
     const mock = await startMockIpcServer(() => 'x'.repeat(2048));
     try {
       await writeFile(path.join(dir, 'ipc.json'), JSON.stringify({ port: mock.port, token: 'tok-big' }), 'utf8');
@@ -407,7 +407,7 @@ describe('MdmCliClient', () => {
     assert.equal(err.message, 'Not found');
     assert.equal(err.retryable, true);
 
-    const epDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-ep-'));
+    const epDir = await createTempDir('lmcp-mdm-ep-');
     try {
       await assert.rejects(() => readIpcEndpoint(epDir), /ENOENT/);
 
@@ -433,7 +433,7 @@ describe('MdmCliClient', () => {
 
 describe('mdm-client branch coverage', () => {
   it('covers readIpcEndpoint and MdmIpcClient validation and response parsing branches', async () => {
-    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-cli-'));
+    const rawTmp = await createTempDir('lmcp-mdm-cli-');
     const tmpDir = await realpath(rawTmp);
     const ipcFile = path.join(tmpDir, 'ipc.json');
 

@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { DbConnectionStore, validateDbConnectionInput } from '../../src/local-db/connection-store.js';
@@ -34,10 +33,11 @@ import { LocalDbService } from '../../src/local-db/service.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuthCooldownTracker } from '../../src/shared/auth-cooldown.js';
 import { DEFAULT_DB_SETTINGS, SettingsStore } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /** @param {string} prefix */
 async function makeTmpDir(prefix) {
-  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
+  return createTempDir(prefix);
 }
 
 /**

@@ -2,16 +2,16 @@
 import fs from 'node:fs';
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
 import { resolvePageSetupDismissed, SettingsStore, VALID_VERTEX_LOCATION_RE } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('SettingsStore and config.json precedence', () => {
-  it('persists settings atomically and applies CLI > env > config.json > defaults precedence', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-settings-'));
+  it('persists settings atomically and applies CLI > env > config.json > defaults precedence', async (t) => {
+    const tmpDir = await createTempDir('lbm-settings-', t);
     try {
       const configFile = path.join(tmpDir, 'config.json');
       const store = new SettingsStore(configFile);
@@ -213,7 +213,7 @@ describe('SettingsStore and config.json precedence', () => {
 
 describe('SettingsStore P0 zero-clone hot reads', () => {
   it('getReadOnly() returns a deeply frozen snapshot and getPublic() caches until update()', async (t) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-settings-p0-'));
+    const dir = await createTempDir('lmcp-settings-p0-', t);
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const store = new SettingsStore(path.join(dir, 'settings.json'));
     store.load();

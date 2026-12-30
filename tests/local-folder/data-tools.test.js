@@ -1,12 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm, writeFile, mkdir } from 'node:fs/promises';
-import os from 'node:os';
+import { realpath, rm, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { createDataTools } from '../../src/local-folder/tools/data-tools.js';
 import { destroyWorkerPool } from '../../src/shared/worker-pool.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('local-folder data-tools (data_inspect & data_query)', () => {
   /** @type {string} */
@@ -17,7 +17,7 @@ describe('local-folder data-tools (data_inspect & data_query)', () => {
   let tools;
 
   before(async () => {
-    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-data-tools-')));
+    tmpDir = await createTempDir('lmcp-data-tools-');
     mounts = new MountManager([{ name: 'work', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }]);
     tools = new Map(createDataTools().map((t) => [t.name, t]));
 
@@ -124,7 +124,7 @@ describe('data-tools branch coverage', () => {
   let rootDir;
 
   before(async () => {
-    const raw = await mkdtemp(path.join(os.tmpdir(), 'lmcp-data-branches-'));
+    const raw = await createTempDir('lmcp-data-branches-');
     rootDir = await realpath(raw);
     await writeFile(path.join(rootDir, 'items.csv'), 'id;name;qty\n1;Widget;5\n2;Gadget;10\n', 'utf8');
     await writeFile(path.join(rootDir, 'extra.tsv'), 'id\tprice\n1\t9.5\n2\t20.0\n', 'utf8');

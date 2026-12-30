@@ -10,7 +10,7 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../../src/shared/settings-store.js';
-import { mkUrl } from '../helpers/test-utils.js';
+import { mkUrl, waitFor } from '../helpers/test-utils.js';
 
 /**
  * Creates a fake MeshCentralManager for unit tests.
@@ -283,11 +283,13 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       { scopes: ['desktop:write'] }
     );
     let pending = approvalQueue.getPending();
-    const deadline = Date.now() + 400;
-    while (pending.length === 0 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10));
-      pending = approvalQueue.getPending();
-    }
+    await waitFor(
+      () => {
+        pending = approvalQueue.getPending();
+        return pending.length > 0;
+      },
+      { timeoutMs: 400, intervalMs: 10, message: 'Timed out waiting for pending approval' }
+    );
     assert.equal(pending.length, 1);
     assert.equal(pending[0].toolName, 'remote_desktop_handoff');
     approvalQueue.decide(pending[0].id, true);
@@ -399,11 +401,13 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       { scopes: ['desktop:write'] }
     );
     let pending = approvalQueue.getPending();
-    const d1 = Date.now() + 400;
-    while (pending.length === 0 && Date.now() < d1) {
-      await new Promise((r) => setTimeout(r, 10));
-      pending = approvalQueue.getPending();
-    }
+    await waitFor(
+      () => {
+        pending = approvalQueue.getPending();
+        return pending.length > 0;
+      },
+      { timeoutMs: 400, intervalMs: 10, message: 'Timed out waiting for pending approval' }
+    );
     assert.equal(pending.length, 1);
     assert.match(String(pending[0]?.argsSummary ?? ''), /\?\[REDACTED\]/);
     assert.match(String(pending[0]?.argsSummary ?? ''), /Complete sign-in/);
@@ -477,11 +481,13 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       { scopes: ['desktop:write'] }
     );
     pending = approvalQueue.getPending();
-    const d2 = Date.now() + 400;
-    while (pending.length === 0 && Date.now() < d2) {
-      await new Promise((r) => setTimeout(r, 10));
-      pending = approvalQueue.getPending();
-    }
+    await waitFor(
+      () => {
+        pending = approvalQueue.getPending();
+        return pending.length > 0;
+      },
+      { timeoutMs: 400, intervalMs: 10, message: 'Timed out waiting for pending approval' }
+    );
     assert.equal(pending.length, 1);
     assert.equal(pending[0].toolName, 'remote_desktop_power');
     approvalQueue.decide(pending[0].id, true);
@@ -634,11 +640,13 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       { scopes: ['desktop:write'] }
     );
     let pending = approvalQueue.getPending();
-    const d1 = Date.now() + 400;
-    while (pending.length === 0 && Date.now() < d1) {
-      await new Promise((r) => setTimeout(r, 10));
-      pending = approvalQueue.getPending();
-    }
+    await waitFor(
+      () => {
+        pending = approvalQueue.getPending();
+        return pending.length > 0;
+      },
+      { timeoutMs: 400, intervalMs: 10, message: 'Timed out waiting for pending approval' }
+    );
     assert.equal(pending.length, 1);
     assert.match(String(pending[0]?.argsSummary ?? ''), /Windows UAC prompt/);
     approvalQueue.decide(pending[0].id, false, 'Not now');
@@ -652,11 +660,13 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       { scopes: ['desktop:write'] }
     );
     pending = approvalQueue.getPending();
-    const d2 = Date.now() + 400;
-    while (pending.length === 0 && Date.now() < d2) {
-      await new Promise((r) => setTimeout(r, 10));
-      pending = approvalQueue.getPending();
-    }
+    await waitFor(
+      () => {
+        pending = approvalQueue.getPending();
+        return pending.length > 0;
+      },
+      { timeoutMs: 400, intervalMs: 10, message: 'Timed out waiting for pending approval' }
+    );
     assert.equal(pending.length, 1);
     approvalQueue.decide(pending[0].id, true);
 
@@ -759,10 +769,17 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     const waitForPending = async () => {
       const deadline = Date.now() + 400;
       let pending = approvalQueue.getPending();
-      while (pending.length === 0 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 10));
-        pending = approvalQueue.getPending();
-      }
+      await waitFor(
+        () => {
+          pending = approvalQueue.getPending();
+          return pending.length > 0;
+        },
+        {
+          timeoutMs: Math.max(50, deadline - Date.now()),
+          intervalMs: 10,
+          message: 'Timed out waiting for pending approval',
+        }
+      );
       assert.equal(pending.length, 1);
       return pending[0];
     };

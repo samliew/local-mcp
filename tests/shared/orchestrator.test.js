@@ -1,11 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { getDistinctFreePorts } from '../helpers/test-utils.js';
+import { createTempDir, getDistinctFreePorts, waitFor } from '../helpers/test-utils.js';
 import { parseConfig } from '../../src/shared/config.js';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
 import { LocalBrowserMcpOrchestrator, buildRestartDaemonArgs } from '../../src/shared/orchestrator.js';
@@ -13,8 +12,8 @@ import { writeLastBuildError } from '../../src/shared/self-repair.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 
 describe('LocalBrowserMcpOrchestrator end-to-end', () => {
-  it('orchestrates child MCP process, auth proxy, dashboard, state.json, and idle Funnel auto-off', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-'));
+  it('orchestrates child MCP process, auth proxy, dashboard, state.json, and idle Funnel auto-off', async (t) => {
+    const tmpDir = await createTempDir('lbm-orch-', t);
     const [playwrightPort, proxyPort, dashboardPort] = await getDistinctFreePorts(3);
     const mockServerScript = path.join(tmpDir, 'mock-playwright-mcp.mjs');
 
@@ -179,8 +178,8 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('skips LLM re-probe on non-agent patches and applies imported settings via POST /api/settings/import', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-settings-'));
+  it('skips LLM re-probe on non-agent patches and applies imported settings via POST /api/settings/import', async (t) => {
+    const tmpDir = await createTempDir('lbm-orch-settings-', t);
     const mockServerScript = path.join(tmpDir, 'mock-playwright-mcp.mjs');
 
     await writeFile(
@@ -345,8 +344,8 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('starts best-effort when one service and tunnel fail, surfaces last-build-error.json warning, and supports self-repair', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-degraded-'));
+  it('starts best-effort when one service and tunnel fail, surfaces last-build-error.json warning, and supports self-repair', async (t) => {
+    const tmpDir = await createTempDir('lbm-orch-degraded-', t);
     await writeLastBuildError(tmpDir, { exitCode: 1, message: 'synthetic scss failure' });
 
     /** @type {import('../../src/shared/tailscale-manager.js').ExecFileRunner} */
@@ -469,8 +468,8 @@ server.listen(port, '127.0.0.1', () => {
     assert.deepEqual(buildRestartDaemonArgs(['--no-tray'], cli), [cli, 'restart', '--no-tray', '--daemon-child']);
   });
 
-  it('spawns a single hidden detached Node.js restart worker without cmd.exe or shell', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-restart-'));
+  it('spawns a single hidden detached Node.js restart worker without cmd.exe or shell', async (t) => {
+    const tmpDir = await createTempDir('lbm-orch-restart-', t);
     const config = parseConfig(['start', '--no-tray', '--no-notify', '--no-funnel', '--data-dir', tmpDir], {});
     const mockTs = new TailscaleManager({
       httpsPort: 443,
@@ -522,8 +521,8 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('_writeStateFile and stop handle unstarted state cleanly', async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-cov-'));
+  it('_writeStateFile and stop handle unstarted state cleanly', async (t) => {
+    const tempDir = await createTempDir('lmcp-orch-cov-', t);
     try {
       const config = parseConfig(['--data-dir', tempDir, '--no-tray', '--no-notify', '--no-funnel'], {});
       const mockTs = new TailscaleManager({
@@ -556,8 +555,8 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('starts and stops cleanly with dynamic ephemeral ports and --no-funnel', async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-life-'));
+  it('starts and stops cleanly with dynamic ephemeral ports and --no-funnel', async (t) => {
+    const tempDir = await createTempDir('lmcp-orch-life-', t);
     const [pwPort, proxyPort, dashPort] = await getDistinctFreePorts(3);
     try {
       const config = parseConfig(
@@ -610,8 +609,8 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('persists webhooks via /api/shared/settings across restarts and revokes grants on Global Read-Only or service disable', async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-orch-wh-grants-'));
+  it('persists webhooks via /api/shared/settings across restarts and revokes grants on Global Read-Only or service disable', async (t) => {
+    const tempDir = await createTempDir('lmcp-orch-wh-grants-', t);
     const [pwPort, proxyPort, dashPort] = await getDistinctFreePorts(3);
     const hookUrl = ['https:', '//', 'ntfy.example.test/orch-alerts'].join('');
     try {
@@ -739,8 +738,8 @@ server.listen(port, '127.0.0.1', () => {
     }
   });
 
-  it('reports stopped gateway as failed, preserves other diagnostics on single-service runSelfRepair, enforces download mutex (409), and rolls back failed MeshCentral port switch', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-sr-'));
+  it('reports stopped gateway as failed, preserves other diagnostics on single-service runSelfRepair, enforces download mutex (409), and rolls back failed MeshCentral port switch', async (t) => {
+    const tmpDir = await createTempDir('lbm-orch-sr-', t);
     const [pwPort, proxyPort, dashPort] = await getDistinctFreePorts(3);
     const makeConfig = () =>
       parseConfig(
@@ -809,16 +808,18 @@ server.listen(port, '127.0.0.1', () => {
       // 3. Concurrent download self-repair mutex returns 409
       /** @type {() => void} */
       let releaseDownload = () => {};
+      let startEntered = false;
       const origStart = orch.downloadService.start.bind(orch.downloadService);
       orch.downloadService.state = 'stopped';
       orch.downloadService.start = async () => {
+        startEntered = true;
         await new Promise((resolve) => {
           releaseDownload = () => resolve(undefined);
         });
         return origStart();
       };
       const firstDl = orch.runServiceSelfRepair('download', { isLoopback: true });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitFor(() => startEntered, { timeoutMs: 2000, intervalMs: 5 });
       const secondDl = await orch.runServiceSelfRepair('download', { isLoopback: true });
       assert.equal(secondDl.ok, false);
       assert.equal(secondDl.statusCode, 409);
@@ -878,7 +879,7 @@ server.listen(port, '127.0.0.1', () => {
    * Lightweight orchestrator fixture backed by a temp data dir with stubbed sidecars.
    */
   async function createOrchestratorFixture() {
-    const rawTmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-cb-'));
+    const rawTmpDir = await createTempDir('lbm-orch-cb-');
     const tmpDir = await realpath(rawTmpDir);
     await mkdir(path.join(tmpDir, 'workspace'), { recursive: true });
     const [playwrightPort, proxyPort, dashboardPort] = await getDistinctFreePorts(3);
@@ -1188,7 +1189,7 @@ server.listen(port, '127.0.0.1', () => {
    * with stubbed Tailscale and MeshCentral managers (no child processes started).
    */
   async function createTestOrchestrator() {
-    const rawTmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-orch-ctrl-'));
+    const rawTmpDir = await createTempDir('lbm-orch-ctrl-');
     const tmpDir = await realpath(rawTmpDir);
     const mountDir = path.join(tmpDir, 'workspace');
     await mkdir(mountDir, { recursive: true });

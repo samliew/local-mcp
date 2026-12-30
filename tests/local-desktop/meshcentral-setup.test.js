@@ -1,9 +1,9 @@
 // @ts-check
+import { createTempDir } from '../helpers/test-utils.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
@@ -105,7 +105,7 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
     assert.equal(powerDisabled.allowPowerActions, false);
     assert.equal(powerDisabled.allowDestructivePower, false);
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-settings-'));
+    const tmpDir = await createTempDir('lmcp-mc-settings-');
     try {
       const configFile = path.join(tmpDir, 'config.json');
       const store = new SettingsStore(configFile);
@@ -169,7 +169,7 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
     );
     assert.equal(/** @type {Record<string, unknown>} */ (disabledBackup.settings).autoBackup, false);
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-merge-'));
+    const tmpDir = await createTempDir('lmcp-mc-merge-');
     try {
       const paths = resolveMeshCentralPaths(tmpDir);
       const created = await syncMeshCentralConfigFile(paths, { port: 4430, lanOnly: true });
@@ -216,7 +216,7 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
   });
 
   it('bootstraps config.json, admin account, and mcp-loginkey.txt idempotently with isolated cwd', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-boot-'));
+    const tmpDir = await createTempDir('lmcp-mc-boot-');
     try {
       const fakeKey = 'cd'.repeat(80);
       /** @type {Array<{ file: string, args: string[], cwd?: string }>} */
@@ -287,7 +287,7 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
   });
 
   it('ensures the default "Local MCP" device group with consent 69 via meshctrl.js', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-grp-'));
+    const tmpDir = await createTempDir('lmcp-mc-grp-');
     try {
       let groups = /** @type {Array<{ _id: string, name: string }>} */ ([]);
       /** @type {string[][]} */
@@ -363,7 +363,7 @@ describe('MeshCentral Phase 1: settings, bootstrap, and Secret Guard', () => {
       };
     };
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-tscert-'));
+    const tmpDir = await createTempDir('lmcp-mc-tscert-');
     try {
       const paths = resolveMeshCentralPaths(tmpDir);
       await mkdir(paths.dataDir, { recursive: true });

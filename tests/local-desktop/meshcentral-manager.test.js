@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { createFakeChildProcess } from '../helpers/test-utils.js';
+import { createFakeChildProcess, createTempDir } from '../helpers/test-utils.js';
 import {
   buildManualAgentCommand,
   buildWindowsElevatedCommand,
@@ -97,7 +97,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('uses the running port/user during restart after port change and ignores stale defaultNodeId when revoking shares', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-portchange-'));
+    const tmpDir = await createTempDir('lmcp-mc-portchange-');
     try {
       const localHost = os.hostname();
       /** @type {Array<{ args: string[], cwd?: string }>} */
@@ -202,7 +202,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('halts crash auto-restart after more than 5 crashes within 5 minutes', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-crash-'));
+    const tmpDir = await createTempDir('lmcp-mc-crash-');
     try {
       let haltedMsg = '';
       const mgr = new MeshCentralManager({
@@ -229,7 +229,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('wires LocalDesktopService for non-blocking start, Quick Restart preservation, and single Full Restart', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-svc-'));
+    const tmpDir = await createTempDir('lmcp-mc-svc-');
     try {
       let startCalls = 0;
       let stopCalls = 0;
@@ -316,7 +316,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('does not fail LocalDesktopService.start() when MeshCentral startup fails', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-fail-'));
+    const tmpDir = await createTempDir('lmcp-mc-fail-');
     try {
       const mgr = new MeshCentralManager({
         baseDir: tmpDir,
@@ -339,7 +339,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('syncs services.desktop.meshcentral in Orchestrator.applySettings and restarts only on server-level changes', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-orch-'));
+    const tmpDir = await createTempDir('lmcp-mc-orch-');
     try {
       const config = parseConfig(
         [
@@ -460,7 +460,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('transitions cleanly to not_installed without throwing when MeshCentral package is missing while LocalDesktopService stays running', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-notinstalled-'));
+    const tmpDir = await createTempDir('lmcp-mc-notinstalled-');
     try {
       /** @type {string[]} */
       const states = [];
@@ -539,7 +539,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
   });
 
   it('meshagent-installer and meshcentral-manager helpers cover edge cases, port polling, and tree kill', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ma-cov-'));
+    const tmpDir = await createTempDir('lmcp-ma-cov-');
     try {
       const cmd = buildWindowsElevatedCommand('C:\\MeshAgent\\MeshAgent.exe', '-fullinstall');
       assert.ok(cmd.includes('Start-Process') && cmd.includes('-fullinstall'));

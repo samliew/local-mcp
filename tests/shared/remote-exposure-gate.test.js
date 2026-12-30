@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { LocalAutomationService } from '../../src/local-automation/service.js';
@@ -9,6 +8,7 @@ import { LocalConnectorService } from '../../src/local-connector/service.js';
 import { LocalDbService } from '../../src/local-db/service.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   isRemoteCallerContext,
   isRemoteRequest,
@@ -96,8 +96,8 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
     );
   });
 
-  it('hides local-only folder mounts from remote clients and blocks direct read_file access', async () => {
-    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-remote-folder-')));
+  it('hides local-only folder mounts from remote clients and blocks direct read_file access', async (t) => {
+    const tmp = await createTempDir('lmcp-remote-folder-', t);
     const pubDir = path.join(tmp, 'public-docs');
     const privDir = path.join(tmp, 'private-vault');
     const defaultDir = path.join(tmp, 'default-local');
@@ -173,8 +173,8 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
     }
   });
 
-  it('filters local-only DB connections from remote clients and blocks direct access', async () => {
-    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-remote-db-')));
+  it('filters local-only DB connections from remote clients and blocks direct access', async (t) => {
+    const tmp = await createTempDir('lmcp-remote-db-', t);
     const dbFile1 = path.join(tmp, 'local.sqlite');
     const dbFile2 = path.join(tmp, 'remote.sqlite');
     await fs.writeFile(dbFile1, '');
@@ -362,8 +362,8 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
     );
   });
 
-  it('hides local-only automation workflows and macro_* tools from remote clients', async () => {
-    const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-remote-auto-')));
+  it('hides local-only automation workflows and macro_* tools from remote clients', async (t) => {
+    const tmp = await createTempDir('lmcp-remote-auto-', t);
     try {
       const svc = new LocalAutomationService({
         enabled: true,

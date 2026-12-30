@@ -1,0 +1,480 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
+import { MountManager } from '../../src/local-folder/mount-manager.js';
+import { LocalFolderService } from '../../src/local-folder/service.js';
+import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
+import { buildScrubbedEnv, suggestPresetsForMount } from '../../src/local-folder/tools/preset-shell-tools.js';
+import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
+import { createTempDir } from '../helpers/test-utils.js';
+
+test('MountManager starts empty, rejects duplicate basenames, and blocks traversal', async () => {
+  const tmpRoot = await createTempDir('lmcp-mounts-');
+  try {
+    const dirA = path.join(tmpRoot, 'alpha', 'project');
+    const dirB = path.join(tmpRoot, 'beta', 'project');
+    await mkdir(dirA, { recursive: true });
+    await mkdir(dirB, { recursive: true });
+
+    const mm = new MountManager();
+    assert.equal(mm.listMounts().length, 0);
+    await assert.rejects(() => mm.resolvePath({ path: 'project/file.txt' }), /No folders are currently mounted/i);
+
+    const added = mm.addMount(dirA);
+    assert.equal(added.name, 'project');
+
+    // Duplicate folder basename must be rejected
+    assert.throws(() => mm.addMount(dirB), /already mounted/i);
+
+    // Path traversal must be rejected
+    await assert.rejects(() => mm.resolvePath({ mount: 'project', path: '../escape.txt' }), /traversal/i);
+
+    const resolved = await mm.resolvePath({ path: 'project/sub/a.txt' });
+    assert.equal(resolved.mount.name, 'project');
+    assert.equal(resolved.relPath, 'sub/a.txt');
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('LocalFolderService supports read/write/edit, 1-click Undo snapshots, and shell gating', async () => {
+  const tmpRoot = await createTempDir('lmcp-folder-svc-');
+  try {
+    const repoDir = path.join(tmpRoot, 'my-repo');
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(path.join(repoDir, 'hello.txt'), 'hello world\nline 2\n', 'utf8');
+    await writeFile(path.join(repoDir, '.env'), 'SECRET=123\n', 'utf8');
+
+    const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+    await svc.start();
+    try {
+      svc.mounts.addMount(repoDir);
+
+      const auth = { scopes: ['folder:read', 'folder:write', 'folder:shell'] };
+
+      // Shell tools must not be listed when shellEnabled is false
+      const listed = svc.listActiveTools(auth.scopes).map((t) => t.name);
+      assert.ok(listed.includes('read_file'));
+      assert.ok(!listed.includes('execute_command'));
+
+      // Read works, .env is blocked by Secret Guard
+      const readRes = /** @type {any} */ (
+        await svc.callTool('read_file', { mount: 'my-repo', path: 'hello.txt' }, auth)
+      );
+      assert.match(readRes.content, /hello world/);
+      await assert.rejects(() => svc.callTool('read_file', { mount: 'my-repo', path: '.env' }, auth), /Secret Guard/i);
+
+      // Edit creates a snapshot and 1-click Undo restores original content
+      const editRes = /** @type {any} */ (
+        await svc.callTool(
+          'edit_file',
+          { mount: 'my-repo', path: 'hello.txt', oldText: 'hello world', newText: 'hello local-mcp' },
+          auth
+        )
+      );
+      assert.ok(editRes.snapshotId);
+      assert.match(await readFile(path.join(repoDir, 'hello.txt'), 'utf8'), /hello local-mcp/);
+
+      const undoRes = await svc.snapshots.revert(editRes.snapshotId);
+      assert.equal(undoRes.action, 'restored');
+      assert.match(await readFile(path.join(repoDir, 'hello.txt'), 'utf8'), /hello world/);
+
+      // Shell execution is blocked while shellEnabled is false
+      await assert.rejects(
+        () => svc.callTool('execute_command', { mount: 'my-repo', command: 'echo hi' }, auth),
+        /Shell execution is disabled/i
+      );
+
+      // Telemetry counters track requests, reads, writes, and snapshots
+      const tel = svc.getTelemetry();
+      assert.equal(tel.totalRequests, 3);
+      assert.equal(tel.filesRead, 1);
+      assert.equal(tel.filesWritten, 1);
+      assert.equal(tel.snapshotsCreated, 1);
+      assert.equal(tel.snapshotsReverted, 1);
+      assert.equal(tel.commandsRun, 0);
+      tel.totalRequests = 999;
+      assert.equal(svc.getTelemetry().totalRequests, 3);
+    } finally {
+      await svc.stop();
+    }
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('LocalFolderService supports 3-pass edit_file, batch edits[], move_file undo, SnapshotStore limits, and HTTP/SSE MCP transport', async () => {
+  const tmpRoot = await createTempDir('lmcp-folder-adv-');
+  try {
+    const repoDir = path.join(tmpRoot, 'app');
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(
+      path.join(repoDir, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node --test', lint: 'eslint .' } }),
+      'utf8'
+    );
+    await writeFile(path.join(repoDir, 'code.js'), 'function demo() {\n  const x = 1;\n  return x;\n}\n', 'utf8');
+
+    // Preset suggestions & scrubbed env
+    const suggested = await suggestPresetsForMount(repoDir);
+    assert.ok(suggested.some((p) => p.name === 'npm:test'));
+    process.env.LBM_TEST_API_KEY = 'sk-secret';
+    try {
+      const scrubbed = buildScrubbedEnv();
+      assert.equal(scrubbed.LBM_TEST_API_KEY, undefined);
+      assert.equal(scrubbed.PATH ?? scrubbed.Path, process.env.PATH);
+    } finally {
+      delete process.env.LBM_TEST_API_KEY;
+    }
+
+    // SnapshotStore 30-entry cap & conflict force revert
+    const store = new SnapshotStore({ maxEntries: 2 });
+    const f1 = path.join(repoDir, 'a.txt');
+    const f2 = path.join(repoDir, 'b.txt');
+    const f3 = path.join(repoDir, 'c.txt');
+    await writeFile(f1, 'v1-now', 'utf8');
+    const s1 = store.record({
+      mountName: 'app',
+      relPath: 'a.txt',
+      absPath: f1,
+      tool: 'edit_file',
+      existedBefore: true,
+      beforeContent: 'v1-orig',
+      afterContent: 'v1-now',
+    });
+    store.record({
+      mountName: 'app',
+      relPath: 'b.txt',
+      absPath: f2,
+      tool: 'edit_file',
+      existedBefore: true,
+      beforeContent: 'v2',
+      afterContent: 'v2-now',
+    });
+    store.record({
+      mountName: 'app',
+      relPath: 'c.txt',
+      absPath: f3,
+      tool: 'edit_file',
+      existedBefore: true,
+      beforeContent: 'v3',
+      afterContent: 'v3-now',
+    });
+    assert.equal(store.list().length, 2);
+    assert.equal(
+      store.list().some((x) => x.id === s1.id),
+      false
+    );
+
+    // LocalFolderService edit_file 3-pass + move_file undo + HTTP/SSE MCP
+    const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+    await svc.start();
+    svc.mounts.addMount(repoDir);
+    const auth = { scopes: ['folder:read', 'folder:write'] };
+
+    // Line-trimmed fallback match in edit_file
+    await svc.callTool(
+      'edit_file',
+      {
+        mount: 'app',
+        path: 'code.js',
+        oldText: 'const x = 1;\nreturn x;',
+        newText: 'const x = 42;\n  return x;',
+      },
+      auth
+    );
+    assert.match(await readFile(path.join(repoDir, 'code.js'), 'utf8'), /const x = 42/);
+
+    // move_file + undo restores original location
+    const moveRes = /** @type {any} */ (
+      await svc.callTool('move_file', { mount: 'app', from: 'code.js', to: 'code-moved.js' }, auth)
+    );
+    assert.ok(moveRes.snapshotId);
+    const undoMove = await svc.snapshots.revert(moveRes.snapshotId);
+    assert.equal(undoMove.action, 'moved_back');
+    assert.match(await readFile(path.join(repoDir, 'code.js'), 'utf8'), /const x = 42/);
+
+    // HTTP/SSE MCP transport on /folder/mcp & /folder/sse
+    const srv = http.createServer((req, res) => {
+      const subPath = (req.url || '/').replace(/^\/folder/, '') || '/';
+      void svc.handleMcpRequest(req, res, subPath, { method: 'oauth', scopes: ['folder:read', 'folder:write'] });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', () => r(undefined)));
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    try {
+      const pingRes = await fetch(`http://127.0.0.1:${port}/folder/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      });
+      assert.equal(pingRes.status, 200);
+      const notifRes = await fetch(`http://127.0.0.1:${port}/folder/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      });
+      assert.equal(notifRes.status, 202);
+    } finally {
+      await new Promise((r) => srv.close(() => r(undefined)));
+      await svc.stop();
+    }
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('renderFolderDashboardView extracts tool names without [object Object] and renders Setup/Overview/Telemetry/Connector', () => {
+  const html = renderFolderDashboardView({
+    services: [
+      {
+        id: 'folder',
+        name: 'Local Folder',
+        enabled: true,
+        state: 'running',
+        port: null,
+        routePrefix: '/folder',
+        dashboardPath: '/folder',
+        trayEnabled: true,
+        lastError: null,
+      },
+    ],
+    mounts: [{ name: 'repo', rootPath: 'C:\\Projects\\repo', readOnly: false, addedAt: '2026-01-01T00:00:00Z' }],
+    snapshots: [],
+    presets: [],
+    readOnly: false,
+    secretGuardEnabled: true,
+    shellEnabled: false,
+    disabledTools: ['write_file'],
+    availableTools: [{ name: 'read_file' }, { name: 'edit_file' }, 'write_file'],
+    jobs: [],
+    audit: [],
+    settings: { dashboardSetupDismissed: false },
+    telemetry: {
+      totalRequests: 10,
+      filesRead: 5,
+      filesWritten: 2,
+      commandsRun: 1,
+      snapshotsCreated: 2,
+      snapshotsReverted: 1,
+      sampleCount: 4,
+      p50Ms: 12,
+      p95Ms: 34,
+      topTools: [{ tool: 'read_file', count: 5 }],
+    },
+    urls: {
+      localUrl: 'http://127.0.0.1:8932/folder/mcp',
+      publicUrl: 'https://demo.ts.net/folder/mcp',
+    },
+    linkMode: 'oauth',
+  });
+
+  assert.match(html, /^<!doctype html>/i);
+  assert.ok(!html.includes('[object Object]'), 'Tool names must not render as [object Object]');
+  assert.match(html, /data-tool="read_file"/);
+  assert.match(html, /data-tool="edit_file"/);
+  assert.match(html, /data-tool="write_file"/);
+
+  const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scriptMatches.length >= 2, 'Expected shell and folder-view <script> blocks');
+  for (let i = 0; i < scriptMatches.length; i++) {
+    assert.doesNotThrow(() => {
+      new vm.Script(scriptMatches[i][1], { filename: `folder-dashboard-view.inline.${i}.js` });
+    });
+  }
+
+  // Setup, Overview, Telemetry, and Connector sections
+  assert.match(html, /id="sec-setup" class="card setup-card" data-setup-page="folder"/);
+  assert.match(html, /1\. Mount a Local Folder/);
+  assert.match(html, /2\. Review Security &amp; Presets/);
+  assert.match(html, /3\. Connect AI Services/);
+  assert.match(html, /href="\/#sec-shared-connector"/);
+  assert.match(expandDashboardClientBundles(html), /dashboardSetupDismissedPages/);
+  assert.match(html, /id="sec-overview"/);
+  assert.match(html, /id="folder-svc-status"[^>]*>RUNNING</);
+  assert.match(html, /id="folder-mounts-count">1</);
+  assert.match(html, /id="folder-sec-posture">PROTECTED</);
+  assert.match(html, /id="btn-folder-overview-readonly"/);
+  assert.match(html, /id="btn-folder-overview-readonly"[^>]*data-action="toggle-readonly-btn"/);
+  assert.doesNotMatch(html, /toggle-field danger-state">\s*<label class="toggle-row" for="set-folder-secret-guard"/);
+  assert.match(html, /html:\s*data\.html\s*\|\|\s*''/);
+  assert.match(html, /mode:\s*data\.mode\s*\|\|\s*'split'/);
+  assert.match(html, /id="sec-telemetry"/);
+  assert.match(html, /id="tel-total-requests">10</);
+  assert.match(html, /id="tel-folder-latency">12ms \/ 34ms</);
+  assert.match(html, /id="tel-folder-tools".*read_file/);
+  assert.match(html, /id="tel-files-read">5</);
+  assert.match(html, /id="tel-files-written">2</);
+  assert.match(html, /id="tel-commands-run">1</);
+  assert.match(html, /id="tel-snapshots-created">2</);
+  assert.match(html, /id="tel-snapshots-reverted">1</);
+  assert.doesNotMatch(html, /id="sec-connector"/);
+  assert.doesNotMatch(html, /id="folder-url-local"/);
+  assert.doesNotMatch(html, /id="folder-url-public"/);
+  assert.doesNotMatch(html, /\/api\/qr\?target=folderPublicMcp/);
+  assert.doesNotMatch(html, /id="folder-snippet-box"/);
+  assert.doesNotMatch(html, /id="btn-copy-folder-snippet"/);
+  assert.match(html, /id="btn-reopen-setup"/);
+  assert.doesNotMatch(html, /id="btn-folder-reveal"/);
+  assert.doesNotMatch(html, /id="btn-folder-rotate"/);
+  assert.match(html, /Clear Log/);
+  assert.match(html, /data-section-id="sec-folder-overview"/);
+  assert.doesNotMatch(html, /data-section-id="sec-folder-connector"/);
+  assert.match(html, /lmcpInitCollapsibleSections/);
+  assert.match(html, /Folder selection cancelled/);
+
+  // Read-Only Mode hides write tools (even unchecked ones in disabledTools) and Secret Guard OFF uses danger button
+  const roHtml = renderFolderDashboardView({
+    services: [],
+    mounts: [],
+    snapshots: [],
+    presets: [],
+    readOnly: true,
+    secretGuardEnabled: false,
+    shellEnabled: false,
+    disabledTools: ['write_file', 'edit_file'],
+    availableTools: [{ name: 'read_file' }],
+    registeredTools: [
+      { name: 'read_file', category: 'read' },
+      { name: 'write_file', category: 'write' },
+      { name: 'edit_file', category: 'write' },
+    ],
+  });
+  assert.match(roHtml, /data-tool="read_file"/);
+  assert.match(roHtml, /data-tool="write_file"[^>]*disabled/);
+  assert.match(roHtml, /data-tool="edit_file"[^>]*disabled/);
+  assert.match(roHtml, /Per-Tool Access/);
+  assert.match(roHtml, /Turn individual tools on or off without restarting the service\./);
+  assert.match(roHtml, />Read \(\d+\)<\/span>/);
+  assert.match(roHtml, />Write \(\d+\)<\/span>/);
+  assert.match(roHtml, /toggle-field danger-state[\s\S]*?id="set-folder-secret-guard"/);
+  assert.match(roHtml, /id="set-folder-readonly"/);
+  assert.match(roHtml, /id="set-folder-shell"/);
+  assert.match(roHtml, /id="search-folder-audit"/);
+  assert.match(roHtml, /id="filter-folder-outcome"/);
+  assert.match(roHtml, /\/api\/audit\/export\?format=jsonl/);
+  assert.match(roHtml, /id="btn-clear-folder-audit"/);
+  assert.match(
+    roHtml,
+    /<th scope="col" class="col-md">RPC Method \/ Tool<\/th>[\s\S]*?<th scope="col" class="nowrap text-right">Latency<\/th>/
+  );
+});
+
+test('LocalFolderService getTelemetry tracks latency percentiles and topTools', async (t) => {
+  const dir = await createTempDir('lmcp-telemetry-');
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(path.join(dir, 'hello.txt'), 'world\n', 'utf8');
+
+  const svc = new LocalFolderService({
+    initialMounts: [{ name: 'ws', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+  });
+  await svc.start();
+  t.after(() => svc.stop());
+
+  const res = await svc._dispatchRpc(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { path: 'ws/hello.txt' } } },
+    { method: 'token', scopes: ['folder:read', 'folder:write'] },
+    '127.0.0.1',
+    'POST',
+    '/folder/mcp'
+  );
+  assert.ok(res);
+
+  const tel = svc.getTelemetry();
+  assert.equal(tel.totalRequests, 1);
+  assert.equal(tel.filesRead, 1);
+  assert.equal(tel.sampleCount, 1);
+  assert.equal(typeof tel.p50Ms, 'number');
+  assert.equal(typeof tel.p95Ms, 'number');
+  assert.deepEqual(tel.topTools, [{ tool: 'read_file', count: 1 }]);
+});
+
+test('SnapshotStore persists snapshots in node:sqlite across restarts and LocalFolderService compresses large JSON responses', async (t) => {
+  const dir = await createTempDir('lmcp-sqlite-zlib-');
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const dbPath = path.join(dir, 'snapshots.db');
+  const filePath = path.join(dir, 'note.txt');
+  await writeFile(filePath, 'v1\n', 'utf8');
+
+  const store1 = new SnapshotStore({ dbPath });
+  const rec = store1.record({
+    tool: 'write_file',
+    mountName: 'ws',
+    relPath: 'note.txt',
+    absPath: filePath,
+    existedBefore: true,
+    beforeContent: 'v1\n',
+    afterContent: 'v2\n',
+  });
+  await writeFile(filePath, 'v2\n', 'utf8');
+  store1.close();
+
+  // Re-open with same SQLite file and revert
+  const store2 = new SnapshotStore({ dbPath });
+  t.after(() => store2.close());
+  assert.equal(store2.list().length, 1);
+  assert.equal(store2.list()[0].id, rec.id);
+  const reverted = await store2.revert(rec.id);
+  assert.equal(reverted.action, 'restored');
+  assert.equal(await readFile(filePath, 'utf8'), 'v1\n');
+
+  // Verify persistence of reverted=true
+  store2.close();
+  const store3 = new SnapshotStore({ dbPath });
+  t.after(() => store3.close());
+  assert.equal(store3.list()[0].reverted, true);
+  store3.close();
+
+  // Verify Brotli compression on LocalFolderService HTTP MCP endpoint
+  const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
+  await svc.start();
+  const server = http.createServer((req, res) => {
+    void svc.handleMcpRequest(req, res, '/mcp', { method: 'token', scopes: ['folder:read'] });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+    await svc.stop();
+  });
+  const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+
+  const rpcPayload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const brRes = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: addr.port,
+        path: '/mcp',
+        method: 'POST',
+        agent: false,
+        headers: {
+          'content-type': 'application/json',
+          'accept-encoding': 'br',
+          'content-length': Buffer.byteLength(rpcPayload),
+        },
+      },
+      (res) => {
+        /** @type {Buffer[]} */
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+      }
+    );
+    req.on('error', reject);
+    req.end(rpcPayload);
+  });
+  assert.equal(brRes.headers['content-encoding'], 'br');
+  const decoded = JSON.parse(zlib.brotliDecompressSync(brRes.body).toString('utf8'));
+  assert.ok(Array.isArray(decoded.result.tools) && decoded.result.tools.length > 5);
+});

@@ -1,8 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
@@ -12,7 +11,7 @@ import {
   PlaywrightManager,
   quoteWindowsCmdArg,
 } from '../../src/local-browser/playwright-manager.js';
-import { getFreePort } from '../helpers/test-utils.js';
+import { createTempDir, getFreePort, waitFor } from '../helpers/test-utils.js';
 
 describe('PlaywrightManager hardening and lifecycle', () => {
   it('builds safe Playwright args, blocks unsafe overrides, and hardens Windows cmd quoting', () => {
@@ -80,8 +79,8 @@ describe('PlaywrightManager hardening and lifecycle', () => {
     }
   });
 
-  it('detects Playwright Extension presence (ignoring state: 0) and falls back to managed profile mode when absent', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-ext-detect-'));
+  it('detects Playwright Extension presence (ignoring state: 0) and falls back to managed profile mode when absent', async (t) => {
+    const tmpDir = await createTempDir('lbm-ext-detect-', t);
     try {
       const userDataDir = path.join(tmpDir, 'ChromeUserData');
       const defaultProfile = path.join(userDataDir, 'Default');
@@ -159,8 +158,8 @@ s.listen(port, '127.0.0.1');
     }
   });
 
-  it('continues auto-restart exponential backoff retries after a failed restart attempt', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-pw-retry-'));
+  it('continues auto-restart exponential backoff retries after a failed restart attempt', async (t) => {
+    const tmpDir = await createTempDir('lbm-pw-retry-', t);
     const port = await getFreePort();
     const stateCounterFile = path.join(tmpDir, 'count.txt');
     const mockScript = path.join(tmpDir, 'mock-flaky-pw.mjs');
@@ -208,11 +207,10 @@ server.listen(port, '127.0.0.1');
 
     try {
       await mgr.start();
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline) {
-        if (mgr.getSnapshot().status === 'running' && attempts.length >= 2) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
+      await waitFor(() => mgr.getSnapshot().status === 'running' && attempts.length >= 2, {
+        timeoutMs: 8000,
+        intervalMs: 50,
+      });
       assert.deepEqual(attempts, [1, 2]);
       assert.equal(mgr.getSnapshot().status, 'running');
       assert.equal(mgr.getSnapshot().restartCount, 2);
@@ -223,8 +221,8 @@ server.listen(port, '127.0.0.1');
     }
   });
 
-  it('aborts startup wait promptly when stop() is called', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-pw-abort-'));
+  it('aborts startup wait promptly when stop() is called', async (t) => {
+    const tmpDir = await createTempDir('lbm-pw-abort-', t);
     const port = await getFreePort();
     const hangScript = path.join(tmpDir, 'mock-hang-pw.mjs');
     await writeFile(hangScript, 'setInterval(() => {}, 10000);\n', 'utf8');

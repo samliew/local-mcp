@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +21,7 @@ import { DesktopTray } from '../../src/shared/desktop-tray.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS } from '../../src/shared/settings-store.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
-import { createFakeChildProcess, mkUrl } from '../helpers/test-utils.js';
+import { createFakeChildProcess, createTempDir, mkUrl } from '../helpers/test-utils.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 import { renderOverviewView } from '../../src/shared/tui/views/overview.js';
 import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
@@ -75,7 +75,7 @@ function createFakeChild(pid = 51515) {
 
 describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes & /desktop UI', () => {
   it('enforces loopback-only access, checks prerequisites, and invokes elevated -fullinstall / -fulluninstall safely', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-inst-'));
+    const tmpDir = await createTempDir('lmcp-mc-inst-');
     try {
       assert.equal(
         buildWindowsElevatedCommand("C:\\Program Files\\Sam's Agent\\MeshAgent.exe", '-fullinstall'),
@@ -298,7 +298,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
   });
 
   it('handles /api/desktop/remote/* routes with Read-Only block, always-allowed revoke-all, redacted audit, and config.json sync', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-api-'));
+    const tmpDir = await createTempDir('lmcp-mc-api-');
     try {
       const localHost = os.hostname();
       const rawShareUrl = mkUrl('https', '127.0.0.1:4430', '/?c=topSecretToken555&share=sh_api01');
@@ -774,7 +774,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
   });
 
   it('reports NOT INSTALLED for Remote Desktop parts while Local Desktop remains RUNNING across dashboards, TUI, and tray', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-dash-notinstalled-'));
+    const tmpDir = await createTempDir('lmcp-mc-dash-notinstalled-');
     try {
       const notInstalledMc = new MeshCentralManager({
         baseDir: tmpDir,

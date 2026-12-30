@@ -5,6 +5,7 @@ import { AutomationEventTriggerManager } from '../../src/local-automation/event-
 import { validateWorkflowDefinition } from '../../src/local-automation/schema.js';
 import { createAutomationTools } from '../../src/local-automation/tools.js';
 import { InternalEventBus } from '../../src/shared/internal-event-bus.js';
+import { waitFor } from '../helpers/test-utils.js';
 
 test('Phase 9: WorkflowDefinitionSchema validates onErrorStepId acyclicity, retryBackoffMs, forEach & event triggers', () => {
   const valid = validateWorkflowDefinition({
@@ -94,14 +95,14 @@ test('Phase 9: AutomationEventTriggerManager enforces debounce, self-loop suppre
     // Debounced burst fires once with allowUnattendedWrite: false
     bus.publish('file_watch', { mount: 'ws', relPath: 'src/a.js' });
     bus.publish('file_watch', { mount: 'ws', relPath: 'src/b.js' });
-    await new Promise((r) => setTimeout(r, 90));
+    await waitFor(() => fired.length === 1, { timeoutMs: 1000, intervalMs: 10 });
     assert.equal(fired.length, 1);
     assert.equal(fired[0].trigger, 'file_watch');
     assert.equal(fired[0].allowUnattendedWrite, false);
 
     // Download complete trigger fires immediately
     bus.publish('download_complete', { id: 'dl1' });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => fired.length === 2, { timeoutMs: 1000, intervalMs: 10 });
     assert.equal(fired.length, 2);
     assert.equal(fired[1].trigger, 'download_complete');
     assert.equal(fired[1].allowUnattendedWrite, false);

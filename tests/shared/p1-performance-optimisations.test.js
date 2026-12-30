@@ -1,9 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import zlib from 'node:zlib';
 import { WorkflowRunner } from '../../src/local-automation/workflow-runner.js';
@@ -16,6 +14,7 @@ import { compressPayload, sendJson } from '../../src/shared/http-utils.js';
 import { ChunkedRingBuffer } from '../../src/shared/ndjson-ipc.js';
 import { clearDnsCache, evictDnsCache, validateOutboundUrl } from '../../src/shared/ssrf-guard.js';
 import { getVersionedAssetUrl } from '../../src/shared/static-assets.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Phase 2 (P1) performance optimisations', () => {
   it('supports Zstd/Brotli/Gzip compression and auto-compresses large sendJson payloads', async () => {
@@ -267,8 +266,8 @@ describe('Phase 2 (P1) performance optimisations', () => {
     clearDnsCache();
   });
 
-  it('runs ready DAG dependents immediately without waiting for slow sibling steps', async () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lmcp-p1-wf-'));
+  it('runs ready DAG dependents immediately without waiting for slow sibling steps', async (t) => {
+    const tmpDir = await createTempDir('lmcp-p1-wf-', t);
     try {
       /** @type {string[]} */
       const timeline = [];

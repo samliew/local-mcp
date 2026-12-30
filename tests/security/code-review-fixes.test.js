@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseSetupMdmArgs } from '../../scripts/setup-mdm.mjs';
@@ -16,6 +15,7 @@ import { ServiceRegistry } from '../../src/shared/service-plugin.js';
 import { validateOutboundUrl } from '../../src/shared/ssrf-guard.js';
 import { TunnelManager } from '../../src/shared/tunnel-manager.js';
 import { UnifiedMcpGateway } from '../../src/shared/unified-mcp.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Comprehensive code review regression fixes', () => {
   it('blocks embedded credentials in validateOutboundUrl', async () => {
@@ -26,8 +26,8 @@ describe('Comprehensive code review regression fixes', () => {
     }
   });
 
-  it('guards AuditStore query/telemetry/prune against NaN inputs', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-audit-nan-'));
+  it('guards AuditStore query/telemetry/prune against NaN inputs', async (t) => {
+    const tmpDir = await createTempDir('lmcp-audit-nan-', t);
     const store = new AuditStore(path.join(tmpDir, 'audit.sqlite'));
     try {
       const q = store.query({ limit: Number.NaN, offset: Number.NaN });
@@ -73,8 +73,8 @@ describe('Comprehensive code review regression fixes', () => {
     assert.deepEqual(remoteCall.structuredContent?.pendingApprovals, []);
   });
 
-  it('enforces zodSchema in LocalFolderService, LocalTerminalService, and LocalDownloadService', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-zod-'));
+  it('enforces zodSchema in LocalFolderService, LocalTerminalService, and LocalDownloadService', async (t) => {
+    const tmpDir = await createTempDir('lmcp-zod-', t);
     const folderSvc = new LocalFolderService({
       initialMounts: [{ name: 'w', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }],
     });

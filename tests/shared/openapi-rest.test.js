@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import test, { describe, it } from 'node:test';
 import { z } from 'zod';
@@ -15,6 +14,7 @@ import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
 import { renderApiDocsView } from '../../src/shared/dashboard-api-docs.js';
 import { generateOpenApiSpec, sanitizeOperationId } from '../../src/shared/openapi-generator.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 class MockOpenApiService extends McpServiceBase {
   /**
@@ -121,7 +121,7 @@ class MockOpenApiService extends McpServiceBase {
  * @param {{ approvalTimeoutMs?: number, openApiEnabled?: boolean, publicBaseUrl?: string | null }} [opts]
  */
 async function setupHarness(opts = {}) {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-openapi-'));
+  const tmpDir = await createTempDir('lmcp-openapi-');
   const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
   await keyring.ensure();
   const oauth = new OAuthServer({

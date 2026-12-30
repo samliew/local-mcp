@@ -1,13 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { rm } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
-import { getFreePort } from '../helpers/test-utils.js';
+import { createTempDir, getFreePort } from '../helpers/test-utils.js';
 
 /**
  * Parses an MCP HTTP response body that may be `application/json` or `text/event-stream`.
@@ -32,8 +30,8 @@ async function parseMcpHttpResponse(res) {
 }
 
 describe('Real @playwright/mcp Headless Integration', () => {
-  it('enforces 401 unauthenticated, completes live MCP initialize + tools/list, and shuts down cleanly', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-int-'));
+  it('enforces 401 unauthenticated, completes live MCP initialize + tools/list, and shuts down cleanly', async (t) => {
+    const tmpDir = await createTempDir('lbm-int-', t);
     const pwPort = await getFreePort();
     const proxyPort = await getFreePort();
     const dashPort = await getFreePort();

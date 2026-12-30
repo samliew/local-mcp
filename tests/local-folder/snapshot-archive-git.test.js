@@ -1,17 +1,17 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { LocalFolderService } from '../../src/local-folder/service.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const AUTO_APPROVE_QUEUE = /** @type {any} */ ({ requestApproval: async () => ({ approved: true }) });
 const FULL_AUTH = { scopes: ['folder:read', 'folder:write', 'folder:shell'], isLocalhost: true };
 
 test('Phase 5: snapshot_list, snapshot_get, snapshot_revert (dryRun + restore) & archive create/extract', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lmcp-p5-snap-'));
+  const dir = await createTempDir('lmcp-p5-snap-');
   try {
     writeFileSync(path.join(dir, 'hello.txt'), 'line 1\nline 2\n', 'utf8');
     writeFileSync(path.join(dir, '.env'), 'SECRET=should_not_bundle\n', 'utf8');
@@ -84,7 +84,7 @@ test('Phase 5: snapshot_list, snapshot_get, snapshot_revert (dryRun + restore) &
 });
 
 test('Phase 5: git write tools (stage, unstage, commit, checkout, stash, blame, diff_apply) + read-only & flag-injection guards', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lmcp-p5-git-'));
+  const dir = await createTempDir('lmcp-p5-git-');
   try {
     execFileSync('git', ['init'], { cwd: dir });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });

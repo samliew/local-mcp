@@ -1,8 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { KeyringStore } from '../../src/shared/keyring-store.js';
@@ -13,10 +12,11 @@ import {
   isClientMetadataUrl,
 } from '../../src/shared/oauth-cimd.js';
 import { OAuthServer } from '../../src/shared/oauth-server.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Phase 3: API key TTL/rate limits/usage & OAuth RFC 7009/7662/CIMD', () => {
-  it('enforces KeyringStore expiresAt, per-key rate limits, and usage counters', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-phase3-keys-'));
+  it('enforces KeyringStore expiresAt, per-key rate limits, and usage counters', async (t) => {
+    const dir = await createTempDir('lmcp-phase3-keys-', t);
     try {
       const store = new KeyringStore(path.join(dir, 'keys.json'));
       await store.ensure();
@@ -94,8 +94,8 @@ describe('Phase 3: API key TTL/rate limits/usage & OAuth RFC 7009/7662/CIMD', ()
     assert.match(hdr, /resource_metadata="https:\/\/mcp\.example\.com\/\.well-known\/oauth-protected-resource"/);
   });
 
-  it('serves RFC 8414 metadata, POST /oauth/revoke, and POST /oauth/introspect', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-phase3-oauth-'));
+  it('serves RFC 8414 metadata, POST /oauth/revoke, and POST /oauth/introspect', async (t) => {
+    const dir = await createTempDir('lmcp-phase3-oauth-', t);
     const kr = new KeyringStore(path.join(dir, 'keys.json'));
     await kr.ensure();
     const oauth = new OAuthServer({
@@ -263,8 +263,8 @@ describe('Phase 3: API key TTL/rate limits/usage & OAuth RFC 7009/7662/CIMD', ()
     assert.equal(cancelled, true);
   });
 
-  it('sets referrer-policy: no-referrer on consent HTML response', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-wave1-consent-'));
+  it('sets referrer-policy: no-referrer on consent HTML response', async (t) => {
+    const dir = await createTempDir('lmcp-wave1-consent-', t);
     const kr = new KeyringStore(path.join(dir, 'keys.json'));
     await kr.ensure();
     const oauth = new OAuthServer({

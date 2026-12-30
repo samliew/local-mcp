@@ -1,14 +1,14 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it, after, before } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import { RecipeStore, buildRecipeKey, normalizeRecipeDomain } from '../../src/local-browser/recipe-store.js';
 
 describe('RecipeStore — secret-free self-healing semantic recipe cache', () => {
-  it('persists, reloads, enforces LRU cap, and refuses to save raw secret values', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-recipes-'));
+  it('persists, reloads, enforces LRU cap, and refuses to save raw secret values', async (t) => {
+    const tmpDir = await createTempDir('lbm-recipes-', t);
     try {
       const file = path.join(tmpDir, 'recipes.json');
       const store = new RecipeStore(file, 2);
@@ -87,7 +87,7 @@ describe('RecipeStore branch coverage', () => {
   let tmpDir;
 
   before(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-recipe-branches-'));
+    tmpDir = await createTempDir('lmcp-recipe-branches-');
   });
 
   after(async () => {

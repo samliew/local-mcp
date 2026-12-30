@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { LlmSecretsStore, maskSecret } from '../../src/shared/llm-secrets-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('LlmSecretsStore', () => {
   it('masks secrets safely without leaking full strings', () => {
@@ -14,8 +14,8 @@ describe('LlmSecretsStore', () => {
     assert.equal(maskSecret('sk-or-v1-1234567890abcdef'), 'sk-o...cdef');
   });
 
-  it('persists secrets atomically, applies env precedence, and never exposes plaintext in summaries', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-secrets-'));
+  it('persists secrets atomically, applies env precedence, and never exposes plaintext in summaries', async (t) => {
+    const tmpDir = await createTempDir('lbm-secrets-', t);
     try {
       const configFile = path.join(tmpDir, 'config.json');
       /** @type {NodeJS.ProcessEnv} */

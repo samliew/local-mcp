@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
@@ -19,10 +18,11 @@ import { LocalFolderService } from '../../src/local-folder/service.js';
 import { createSemanticSearchTools } from '../../src/local-folder/tools/search-tools.js';
 import { LlmProviderRouter, rankEmbeddingModels } from '../../src/shared/llm-providers.js';
 import { DEFAULT_USER_SETTINGS } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /** @param {string} prefix */
 async function makeTmpDir(prefix) {
-  return fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  return createTempDir(prefix);
 }
 
 /**

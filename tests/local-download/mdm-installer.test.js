@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -30,6 +30,7 @@ import { parseConfig } from '../../src/shared/config.js';
 import { validateMountPathSafety } from '../../src/shared/path-safety.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, mergeDownloadSettings, SettingsStore } from '../../src/shared/settings-store.js';
 import { buildTestZip } from '../helpers/zip.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Local Download Phase 1: config, settings, path-safety, and Secret Guard', () => {
   it('exposes validateMountPathSafety from shared path-safety and preserves mount-manager re-export', () => {
@@ -68,7 +69,7 @@ describe('Local Download Phase 1: config, settings, path-safety, and Secret Guar
     assert.equal(DEFAULT_DOWNLOAD_SETTINGS.requireApprovalForAdd, false);
     assert.equal(DEFAULT_DOWNLOAD_SETTINGS.redactUrlsInAudit, true);
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-settings-'));
+    const tmpDir = await createTempDir('lmcp-dl-settings-');
     try {
       const safeDirA = path.join(tmpDir, 'dl-a');
       const safeDirB = path.join(tmpDir, 'dl-b');
@@ -190,7 +191,7 @@ describe('Local Download Phase 1: cross-platform safe archive helper (archive.js
   });
 
   it('inspects and safely extracts pure-JS .zip archives (stored + deflated) and rejects traversal, symlinks, and zip bombs', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-zip-test-'));
+    const tmpDir = await createTempDir('lmcp-zip-test-');
     try {
       // 1. Valid archive with stored + deflated entries
       const goodZip = path.join(tmpDir, 'good.zip');
@@ -264,7 +265,7 @@ describe('Local Download Phase 1: cross-platform safe archive helper (archive.js
   });
 
   it('rejects unsafe tar.gz entries (Tar-Slip, symlinks, hardlinks, bombs) before invoking tar -xzf', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-tar-test-'));
+    const tmpDir = await createTempDir('lmcp-tar-test-');
     try {
       const fakeTgz = path.join(tmpDir, 'sample.tar.gz');
       await writeFile(fakeTgz, 'stub');
@@ -373,7 +374,7 @@ describe('Local Download Phase 1: portable MDM installer & self-check', () => {
   });
 
   it('verifies SHA-256 checksums, strips bundled data/, flattens wrapper folder, and records version.json', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-install-'));
+    const tmpDir = await createTempDir('lmcp-mdm-install-');
     try {
       const binDir = path.join(tmpDir, 'bin', 'mdm');
       const zipBuf = buildTestZip([
@@ -521,7 +522,7 @@ describe('mdm-installer branch coverage', () => {
   });
 
   it('covers installMdmPortable latest-version and checksum fetch error branches', async () => {
-    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-inst-'));
+    const rawTmp = await createTempDir('lmcp-mdm-inst-');
     const tmpDir = await realpath(rawTmp);
     try {
       // Latest lookup returns 500

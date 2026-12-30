@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { validateMountPathSafety } from '../../src/shared/path-safety.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('validateMountPathSafety', () => {
   it('blocks empty paths, NUL bytes, filesystem roots, OS system dirs, and UNC roots', () => {
@@ -38,7 +38,7 @@ describe('validateMountPathSafety', () => {
 
   it('blocks ~/.local-mcp and raw home even when homeDir contains a symlink', async (t) => {
     if (process.platform === 'win32') return;
-    const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-path-safety-')));
+    const base = await createTempDir('lmcp-path-safety-', t);
     t.after(() => rm(base, { recursive: true, force: true }));
 
     const realHome = path.join(base, 'real-home');

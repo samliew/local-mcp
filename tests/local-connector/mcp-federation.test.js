@@ -2,7 +2,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   McpFederationManager,
@@ -23,16 +22,14 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
+
 /** @param {any} res */
 function parseToolResult(res) {
   if (res && Array.isArray(res.content) && res.content[0]?.text) {
     return JSON.parse(res.content[0].text);
   }
   return res;
-}
-
-function createTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-fed-test-'));
 }
 
 /**
@@ -171,8 +168,8 @@ describe('ConnectionStore MCP federation validation', () => {
   /** @type {ConnectionStore} */
   let connStore;
 
-  beforeEach(() => {
-    tmpDir = createTempDir();
+  beforeEach(async () => {
+    tmpDir = await createTempDir('lmcp-fed-test-');
     settingsStore = new SettingsStore(path.join(tmpDir, 'settings.json'));
     connStore = new ConnectionStore({ settingsStore });
   });
@@ -249,7 +246,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
   let mock;
 
   beforeEach(async () => {
-    tmpDir = createTempDir();
+    tmpDir = await createTempDir('lmcp-fed-test-');
     settingsStore = new SettingsStore(path.join(tmpDir, 'settings.json'));
     approvalQueue = new ApprovalQueue();
     auditLog = new AuditLog({ maxEntries: 100 });
@@ -368,7 +365,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       { connectionId: 'github-mcp', toolName: 'create_issue', arguments: { title: 'Approved Issue' } },
       { scopes: ['connector:write'] }
     );
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => approvalQueue.getPending().length === 1);
     const pending = approvalQueue.getPending();
     assert.equal(pending.length, 1);
     approvalQueue.decide(pending[0].id, true);
@@ -488,10 +485,10 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
 });
 
 describe('McpFederationManager guarded fetch & scope checks', () => {
-  it('wraps pinnedFetch plain objects into Web Response and strips custom apiKey headers cross-origin', async () => {
+  it('wraps pinnedFetch plain objects into Web Response and strips custom apiKey headers cross-origin', async (t) => {
     /** @type {any[]} */
     const seen = [];
-    const tmpDir = createTempDir();
+    const tmpDir = await createTempDir('lmcp-fed-test-', t);
     try {
       const settingsStore = new SettingsStore(path.join(tmpDir, 'config.json'));
       await settingsStore.load();
@@ -537,8 +534,8 @@ describe('McpFederationManager guarded fetch & scope checks', () => {
     }
   });
 
-  it('prevents foo vs foo-bar prefix collisions, fails closed when unmatched, and forwards isEnforceRemoteTargetOptIn/clientIp/grantable', async () => {
-    const tmpDir = createTempDir();
+  it('prevents foo vs foo-bar prefix collisions, fails closed when unmatched, and forwards isEnforceRemoteTargetOptIn/clientIp/grantable', async (t) => {
+    const tmpDir = await createTempDir('lmcp-fed-test-', t);
     try {
       const settingsStore = new SettingsStore(path.join(tmpDir, 'config.json'));
       await settingsStore.load();

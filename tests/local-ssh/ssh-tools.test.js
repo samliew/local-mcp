@@ -1,14 +1,14 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { LocalSshService } from '../../src/local-ssh/service.js';
 import { ManagedSshClient } from '../../src/local-ssh/ssh-client.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { SettingsStore } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Creates a fake ssh2 Client that supports exec, sftp, and forwardOut (ProxyJump).
@@ -79,7 +79,7 @@ function makeFakeSshClient(behavior = {}) {
 
 describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safety', () => {
   it('omits sshSecrets from SettingsStore.getPublic() while persisting them in get()', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-sec-'));
+    const tmpDir = await createTempDir('lmcp-ssh-sec-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const svc = new LocalSshService({ enabled: true, settingsStore: store });
@@ -105,7 +105,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('enforces operator approval via _buildToolContext on ssh_exec and blocks when denied', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-appr-'));
+    const tmpDir = await createTempDir('lmcp-ssh-appr-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       await store.update({
@@ -157,7 +157,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('filters remote callers out of Local-only hosts in ssh_panel_state', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-rem-'));
+    const tmpDir = await createTempDir('lmcp-ssh-rem-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const svc = new LocalSshService({
@@ -194,7 +194,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('preserves binary bytes intact during ssh_download_file via sftpReadBytes', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-bin-'));
+    const tmpDir = await createTempDir('lmcp-ssh-bin-');
     try {
       const mountDir = path.join(tmpDir, 'work');
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
@@ -248,7 +248,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('pools ProxyJump bastion connection across execs, keeps it alive during exec, and closes it on closeAll()', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-jump-'));
+    const tmpDir = await createTempDir('lmcp-ssh-jump-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const svc = new LocalSshService({ enabled: true, settingsStore: store });
@@ -309,7 +309,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('evicts pooled ProxyJump bastion on error/close and exposes keepalive, Win32 agent pipe, and tunnel/pool telemetry', async (t) => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-pool-'));
+    const tmpDir = await createTempDir('lmcp-ssh-pool-');
     t.after(() => rm(tmpDir, { recursive: true, force: true }));
     const store = new SettingsStore(path.join(tmpDir, 'config.json'));
     /** @type {Array<Record<string, unknown>>} */
@@ -394,7 +394,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('re-checks host authorisation after approval on ssh_exec (CODE-07)', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-toctou-'));
+    const tmpDir = await createTempDir('lmcp-ssh-toctou-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       await store.update({ services: /** @type {any} */ ({ ssh: { allowAiCommands: true } }) });
@@ -434,7 +434,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('rejects oversized ssh_upload_file before reading file contents (CODE-03)', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-size-'));
+    const tmpDir = await createTempDir('lmcp-ssh-size-');
     try {
       const { mkdir, truncate, writeFile } = await import('node:fs/promises');
       const mountDir = path.join(tmpDir, 'mount');
