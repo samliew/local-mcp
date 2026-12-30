@@ -10,6 +10,8 @@ async function loadSharp() {
   return (await (_sharpModPromise ??= import('sharp'))).default;
 }
 import { z } from 'zod';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { createTtlCache } from '../shared/cache.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import {
@@ -19,10 +21,39 @@ import {
   computeFrameHash,
   physicalToImagePoint,
 } from './capture-helpers.js';
-import { findMatchingUiNodes, queryOsUiTree } from './ui-tree.js';
+import { findMatchingUiNodes, invalidateUiTreeCache, queryOsUiTree } from './ui-tree.js';
 import { focusWindowWin32, listWindowsWin32, queryActiveWindowWin32, resizeWindowWin32 } from './win32-window.js';
 
 const execFileAsync = promisify(execFile);
+
+const CAPTURE_TIMEOUT_MS = 10_000;
+const OCR_WORKER_INIT_TIMEOUT_MS = 20_000;
+const OCR_RECOGNIZE_TIMEOUT_MS = 30_000;
+
+/**
+ * Races a promise against a bounded timeout, clearing the timer in `finally`
+ * without calling `.unref()` so the awaited promise settles reliably.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} timeoutMs
+ * @param {string} label
+ * @returns {Promise<T>}
+ */
+async function withTimeout(promise, timeoutMs, label) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms.`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /**
  * Default OS active-window query (returns `{ supported: false }` if unavailable).
@@ -139,7 +170,10 @@ function withDisplayCache(rawListDisplays) {
   return fn;
 }
 
-async function loadScreenshotDesktop() {
+/** @type {Promise<{ capture: (opts?: Record<string, unknown>) => Promise<Buffer>, listDisplays: () => Promise<unknown[]> }> | null} */
+let _screenshotProviderPromise = null;
+
+async function _initScreenshotDesktop() {
   try {
     const nodeScreenshotsPkg = 'node-screenshots';
     const ns = /** @type {any} */ (await import(nodeScreenshotsPkg));
@@ -164,18 +198,26 @@ async function loadScreenshotDesktop() {
             if (!Array.isArray(monitors) || monitors.length === 0) {
               throw new Error('No displays detected by node-screenshots.');
             }
-            const target =
-              opts.screen !== undefined
-                ? (monitors.find(
-                    (/** @type {any} */ m, /** @type {number} */ idx) =>
-                      String(typeof m.id === 'function' ? m.id() : (m.id ?? idx)) === String(opts.screen)
-                  ) ?? monitors[0])
-                : (monitors.find((/** @type {any} */ m) =>
-                    typeof m.isPrimary === 'function' ? m.isPrimary() : m.isPrimary
-                  ) ?? monitors[0]);
+            let target;
+            if (opts.screen !== undefined) {
+              target = monitors.find(
+                (/** @type {any} */ m, /** @type {number} */ idx) =>
+                  String(typeof m.id === 'function' ? m.id() : (m.id ?? idx)) === String(opts.screen)
+              );
+              if (!target) {
+                throw new Error(`Display "${opts.screen}" was not found.`);
+              }
+            } else {
+              target =
+                monitors.find((/** @type {any} */ m) =>
+                  typeof m.isPrimary === 'function' ? m.isPrimary() : m.isPrimary
+                ) ?? monitors[0];
+            }
             const img =
-              typeof target.captureImage === 'function' ? await target.captureImage() : target.captureImageSync();
-            return Buffer.from(await img.toPng());
+              typeof target.captureImage === 'function'
+                ? await withTimeout(target.captureImage(), CAPTURE_TIMEOUT_MS, 'Screen capture')
+                : target.captureImageSync();
+            return Buffer.from(await withTimeout(img.toPng(), CAPTURE_TIMEOUT_MS, 'Screen capture encode'));
           } catch (err) {
             listDisplays.invalidate();
             throw err;
@@ -195,7 +237,7 @@ async function loadScreenshotDesktop() {
   return {
     capture: async (/** @type {Record<string, unknown>} */ opts = {}) => {
       try {
-        return await fn(opts);
+        return await withTimeout(fn(opts), CAPTURE_TIMEOUT_MS, 'Screen capture');
       } catch (err) {
         cachedList.invalidate();
         throw err;
@@ -203,6 +245,16 @@ async function loadScreenshotDesktop() {
     },
     listDisplays: cachedList,
   };
+}
+
+function loadScreenshotDesktop() {
+  if (!_screenshotProviderPromise) {
+    _screenshotProviderPromise = _initScreenshotDesktop().catch((err) => {
+      _screenshotProviderPromise = null;
+      throw err;
+    });
+  }
+  return _screenshotProviderPromise;
 }
 
 /**
@@ -486,7 +538,11 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
   let entry = _ocrWorkerPool.get(language);
   if (!entry) {
     const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
-    const workerPromise = import('tesseract.js').then(({ createWorker }) => createWorker(language, 1, { cachePath }));
+    const workerPromise = withTimeout(
+      import('tesseract.js').then(({ createWorker }) => createWorker(language, 1, { cachePath })),
+      OCR_WORKER_INIT_TIMEOUT_MS,
+      `OCR worker init (${language})`
+    );
     entry = { workerPromise, queue: Promise.resolve(), idleTimer: null };
     _ocrWorkerPool.set(language, entry);
   }
@@ -510,7 +566,11 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
         // Fall back to original buffer if sharp cannot decode synthetic/raw test inputs.
       }
       const worker = await activeEntry.workerPromise;
-      const res = await worker.recognize(ocrInput);
+      const res = await withTimeout(
+        worker.recognize(ocrInput),
+        OCR_RECOGNIZE_TIMEOUT_MS,
+        `OCR recognize (${language})`
+      );
       return {
         text: String(res.data?.text ?? '').trim(),
         confidence: Number(res.data?.confidence ?? 0),
@@ -520,12 +580,7 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
       if (_ocrWorkerPool.get(language) === activeEntry) {
         _ocrWorkerPool.delete(language);
       }
-      try {
-        const worker = await activeEntry.workerPromise;
-        await worker.terminate();
-      } catch {
-        // Ignore cleanup failure.
-      }
+      void activeEntry.workerPromise.then((w) => w.terminate()).catch(() => {});
       throw err;
     } finally {
       if (_ocrWorkerPool.get(language) === activeEntry) {
@@ -601,8 +656,9 @@ export function createDesktopTools(providers = {}) {
       handler: async (args) => {
         const raw = await clip.read();
         const maxChars = Math.min(128_000, Math.max(100, Number(args.maxChars) || 32_000));
+        const redacted = redactInlineCredentials(raw.slice(0, maxChars));
         return {
-          text: raw.slice(0, maxChars),
+          text: redacted,
           length: raw.length,
           truncated: raw.length > maxChars,
         };
@@ -994,7 +1050,11 @@ export function createDesktopTools(providers = {}) {
         if (!/^[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*$/.test(lang)) {
           throw new Error(`Invalid Tesseract language code "${lang}".`);
         }
-        return recognizeImage(rawBuf, lang);
+        const ocrRes = await recognizeImage(rawBuf, lang);
+        return {
+          ...ocrRes,
+          text: redactInlineCredentials(String(ocrRes.text ?? '')),
+        };
       },
     },
     {
@@ -1031,33 +1091,26 @@ export function createDesktopTools(providers = {}) {
         if (sec.readOnly) {
           throw new Error('Tool "window_focus" is blocked: Local Desktop is in Read-Only mode.');
         }
-        if (sec.allowWindowControl === false) {
+        if (!sec.allowWindowControl) {
           throw new Error('Window control is disabled in Local Desktop settings.');
         }
         const useElevatedWindow =
           process.platform === 'win32' &&
           Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
           ctx.elevatedHelper.getStatus?.().method !== 'direct';
-        if (ctx.approvalRequired !== false && !ctx.requestApproval) {
-          throw new Error('Tool "window_focus" requires operator approval, but approval queue is unavailable.');
-        }
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval(
-            'window_focus',
-            { id: args.id, title: args.title },
-            useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined
-          );
-          if (decision && decision.approved === false) {
-            throw new Error(decision.reason || 'window_focus denied by operator.');
-          }
-          const liveSec = ctx.getDesktopSecurity();
-          if (liveSec.readOnly) {
-            throw new Error('Tool "window_focus" is blocked: Local Desktop is now in Read-Only mode.');
-          }
-          if (liveSec.allowWindowControl === false) {
-            throw new Error('Tool "window_focus" is blocked: Window control was disabled while awaiting approval.');
-          }
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'window_focus',
+          summary: { id: args.id, title: args.title },
+          opts: useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined,
+          allowMissingApproval: ctx.approvalRequired === false,
+          getReadOnly: () => Boolean(ctx.getDesktopSecurity().readOnly),
+          revalidate: () => {
+            if (!ctx.getDesktopSecurity().allowWindowControl) {
+              throw new Error('Tool "window_focus" is blocked: Window control was disabled while awaiting approval.');
+            }
+          },
+        });
         if (useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')) {
           return ctx.elevatedHelper.request(
             'desktop.window.focus',
@@ -1108,40 +1161,33 @@ export function createDesktopTools(providers = {}) {
         if (sec.readOnly) {
           throw new Error('Tool "window_resize" is blocked: Local Desktop is in Read-Only mode.');
         }
-        if (sec.allowWindowControl === false) {
+        if (!sec.allowWindowControl) {
           throw new Error('Window control is disabled in Local Desktop settings.');
         }
         const useElevatedWindow =
           process.platform === 'win32' &&
           Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
           ctx.elevatedHelper.getStatus?.().method !== 'direct';
-        if (ctx.approvalRequired !== false && !ctx.requestApproval) {
-          throw new Error('Tool "window_resize" requires operator approval, but approval queue is unavailable.');
-        }
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval(
-            'window_resize',
-            {
-              id: args.id,
-              title: args.title,
-              x: args.x,
-              y: args.y,
-              width: args.width,
-              height: args.height,
-            },
-            useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined
-          );
-          if (decision && decision.approved === false) {
-            throw new Error(decision.reason || 'window_resize denied by operator.');
-          }
-          const liveSec = ctx.getDesktopSecurity();
-          if (liveSec.readOnly) {
-            throw new Error('Tool "window_resize" is blocked: Local Desktop is now in Read-Only mode.');
-          }
-          if (liveSec.allowWindowControl === false) {
-            throw new Error('Tool "window_resize" is blocked: Window control was disabled while awaiting approval.');
-          }
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'window_resize',
+          summary: {
+            id: args.id,
+            title: args.title,
+            x: args.x,
+            y: args.y,
+            width: args.width,
+            height: args.height,
+          },
+          opts: useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined,
+          allowMissingApproval: ctx.approvalRequired === false,
+          getReadOnly: () => Boolean(ctx.getDesktopSecurity().readOnly),
+          revalidate: () => {
+            if (!ctx.getDesktopSecurity().allowWindowControl) {
+              throw new Error('Tool "window_resize" is blocked: Window control was disabled while awaiting approval.');
+            }
+          },
+        });
         if (useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')) {
           return ctx.elevatedHelper.request(
             'desktop.window.resize',
@@ -1257,7 +1303,7 @@ export function createDesktopTools(providers = {}) {
                 const MAX_CLIP = 64 * 1024;
                 const truncated = text.length > MAX_CLIP;
                 out.clipboard = {
-                  text: truncated ? text.slice(0, MAX_CLIP) : text,
+                  text: redactInlineCredentials(truncated ? text.slice(0, MAX_CLIP) : text),
                   length: text.length,
                   ...(truncated ? { truncated: true } : {}),
                 };
@@ -1285,6 +1331,8 @@ export function createDesktopTools(providers = {}) {
                 .then(async (rawBuf) => {
                   let outBuf = rawBuf;
                   let hashInput = rawBuf;
+                  let imgWidth = snapMaxWidth;
+                  let imgHeight = 0;
                   try {
                     const sharpFn = await loadSharp();
                     const pipe = sharpFn(rawBuf).resize({ width: snapMaxWidth, withoutEnlargement: true });
@@ -1294,8 +1342,11 @@ export function createDesktopTools(providers = {}) {
                         : fmt === 'webp'
                           ? pipe.webp({ quality: 75, effort: 2 })
                           : pipe.jpeg({ quality: 80, mozjpeg: false });
-                    outBuf = await encoded.toBuffer();
+                    const res = await encoded.toBuffer({ resolveWithObject: true });
+                    outBuf = res.data;
                     hashInput = outBuf;
+                    imgWidth = Number(res.info?.width) || snapMaxWidth;
+                    imgHeight = Number(res.info?.height) || 0;
                   } catch {
                     // Fall back to raw buffer when sharp cannot decode synthetic test buffers.
                   }
@@ -1308,17 +1359,17 @@ export function createDesktopTools(providers = {}) {
                   }
                   lastFrameByKey.set(snapKey, {
                     frameHash,
-                    width: snapMaxWidth,
-                    height: 0,
+                    width: imgWidth,
+                    height: imgHeight,
                     format: fmt,
                     bytes: outBuf.length,
                     viewport: {
                       physicalLeft: 0,
                       physicalTop: 0,
-                      physicalWidth: 0,
-                      physicalHeight: 0,
-                      imageWidth: snapMaxWidth,
-                      imageHeight: 0,
+                      physicalWidth: imgWidth,
+                      physicalHeight: imgHeight,
+                      imageWidth: imgWidth,
+                      imageHeight: imgHeight,
                       scaleX: 1,
                       scaleY: 1,
                     },
@@ -1407,21 +1458,28 @@ export function createDesktopTools(providers = {}) {
           throw new Error('Window control is disabled in Local Desktop settings.');
         }
         const operations = Array.isArray(args.operations) ? args.operations : [];
-        if (ctx.approvalRequired !== false && !ctx.requestApproval) {
-          throw new Error('Tool "window_batch_manage" requires operator approval, but approval queue is unavailable.');
-        }
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('window_batch_manage', {
+        const useElevatedWindow =
+          process.platform === 'win32' &&
+          Boolean(ctx?.elevatedHelper?.hasCapability?.('desktop.window')) &&
+          ctx.elevatedHelper.getStatus?.().method !== 'direct';
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'window_batch_manage',
+          summary: {
             count: operations.length,
             operations,
-          });
-          if (decision && decision.approved === false) {
-            throw new Error(decision.reason || 'window_batch_manage denied by operator.');
-          }
-          if (ctx.getDesktopSecurity().readOnly) {
-            throw new Error('Tool "window_batch_manage" is blocked: Local Desktop is now in Read-Only mode.');
-          }
-        }
+          },
+          opts: useElevatedWindow ? { elevated: true, badge: 'ADMINISTRATOR', grantable: false } : undefined,
+          allowMissingApproval: ctx.approvalRequired === false,
+          getReadOnly: () => Boolean(ctx.getDesktopSecurity().readOnly),
+          revalidate: () => {
+            if (!ctx.getDesktopSecurity().allowWindowControl) {
+              throw new Error(
+                'Tool "window_batch_manage" is blocked: Window control was disabled while awaiting approval.'
+              );
+            }
+          },
+        });
 
         const stopOnError = args.stopOnError === true;
         /** @type {Array<Record<string, unknown>>} */
@@ -1433,23 +1491,35 @@ export function createDesktopTools(providers = {}) {
           const op = /** @type {Record<string, unknown>} */ (operations[i]);
           try {
             if (op.action === 'focus') {
-              const res = await winProvider.focus({
+              const payload = {
                 ...(op.id ? { id: String(op.id) } : {}),
                 ...(op.title ? { title: String(op.title) } : {}),
-                ...(ctx?.signal ? { signal: ctx.signal } : {}),
-              });
+              };
+              const res =
+                useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')
+                  ? await ctx.elevatedHelper.request('desktop.window.focus', payload, { signal: ctx?.signal })
+                  : await winProvider.focus({
+                      ...payload,
+                      ...(ctx?.signal ? { signal: ctx.signal } : {}),
+                    });
               succeeded += 1;
               results.push({ index: i, action: 'focus', ok: true, result: res });
             } else {
-              const res = await winProvider.resize({
+              const payload = {
                 ...(op.id ? { id: String(op.id) } : {}),
                 ...(op.title ? { title: String(op.title) } : {}),
                 x: Number(op.x),
                 y: Number(op.y),
                 width: Number(op.width),
                 height: Number(op.height),
-                ...(ctx?.signal ? { signal: ctx.signal } : {}),
-              });
+              };
+              const res =
+                useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')
+                  ? await ctx.elevatedHelper.request('desktop.window.resize', payload, { signal: ctx?.signal })
+                  : await winProvider.resize({
+                      ...payload,
+                      ...(ctx?.signal ? { signal: ctx.signal } : {}),
+                    });
               succeeded += 1;
               results.push({ index: i, action: 'resize', ok: true, result: res });
             }
@@ -1516,6 +1586,13 @@ export function createDesktopTools(providers = {}) {
         required: ['text'],
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getDesktopSecurity();
+        if (sec.readOnly) {
+          throw new Error('Tool "desktop_click_text" is blocked: Local Desktop is in Read-Only mode.');
+        }
+        if (!sec.allowDesktopInput) {
+          throw new Error('Desktop input automation is disabled in Local Desktop settings.');
+        }
         const text = String(args.text || '').trim();
         if (!text) throw new Error('text is required.');
         const matchMode = args.matchMode === 'exact' ? 'exact' : 'contains';
@@ -1538,14 +1615,29 @@ export function createDesktopTools(providers = {}) {
           };
         }
         const target = matches[0];
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval(
-            'desktop_click_text',
-            `Click "${target.name}" (${target.role}) at (${target.x}, ${target.y})`
-          );
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied desktop_click_text.');
-        }
-        const inputProvider = /** @type {any} */ (providers).input ?? /** @type {any} */ (ctx)?.input;
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'desktop_click_text',
+          summary: {
+            text,
+            matchMode,
+            button,
+            target: target.name,
+            role: target.role,
+            x: target.x,
+            y: target.y,
+          },
+          allowMissingApproval: ctx.approvalRequired === false,
+          getReadOnly: () => Boolean(ctx.getDesktopSecurity().readOnly),
+          revalidate: () => {
+            if (!ctx.getDesktopSecurity().allowDesktopInput) {
+              throw new Error(
+                'Tool "desktop_click_text" is blocked: Desktop input automation was disabled while awaiting approval.'
+              );
+            }
+          },
+        });
+        const inputProvider = /** @type {any} */ (providers).input ?? /** @type {any} */ (ctx)?.inputAdapter;
         if (!inputProvider) {
           throw new Error('Desktop input provider is not available.');
         }
@@ -1555,8 +1647,9 @@ export function createDesktopTools(providers = {}) {
           button: button === 'right' ? 'right' : 'left',
           x: target.x,
           y: target.y,
-          coordMode: 'screen',
+          coordinateSpace: 'screen',
         });
+        invalidateUiTreeCache();
         return { ok: true, clicked: true, ambiguous: false, matchCount: 1, target };
       },
     },

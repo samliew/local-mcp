@@ -2,7 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { formatApprovalArgsSummary } from '../shared/audit-log.js';
+import { formatApprovalArgsSummary, redactInlineCredentials } from '../shared/audit-log.js';
 import { McpServiceBase, createPanelHtmlLoader } from '../shared/mcp-service-base.js';
 import { PtyManager, defaultShell } from './pty-manager.js';
 import { PtySupervisorClient } from './pty-supervisor.js';
@@ -38,6 +38,7 @@ export class LocalTerminalService extends McpServiceBase {
    *   allowedShells?: string[],
    *   presets?: import('./tools.js').TerminalPreset[],
    *   addPreset?: (preset: import('./tools.js').TerminalPreset) => Promise<void> | void,
+   *   deletePreset?: (id: string) => Promise<boolean> | boolean,
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
@@ -107,7 +108,12 @@ export class LocalTerminalService extends McpServiceBase {
         deletePreset: async (id) => {
           const idx = this.presets.findIndex((p) => p.id === id);
           if (idx === -1) return false;
-          this.presets.splice(idx, 1);
+          if (options.deletePreset) {
+            const persisted = await options.deletePreset(id);
+            if (persisted === false) return false;
+          }
+          const curIdx = this.presets.findIndex((p) => p.id === id);
+          if (curIdx !== -1) this.presets.splice(curIdx, 1);
           this.notifyToolsListChanged();
           return true;
         },
@@ -448,7 +454,11 @@ export class LocalTerminalService extends McpServiceBase {
       if (!m) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid terminal resource URI.' } };
       try {
         const read = this.pty.readSession(decodeURIComponent(m[1]), { strip: true });
-        return { jsonrpc: '2.0', id, result: { contents: [{ uri, mimeType: 'text/plain', text: read.output }] } };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { contents: [{ uri, mimeType: 'text/plain', text: redactInlineCredentials(read.output) }] },
+        };
       } catch (err) {
         return {
           jsonrpc: '2.0',

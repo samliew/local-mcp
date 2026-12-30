@@ -235,6 +235,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       meshctrlClient: client,
       approvalQueue,
       approvalTimeoutMs: 500,
+      allowDesktopInput: true,
       auditLog,
       providers: {
         window: {

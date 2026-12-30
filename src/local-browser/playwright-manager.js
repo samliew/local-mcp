@@ -13,6 +13,7 @@ import { redactInlineCredentials } from '../shared/audit-log.js';
 import { redactToken } from '../shared/keyring-store.js';
 import { processRegistry } from '../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
+import { startEgressProxy } from './egress-proxy.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -38,6 +39,8 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {import('../shared/config.js').BrowserEngine} [browserEngine]
  * @property {string | null} [cdpEndpoint]
  * @property {boolean} [allowRemoteCdp]
+ * @property {boolean} [blockInternalUrls]
+ * @property {() => { blockedDomains?: string[], allowedDomains?: string[] } | null | undefined} [getPolicy]
  * @property {'standard' | 'reduced-fingerprint'} [stealthPreset]
  * @property {string | null} [storageStatePath]
  * @property {string} profileDir
@@ -538,19 +541,40 @@ export function buildPlaywrightArgs(options) {
     }
   }
 
+  const BLOCKED_EXTRA_FLAGS = new Set([
+    '--host',
+    '--port',
+    '--cdp-endpoint',
+    '--user-data-dir',
+    '--storage-state',
+    '--output-dir',
+    '--executable-path',
+    '--browser',
+    '--init-script',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--proxy-server',
+    '--allowed-origins',
+  ]);
   for (let i = 0; i < options.playwrightExtraArgs.length; i++) {
     const token = options.playwrightExtraArgs[i];
     if (/[\r\n\0]/.test(token)) {
       throw new Error('Extra Playwright arguments must not contain newline or NUL characters.');
     }
-    if (token === '--host' || token.startsWith('--host=')) {
-      throw new Error('Overriding --host in extra Playwright args is forbidden; loopback 127.0.0.1 is mandatory.');
-    }
-    if (token === '--port' || token.startsWith('--port=')) {
-      throw new Error('Overriding --port in extra Playwright args is forbidden; managed port is mandatory.');
-    }
-    if (token === '--cdp-endpoint' || token.startsWith('--cdp-endpoint=')) {
-      throw new Error('Overriding --cdp-endpoint in extra Playwright args is forbidden; use the managed CDP setting.');
+    const flagName = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
+    if (BLOCKED_EXTRA_FLAGS.has(flagName)) {
+      if (flagName === '--host') {
+        throw new Error('Overriding --host in extra Playwright args is forbidden; loopback 127.0.0.1 is mandatory.');
+      }
+      if (flagName === '--port') {
+        throw new Error('Overriding --port in extra Playwright args is forbidden; managed port is mandatory.');
+      }
+      if (flagName === '--cdp-endpoint') {
+        throw new Error(
+          'Overriding --cdp-endpoint in extra Playwright args is forbidden; use the managed CDP setting.'
+        );
+      }
+      throw new Error(`Passing ${flagName} in extra Playwright args is forbidden for security confinement.`);
     }
     if (token === '--allowed-hosts') {
       const nextVal = options.playwrightExtraArgs[i + 1];
@@ -705,6 +729,10 @@ export class PlaywrightManager extends EventEmitter {
     this._runningEngine = options.browserEngine ?? 'chrome';
     /** @type {import('../shared/config.js').BrowserMode} */
     this._runningMode = options.browserMode;
+    /** @type {import('../shared/config.js').BrowserMode} */
+    this._requestedMode = options.browserMode;
+    /** @type {{ url: string, port: number, close: () => Promise<void> } | null} */
+    this._egressProxy = null;
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
     /** @type {PlaywrightStatus} */
@@ -768,7 +796,7 @@ export class PlaywrightManager extends EventEmitter {
       if (extToken) {
         cleaned = redactToken(cleaned, extToken);
       }
-      cleaned = cleaned.trimEnd();
+      cleaned = redactInlineCredentials(cleaned).trimEnd();
       if (!cleaned) continue;
       /** @type {PlaywrightLogLine} */
       const entry = {
@@ -863,7 +891,7 @@ export class PlaywrightManager extends EventEmitter {
     }
     const requestedEngine = this.options.browserEngine ?? 'chrome';
     const engineOrModeChanged =
-      this._runningEngine !== requestedEngine || this._runningMode !== this.options.browserMode;
+      this._runningEngine !== requestedEngine || this._requestedMode !== this.options.browserMode;
     if (this._child && (this._status === 'running' || this._status === 'starting') && !engineOrModeChanged) {
       return;
     }
@@ -894,6 +922,7 @@ export class PlaywrightManager extends EventEmitter {
         );
       }
     }
+    this._requestedMode = this.options.browserMode;
     this._effectiveBrowserMode = effectiveBrowserMode;
     this._runningEngine = requestedEngine;
     this._runningMode = effectiveBrowserMode;
@@ -903,6 +932,20 @@ export class PlaywrightManager extends EventEmitter {
       browserMode: effectiveBrowserMode,
       browserEngine: requestedEngine,
     });
+
+    if (this.options.blockInternalUrls && effectiveBrowserMode !== 'cdp' && effectiveBrowserMode !== 'extension') {
+      if (this._egressProxy) {
+        await this._egressProxy.close().catch(() => {});
+        this._egressProxy = null;
+      }
+      this._egressProxy = await startEgressProxy({
+        getPolicy: this.options.getPolicy,
+      });
+      pwArgs.push(`--proxy-server=${this._egressProxy.url}`);
+    } else if (this._egressProxy) {
+      await this._egressProxy.close().catch(() => {});
+      this._egressProxy = null;
+    }
 
     // Wait briefly if a just-stopped local process is releasing the loopback socket on Windows.
     let portBusy = await isLoopbackPortOpen(this.options.port);
@@ -1220,6 +1263,11 @@ export class PlaywrightManager extends EventEmitter {
         this._setStatus(intentionalStop ? 'stopped' : 'crashed', preserveError);
       }
     } finally {
+      if (this._egressProxy) {
+        const ep = this._egressProxy;
+        this._egressProxy = null;
+        await ep.close().catch(() => {});
+      }
       this._cleaningUpStartFailure = prevCleaningUp;
       if (!intentionalStop && !this._startAbortRequested) {
         this._stopping = prevStopping;
@@ -1332,13 +1380,25 @@ export class PlaywrightManager extends EventEmitter {
    */
   getSnapshot() {
     const browserEngine = this._runningEngine ?? this.options.browserEngine ?? 'chrome';
+    let safeCdpEndpoint = this.options.cdpEndpoint ?? null;
+    if (safeCdpEndpoint) {
+      try {
+        const parsed = new URL(safeCdpEndpoint);
+        parsed.username = '';
+        parsed.password = '';
+        parsed.search = '';
+        safeCdpEndpoint = parsed.toString();
+      } catch {
+        safeCdpEndpoint = redactInlineCredentials(safeCdpEndpoint);
+      }
+    }
     return {
       status: this._status,
       pid: this._child?.pid ?? null,
       port: this.options.port,
       browserMode: this._effectiveBrowserMode,
       browserEngine,
-      cdpEndpoint: this.options.cdpEndpoint ?? null,
+      cdpEndpoint: safeCdpEndpoint,
       capabilities: getBrowserCapabilities(browserEngine, this._effectiveBrowserMode),
       autoRestart: this.autoRestart,
       restartCount: this._restartCount,

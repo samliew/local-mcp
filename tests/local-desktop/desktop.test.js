@@ -253,6 +253,7 @@ test('Wave 2: LocalDesktopService supports screen_ocr and window_list/focus/resi
   const calls = [];
   const svc = new LocalDesktopService({
     approvalRequired: false,
+    allowDesktopInput: true,
     providers: {
       screenshot: {
         listDisplays: async () => [{ id: 0 }],

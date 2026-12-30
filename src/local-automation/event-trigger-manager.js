@@ -1,8 +1,11 @@
 // @ts-check
+import path from 'node:path';
+import pLimit from 'p-limit';
 import { sharedEventBus } from '../shared/internal-event-bus.js';
 
 const DEFAULT_SELF_LOOP_COOLDOWN_MS = 3_000;
 const MAX_CONCURRENT_TRIGGERED_RUNS = 3;
+const MAX_RECENT_OUTPUTS = 512;
 
 /**
  * Manages event-driven `Local Automation` workflow triggers (`file_watch`, `download_complete`,
@@ -42,13 +45,31 @@ export class AutomationEventTriggerManager {
   }
 
   /**
+   * Opportunistically prunes expired entries from `_recentOutputs` and enforces a hard size cap.
+   *
+   * @param {number} [now]
+   */
+  _pruneRecentOutputs(now = Date.now()) {
+    for (const [k, exp] of this._recentOutputs.entries()) {
+      if (exp <= now) this._recentOutputs.delete(k);
+    }
+    while (this._recentOutputs.size > MAX_RECENT_OUTPUTS) {
+      const oldest = this._recentOutputs.keys().next().value;
+      if (oldest === undefined) break;
+      this._recentOutputs.delete(oldest);
+    }
+  }
+
+  /**
    * Marks a path/mount as recently written by a workflow so immediate `file_watch` echoes are suppressed.
    *
    * @param {string} workflowId
    * @param {string} key
    */
   recordOwnOutput(workflowId, key) {
-    this._recentOutputs.set(`${workflowId}::${key}`, Date.now() + this._selfLoopCooldownMs);
+    const now = Date.now();
+    this._pruneRecentOutputs(now);
+    this._recentOutputs.set(`${workflowId}::${key}`, now + this._selfLoopCooldownMs);
   }
 
   /**
@@ -66,7 +87,7 @@ export class AutomationEventTriggerManager {
   }
 
   /**
-   * Stops listening and clears pending debounce timers.
+   * Stops listening and clears pending debounce timers and self-loop tracking state.
    */
   stop() {
     this._started = false;
@@ -74,20 +95,32 @@ export class AutomationEventTriggerManager {
     this._unsubs = [];
     for (const timer of this._debounceTimers.values()) clearTimeout(timer);
     this._debounceTimers.clear();
+    this._recentOutputs.clear();
   }
 
   /**
    * @param {Record<string, unknown>} payload
    */
   _handleFileWatch(payload) {
+    if (this._isReadOnly()) return;
     const mount = String(payload.mount || '');
     const relPath = String(payload.relPath || payload.path || '');
+    const normalizedRelPath = relPath.replace(/\\/g, '/');
+    const eventType = typeof payload.eventType === 'string' ? payload.eventType : '';
     const now = Date.now();
+    if (this._recentOutputs.size > 0) this._pruneRecentOutputs(now);
 
     for (const wf of this._getWorkflows()) {
       const trig = wf.triggers?.fileWatch;
       if (!wf.enabled || !trig?.enabled) continue;
       if (trig.mount && trig.mount !== mount) continue;
+      if (Array.isArray(trig.events) && trig.events.length > 0 && eventType) {
+        if (!trig.events.includes(/** @type {'add' | 'change' | 'unlink'} */ (eventType))) continue;
+      }
+      if (trig.glob && trig.glob !== '**/*' && typeof path.matchesGlob === 'function') {
+        const pattern = String(trig.glob).replace(/\\/g, '/');
+        if (!path.matchesGlob(normalizedRelPath, pattern)) continue;
+      }
       const loopKey = `${wf.id}::${mount}:${relPath}`;
       const suppressUntil = this._recentOutputs.get(loopKey) ?? 0;
       if (suppressUntil > now) continue;
@@ -110,6 +143,7 @@ export class AutomationEventTriggerManager {
    * @param {Record<string, unknown>} payload
    */
   _handleDownload(status, payload) {
+    if (this._isReadOnly()) return;
     for (const wf of this._getWorkflows()) {
       const trig = wf.triggers?.downloadComplete;
       if (!wf.enabled || !trig?.enabled) continue;
@@ -138,14 +172,26 @@ export class AutomationEventTriggerManager {
     if (matched.length === 0) return;
 
     void (async () => {
+      const limit = pLimit(MAX_CONCURRENT_TRIGGERED_RUNS);
+      const settled = await Promise.allSettled(
+        matched.map((item) =>
+          limit(() => this._dispatchWithOutcome(item.wf, 'connector_webhook', payload, item.allowUnattendedWrite))
+        )
+      );
       /** @type {string[]} */
       const errors = [];
       let ranAny = false;
-      for (const item of matched) {
-        const res = await this._dispatchWithOutcome(item.wf, 'connector_webhook', payload, item.allowUnattendedWrite);
+      for (let i = 0; i < settled.length; i += 1) {
+        const entry = settled[i];
+        if (entry.status === 'rejected') {
+          ranAny = true;
+          errors.push(entry.reason instanceof Error ? entry.reason.message : String(entry.reason));
+          continue;
+        }
+        const res = entry.value;
         if (res.skipped) continue;
         ranAny = true;
-        if (!res.ok) errors.push(res.error || `Workflow "${item.wf.id}" failed.`);
+        if (!res.ok) errors.push(res.error || `Workflow "${matched[i].wf.id}" failed.`);
       }
       if (!eventId || !ranAny) return;
       if (errors.length === 0) {

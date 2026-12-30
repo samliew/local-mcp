@@ -35,18 +35,7 @@ const LEGACY_MKDTEMP_SYNC_TESTS = new Set([
 ]);
 // Pre-existing Wave 2 files using optional `if (ctx?.requestApproval)` / `if (deps.requestApproval)`.
 // Remove entries as each service is migrated to `requireApprovalAndRevalidate()`.
-const LEGACY_OPTIONAL_APPROVAL_FILES = new Set([
-  'src/local-browser/state-recipe-tools.js',
-  'src/local-connector/tools.js',
-  'src/local-db/tools.js',
-  'src/local-desktop/tools.js',
-  'src/local-download/tools.js',
-  'src/local-folder/tools/archive-tools.js',
-  'src/local-folder/tools/git-tools.js',
-  'src/local-folder/tools/snapshot-tools.js',
-  'src/local-ssh/tools.js',
-  'src/local-terminal/tools.js',
-]);
+const LEGACY_OPTIONAL_APPROVAL_FILES = new Set([]);
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
 const REQUIRED_ANNOTATIONS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 

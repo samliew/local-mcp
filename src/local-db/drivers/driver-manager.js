@@ -6,6 +6,7 @@ import {
   closeDuckDbPool,
   closeDuckDbPools,
   describeDuckDbTable,
+  executeDuckDbTransaction,
   executeDuckDbWrite,
   explainDuckDb,
   listDuckDbSchemas,
@@ -24,6 +25,7 @@ import {
   closeMysqlPool,
   closeMysqlPools,
   describeMysqlTable,
+  executeMysqlTransaction,
   executeMysqlWrite,
   explainMysql,
   listMysqlSchemas,
@@ -34,6 +36,7 @@ import {
   closePostgresPool,
   closePostgresPools,
   describePostgresTable,
+  executePostgresTransaction,
   executePostgresWrite,
   explainPostgres,
   listPostgresSchemas,
@@ -46,6 +49,8 @@ import {
   explainSqlite,
   listSqliteSchemas,
   querySqlite,
+  resolveSafeSqlitePath,
+  runWithBusyRetry,
   testSqliteConnection,
 } from './sqlite-driver.js';
 
@@ -204,14 +209,35 @@ export function sanitizeAndCapRows(
           64,
           Math.floor((maxOutputBytes - 256) / Math.max(1, Object.keys(cleanRow).length))
         );
+        const truncateUtf8 = (/** @type {string} */ str, /** @type {number} */ budget) => {
+          if (Buffer.byteLength(str, 'utf8') <= budget) return str;
+          let out = '';
+          let used = 0;
+          for (const ch of str) {
+            const cb = Buffer.byteLength(ch, 'utf8');
+            if (used + cb > budget) break;
+            out += ch;
+            used += cb;
+          }
+          return `${out}... [truncated]`;
+        };
         for (const [k, v] of Object.entries(cleanRow)) {
-          if (typeof v === 'string' && Buffer.byteLength(v, 'utf8') > perFieldBudget) {
-            cappedRow[k] = `${v.slice(0, perFieldBudget)}... [truncated]`;
+          if (typeof v === 'string') {
+            cappedRow[k] = truncateUtf8(v, perFieldBudget);
           } else {
-            cappedRow[k] = v;
+            const serialized = JSON.stringify(v);
+            if (serialized && Buffer.byteLength(serialized, 'utf8') > perFieldBudget) {
+              cappedRow[k] = truncateUtf8(serialized, perFieldBudget);
+            } else {
+              cappedRow[k] = v;
+            }
           }
         }
-        outRows.push(cappedRow);
+        if (bytes + Buffer.byteLength(JSON.stringify(cappedRow), 'utf8') + 1 <= maxOutputBytes) {
+          outRows.push(cappedRow);
+        } else {
+          outRows.push({ _truncated: true, _note: 'Single row exceeded maxOutputBytes budget.' });
+        }
       }
       truncated = true;
       break;
@@ -442,69 +468,80 @@ export async function executeDbTransaction(conn, statements, opts = {}) {
   const dryRun = Boolean(opts.dryRun);
 
   if (conn.driver === 'sqlite') {
-    const db = new DatabaseSync(conn.filePath);
-    /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
-    const results = [];
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      for (let i = 0; i < statements.length; i++) {
-        const st = statements[i];
-        const params = Array.isArray(st.params) ? st.params : [];
-        const prepared = db.prepare(st.sql);
+    const safePath = resolveSafeSqlitePath(conn.filePath);
+    if (dryRun) {
+      for (const st of statements) {
         const cls = classifySql(st.sql, { dialect: 'sqlite' });
-        if (cls.kind === 'read' || cls.kind === 'explain') {
-          const rows = prepared.all(.../** @type {any[]} */ (params));
-          results.push({ index: i, rows: rows.length });
-        } else {
-          const info = prepared.run(.../** @type {any[]} */ (params));
-          results.push({ index: i, changes: Number(info.changes ?? 0) });
+        const kw = String(cls.firstKeyword || '').toUpperCase();
+        if (['ATTACH', 'DETACH', 'PRAGMA', 'VACUUM'].includes(kw)) {
+          throw new Error(`Statement "${kw}" cannot be safely rolled back in dryRun mode.`);
         }
       }
-      if (dryRun) {
-        db.exec('ROLLBACK');
-      } else {
-        db.exec('COMMIT');
-      }
-      return { committed: !dryRun, dryRun, statementCount: statements.length, results };
-    } catch (err) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback failure if not in active transaction
-      }
-      throw err;
-    } finally {
-      try {
-        db.close();
-      } catch {
-        // Ignore close error
-      }
     }
+    return runWithBusyRetry(conn.timeoutMs, () => {
+      const db = new DatabaseSync(safePath);
+      /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
+      const results = [];
+      try {
+        const busyMs = Math.max(250, Math.min(30_000, Math.round(conn.timeoutMs || 5_000)));
+        db.exec(`PRAGMA busy_timeout = ${busyMs}`);
+        db.exec('BEGIN IMMEDIATE');
+        for (let i = 0; i < statements.length; i++) {
+          const st = statements[i];
+          const params = Array.isArray(st.params) ? st.params : [];
+          const prepared = db.prepare(st.sql);
+          const cls = classifySql(st.sql, { dialect: 'sqlite' });
+          if (cls.kind === 'read' || cls.kind === 'explain') {
+            const rows = prepared.all(.../** @type {any[]} */ (params));
+            results.push({ index: i, rows: rows.length });
+          } else {
+            const info = prepared.run(.../** @type {any[]} */ (params));
+            results.push({ index: i, changes: Number(info.changes ?? 0) });
+          }
+        }
+        if (dryRun) {
+          db.exec('ROLLBACK');
+        } else {
+          db.exec('COMMIT');
+        }
+        return { committed: !dryRun, dryRun, statementCount: statements.length, results };
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback failure if not in active transaction
+        }
+        throw err;
+      } finally {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+    });
   }
 
-  // Fallback transactional wrapper for DuckDB / Postgres / MySQL via existing driver helpers.
-  /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
-  const results = [];
-  await executeDbWrite(conn, 'BEGIN', []);
-  try {
-    for (let i = 0; i < statements.length; i++) {
-      const st = statements[i];
-      const params = Array.isArray(st.params) ? st.params : [];
-      const cls = classifySql(st.sql, { dialect: conn.driver });
-      if (cls.kind === 'read' || cls.kind === 'explain') {
-        const r = await queryDb(conn, st.sql, { params, maxRows: conn.maxRows });
-        results.push({ index: i, rows: r.rows.length });
-      } else {
-        const r = await executeDbWrite(conn, st.sql, params);
-        results.push({ index: i, changes: Number(r.changes ?? 0) });
-      }
-    }
-    await executeDbWrite(conn, dryRun ? 'ROLLBACK' : 'COMMIT', []);
-    return { committed: !dryRun, dryRun, statementCount: statements.length, results };
-  } catch (err) {
-    await executeDbWrite(conn, 'ROLLBACK', []).catch(() => {});
-    throw err;
+  const annotated = statements.map((st) => {
+    const cls = classifySql(st.sql, { dialect: conn.driver });
+    return {
+      sql: st.sql,
+      params: Array.isArray(st.params) ? st.params : [],
+      isRead: cls.kind === 'read' || cls.kind === 'explain',
+    };
+  });
+
+  if (conn.driver === 'postgres') {
+    return executePostgresTransaction(conn, annotated, { dryRun });
   }
+  if (conn.driver === 'mysql') {
+    return executeMysqlTransaction(conn, annotated, { dryRun });
+  }
+  if (conn.driver === 'duckdb') {
+    return executeDuckDbTransaction(conn, annotated, { dryRun });
+  }
+
+  throw new Error(`Unsupported transaction driver "${conn.driver}".`);
 }
 
 export { classifyRedisCommand };

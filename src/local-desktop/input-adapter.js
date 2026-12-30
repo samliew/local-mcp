@@ -54,6 +54,7 @@ export function validateBatchSteps(steps, opts = {}) {
   if (!Array.isArray(steps) || steps.length === 0) {
     throw new Error('PREFLIGHT_INVALID: Batch must contain at least one step.');
   }
+  const heldModifiers = new Set();
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     if (!step || typeof step !== 'object') {
@@ -122,12 +123,26 @@ export function validateBatchSteps(steps, opts = {}) {
         const key = String(step.key ?? '').trim();
         const mods = Array.isArray(step.modifiers) ? step.modifiers.map(String) : [];
         if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} hotkey requires a key.`);
-        if (isBlockedHotkey(mods, key, { blockAltF4: opts.blockAltF4 })) {
+        const combinedMods = Array.from(new Set([...heldModifiers, ...mods]));
+        if (isBlockedHotkey(combinedMods, key, { blockAltF4: opts.blockAltF4 })) {
           throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
         }
-      } else if (step.action === 'press' || step.action === 'down' || step.action === 'up') {
-        if (!String(step.key ?? '').trim()) {
-          throw new Error(`PREFLIGHT_INVALID: Step ${i} ${step.action} requires a key.`);
+      } else if (step.action === 'down') {
+        const key = String(step.key ?? '').trim();
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} down requires a key.`);
+        if (isBlockedHotkey(Array.from(heldModifiers), key, { blockAltF4: opts.blockAltF4 })) {
+          throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
+        }
+        heldModifiers.add(key.toLowerCase());
+      } else if (step.action === 'up') {
+        const key = String(step.key ?? '').trim();
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} up requires a key.`);
+        heldModifiers.delete(key.toLowerCase());
+      } else if (step.action === 'press') {
+        const key = String(step.key ?? '').trim();
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} press requires a key.`);
+        if (isBlockedHotkey(Array.from(heldModifiers), key, { blockAltF4: opts.blockAltF4 })) {
+          throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
         }
       }
       continue;
@@ -491,7 +506,7 @@ export class DesktopInputAdapter {
   async abortAll() {
     this._activeAbort?.abort();
     this._activeAbort = null;
-    await this.releaseAllHeld();
+    await this._withMutex(() => this.releaseAllHeld());
   }
 
   /**

@@ -1,14 +1,67 @@
 // @ts-check
-import { execFile } from 'node:child_process';
-import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { extractArchiveSafely } from '../../shared/archive-utils.js';
 import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
-const execFileAsync = promisify(execFile);
+const deflateRawAsync = promisify(zlib.deflateRaw);
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
+/**
+ * Reads a regular file safely without following a trailing symlink.
+ *
+ * @param {string} absPath
+ * @returns {Promise<Buffer>}
+ */
+async function readFileNoFollow(absPath) {
+  const fh = await open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new Error(`Archive source is not a regular file: ${absPath}`);
+    }
+    return await fh.readFile();
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Creates a tar.gz archive reading relative file paths from stdin via `-T -`.
+ *
+ * @param {string} outAbsPath
+ * @param {string} rootAbsPath
+ * @param {string[]} relPaths
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+async function runTarCreateFromStdin(outAbsPath, rootAbsPath, relPaths, signal) {
+  await new Promise((resolve, reject) => {
+    const child = spawn('tar', ['-czf', outAbsPath, '-C', rootAbsPath, '-T', '-'], {
+      shell: false,
+      windowsHide: true,
+      env: buildMinimalSubprocessEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      signal,
+    });
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 8192) stderr += String(chunk);
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve(undefined);
+      else reject(new Error(`tar failed with exit code ${code}: ${stderr.trim()}`));
+    });
+    child.stdin?.end(relPaths.join('\n') + '\n', 'utf8');
+  });
+}
 
 const MAX_ARCHIVE_CREATE_FILES = 1_000;
 const MAX_ARCHIVE_CREATE_BYTES = 100 * 1024 * 1024; // 100 MiB
@@ -16,13 +69,13 @@ const MAX_ARCHIVE_EXTRACT_ENTRIES = 2_000;
 const MAX_ARCHIVE_EXTRACT_BYTES = 200 * 1024 * 1024; // 200 MiB
 
 /**
- * Builds a minimal pure-JS `.zip` buffer (deflate/store + CRC32) so `.zip` creation
- * works identically across Windows, macOS, and Linux with zero external binaries.
+ * Builds a minimal pure-JS `.zip` buffer asynchronously (deflate/store + CRC32) so `.zip` creation
+ * works identically across Windows, macOS, and Linux without blocking the event loop.
  *
  * @param {Array<{ name: string, data: Buffer }>} entries
- * @returns {Buffer}
+ * @returns {Promise<Buffer>}
  */
-function buildZipBuffer(entries) {
+async function buildZipBufferAsync(entries) {
   /** @type {Buffer[]} */
   const localParts = [];
   /** @type {Buffer[]} */
@@ -32,7 +85,7 @@ function buildZipBuffer(entries) {
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
     const crc = zlib.crc32(entry.data) >>> 0;
-    const compressed = zlib.deflateRawSync(entry.data);
+    const compressed = /** @type {Buffer} */ (await deflateRawAsync(entry.data));
     const useDeflate = compressed.length < entry.data.length;
     const payload = useDeflate ? compressed : entry.data;
     const method = useDeflate ? 8 : 0;
@@ -183,41 +236,35 @@ export function createArchiveTools() {
           );
         }
 
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval(
-            'archive_create',
-            `${mountName}:${outResolved.relPath} (${acc.files.length} files, ${format})`,
-            { scopeKey: `archive_create:${mountName}` }
-          );
-          if (!decision.approved) {
-            throw new Error(decision.reason || 'Operator denied archive_create.');
-          }
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'archive_create',
+          summary: `${mountName}:${outResolved.relPath} (${acc.files.length} files, ${format})`,
+          opts: { scopeKey: `archive_create:${mountName}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: () => {
+            const liveSec = ctx.getSecurity();
+            if (liveSec.secretGuardEnabled !== false && checkSecretGuard(outResolved.relPath).blocked) {
+              throw new Error('Secret Guard blocked archive_create outputPath after approval.');
+            }
+          },
+        });
 
         await mkdir(path.dirname(outResolved.absPath), { recursive: true });
         if (format === 'zip') {
           const zipEntries = [];
           for (const f of acc.files) {
-            const data = await readFile(f.absPath);
+            const data = await readFileNoFollow(f.absPath);
             zipEntries.push({ name: f.relPath, data });
           }
-          await writeFile(outResolved.absPath, buildZipBuffer(zipEntries));
+          await writeFile(outResolved.absPath, await buildZipBufferAsync(zipEntries));
         } else {
-          const tarArgs = [
-            '-czf',
+          await runTarCreateFromStdin(
             outResolved.absPath,
-            '-C',
             rootResolved.absPath,
-            '--',
-            ...acc.files.map((f) => f.relPath),
-          ];
-          await execFileAsync('tar', tarArgs, {
-            shell: false,
-            windowsHide: true,
-            env: buildMinimalSubprocessEnv(),
-            timeout: 60_000,
-            maxBuffer: 4 * 1024 * 1024,
-          });
+            acc.files.map((f) => f.relPath),
+            ctx.signal
+          );
         }
         const outStat = await stat(outResolved.absPath);
         return {
@@ -237,7 +284,7 @@ export function createArchiveTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description:
-        'Safely extract a .zip, .tar, or .tar.gz archive into a mounted folder with Zip-Slip and size-cap guards.',
+        'Safely extract a .zip, .tar, or .tar.gz archive into a mounted folder with Zip-Slip, Secret Guard, and size-cap guards.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
@@ -270,16 +317,22 @@ export function createArchiveTools() {
           throw new Error('Secret Guard blocked archive_extract path.');
         }
 
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval(
-            'archive_extract',
-            `${mountName}:${archiveResolved.relPath} -> ${outResolved.relPath}`,
-            { scopeKey: `archive_extract:${mountName}` }
-          );
-          if (!decision.approved) {
-            throw new Error(decision.reason || 'Operator denied archive_extract.');
-          }
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'archive_extract',
+          summary: `${mountName}:${archiveResolved.relPath} -> ${outResolved.relPath}`,
+          opts: { scopeKey: `archive_extract:${mountName}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: () => {
+            const liveSec = ctx.getSecurity();
+            if (
+              liveSec.secretGuardEnabled !== false &&
+              (checkSecretGuard(archiveResolved.relPath).blocked || checkSecretGuard(outResolved.relPath).blocked)
+            ) {
+              throw new Error('Secret Guard blocked archive_extract path after approval.');
+            }
+          },
+        });
 
         const maxEntries = Math.min(
           MAX_ARCHIVE_EXTRACT_ENTRIES,
@@ -292,8 +345,19 @@ export function createArchiveTools() {
         const extracted = await extractArchiveSafely(archiveResolved.absPath, outResolved.absPath, {
           maxEntries,
           maxTotalBytes,
-          useWorker: false,
+          useWorker: true,
           signal: ctx.signal,
+          validateEntry: (entry) => {
+            if (!sgEnabled) return;
+            const entryPath = String(entry.path || '').replace(/\\/g, '/');
+            const entryRel = path.posix.join(outResolved.relPath.replace(/\\/g, '/'), entryPath);
+            if (
+              checkSecretGuard(entryRel, { enabled: true }).blocked ||
+              checkSecretGuard(entryPath, { enabled: true }).blocked
+            ) {
+              return { blocked: true, reason: `Secret Guard blocked archive entry "${entryPath}".` };
+            }
+          },
         });
         return {
           ok: true,

@@ -56,6 +56,7 @@ async function loadWin32Api() {
         CloseHandle: kernel32.func('bool __stdcall CloseHandle(void* hObject)'),
       };
     } catch {
+      _win32ApiPromise = null;
       return null;
     }
   })();

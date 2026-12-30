@@ -67,7 +67,7 @@ Prior completed plan archived to `spec/done/implementation-plan-quick-wins-and-m
 - Add shared fail-closed approval/read-only guard helper + `scripts/check-invariants.mjs` rule flagging bare optional `if (ctx?.requestApproval)`.
 - `src/shared/remote-exposure.js`: fail closed when caller locality flags are omitted, **paired in the same commit** with `buildContext()` caller propagation in `local-connector` and `local-folder`.
 
-### - [ ] Wave 2 — Dashboard Perf, Route Extraction & Cross-Service Security Sweep (Milestone 1)
+### - [x] Wave 2 — Dashboard Perf, Route Extraction & Cross-Service Security Sweep (Milestone 1)
 - Small `dashboard-server.js` & `download-routes.js` updates first:
   - Keep `browser/storage-states/{export,import}` on `_isTrustedLocalRequest` (aligned with `spec/architecture.md`).
   - Align `download-routes.js:200-215` (`/api/download/pick-folder`) to `isTrustedLocal` (and rename misleading `isLoopback` variables/messages).

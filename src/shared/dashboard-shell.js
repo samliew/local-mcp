@@ -1,8 +1,5 @@
 // @ts-check
 import { getVersionedAssetUrl } from './static-assets.js';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { escapeHtml } from './audit-formatter.js';
 import {
   getCommandPaletteClientScript,
@@ -11,18 +8,11 @@ import {
 } from './dashboard-command-palette.js';
 import { ICONS } from './dashboard-icons.js';
 
+import { getPackageVersion } from './version.js';
+
 export { escapeHtml };
 
-const SHELL_PKG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
-let cachedShellPackageVersion = '0.0.0';
-try {
-  const parsedPkg = JSON.parse(readFileSync(SHELL_PKG_PATH, 'utf8'));
-  if (typeof parsedPkg?.version === 'string' && parsedPkg.version.trim()) {
-    cachedShellPackageVersion = parsedPkg.version.trim();
-  }
-} catch {
-  // Fallback to 0.0.0.
-}
+const cachedShellPackageVersion = getPackageVersion();
 
 /**
  * Shared HTML shell for the unified `local-mcp` loopback dashboard.

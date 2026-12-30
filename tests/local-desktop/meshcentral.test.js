@@ -816,7 +816,8 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       assert.equal(extractHostnameFromHeader('localhost'), 'localhost');
 
       assert.equal(isLocalHostDevice('mybox', '', ''), false);
-      assert.equal(isLocalHostDevice('mybox.local', '', 'mybox.lan'), true);
+      assert.equal(isLocalHostDevice('mybox.local', '', 'mybox.lan'), false);
+      assert.equal(isLocalHostDevice('mybox.lan', '', 'mybox.lan'), true);
       assert.equal(isLocalHostDevice('other', 'mybox', 'mybox.lan'), true);
 
       assert.equal(buildLanBaseUrl('fd00::1', 4430), 'https://[fd00::1]:4430');
@@ -1021,7 +1022,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
         assert.equal(existingGrp.created, false);
 
         // downloadAgent: bad groupId, failed output, unexpected filename, symlink, success
-        await assert.rejects(() => client.downloadAgent({ groupId: 'short' }), /expected 64 characters/i);
+        await assert.rejects(() => client.downloadAgent({ groupId: 'short' }), /expected 64 hex characters/i);
         agentDownloadStdout = 'Error: failed';
         await assert.rejects(() => client.downloadAgent({ groupId: groupId64 }), /AgentDownload failed/i);
         agentDownloadStdout = 'Downloaded 10 byte(s) to "notanagent.exe"';

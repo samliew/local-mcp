@@ -104,6 +104,9 @@ export function computeDagLayers(steps) {
   }
   for (const s of steps) {
     for (const dep of s.dependsOn) {
+      if (!adj.has(dep)) {
+        throw new Error(`Workflow step "${s.id}" depends on unknown step "${dep}".`);
+      }
       adj.get(dep)?.push(s.id);
     }
   }
@@ -114,8 +117,10 @@ export function computeDagLayers(steps) {
   for (const [id, deg] of inDegree.entries()) {
     if (deg === 0) current.push(id);
   }
+  let visited = 0;
   while (current.length > 0) {
     layers.push(current);
+    visited += current.length;
     /** @type {string[]} */
     const next = [];
     for (const id of current) {
@@ -126,6 +131,9 @@ export function computeDagLayers(steps) {
       }
     }
     current = next;
+  }
+  if (visited !== steps.length) {
+    throw new Error('Workflow DAG contains a cycle and cannot be executed.');
   }
   return layers;
 }
@@ -167,7 +175,7 @@ export class WorkflowRunner {
    *       workflowRunId: string,
    *       stepId: string,
    *       grantToken?: object | null,
-   *       trigger: 'manual' | 'mcp' | 'cron' | 'rest' | 'webhook',
+   *       trigger: 'manual' | 'mcp' | 'cron' | 'rest' | 'webhook' | 'file_watch' | 'download_complete' | 'connector_webhook',
    *     }
    *   ) => Promise<unknown>,
    *   inspectTool?: (serviceId: string, toolName: string) => StepToolDescriptor | null,
@@ -277,6 +285,21 @@ export class WorkflowRunner {
         resolved[key] = spec.default;
       } else if (spec.required) {
         throw new Error(`Missing required workflow input "${key}".`);
+      } else {
+        continue;
+      }
+      const val = resolved[key];
+      const expected = spec.type ?? 'string';
+      const valid =
+        expected === 'array'
+          ? Array.isArray(val)
+          : expected === 'object'
+            ? val !== null && typeof val === 'object' && !Array.isArray(val)
+            : expected === 'number'
+              ? typeof val === 'number' && Number.isFinite(val)
+              : typeof val === expected;
+      if (!valid) {
+        throw new Error(`Workflow input "${key}" must be of type "${expected}".`);
       }
     }
     for (const [key, val] of Object.entries(rawInputs)) {
@@ -366,7 +389,7 @@ export class WorkflowRunner {
    * @param {import('./schema.js').WorkflowDefinition} workflow
    * @param {{
    *   inputs?: Record<string, unknown>,
-   *   trigger?: 'manual' | 'mcp' | 'cron' | 'rest' | 'webhook',
+   *   trigger?: 'manual' | 'mcp' | 'cron' | 'rest' | 'webhook' | 'file_watch' | 'download_complete' | 'connector_webhook',
    *   triggerMeta?: Record<string, unknown>,
    *   callerScopes?: string[],
    *   signal?: AbortSignal,
@@ -602,7 +625,16 @@ export class WorkflowRunner {
             throw new Error(errText || 'Tool returned isError=true');
           }
           output = unwrapToolOutput(rawResult);
-          const serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
+          let serializedBytes;
+          try {
+            serializedBytes = Buffer.byteLength(JSON.stringify(output ?? null), 'utf8');
+          } catch (serErr) {
+            const errObj = new Error(
+              `Step "${step.id}" output could not be serialized: ${serErr instanceof Error ? serErr.message : String(serErr)}`
+            );
+            /** @type {any} */ (errObj).nonRetryable = true;
+            throw errObj;
+          }
           totalPayloadBytes += serializedBytes;
           if (totalPayloadBytes > MAX_INTERMEDIATE_PAYLOAD_BYTES) {
             const capErr = new Error(

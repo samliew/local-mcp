@@ -9,7 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
-import { parseMcpRpcSummary } from '../shared/audit-log.js';
+import { parseMcpRpcSummary, redactInlineCredentials } from '../shared/audit-log.js';
 import {
   BROWSER_APP_DECIDE_APPROVAL_TOOL,
   BROWSER_APP_GET_SCREENSHOT_TOOL,
@@ -645,6 +645,7 @@ export class AuthProxyServer {
       }
     }
     this._activeAgentControllers.clear();
+    this._activeAgentByRequestId.clear();
 
     for (const entry of this._inFlight) {
       entry.abortedByControl = reason;
@@ -923,18 +924,35 @@ export class AuthProxyServer {
   }
 
   /**
-   * Looks up a cached `initialize` payload scoped strictly to this session or client IP.
+   * Computes an isolated cache key for `initialize` payloads scoped by client/key identity + session ID
+   * (never bare `clientIp`, which collides across distinct loopback clients on `127.0.0.1`).
+   *
+   * @param {http.IncomingMessage} req
+   * @param {string | null | undefined} clientIp
+   * @returns {string}
+   */
+  _deriveInitCacheKey(req, clientIp) {
+    const trusted = this._hasTrustedInternalHeaders(req);
+    const clientId = trusted ? String(req.headers['x-lmcp-client-id'] || '').trim() : '';
+    const keyId = trusted ? String(req.headers['x-lmcp-key-id'] || '').trim() : '';
+    const authHdr = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const authHash = authHdr ? crypto.createHash('sha256').update(authHdr).digest('hex').slice(0, 16) : 'noauth';
+    return clientId || keyId || `${clientIp || 'unknown'}:${authHash}`;
+  }
+
+  /**
+   * Looks up a cached `initialize` payload scoped strictly to this session or isolated client key.
    *
    * @param {string | null | undefined} clientSessionId
    * @param {string | null | undefined} mappedSessionId
-   * @param {string | null | undefined} clientIp
+   * @param {string | null | undefined} clientCacheKey
    * @returns {{ body: Buffer, accept: string } | null}
    */
-  _getInitEntry(clientSessionId, mappedSessionId, clientIp) {
+  _getInitEntry(clientSessionId, mappedSessionId, clientCacheKey) {
     return (
       (clientSessionId ? this._sessionInitCache.get(clientSessionId) : undefined) ??
       (mappedSessionId ? this._sessionInitCache.get(mappedSessionId) : undefined) ??
-      (clientIp ? this._clientInitCache.get(clientIp) : undefined) ??
+      (clientCacheKey ? this._clientInitCache.get(clientCacheKey) : undefined) ??
       null
     );
   }
@@ -1527,7 +1545,7 @@ export class AuthProxyServer {
         if (earlyClientSessionId) {
           this._setBoundedInitEntry(this._sessionInitCache, earlyClientSessionId, pendingInit);
         } else {
-          this._setBoundedInitEntry(this._clientInitCache, clientIp, pendingInit);
+          this._setBoundedInitEntry(this._clientInitCache, this._deriveInitCacheKey(req, clientIp), pendingInit);
         }
       }
     }
@@ -2217,6 +2235,7 @@ export class AuthProxyServer {
             method: httpMethod,
             path: upstreamPath,
             headers,
+            timeout: 120_000,
           },
           async (upstreamRes) => {
             const upstreamStatus = upstreamRes.statusCode ?? 502;
@@ -2300,9 +2319,19 @@ export class AuthProxyServer {
                   }
                 };
 
+                let settledSse = false;
+                const finishSse = (/** @type {Error | null} */ err) => {
+                  if (settledSse) return;
+                  settledSse = true;
+                  if (entry) this._inFlight.delete(entry);
+                  if (err) reject(err);
+                  else
+                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
+                };
                 let frameQueue = Promise.resolve();
                 let pendingFrames = 0;
                 upstreamRes.on('data', (chunk) => {
+                  if (res.writableEnded || res.destroyed) return;
                   this._onActivity();
                   const str =
                     typeof chunk === 'string'
@@ -2321,6 +2350,7 @@ export class AuthProxyServer {
                       );
                       res.end();
                     }
+                    finishSse(new Error('Upstream SSE frame exceeded maximum transform size.'));
                     return;
                   }
                   const frames = rem.split(/\r?\n\r?\n/);
@@ -2344,15 +2374,6 @@ export class AuthProxyServer {
                       }
                     });
                 });
-                let settledSse = false;
-                const finishSse = (/** @type {Error | null} */ err) => {
-                  if (settledSse) return;
-                  settledSse = true;
-                  if (entry) this._inFlight.delete(entry);
-                  if (err) reject(err);
-                  else
-                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
-                };
                 upstreamRes.on('end', () => {
                   const tail = rem + decoder.end();
                   frameQueue = frameQueue
@@ -2401,6 +2422,9 @@ export class AuthProxyServer {
         };
         res.once('close', onClientClose);
 
+        upstreamReq.on('timeout', () => {
+          upstreamReq.destroy(new Error('Upstream Playwright MCP request timed out.'));
+        });
         upstreamReq.on('error', (err) => {
           res.off('close', onClientClose);
           const aborted = entry?.abortedByControl ?? null;
@@ -2436,9 +2460,10 @@ export class AuthProxyServer {
           if (!res.writableEnded) recoverAbort.abort();
         };
         res.once('close', onDisconnect);
+        const initCacheKey = this._deriveInitCacheKey(req, clientIp);
         let newUpstreamSessionId = null;
         try {
-          newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, recoverAbort.signal, clientIp);
+          newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, recoverAbort.signal, initCacheKey);
         } finally {
           res.off('close', onDisconnect);
         }
@@ -2449,7 +2474,7 @@ export class AuthProxyServer {
             }
             return;
           }
-          if (activeToken && this._getActiveToken() !== activeToken) {
+          if (activeToken && !verifyToken(activeToken, this._getActiveToken())) {
             if (!res.headersSent && !res.destroyed) {
               sendJson(res, 401, { error: 'Session token was rotated during recovery.' });
             }
@@ -2463,7 +2488,9 @@ export class AuthProxyServer {
       if (/** @type {Error & { abortedByControl?: string | null }} */ (err).abortedByControl) {
         return;
       }
-      const message = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      const message = redactInlineCredentials(
+        redactToken(err instanceof Error ? err.message : String(err), activeToken)
+      );
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 502, { error: 'Upstream Playwright MCP unavailable', detail: message });
       } else if (!res.writableEnded) {
@@ -2498,14 +2525,15 @@ export class AuthProxyServer {
             ? req.headers.accept
             : 'application/json, text/event-stream';
         const initEntry = pendingInit ?? { body: Buffer.from(bodyBuf), accept: acceptStr };
+        const initCacheKey = this._deriveInitCacheKey(req, clientIp);
         this._setBoundedInitEntry(this._sessionInitCache, sidStr, initEntry);
         if (clientSessionId && clientSessionId !== sidStr) {
           this._setBoundedInitEntry(this._sessionInitCache, clientSessionId, initEntry);
         }
-        if (this._clientInitCache.get(clientIp) === pendingInit) {
-          this._clientInitCache.delete(clientIp);
+        if (this._clientInitCache.get(initCacheKey) === pendingInit) {
+          this._clientInitCache.delete(initCacheKey);
         }
-        this._setBoundedInitEntry(this._clientInitCache, clientIp, initEntry);
+        this._setBoundedInitEntry(this._clientInitCache, initCacheKey, initEntry);
       }
       const durationMs = Date.now() - startedAt;
       this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, upstream.statusCode >= 500 ? 'error' : 'allowed');
@@ -2903,104 +2931,36 @@ export class AuthProxyServer {
     };
 
     if (toolName === 'browser_app_decide_approval') {
-      if (!isLocalhost) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: 'Approving blocked calls is restricted to same-machine localhost or the loopback dashboard.',
-            },
-          ],
-          structuredContent: { ok: false, reason: 'localhost_required' },
-        };
-      }
-      if (callerReadOnly) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Read-only callers cannot decide approval requests.' }],
-          structuredContent: { ok: false, reason: 'caller_read_only' },
-        };
-      }
-      const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
-      if (!id || typeof toolArgs.approved !== 'boolean') {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Missing required "id" (string) or "approved" (boolean).' }],
-          structuredContent: { ok: false, reason: 'invalid_arguments' },
-        };
-      }
-      const owned = browserPendingRaw.some((item) => item.id === id);
-      if (!owned) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: `Browser approval request "${id}" not found or already resolved.` }],
-          structuredContent: { ok: false, id, found: false },
-        };
-      }
-      const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
-      const found = this._onDecideApproval
-        ? await this._onDecideApproval(id, toolArgs.approved, reason)
-        : Boolean(this._approvalQueue?.decide(id, toolArgs.approved, reason));
-      if (!found) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: `Approval request "${id}" not found or already resolved.` }],
-          structuredContent: { ok: false, id, found: false },
-        };
-      }
       return {
-        isError: false,
-        content: [{ type: 'text', text: `Approval "${id}" ${toolArgs.approved ? 'approved' : 'denied'}.` }],
-        structuredContent: { ok: true, id, approved: toolArgs.approved },
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Approval decisions cannot be submitted via MCP. Please use the authenticated loopback dashboard: ${statePayload.dashboardUrl}`,
+          },
+        ],
+        structuredContent: {
+          ok: false,
+          reason: 'dashboard_only',
+          dashboardUrl: statePayload.dashboardUrl,
+        },
       };
     }
 
     if (toolName === 'browser_app_set_read_only') {
-      if (!isLocalhost) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: 'Toggling Read-Only Mode is restricted to same-machine localhost or the loopback dashboard.',
-            },
-          ],
-          structuredContent: { ok: false, reason: 'localhost_required' },
-        };
-      }
-      if (callerReadOnly) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Read-Only callers cannot toggle Read-Only Mode.' }],
-          structuredContent: { ok: false, reason: 'caller_read_only' },
-        };
-      }
-      if (typeof toolArgs.readOnly !== 'boolean') {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Missing required "readOnly" (boolean).' }],
-          structuredContent: { ok: false, reason: 'invalid_arguments' },
-        };
-      }
-      const scope = toolArgs.scope === 'global' ? 'global' : 'browser';
-      if (!this._onSetReadOnly) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Read-Only Mode updates are not wired in this proxy instance.' }],
-          structuredContent: { ok: false, reason: 'not_supported' },
-        };
-      }
-      const updated = await this._onSetReadOnly(toolArgs.readOnly, scope);
       return {
-        isError: false,
+        isError: true,
         content: [
           {
             type: 'text',
-            text: `Read-Only Mode (${scope}) set to ${toolArgs.readOnly ? 'ON' : 'OFF'}${updated.globalReadOnly && !toolArgs.readOnly && scope === 'browser' ? ' (Global Read-Only Mode is still ON)' : ''}.`,
+            text: `Read-Only Mode toggles cannot be changed via MCP. Please use the authenticated loopback dashboard: ${statePayload.dashboardUrl}`,
           },
         ],
-        structuredContent: { ok: true, scope, ...updated },
+        structuredContent: {
+          ok: false,
+          reason: 'dashboard_only',
+          dashboardUrl: statePayload.dashboardUrl,
+        },
       };
     }
 

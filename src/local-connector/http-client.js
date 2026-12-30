@@ -1044,7 +1044,7 @@ export class ConnectorHttpClient {
    */
   async executeWebhookSend(req) {
     const startedAt = Date.now();
-    const conn = req.conn;
+    const conn = typeof this._store.resolveEffective === 'function' ? this._store.resolveEffective(req.conn) : req.conn;
     const settings = this._store.getSettings();
     const scrubList = this._getScrubList(conn);
     const webhookUrl = String(conn.secrets?.webhookUrl || conn.baseUrl || '').trim();
@@ -1172,8 +1172,12 @@ export class ConnectorHttpClient {
         ? Math.floor(req.timeoutMs)
         : Math.max(settings.timeoutMs ?? 30_000, 120_000);
 
+    /** @type {import('node:fs/promises').FileHandle | null} */
+    let uploadFh = null;
     try {
-      const stat = await fsp.stat(req.canonicalPath);
+      const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+      uploadFh = await fsp.open(req.canonicalPath, openFlags);
+      const stat = await uploadFh.stat();
       if (!stat.isFile()) {
         throw new Error('Upload source must be a regular file.');
       }
@@ -1195,6 +1199,7 @@ export class ConnectorHttpClient {
       this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
 
       const fileContentType = (req.contentType || 'application/octet-stream').replace(/[\r\n]/g, '');
+      const uploadFd = uploadFh.fd;
       /** @type {import('node:stream').Readable} */
       let bodyStream;
       if (mode === 'binary') {
@@ -1202,7 +1207,7 @@ export class ConnectorHttpClient {
           mergedHeaders['content-type'] = fileContentType;
         }
         mergedHeaders['content-length'] = String(stat.size);
-        bodyStream = fs.createReadStream(req.canonicalPath);
+        bodyStream = fs.createReadStream('', { fd: uploadFd, autoClose: false });
       } else {
         const boundary = `----LocalMcpBoundary${crypto.randomBytes(12).toString('hex')}`;
         const safeFilename = (req.filename || path.basename(req.canonicalPath)).replace(/["\r\n]/g, '_');
@@ -1224,11 +1229,10 @@ export class ConnectorHttpClient {
         }
         mergedHeaders['content-type'] = `multipart/form-data; boundary=${boundary}`;
         mergedHeaders['content-length'] = String(totalLength);
-        const filePathToRead = req.canonicalPath;
         bodyStream = Readable.from(
           (async function* () {
             yield prefixBuf;
-            for await (const chunk of fs.createReadStream(filePathToRead)) {
+            for await (const chunk of fs.createReadStream('', { fd: uploadFd, autoClose: false })) {
               yield chunk;
             }
             yield suffixBuf;
@@ -1253,6 +1257,8 @@ export class ConnectorHttpClient {
       });
 
       if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
+        await uploadFh.close().catch(() => {});
+        uploadFh = null;
         await this._oauth.forceRefresh(conn);
         const refreshed = this._store.get(conn.id) ?? conn;
         return this.executeUploadStream({ ...req, conn: refreshed, _retried: true });
@@ -1303,6 +1309,10 @@ export class ConnectorHttpClient {
         outErr.retryAfterMs = /** @type {any} */ (err).retryAfterMs;
       }
       throw outErr;
+    } finally {
+      if (uploadFh) {
+        await uploadFh.close().catch(() => {});
+      }
     }
   }
 
@@ -1485,7 +1495,12 @@ export class ConnectorHttpClient {
         };
       }
 
-      await fsp.rename(partPath, req.destPath);
+      if (!overwrite) {
+        await fsp.link(partPath, req.destPath);
+        await fsp.unlink(partPath).catch(() => {});
+      } else {
+        await fsp.rename(partPath, req.destPath);
+      }
       partCreated = false;
       this._circuitBreaker.recordSuccess(conn.id);
       this._onBytesIn(outcome.bytes);

@@ -208,7 +208,8 @@ async function _queryOsUiTreeUncached(opts = {}) {
         `function Walk($el, $d) { if ($d -gt ${maxDepth}) { return $null }`,
         '  $r = $el.Current.BoundingRectangle;',
         '  $isPw = [bool]$el.Current.IsPassword;',
-        '  $node = @{ role = $el.Current.ControlType.ProgrammaticName; name = [string]$el.Current.Name; isPassword = $isPw; bounds = @{ x = [int]$r.X; y = [int]$r.Y; width = [int]$r.Width; height = [int]$r.Height }; children = @() };',
+        '  $b = if ([double]::IsFinite($r.X) -and [double]::IsFinite($r.Y) -and [double]::IsFinite($r.Width) -and [double]::IsFinite($r.Height)) { @{ x = [int]$r.X; y = [int]$r.Y; width = [int]$r.Width; height = [int]$r.Height } } else { $null };',
+        '  $node = @{ role = $el.Current.ControlType.ProgrammaticName; name = [string]$el.Current.Name; isPassword = $isPw; bounds = $b; children = @() };',
         '  $w = [System.Windows.Automation.TreeWalker]::ControlViewWalker;',
         '  $c = $w.GetFirstChild($el); $i = 0;',
         '  while ($c -and $i -lt 30) { $n = Walk $c ($d+1); if ($n) { $node.children += $n }; $c = $w.GetNextSibling($c); $i++ }',
@@ -233,16 +234,13 @@ async function _queryOsUiTreeUncached(opts = {}) {
 
     if (platform === 'darwin') {
       const script = [
-        'tell application "System Events"',
-        '  set frontApp to first application process whose frontmost is true',
-        '  set winTitle to ""',
-        '  try',
-        '    set winTitle to name of front window of frontApp',
-        '  end try',
-        '  return "[{\\"role\\":\\"AXWindow\\",\\"name\\":\\"" & winTitle & "\\"}]"',
-        'end tell',
-      ].join('\n');
-      const { stdout } = await execFn('osascript', ['-e', script], {
+        'const se = Application("System Events");',
+        'const frontApp = se.applicationProcesses.whose({ frontmost: true })[0];',
+        'let winTitle = "";',
+        'try { winTitle = String(frontApp.windows[0].name() || ""); } catch (e) {}',
+        'JSON.stringify([{ role: "AXWindow", name: winTitle }]);',
+      ].join(' ');
+      const { stdout } = await execFn('osascript', ['-l', 'JavaScript', '-e', script], {
         shell: false,
         timeout: 8_000,
         maxBuffer: 1024 * 1024,

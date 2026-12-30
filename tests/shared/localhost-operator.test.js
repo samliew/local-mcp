@@ -356,8 +356,8 @@ describe('AuthProxyServer localhost app controls', () => {
           '1'
         )
       );
-      assert.equal(localToggle.result.isError, false);
-      assert.equal(browserReadOnly, true);
+      assert.equal(localToggle.result.isError, true);
+      assert.equal(browserReadOnly, false);
 
       const pending = approvalQueue.requestApproval({
         toolName: 'browser_click',
@@ -377,7 +377,8 @@ describe('AuthProxyServer localhost app controls', () => {
           '1'
         )
       );
-      assert.equal(localApprove.result.isError, false);
+      assert.equal(localApprove.result.isError, true);
+      approvalQueue.decide(id, true);
       assert.equal((await pending).approved, true);
     } finally {
       await proxy.stop();

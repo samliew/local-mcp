@@ -150,10 +150,16 @@ export class CronScheduler {
         );
         this._jobs.set(wf.id, job);
         if (wf.schedule.missedRunPolicy === 'run_once') {
+          const MAX_MISSED_RUN_CATCHUP_MS = 24 * 60 * 60 * 1000;
           const lastRunMs = this._state[wf.id]?.lastRunAt ? Date.parse(String(this._state[wf.id].lastRunAt)) : NaN;
           if (Number.isFinite(lastRunMs)) {
             const nextAfterLast = job.nextRun(new Date(lastRunMs));
-            if (nextAfterLast && nextAfterLast.getTime() <= Date.now()) {
+            const nowMs = Date.now();
+            if (
+              nextAfterLast &&
+              nextAfterLast.getTime() <= nowMs &&
+              nowMs - nextAfterLast.getTime() <= MAX_MISSED_RUN_CATCHUP_MS
+            ) {
               void this.executeScheduledWorkflow(wf.id, nextAfterLast).catch((err) => {
                 const msg = err instanceof Error ? err.message : String(err);
                 this._state[wf.id] = {
@@ -173,6 +179,7 @@ export class CronScheduler {
           lastStatus: 'invalid_cron',
           lastError: msg,
         };
+        this._saveState();
       }
     }
   }

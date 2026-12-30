@@ -1,5 +1,6 @@
 // @ts-check
-import { pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
+import { WebSocket as UndiciWebSocket } from 'undici';
+import { getPinnedPool, pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
 
 const MAX_OPENAPI_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_OPENAPI_ACTIONS = 100;
@@ -38,10 +39,8 @@ const COMPACT_SCHEMA_KEYS = [
 function assertNoRecursiveRefs(doc) {
   /** @type {Map<string, Set<string>>} */
   const graph = new Map();
-  const schemas =
-    doc.components && typeof doc.components === 'object' && /** @type {any} */ (doc.components).schemas
-      ? /** @type {Record<string, unknown>} */ (/** @type {any} */ (doc.components).schemas)
-      : {};
+  const components = doc.components && typeof doc.components === 'object' ? /** @type {any} */ (doc.components) : {};
+  const sections = ['schemas', 'parameters', 'requestBodies'];
   const collectRefs = (/** @type {unknown} */ node, /** @type {Set<string>} */ out) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
@@ -49,20 +48,32 @@ function assertNoRecursiveRefs(doc) {
       return;
     }
     const rec = /** @type {Record<string, unknown>} */ (node);
-    if (typeof rec.$ref === 'string' && rec.$ref.startsWith('#/components/schemas/')) {
-      out.add(rec.$ref.slice('#/components/schemas/'.length));
+    if (typeof rec.$ref === 'string') {
+      for (const sec of sections) {
+        const prefix = `#/components/${sec}/`;
+        if (rec.$ref.startsWith(prefix)) {
+          out.add(`${sec}:${rec.$ref.slice(prefix.length)}`);
+          break;
+        }
+      }
     }
     for (const v of Object.values(rec)) collectRefs(v, out);
   };
-  for (const [name, schema] of Object.entries(schemas)) {
-    const refs = new Set();
-    collectRefs(schema, refs);
-    graph.set(name, refs);
+  for (const sec of sections) {
+    const entries = components[sec] && typeof components[sec] === 'object' ? components[sec] : {};
+    for (const [name, obj] of Object.entries(entries)) {
+      const refs = new Set();
+      collectRefs(obj, refs);
+      graph.set(`${sec}:${name}`, refs);
+    }
   }
   const visiting = new Set();
   const visited = new Set();
   const dfs = (/** @type {string} */ node) => {
-    if (visiting.has(node)) throw new Error(`Recursive OpenAPI $ref cycle detected at schema "${node}".`);
+    if (visiting.has(node)) {
+      const label = node.replace(/^schemas:/, '');
+      throw new Error(`Recursive OpenAPI $ref cycle detected at "${label}".`);
+    }
     if (visited.has(node)) return;
     visiting.add(node);
     for (const next of graph.get(node) ?? []) {
@@ -619,9 +630,22 @@ export async function parseOpenApiOperations(input) {
  * Validates a `ws://` or `wss://` URL against SSRF guardrails.
  *
  * @param {string} rawUrl
+ * @param {{ blockedLocalPorts?: number[], allowPrivate?: boolean }} [options]
  * @returns {Promise<URL>}
  */
-export async function validateWebSocketUrl(rawUrl) {
+export async function validateWebSocketUrl(rawUrl, options = {}) {
+  const { parsed } = await validateAndPinWebSocketUrl(rawUrl, options);
+  return parsed;
+}
+
+/**
+ * Validates a WebSocket URL and returns both the parsed URL and pinned IP target.
+ *
+ * @param {string} rawUrl
+ * @param {{ blockedLocalPorts?: number[], allowPrivate?: boolean }} [options]
+ * @returns {Promise<{ parsed: URL, httpEquivalent: string, resolvedIps: Array<{ address: string, family: number }> }>}
+ */
+async function validateAndPinWebSocketUrl(rawUrl, options = {}) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || '').trim());
@@ -632,38 +656,50 @@ export async function validateWebSocketUrl(rawUrl) {
     throw new Error('WebSocket URL must use ws:// or wss://.');
   }
   const httpEquivalent = `${parsed.protocol === 'wss:' ? 'https:' : 'http:'}//${parsed.host}${parsed.pathname}${parsed.search}`;
-  const verdict = await validateOutboundUrl(httpEquivalent);
+  const verdict = await validateOutboundUrl(httpEquivalent, {
+    allowPrivate: options.allowPrivate,
+    blockedLocalPorts: options.blockedLocalPorts ? new Set(options.blockedLocalPorts) : undefined,
+  });
   if (!verdict.ok) {
     throw new Error(verdict.reason || `WebSocket target "${rawUrl}" blocked by SSRF guard.`);
   }
-  return parsed;
+  return { parsed, httpEquivalent, resolvedIps: verdict.resolvedIps };
 }
 
 /**
  * Runs a bounded WebSocket exchange (send optional message and/or listen for up to `maxMessages`)
- * enforcing SSRF validation, byte cap (256 KiB), and timeout cap (≤ 60s).
+ * enforcing SSRF validation with pinned DNS, optional auth headers, binary byte cap (256 KiB), and timeout cap (≤ 60s).
  *
  * @param {{
  *   url: string,
  *   message?: string,
+ *   headers?: Record<string, string>,
  *   maxMessages?: number,
  *   timeoutMs?: number,
  *   maxBytes?: number,
+ *   blockedLocalPorts?: number[],
+ *   allowPrivate?: boolean,
  * }} opts
  * @returns {Promise<{ ok: boolean, url: string, messages: string[], totalBytes: number, timedOut: boolean }>}
  */
 export async function runBoundedWebSocket(opts) {
-  const parsed = await validateWebSocketUrl(opts.url);
+  const { parsed, httpEquivalent, resolvedIps } = await validateAndPinWebSocketUrl(opts.url, {
+    blockedLocalPorts: opts.blockedLocalPorts,
+    allowPrivate: opts.allowPrivate,
+  });
   const timeoutMs = Math.min(MAX_WS_TIMEOUT_MS, Math.max(200, Math.floor(Number(opts.timeoutMs) || 5_000)));
   const maxMessages = Math.min(100, Math.max(1, Math.floor(Number(opts.maxMessages) || 10)));
   const maxBytes = Math.min(MAX_WS_BYTES, Math.max(256, Math.floor(Number(opts.maxBytes) || MAX_WS_BYTES)));
 
-  if (typeof WebSocket !== 'function') {
-    throw new Error('WebSocket client is not available in this Node.js runtime.');
-  }
+  const pinned = resolvedIps[0];
+  const dispatcher = pinned ? getPinnedPool(new URL(httpEquivalent), pinned) : undefined;
+  /** @type {Record<string, unknown>} */
+  const wsInit = {};
+  if (dispatcher) wsInit.dispatcher = dispatcher;
+  if (opts.headers && typeof opts.headers === 'object') wsInit.headers = opts.headers;
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(parsed.toString());
+    const ws = new UndiciWebSocket(parsed.toString(), wsInit);
     /** @type {string[]} */
     const messages = [];
     let totalBytes = 0;
@@ -687,7 +723,6 @@ export async function runBoundedWebSocket(opts) {
       timedOut = true;
       finish(null);
     }, timeoutMs);
-    timer.unref?.();
 
     ws.addEventListener('open', () => {
       if (typeof opts.message === 'string') {
@@ -699,9 +734,32 @@ export async function runBoundedWebSocket(opts) {
       }
     });
 
-    ws.addEventListener('message', (evt) => {
-      const text = typeof evt.data === 'string' ? evt.data : String(evt.data ?? '');
-      const bytes = Buffer.byteLength(text, 'utf8');
+    ws.addEventListener('message', async (evt) => {
+      if (settled) return;
+      let bytes;
+      let text;
+      const data = evt.data;
+      if (typeof data === 'string') {
+        bytes = Buffer.byteLength(data, 'utf8');
+        text = data;
+      } else if (data instanceof ArrayBuffer) {
+        bytes = data.byteLength;
+        text = Buffer.from(data).toString('utf8');
+      } else if (ArrayBuffer.isView(data)) {
+        bytes = data.byteLength;
+        text = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8');
+      } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        bytes = data.size;
+        if (totalBytes + bytes > maxBytes) {
+          finish(null);
+          return;
+        }
+        text = await data.text();
+      } else {
+        text = String(data ?? '');
+        bytes = Buffer.byteLength(text, 'utf8');
+      }
+      if (settled) return;
       if (totalBytes + bytes > maxBytes) {
         finish(null);
         return;

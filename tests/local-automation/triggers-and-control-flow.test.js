@@ -150,7 +150,7 @@ test('Phase 9: automation authoring MCP tools validate, create, update, configur
   assert.equal(whRes.structuredContent.webhook.enabled, true);
 
   const delRes = /** @type {any} */ (
-    await byName.get('automation_workflow_delete')?.handler({ workflowId: 'daily-check' }, {})
+    await byName.get('automation_workflow_delete')?.handler({ workflowId: 'daily-check' }, { isLocalhost: true })
   );
   assert.equal(delRes.structuredContent.deleted, true);
 });

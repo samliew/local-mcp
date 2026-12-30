@@ -83,6 +83,7 @@ export function resolveX11Keysym(key) {
 
 /**
  * @typedef {Object} X11NativeBindings
+ * @property {() => void} [dispose]
  * @property {() => { x: number, y: number, width: number, height: number }} queryPointer
  * @property {(x: number, y: number) => void} fakeMotion
  * @property {(button: number, isPress: boolean) => void} fakeButton
@@ -115,6 +116,7 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
   const XKeysymToKeycode = x11.func('uint8 XKeysymToKeycode(void*, ulong)');
   const XQueryKeymap = x11.func('int XQueryKeymap(void*, uint8*)');
   const XFlush = x11.func('int XFlush(void*)');
+  const XCloseDisplay = x11.func('int XCloseDisplay(void*)');
   const XQueryPointer = x11.func(
     'int XQueryPointer(void*, ulong, _Out_ ulong*, _Out_ ulong*, _Out_ int*, _Out_ int*, _Out_ int*, _Out_ int*, _Out_ uint*)'
   );
@@ -128,8 +130,18 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
   }
   const screen = Number(XDefaultScreen(dpy)) || 0;
   const root = XDefaultRootWindow(dpy);
+  let closed = false;
 
   return {
+    dispose: () => {
+      if (closed) return;
+      closed = true;
+      try {
+        XCloseDisplay(dpy);
+      } catch {
+        // Ignore close errors.
+      }
+    },
     isEscapeKeyDown: () => {
       try {
         const escKc = Number(XKeysymToKeycode(dpy, X11_KEYSYM_MAP.escape));

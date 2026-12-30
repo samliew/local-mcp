@@ -5,7 +5,6 @@ import {
   appendKv,
   applyDocumentTheme,
   applyHostStyleVariables,
-  canMutate,
   disablePanelActions,
   extractStructured,
   extractToolError,
@@ -59,7 +58,6 @@ let currentServerState = null;
 /** @type {Map<string, string>} */
 const screenshotDataUrlCache = new Map();
 let refreshSeq = 0;
-let disconnected = false;
 
 /**
  * @param {'trace' | 'shots' | 'status'} tab
@@ -212,31 +210,21 @@ function renderServerState(state) {
     dashUrlEl.textContent = state.dashboardUrl;
   }
 
-  const canToggleReadOnly = canMutate({ ...state, readOnlyMode: false, readOnly: false });
-  const isLocal = Boolean(state.isLocalhost);
   const noteEl = $('operator-controls-note');
   if (noteEl) {
-    noteEl.textContent = canToggleReadOnly
-      ? 'Connected from same-machine localhost — operator controls enabled here and on the dashboard: '
-      : isLocal
-        ? 'Operator controls are locked by Global Read-Only Mode or a read-only access key: '
-        : 'Approving blocked calls and toggling Read-Only Mode are restricted to the loopback dashboard: ';
+    noteEl.textContent =
+      'Inspector is read-only. Approve blocked calls and toggle Read-Only Mode in the authenticated loopback dashboard: ';
   }
   const actionsEl = $('operator-controls-actions');
   if (actionsEl) {
-    actionsEl.classList.toggle('hidden', !isLocal);
+    actionsEl.classList.add('hidden');
   }
   const toggleBtn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-readonly'));
   if (toggleBtn) {
-    const lockedByGlobal = Boolean(state.globalReadOnly && state.readOnlyMode);
-    toggleBtn.textContent = state.readOnlyMode ? 'Disable Read-Only Mode' : 'Enable Read-Only Mode';
+    toggleBtn.disabled = true;
     toggleBtn.setAttribute('aria-pressed', state.readOnlyMode ? 'true' : 'false');
-    toggleBtn.disabled = !canToggleReadOnly;
-    toggleBtn.title = lockedByGlobal
-      ? 'Locked ON by Global Read-Only on the Shared Dashboard.'
-      : !canToggleReadOnly
-        ? 'Mutating operator controls are disabled for this session.'
-        : '';
+    toggleBtn.textContent = state.readOnlyMode ? 'Read-Only Mode (ON)' : 'Read-Only Mode (OFF)';
+    toggleBtn.title = 'Manage Read-Only Mode in the authenticated loopback dashboard.';
   }
 
   const statusKpis = $('status-kpis');
@@ -254,68 +242,23 @@ function renderServerState(state) {
   if (approvalsCard && approvalsPre && approvalsList) {
     if (pending.length > 0) {
       approvalsCard.classList.remove('hidden');
-      if (canMutate(state) && app.getHostCapabilities()?.serverTools) {
-        approvalsPre.classList.add('hidden');
-        approvalsList.classList.remove('hidden');
-        approvalsList.replaceChildren();
-        for (const item of pending) {
-          const row = document.createElement('div');
-          row.className = 'card';
-          row.style.marginBottom = '0';
-          const title = document.createElement('div');
-          title.className = 'mono';
-          const remSec = typeof item.remainingMs === 'number' ? Math.max(0, Math.ceil(item.remainingMs / 1000)) : 0;
-          title.textContent = `${String(item.toolName || 'tool')} (${remSec}s left)`;
-          const args = document.createElement('div');
-          args.className = 'muted mono';
-          args.style.marginTop = '4px';
-          args.textContent = String(item.argsSummary || '');
-          const btnRow = document.createElement('div');
-          btnRow.className = 'row';
-          btnRow.style.marginTop = '8px';
-          const approveBtn = document.createElement('button');
-          approveBtn.type = 'button';
-          approveBtn.className = 'primary';
-          approveBtn.textContent = 'Approve';
-          const denyBtn = document.createElement('button');
-          denyBtn.type = 'button';
-          denyBtn.textContent = 'Deny';
-          const handleDecision = async (/** @type {boolean} */ approved) => {
-            if (!canMutate(currentServerState)) return;
-            approveBtn.disabled = true;
-            denyBtn.disabled = true;
-            try {
-              const res = await app.callServerTool({
-                name: 'browser_app_decide_approval',
-                arguments: { id: String(item.id || ''), approved },
-              });
-              if (res?.isError) {
-                throw new Error(extractToolError(res));
-              }
-              setStatusBadge(approved ? 'Approved' : 'Denied', approved ? 'ok' : 'warn');
-            } catch (err) {
-              setStatusBadge(err instanceof Error ? err.message : 'Decision failed', 'err');
-            } finally {
-              await refreshServerState();
-              const allow = !disconnected && canMutate(currentServerState);
-              if (approveBtn.isConnected) approveBtn.disabled = !allow;
-              if (denyBtn.isConnected) denyBtn.disabled = !allow;
-            }
-          };
-          approveBtn.addEventListener('click', () => {
-            void handleDecision(true);
-          });
-          denyBtn.addEventListener('click', () => {
-            void handleDecision(false);
-          });
-          btnRow.append(approveBtn, denyBtn);
-          row.append(title, args, btnRow);
-          approvalsList.appendChild(row);
-        }
-      } else {
-        approvalsList.classList.add('hidden');
-        approvalsPre.classList.remove('hidden');
-        approvalsPre.textContent = JSON.stringify(pending, null, 2);
+      approvalsPre.classList.add('hidden');
+      approvalsList.classList.remove('hidden');
+      approvalsList.replaceChildren();
+      for (const item of pending) {
+        const row = document.createElement('div');
+        row.className = 'card';
+        row.style.marginBottom = '0';
+        const title = document.createElement('div');
+        title.className = 'mono';
+        const remSec = typeof item.remainingMs === 'number' ? Math.max(0, Math.ceil(item.remainingMs / 1000)) : 0;
+        title.textContent = `${String(item.toolName || 'tool')} (${remSec}s left) — decide in dashboard`;
+        const args = document.createElement('div');
+        args.className = 'muted mono';
+        args.style.marginTop = '4px';
+        args.textContent = String(item.argsSummary || '');
+        row.append(title, args);
+        approvalsList.appendChild(row);
       }
     } else {
       approvalsCard.classList.add('hidden');
@@ -503,7 +446,6 @@ app.ontoolcancelled = () => {
 };
 
 app.onclose = () => {
-  disconnected = true;
   setStatusBadge('Disconnected', 'err');
   disablePanelActions();
 };
@@ -524,40 +466,8 @@ $('btn-refresh')?.addEventListener('click', () => {
   void refreshServerState();
 });
 
-$('btn-toggle-readonly')?.addEventListener('click', async () => {
-  if (
-    disconnected ||
-    !app.getHostCapabilities()?.serverTools ||
-    !currentServerState ||
-    !canMutate({ ...currentServerState, readOnlyMode: false, readOnly: false })
-  ) {
-    return;
-  }
-  const btn = /** @type {HTMLButtonElement | null} */ ($('btn-toggle-readonly'));
-  const nextReadOnly = !currentServerState.readOnlyMode;
-  if (btn) btn.disabled = true;
-  try {
-    const res = await app.callServerTool({
-      name: 'browser_app_set_read_only',
-      arguments: { readOnly: nextReadOnly, scope: 'browser' },
-    });
-    if (res?.isError) {
-      throw new Error(extractToolError(res));
-    }
-    setStatusBadge(nextReadOnly ? 'Read-Only ON' : 'Read-Only OFF', nextReadOnly ? 'warn' : 'ok');
-  } catch (err) {
-    setStatusBadge(err instanceof Error ? err.message : 'Toggle failed', 'err');
-  } finally {
-    await refreshServerState();
-    if (btn && btn.isConnected) {
-      const canToggle = Boolean(
-        !disconnected &&
-        currentServerState &&
-        canMutate({ ...currentServerState, readOnlyMode: false, readOnly: false })
-      );
-      btn.disabled = !canToggle;
-    }
-  }
+$('btn-toggle-readonly')?.addEventListener('click', () => {
+  setStatusBadge('Use loopback dashboard to toggle Read-Only Mode', 'warn');
 });
 
 $('btn-attach-ctx')?.addEventListener('click', async () => {

@@ -669,10 +669,7 @@ export function createBatchTools() {
                 innerCtx
               );
             } else if (op === 'delete') {
-              result = await deleteTool.handler(
-                { ...(mount ? { mount } : {}), path: itemPath, ...(item.recursive ? { recursive: true } : {}) },
-                innerCtx
-              );
+              result = await deleteTool.handler({ ...(mount ? { mount } : {}), path: itemPath }, innerCtx);
             } else {
               throw new Error(`Unsupported file operation "${op}".`);
             }

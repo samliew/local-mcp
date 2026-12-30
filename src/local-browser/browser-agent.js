@@ -2681,7 +2681,7 @@ export class BrowserTaskAgent {
     }`;
     const scrollStartedAt = Date.now();
     const scrollPolicy = this._getEffectivePolicy();
-    if (scrollPolicy.disabledTools?.includes('browser_evaluate')) {
+    if (scrollPolicy.disabledTools?.some((t) => String(t).toLowerCase() === 'browser_evaluate')) {
       this._auditLog.record(
         {
           clientIp: ctx.clientIp,
@@ -2703,7 +2703,10 @@ export class BrowserTaskAgent {
         content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
       };
     }
-    if (scrollPolicy.approvalEnabled && scrollPolicy.approvalTools.includes('browser_evaluate')) {
+    if (
+      scrollPolicy.approvalEnabled &&
+      scrollPolicy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
+    ) {
       if (!this._approvalQueue) {
         this._auditLog.record(
           {
@@ -2766,8 +2769,10 @@ export class BrowserTaskAgent {
       }
       const postPolicy = this._getEffectivePolicy();
       if (
-        postPolicy.disabledTools?.includes('browser_evaluate') ||
-        postPolicy.disabledTools?.includes('browser_scroll_capture')
+        postPolicy.disabledTools?.some((t) => {
+          const lower = String(t).toLowerCase();
+          return lower === 'browser_evaluate' || lower === 'browser_scroll_capture';
+        })
       ) {
         return { isError: true, content: [{ type: 'text', text: 'browser_scroll_capture is disabled by policy.' }] };
       }

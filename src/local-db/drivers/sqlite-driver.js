@@ -69,7 +69,7 @@ function isSqliteBusyError(err) {
  * @param {() => T} fn
  * @returns {Promise<T>}
  */
-async function runWithBusyRetry(timeoutMs, fn) {
+export async function runWithBusyRetry(timeoutMs, fn) {
   const budgetMs = Math.max(SQLITE_SYNC_SLICE_MS, Math.min(30_000, Math.round(timeoutMs || 10_000)));
   const deadline = Date.now() + budgetMs;
   while (true) {

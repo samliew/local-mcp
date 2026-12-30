@@ -3,7 +3,7 @@
  * `Local Download` MCP service implementing {@link import('../shared/service-plugin.js').McpServicePlugin}.
  *
  * Wraps the headless Mister Download Manager sidecar (`MdmManager`, `MdmIpcClient`, `MdmCliClient`)
- * with 19 v1 MCP tools, SSRF/redirect/folder/disk guardrails, `ApprovalQueue` gating,
+ * with v1 MCP tools, SSRF/redirect/folder/disk guardrails, `ApprovalQueue` gating,
  * kill-switch concurrency isolation, and pre-signed URL audit redaction.
  */
 import { z } from 'zod';
@@ -76,6 +76,8 @@ export class LocalDownloadService extends McpServiceBase {
     this._blockingLimiter = new Semaphore(4);
     /** @type {Promise<void> | null} */
     this._mdmStartPromise = null;
+    /** @type {number[]} */
+    this._recentThroughputKbps = [];
 
     this._telemetry = {
       totalRequests: 0,
@@ -308,19 +310,32 @@ export class LocalDownloadService extends McpServiceBase {
       state: effectiveState,
       details: {
         readOnly: this.readOnly || this._isGlobalReadOnly(),
+        cliAvailable: Boolean(mdmSnap?.cliBin),
         mdm: mdmSnap,
       },
     };
   }
 
   /**
-   * @returns {{ totalRequests: number, downloadsAdded: number, downloadsPaused: number, downloadsRemoved: number, inspectionsRun: number, archivesExtracted: number, sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }}
+   * @param {number} bytesPerSec
+   */
+  recordThroughputSample(bytesPerSec) {
+    const kbps = Math.max(0, Math.round((Number(bytesPerSec) || 0) / 1024));
+    this._recentThroughputKbps.push(kbps);
+    if (this._recentThroughputKbps.length > 24) {
+      this._recentThroughputKbps.splice(0, this._recentThroughputKbps.length - 24);
+    }
+  }
+
+  /**
+   * @returns {{ totalRequests: number, downloadsAdded: number, downloadsPaused: number, downloadsRemoved: number, inspectionsRun: number, archivesExtracted: number, recentThroughputKbps: number[], sampleCount: number, p50Ms: number, p95Ms: number, topTools: Array<{ tool: string, count: number }> }}
    */
   getTelemetry() {
     const snap = this._telemetryTracker.getSnapshot();
     return {
       ...snap,
       ...this._telemetry,
+      recentThroughputKbps: [...this._recentThroughputKbps],
     };
   }
 

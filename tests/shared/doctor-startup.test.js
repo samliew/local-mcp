@@ -386,8 +386,8 @@ server.listen(port, '127.0.0.1');
           mockPwScript,
           '--',
           '--daemon',
-          '--allowed-origins',
-          'https://example.com',
+          '--console-level',
+          'info',
         ],
         { cwd: REPO_ROOT, windowsHide: true, timeout: 15_000 }
       );
@@ -407,7 +407,7 @@ server.listen(port, '127.0.0.1');
 
       const pwArgv = /** @type {string[]} */ (JSON.parse(await readFile(argvOutFile, 'utf8')));
       assert.ok(pwArgv.includes('--daemon'), 'Passthrough --daemon after -- should reach Playwright');
-      assert.ok(pwArgv.includes('--allowed-origins'));
+      assert.ok(pwArgv.includes('--console-level'));
     } finally {
       await execFileAsync(
         process.execPath,

@@ -230,7 +230,8 @@ export function isLocalLoopbackPortOpen(port, timeoutMs = 350) {
  */
 function delayMs(ms) {
   return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    const t = setTimeout(resolve, ms);
+    t.unref?.();
   });
 }
 
@@ -485,13 +486,13 @@ export class MdmManager extends EventEmitter {
         text: cleaned,
       };
       this._logs.push(entry);
-      if (this._logs.length > MAX_LOG_LINES) {
-        this._logs.splice(0, this._logs.length - MAX_LOG_LINES);
-      }
       this.emit('log', entry);
       if (this._logFn) {
         this._logFn(cleaned);
       }
+    }
+    if (this._logs.length > MAX_LOG_LINES) {
+      this._logs.splice(0, this._logs.length - MAX_LOG_LINES);
     }
   }
 
@@ -836,7 +837,8 @@ export class MdmManager extends EventEmitter {
 
       child.on('exit', (code, signal) => {
         exited = true;
-        if (this._child === child) {
+        const isCurrentChild = this._child === child;
+        if (isCurrentChild) {
           this._child = null;
           this._reachedRunning = false;
           this._runningPid = null;
@@ -847,7 +849,7 @@ export class MdmManager extends EventEmitter {
         }
         const reason = `Exited unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})`;
         this._appendLog('system', `MDM exited (code=${code ?? 'null'}, signal=${signal ?? 'none'}).`);
-        if (this._cleaningUpStartFailure) {
+        if (!isCurrentChild || this._cleaningUpStartFailure) {
           return;
         }
         if (this._stopping) {

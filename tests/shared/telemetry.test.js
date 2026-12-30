@@ -27,6 +27,7 @@ describe('TelemetryTracker', () => {
     assert.equal(snap.totalRequests, 4);
     assert.equal(snap.p50Ms, 50);
     assert.equal(snap.p95Ms, 150);
+    assert.equal(snap.p99Ms, 150);
     assert.equal(snap.allowedCount, 1);
     assert.equal(snap.errorCount, 1);
     assert.equal(snap.blockedCount, 1);
@@ -51,5 +52,20 @@ describe('TelemetryTracker', () => {
       { tool: 'browser_navigate', count: 1 },
       { tool: 'browser_click', count: 1 },
     ]);
+  });
+
+  it('overwrites oldest latency entries in the ring buffer and computes p50/p95/p99', () => {
+    const tracker = new TelemetryTracker(5);
+    // Insert 1000ms first so it gets evicted once the 5-slot ring buffer wraps.
+    tracker.recordRequest(1000, 'slow_tool', 'allowed');
+    for (const ms of [10, 20, 30, 40, 50]) {
+      tracker.recordRequest(ms, 'fast_tool', 'allowed');
+    }
+    const snap = tracker.getSnapshot();
+    assert.equal(snap.sampleCount, 5);
+    assert.equal(snap.totalRequests, 6);
+    assert.equal(snap.p50Ms, 30);
+    assert.equal(snap.p95Ms, 50);
+    assert.equal(snap.p99Ms, 50);
   });
 });

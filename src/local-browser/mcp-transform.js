@@ -180,8 +180,10 @@ export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_AL
         }
       })
     );
+    const seenSnaps = new Set();
     for (const r of resolvedSnaps) {
-      if (!r) continue;
+      if (!r || seenSnaps.has(r.full)) continue;
+      seenSnaps.add(r.full);
       next = next.replace(r.full, () => `${r.full}\n\`\`\`yaml\n${r.yaml}\n\`\`\``);
       changed = true;
     }
@@ -217,8 +219,10 @@ export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_AL
         }
       })
     );
+    const seenLogs = new Set();
     for (const r of resolvedLogs) {
-      if (!r) continue;
+      if (!r || seenLogs.has(r.full)) continue;
+      seenLogs.add(r.full);
       next = next.replace(r.full, () => `${r.full}\n\`\`\`log\n${r.body}\n\`\`\``);
       changed = true;
     }

@@ -41,7 +41,9 @@ export async function pickFolderNative(opts = {}) {
       });
       const selected = stdout.trim();
       return selected || null;
-    } catch {
+    } catch (err) {
+      const e = /** @type {NodeJS.ErrnoException & { code?: unknown }} */ (err);
+      if (e?.code === 'ENOENT' || e?.code === 'EACCES') throw err;
       return null;
     }
   }
@@ -54,7 +56,10 @@ export async function pickFolderNative(opts = {}) {
         { timeout: 120_000, env: buildMinimalSubprocessEnv() }
       );
       return stdout.trim() || null;
-    } catch {
+    } catch (err) {
+      const e = /** @type {NodeJS.ErrnoException & { stderr?: string }} */ (err);
+      if (e?.code === 'ENOENT' || e?.code === 'EACCES') throw err;
+      if (typeof e?.stderr === 'string' && /User canceled|-128/i.test(e.stderr)) return null;
       return null;
     }
   }
@@ -65,7 +70,10 @@ export async function pickFolderNative(opts = {}) {
       env: buildMinimalSubprocessEnv(),
     });
     return stdout.trim() || null;
-  } catch {
-    return null;
+  } catch (err) {
+    const e = /** @type {NodeJS.ErrnoException & { code?: unknown }} */ (err);
+    if (e?.code === 'ENOENT' || e?.code === 'EACCES') throw err;
+    if (Number(e?.code) === 1) return null; // User clicked Cancel in zenity
+    throw err;
   }
 }

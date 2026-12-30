@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import { zodToToolInputSchema } from '../shared/schemas.js';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { checkSecretGuard } from '../shared/secret-guard.js';
 import { validateOutboundUrl } from '../shared/ssrf-guard.js';
@@ -1201,6 +1202,10 @@ export function createConnectorTools(deps) {
 
               deps.onMetric?.('apiCall');
               const isRawBody = typeof item.body === 'string' || Buffer.isBuffer(item.body);
+              const perCallCap = Math.min(
+                settings.maxResponseBytes ?? 1_048_576,
+                Math.max(1, Math.floor(remainingBytes / Math.max(1, concurrency)))
+              );
               const res = await deps.getHttpClient().executeRequest({
                 conn,
                 method: /** @type {any} */ (method),
@@ -1213,7 +1218,7 @@ export function createConnectorTools(deps) {
                     : { json: item.body }
                   : {}),
                 contentType,
-                maxBytes: Math.max(1, aggregateCap - totalBytes),
+                maxBytes: Math.min(perCallCap, Math.max(1, aggregateCap - totalBytes)),
                 ...(typeof item.timeoutMs === 'number'
                   ? { timeoutMs: item.timeoutMs }
                   : typeof args.timeoutMs === 'number'
@@ -1225,6 +1230,7 @@ export function createConnectorTools(deps) {
               });
               totalBytes += res.bytes;
               results[idx] = { index: idx, connectionId: connId, ...res };
+              if (totalBytes >= aggregateCap) halted = true;
               if (!res.ok && stopOnError) halted = true;
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
@@ -1461,7 +1467,9 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z.object({ connectionId: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const rawConn = getVisibleConn(String(args.connectionId), ctx);
+        const store = deps.getStore();
+        const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
         const isOAuth = conn.auth.type === 'oauth2';
         const expiresAt = conn.secrets?.expiresAt ?? null;
         const expired = typeof expiresAt === 'number' ? expiresAt <= Date.now() : false;
@@ -1529,13 +1537,18 @@ export function createConnectorTools(deps) {
         .strict(),
       handler: async (args, ctx) => {
         if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_import_openapi is blocked.');
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval(
-            'connection_import_openapi',
-            String(args.url || args.connectionId || 'inline OpenAPI spec')
-          );
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied connection_import_openapi.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'connection_import_openapi',
+          summary: String(args.url || args.connectionId || 'inline OpenAPI spec'),
+          opts: { grantable: false },
+          getReadOnly: () => deps.getReadOnly() || Boolean(deps.getSettings().readOnly),
+          revalidate: () => {
+            if (args.save && typeof args.connectionId === 'string' && args.connectionId) {
+              getVisibleConn(args.connectionId, ctx);
+            }
+          },
+        });
         const parsed = await parseOpenApiOperations({
           spec: /** @type {string | Record<string, unknown> | undefined} */ (args.spec),
           url: typeof args.url === 'string' ? args.url : undefined,
@@ -1602,10 +1615,13 @@ export function createConnectorTools(deps) {
         .strict(),
       handler: async (args, ctx) => {
         if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_ws_send is blocked.');
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval('connection_ws_send', String(args.url));
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied connection_ws_send.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'connection_ws_send',
+          summary: String(args.url),
+          opts: { grantable: false },
+          getReadOnly: () => deps.getReadOnly() || Boolean(deps.getSettings().readOnly),
+        });
         return runBoundedWebSocket({
           url: String(args.url),
           message: String(args.message),
@@ -1659,15 +1675,33 @@ export function createConnectorTools(deps) {
           limit: z.number().int().min(1).max(200).optional(),
         })
         .strict(),
-      handler: async (args) => {
+      handler: async (args, ctx) => {
+        const requestedConnId = typeof args.connectionId === 'string' ? args.connectionId : undefined;
+        if (requestedConnId) {
+          getVisibleConn(requestedConnId, ctx);
+        }
         const events = webhookQueue.list({
-          connectionId: typeof args.connectionId === 'string' ? args.connectionId : undefined,
+          connectionId: requestedConnId,
           status: /** @type {any} */ (args.status),
           eventType: typeof args.eventType === 'string' ? args.eventType : undefined,
           sinceMs: typeof args.sinceMs === 'number' ? args.sinceMs : undefined,
           limit: args.limit !== undefined ? Number(args.limit) : 50,
         });
-        return { count: events.length, events };
+        const visibleEvents = requestedConnId
+          ? events
+          : events.filter((/** @type {any} */ ev) => {
+              const cid = typeof ev.connectionId === 'string' ? ev.connectionId : '';
+              if (!cid) return false;
+              const conn = deps.getStore().get(cid);
+              return Boolean(
+                conn &&
+                isTargetAllowedForCaller(conn, ctx, {
+                  enforceRemoteTargetOptIn: deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true,
+                  defaultAllow: false,
+                })
+              );
+            });
+        return { count: visibleEvents.length, events: visibleEvents };
       },
     },
 
@@ -1684,8 +1718,13 @@ export function createConnectorTools(deps) {
           eventId: z.string().min(1).max(120),
         })
         .strict(),
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_webhook_event_ack is blocked.');
+        const existing = webhookQueue.get?.(String(args.eventId)) ?? null;
+        if (!existing) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        if (typeof existing.connectionId === 'string' && existing.connectionId) {
+          getVisibleConn(existing.connectionId, ctx);
+        }
         const updated = webhookQueue.ack(String(args.eventId));
         if (!updated) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
         return { ok: true, event: updated };
@@ -1706,9 +1745,14 @@ export function createConnectorTools(deps) {
           eventId: z.string().min(1).max(120),
         })
         .strict(),
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         if (deps.getReadOnly()) {
           throw new Error('Read-Only Mode is active. connection_webhook_event_replay is blocked.');
+        }
+        const existing = webhookQueue.get?.(String(args.eventId)) ?? null;
+        if (!existing) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        if (typeof existing.connectionId === 'string' && existing.connectionId) {
+          getVisibleConn(existing.connectionId, ctx);
         }
         const replayed = webhookQueue.replay(String(args.eventId));
         if (!replayed) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
@@ -1825,12 +1869,29 @@ export function createConnectorTools(deps) {
       description:
         'Delete a shared credential profile. Blocked if any connection still references it (returns dependentIds).',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-      zodSchema: z.object({ id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
+      zodSchema: z.object({ id: z.string().regex(CONNECTOR_SLUG_RE), force: z.boolean().optional() }).strict(),
       handler: async (args, ctx) => {
         const cs = requireCredentialStore();
+        const store = deps.getStore();
         const existing = cs.get(String(args.id));
         if (!existing) throw new Error(`Credential profile "${args.id}" not found.`);
-        await requireConfigApproval(ctx, 'credential_delete', { id: existing.id, name: existing.name });
+        const dependentIds = store.getReferencingConnections(existing.id);
+        if (dependentIds.length > 0 && !args.force) {
+          throw new Error(
+            `Credential profile "${existing.id}" is still referenced by connection(s): ${dependentIds.join(', ')}. Reassign or delete them first, or pass force: true.`
+          );
+        }
+        await requireConfigApproval(ctx, 'credential_delete', {
+          id: existing.id,
+          name: existing.name,
+          ...(dependentIds.length > 0 ? { dependentIds, force: true } : {}),
+        });
+        const recheckDeps = store.getReferencingConnections(existing.id);
+        if (recheckDeps.length > 0 && !args.force) {
+          throw new Error(
+            `Credential profile "${existing.id}" gained dependent connection(s) while awaiting approval: ${recheckDeps.join(', ')}.`
+          );
+        }
         await cs.delete(existing.id);
         deps.onConnectionsChanged?.();
         return { deleted: true, id: existing.id };
@@ -1864,36 +1925,60 @@ export function createConnectorTools(deps) {
             `Connection "${conn.id}" is a webhook and cannot be promoted to a shared credential profile.`
           );
         }
+        if (conn.kind === 'mcp-stdio') {
+          throw new Error(
+            `Connection "${conn.id}" uses mcp-stdio transport and has no HTTP origin to promote to a shared credential profile.`
+          );
+        }
         if (conn.credentialId) {
           throw new Error(`Connection "${conn.id}" already references credential profile "${conn.credentialId}".`);
         }
         if (cs.get(String(args.profileId))) {
           throw new Error(`Credential profile "${args.profileId}" already exists.`);
         }
+        let baseOrigin;
+        try {
+          baseOrigin = new URL(conn.baseUrl).origin;
+        } catch {
+          throw new Error(`Connection "${conn.id}" does not have a valid HTTP baseUrl to derive token origins.`);
+        }
         await requireConfigApproval(ctx, 'credential_create_from_connection', {
           connectionId: conn.id,
           profileId: args.profileId,
         });
-        const baseOrigin = new URL(conn.baseUrl).origin;
+        const liveConn = getVisibleConn(conn.id, ctx);
+        if (liveConn.credentialId) {
+          throw new Error(
+            `Connection "${liveConn.id}" was already linked to "${liveConn.credentialId}" while awaiting approval.`
+          );
+        }
+        if (cs.get(String(args.profileId))) {
+          throw new Error(`Credential profile "${args.profileId}" was created while awaiting approval.`);
+        }
         const derivedOrigins =
           Array.isArray(args.allowedTokenOrigins) && args.allowedTokenOrigins.length > 0
             ? args.allowedTokenOrigins
-            : Array.from(new Set([baseOrigin, ...(conn.allowedOrigins ?? [])]));
+            : Array.from(new Set([baseOrigin, ...(liveConn.allowedOrigins ?? [])]));
         const profile = await cs.upsert({
           id: String(args.profileId),
-          name: String(args.profileName || `${conn.name} Credentials`),
-          auth: conn.auth,
+          name: String(args.profileName || `${liveConn.name} Credentials`),
+          auth: liveConn.auth,
           allowedTokenOrigins: derivedOrigins,
         });
-        if (conn.secrets && Object.keys(conn.secrets).length > 0) {
-          await cs.setSecrets(profile.id, conn.secrets);
+        try {
+          if (liveConn.secrets && Object.keys(liveConn.secrets).length > 0) {
+            await cs.setSecrets(profile.id, liveConn.secrets);
+          }
+          const updatedConn = await store.upsert({ ...liveConn, credentialId: profile.id }, { allowSecrets: false });
+          deps.onConnectionsChanged?.();
+          return {
+            credentialProfile: cs.listPublic().find((p) => p.id === profile.id) ?? profile,
+            connection: store.toPublic(updatedConn),
+          };
+        } catch (err) {
+          await cs.delete(profile.id).catch(() => {});
+          throw err;
         }
-        const updatedConn = await store.upsert({ ...conn, credentialId: profile.id }, { allowSecrets: false });
-        deps.onConnectionsChanged?.();
-        return {
-          credentialProfile: cs.listPublic().find((p) => p.id === profile.id) ?? profile,
-          connection: store.toPublic(updatedConn),
-        };
       },
     },
 

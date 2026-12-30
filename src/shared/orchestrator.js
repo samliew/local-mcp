@@ -1,8 +1,8 @@
 // @ts-check
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, statSync } from 'node:fs';
-import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { closeSync, existsSync, openSync, statSync } from 'node:fs';
+import { chmod, mkdir, rename, statfs, unlink, writeFile } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +45,7 @@ import { MdmManager, redactMdmLog } from '../local-download/mdm-manager.js';
 import {
   checkMinFreeDisk,
   resolveAllowedDownloadDir,
+  sanitizeUrlForAudit,
   validateDownloadFilename,
   validateDownloadUrl,
 } from '../local-download/policy.js';
@@ -101,19 +102,12 @@ import { TelemetryTracker } from './telemetry.js';
 import { TrayManager } from './tray-manager.js';
 import { TunnelManager } from './tunnel-manager.js';
 
+import { getPackageVersion } from './version.js';
+
 const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'local-mcp.js');
-const PACKAGE_JSON_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
 const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const AUTO_UPDATE_BUSY_RETRY_MS = 60 * 1000;
-let cachedOrchestratorPkgVersion = '0.0.0';
-try {
-  const parsedPkg = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8'));
-  if (typeof parsedPkg?.version === 'string' && parsedPkg.version.trim()) {
-    cachedOrchestratorPkgVersion = parsedPkg.version.trim();
-  }
-} catch {
-  // Fallback to 0.0.0.
-}
+const cachedOrchestratorPkgVersion = getPackageVersion();
 
 /**
  * @typedef {Object} OrchestratorOptions
@@ -1973,6 +1967,7 @@ export class LocalBrowserMcpOrchestrator {
         },
         sshDeleteHost: async (id) => {
           this.authCooldown.clearTarget('ssh', id);
+          this.sshService.sshClient.evictHost?.(id);
           return this.sshService.hostStore.deleteHost(id);
         },
         sshSetSecrets: async (id, secrets, opts) => {
@@ -2021,8 +2016,8 @@ export class LocalBrowserMcpOrchestrator {
               return { ok: false, hostId: host.id, host: host.name, stderr: 'Host is disabled', exitCode: -1 };
             }
             try {
-              this.sshService._telemetry.commandsExecuted += 1;
               const r = await this.sshService.sshClient.execCommand(host, command);
+              this.sshService._telemetry.commandsExecuted += 1;
               return { ok: r.exitCode === 0, hostId: host.id, host: host.name, ...r };
             } catch (err) {
               return {
@@ -2353,7 +2348,13 @@ export class LocalBrowserMcpOrchestrator {
             telemetry: this.downloadService.getTelemetry(),
             downloadSettings: s.services.download,
             mdm: mdmSnap,
-            downloads: liveList.downloads,
+            downloads:
+              s.services.download.redactUrlsInAudit !== false
+                ? liveList.downloads.map((d) => ({
+                    ...d,
+                    url: d.url ? sanitizeUrlForAudit(String(d.url)) : d.url,
+                  }))
+                : liveList.downloads,
             speed: liveList.speed,
             queues: liveList.queues,
             categories: liveList.categories,
@@ -2677,14 +2678,28 @@ export class LocalBrowserMcpOrchestrator {
             return { ok: false, statusCode: 400, error: nameCheck.reason };
           }
           if (typeof dl.minFreeDiskBytes === 'number' && dl.minFreeDiskBytes > 0) {
+            /** @type {number | null} */
+            let freeBytes = null;
             try {
               const listRes = await this.mdmManager.getIpcClient().list();
-              const diskCheck = checkMinFreeDisk(listRes.free, dl);
-              if (!diskCheck.ok) {
-                return { ok: false, statusCode: 400, error: diskCheck.reason };
+              if (typeof listRes.free === 'number' && Number.isFinite(listRes.free)) {
+                freeBytes = listRes.free;
               }
             } catch {
-              // Allow ipc.add() below to surface any IPC failure.
+              try {
+                const sf = await statfs(dirCheck.dir);
+                freeBytes = Number(sf.bavail) * Number(sf.bsize);
+              } catch {
+                return {
+                  ok: false,
+                  statusCode: 503,
+                  error: 'Unable to verify free disk space before starting download.',
+                };
+              }
+            }
+            const diskCheck = checkMinFreeDisk(freeBytes ?? -1, dl);
+            if (!diskCheck.ok) {
+              return { ok: false, statusCode: 400, error: diskCheck.reason };
             }
           }
           const startedAt = Date.now();

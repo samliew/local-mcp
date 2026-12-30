@@ -534,7 +534,9 @@ export class McpFederationManager {
     if (timeoutMs <= 0) return;
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
-      void this.disconnect(conn.id);
+      void this.disconnect(conn.id).catch((err) => {
+        entry.lastError = err instanceof Error ? err.message : String(err);
+      });
     }, timeoutMs);
     entry.idleTimer.unref?.();
   }
@@ -727,7 +729,9 @@ export class McpFederationManager {
     const promise = (async () => {
       try {
         const onToolsListChanged = () => {
-          void this.refreshTools(connectionId).catch(() => {});
+          void this.refreshTools(connectionId).catch((err) => {
+            entry.lastError = err instanceof Error ? err.message : String(err);
+          });
         };
         const buildAuthHeaders = () => this._buildAuthHeaders(conn);
         const guardedFetch =

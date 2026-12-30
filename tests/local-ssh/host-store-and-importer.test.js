@@ -274,12 +274,15 @@ ansible_port=2200
     };
 
     const memStore = new SshHostStore({ settingsStore: createMemorySettingsStore() });
+    await memStore.upsertHost({ id: 'h1', name: 'h1', hostname: '10.0.0.1', username: 'u' });
     await testRoundTrip(memStore, 'h1');
 
     const tmpDir = await createTempDir('lmcp-ssh-merge-');
     const cfgFile = path.join(tmpDir, 'config.json');
     const settings = new SettingsStore(cfgFile);
     const diskHostStore = new SshHostStore({ settingsStore: settings });
+    await diskHostStore.upsertHost({ id: 'other', name: 'other', hostname: '10.0.0.2', username: 'u' });
+    await diskHostStore.upsertHost({ id: 'h2', name: 'h2', hostname: '10.0.0.3', username: 'u' });
     await diskHostStore.setHostSecrets('other', { password: 'keep-me' });
     await testRoundTrip(diskHostStore, 'h2');
     assert.equal(diskHostStore.getHostSecrets('other').password, 'keep-me');

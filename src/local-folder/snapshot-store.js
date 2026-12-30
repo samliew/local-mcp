@@ -1,10 +1,62 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { chmodSync } from 'node:fs';
+import { chmodSync, constants as fsConstants } from 'node:fs';
+import { copyFile, lstat, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import zlib from 'node:zlib';
+
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+const COMPRESSED_PREFIX = 'deflate64:';
+
+/**
+ * Compresses snapshot text for SQLite storage.
+ *
+ * @param {string | null} text
+ * @returns {string | null}
+ */
+function compressSnapshotText(text) {
+  if (text === null) return null;
+  if (text.length < 256) return text;
+  const compressed = zlib.deflateRawSync(Buffer.from(text, 'utf8'));
+  if (compressed.length * 4 >= Buffer.byteLength(text, 'utf8') * 3) return text;
+  return `${COMPRESSED_PREFIX}${compressed.toString('base64')}`;
+}
+
+/**
+ * Decompresses snapshot text loaded from SQLite (backwards-compatible with uncompressed rows).
+ *
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function decompressSnapshotText(raw) {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw);
+  if (str.startsWith(COMPRESSED_PREFIX)) {
+    return zlib.inflateRawSync(Buffer.from(str.slice(COMPRESSED_PREFIX.length), 'base64')).toString('utf8');
+  }
+  return str;
+}
+
+/**
+ * Reads a UTF-8 file safely without following a trailing symlink.
+ *
+ * @param {string} absPath
+ * @returns {Promise<string>}
+ */
+async function readUtf8NoFollow(absPath) {
+  const fh = await open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new Error(`Snapshot target is not a regular file: ${absPath}`);
+    }
+    return await fh.readFile('utf8');
+  } finally {
+    await fh.close();
+  }
+}
 
 /**
  * @typedef {Object} FileSnapshotRecord
@@ -115,8 +167,8 @@ export class SnapshotStore {
         movedFromAbs: row.moved_from_abs !== null ? String(row.moved_from_abs) : null,
         movedFromMountName: row.moved_from_mount_name !== null ? String(row.moved_from_mount_name) : null,
         existedBefore: Boolean(row.existed_before),
-        beforeContent: row.before_content !== null ? String(row.before_content) : null,
-        afterContent: row.after_content !== null ? String(row.after_content) : null,
+        beforeContent: decompressSnapshotText(row.before_content),
+        afterContent: decompressSnapshotText(row.after_content),
         afterSha256: row.after_sha256 !== null ? String(row.after_sha256) : null,
         byteSize,
         reverted: Boolean(row.reverted),
@@ -202,8 +254,8 @@ export class SnapshotStore {
           rec.movedFromAbs ?? null,
           rec.movedFromMountName ?? null,
           rec.existedBefore ? 1 : 0,
-          rec.beforeContent,
-          rec.afterContent,
+          compressSnapshotText(rec.beforeContent),
+          compressSnapshotText(rec.afterContent),
           rec.afterSha256,
           rec.byteSize
         );
@@ -290,7 +342,7 @@ export class SnapshotStore {
           throw new Error('Conflict: moved destination file no longer exists.');
         }
         if (!options.force && rec.afterSha256 !== null) {
-          const current = await readFile(rec.absPath, 'utf8');
+          const current = await readUtf8NoFollow(rec.absPath);
           if (sha256(current) !== rec.afterSha256) {
             throw new Error('Conflict: moved file was modified externally. Pass force=true to revert anyway.');
           }
@@ -322,7 +374,7 @@ export class SnapshotStore {
         if (!existsSync(rec.absPath)) {
           throw new Error('Conflict: file was deleted externally since this edit. Pass force=true to restore anyway.');
         }
-        const current = await readFile(rec.absPath, 'utf8');
+        const current = await readUtf8NoFollow(rec.absPath);
         if (sha256(current) !== rec.afterSha256) {
           throw new Error('Conflict: file was modified externally since this edit. Pass force=true to overwrite.');
         }

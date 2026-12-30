@@ -173,7 +173,11 @@ export class DesktopHudController {
           this._escaped = true;
           this._active = false;
           this._clearIdleTimer();
+          const stale = this._worker;
           this._worker = null;
+          if (stale) {
+            void Promise.resolve(stale.terminate?.()).catch(() => {});
+          }
           try {
             this._onEscape?.();
           } catch {
@@ -183,7 +187,11 @@ export class DesktopHudController {
           this._lastError = String(msg.message ?? 'HUD overlay error');
           this._active = false;
           this._clearIdleTimer();
+          const stale = this._worker;
           this._worker = null;
+          if (stale) {
+            void Promise.resolve(stale.terminate?.()).catch(() => {});
+          }
         } else if (msg.type === 'stopped') {
           this._active = false;
           this._clearIdleTimer();

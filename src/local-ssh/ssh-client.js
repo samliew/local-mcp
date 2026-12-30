@@ -186,12 +186,19 @@ export class ManagedSshClient {
         privateKey = await readFile(resolvedIdentityFile);
       }
     }
+    const keyHash = privateKey
+      ? crypto
+          .createHash('sha256')
+          .update(Buffer.isBuffer(privateKey) ? privateKey : String(privateKey))
+          .digest('hex')
+      : '';
     const credFingerprint = computeCredentialFingerprint([
       host.hostname,
       String(host.port || 22),
       host.username || '',
       secrets.password || '',
-      privateKey ? 'key' : '',
+      secrets.passphrase || '',
+      keyHash,
       host.identityFile || '',
     ]);
 
@@ -660,6 +667,7 @@ export class ManagedSshClient {
                 } catch {
                   // ignore
                 }
+                setTimeout(() => finish(null, 0), 300);
                 return;
               }
               totalBytes += bytes;
@@ -808,12 +816,24 @@ export class ManagedSshClient {
                   total = maxBytes;
                   truncated = true;
                   stream.destroy();
+                  setTimeout(() => {
+                    const combined = Buffer.concat(chunks);
+                    finish(null, {
+                      path: remotePath,
+                      data: combined,
+                      bytesRead: combined.length,
+                      truncated,
+                    });
+                  }, 300);
                   return;
                 }
                 chunks.push(buf);
                 total += buf.length;
               });
-              stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
+              stream.on('error', (/** @type {Error} */ sErr) => {
+                if (truncated) return;
+                finish(sErr);
+              });
               stream.on('close', () => {
                 const combined = Buffer.concat(chunks);
                 finish(null, {

@@ -33,7 +33,7 @@ function jsonResult(payload) {
  *   getScheduler: () => import('./scheduler.js').CronScheduler,
  *   isEffectiveReadOnly: () => boolean,
  *   isEnforceRemoteTargetOptIn?: () => boolean,
- *   requireApproval?: (toolName: string, summary: string, opts?: { grantable?: boolean, preview?: Record<string, unknown>, signal?: AbortSignal }) => Promise<void>,
+ *   requireApproval?: (toolName: string, summary: string, opts?: { grantable?: boolean, preview?: Record<string, unknown>, signal?: AbortSignal, clientIp?: string }) => Promise<void>,
  *   onSchedulesChanged?: () => void,
  *   getPanelState: () => Record<string, unknown>,
  * }} deps
@@ -180,8 +180,29 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {{ workflowId?: string, limit?: number }} */ args) => {
-        const runs = deps.getStore().listRuns({ workflowId: args.workflowId, limit: args.limit ?? 25 });
+      handler: async (/** @type {{ workflowId?: string, limit?: number }} */ args, /** @type {any} */ ctx) => {
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        const store = deps.getStore();
+        if (args.workflowId) {
+          const wf = store.get(args.workflowId);
+          if (
+            !wf ||
+            !isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+          ) {
+            return jsonResult({ count: 0, runs: [] });
+          }
+          const runs = store.listRuns({ workflowId: args.workflowId, limit: args.limit ?? 25 });
+          return jsonResult({ count: runs.length, runs });
+        }
+        const allowedIds = new Set(
+          store
+            .list()
+            .filter((wf) =>
+              isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+            )
+            .map((wf) => wf.id)
+        );
+        const runs = store.listRuns({ limit: args.limit ?? 25 }).filter((r) => allowedIds.has(r.workflowId));
         return jsonResult({ count: runs.length, runs });
       },
     },
@@ -200,8 +221,18 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async () => {
-        const schedules = deps.getScheduler().listSchedules();
+      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => {
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        const store = deps.getStore();
+        const schedules = deps
+          .getScheduler()
+          .listSchedules()
+          .filter((s) => {
+            const wf = store.get(s.workflowId);
+            return Boolean(
+              wf && isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+            );
+          });
         return jsonResult({ count: schedules.length, schedules });
       },
     },
@@ -228,8 +259,13 @@ export function createAutomationTools(deps) {
           throw new Error('Blocked automation_schedule_toggle: Read-Only Mode is active.');
         }
         const wf = deps.getStore().get(args.id);
-        if (!wf || !wf.schedule) {
-          throw new Error(`Scheduled workflow "${args.id}" not found.`);
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        if (
+          !wf ||
+          !wf.schedule ||
+          !isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Scheduled workflow "${args.id}" not found or not available to remote clients.`);
         }
         const analysis = deps.getRunner().analyzeWorkflow(wf);
         if (
@@ -241,7 +277,11 @@ export function createAutomationTools(deps) {
           await deps.requireApproval(
             'automation_schedule_toggle',
             `Enable unattended write cron schedule for "${wf.name}" (${wf.schedule.cron}${describeCronExpression(wf.schedule.cron) ? ` — "${describeCronExpression(wf.schedule.cron)}"` : ''} ${wf.schedule.timezone})`,
-            { grantable: false, signal: ctx?.signal }
+            {
+              grantable: false,
+              signal: ctx?.signal,
+              clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
+            }
           );
           if (deps.isEffectiveReadOnly()) {
             throw new Error(
@@ -290,11 +330,32 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => ({
-        ...deps.getPanelState(),
-        isLocalhost: Boolean(ctx?.isLocalhost),
-        toolProfile: ctx?.toolProfile ?? 'full',
-      }),
+      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => {
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        const store = deps.getStore();
+        const allowedIds = new Set(
+          store
+            .list()
+            .filter((wf) =>
+              isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+            )
+            .map((wf) => wf.id)
+        );
+        const state = /** @type {Record<string, any>} */ (deps.getPanelState());
+        return {
+          ...state,
+          workflows: Array.isArray(state.workflows) ? state.workflows.filter((w) => allowedIds.has(w.id)) : [],
+          schedules: Array.isArray(state.schedules) ? state.schedules.filter((s) => allowedIds.has(s.workflowId)) : [],
+          activeRuns: Array.isArray(state.activeRuns)
+            ? state.activeRuns.filter((r) => allowedIds.has(r.workflowId))
+            : [],
+          recentRuns: Array.isArray(state.recentRuns)
+            ? state.recentRuns.filter((r) => allowedIds.has(r.workflowId))
+            : [],
+          isLocalhost: Boolean(ctx?.isLocalhost),
+          toolProfile: ctx?.toolProfile ?? 'full',
+        };
+      },
     },
     {
       name: 'automation_app_get_state',
@@ -312,11 +373,32 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => ({
-        ...deps.getPanelState(),
-        isLocalhost: Boolean(ctx?.isLocalhost),
-        toolProfile: ctx?.toolProfile ?? 'full',
-      }),
+      handler: async (/** @type {Record<string, unknown>} */ _args, /** @type {any} */ ctx) => {
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        const store = deps.getStore();
+        const allowedIds = new Set(
+          store
+            .list()
+            .filter((wf) =>
+              isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+            )
+            .map((wf) => wf.id)
+        );
+        const state = /** @type {Record<string, any>} */ (deps.getPanelState());
+        return {
+          ...state,
+          workflows: Array.isArray(state.workflows) ? state.workflows.filter((w) => allowedIds.has(w.id)) : [],
+          schedules: Array.isArray(state.schedules) ? state.schedules.filter((s) => allowedIds.has(s.workflowId)) : [],
+          activeRuns: Array.isArray(state.activeRuns)
+            ? state.activeRuns.filter((r) => allowedIds.has(r.workflowId))
+            : [],
+          recentRuns: Array.isArray(state.recentRuns)
+            ? state.recentRuns.filter((r) => allowedIds.has(r.workflowId))
+            : [],
+          isLocalhost: Boolean(ctx?.isLocalhost),
+          toolProfile: ctx?.toolProfile ?? 'full',
+        };
+      },
     },
     {
       name: 'automation_workflow_validate',
@@ -377,8 +459,17 @@ export function createAutomationTools(deps) {
             `Create workflow "${wf.id}" (${wf.steps.length} steps)`,
             {
               signal: ctx?.signal,
+              clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
             }
           );
+          if (deps.isEffectiveReadOnly()) {
+            throw new Error(
+              'Blocked automation_workflow_create: Read-Only Mode became active while awaiting approval.'
+            );
+          }
+          if (deps.getStore().get(wf.id)) {
+            throw new Error(`Workflow "${wf.id}" already exists. Use automation_workflow_update instead.`);
+          }
         }
         const saved = await deps.getStore().upsert(wf);
         deps.onSchedulesChanged?.();
@@ -406,7 +497,13 @@ export function createAutomationTools(deps) {
         if (deps.requireApproval) {
           await deps.requireApproval('automation_workflow_update', `Update workflow "${wf.id}"`, {
             signal: ctx?.signal,
+            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
           });
+          if (deps.isEffectiveReadOnly()) {
+            throw new Error(
+              'Blocked automation_workflow_update: Read-Only Mode became active while awaiting approval.'
+            );
+          }
         }
         const saved = await deps.getStore().upsert(wf);
         deps.onSchedulesChanged?.();
@@ -426,10 +523,24 @@ export function createAutomationTools(deps) {
         if (deps.isEffectiveReadOnly())
           throw new Error('Read-Only Mode is active. automation_workflow_delete is blocked.');
         const id = String(args.workflowId || '').trim();
+        const existing = deps.getStore().get(id);
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        if (
+          !existing ||
+          !isTargetAllowedForCaller(existing, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${id}" not found or not available to remote clients.`);
+        }
         if (deps.requireApproval) {
           await deps.requireApproval('automation_workflow_delete', `Delete workflow "${id}"`, {
             signal: ctx?.signal,
+            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
           });
+          if (deps.isEffectiveReadOnly()) {
+            throw new Error(
+              'Blocked automation_workflow_delete: Read-Only Mode became active while awaiting approval.'
+            );
+          }
         }
         const deleted = await deps.getStore().delete(id);
         deps.onSchedulesChanged?.();
@@ -456,21 +567,33 @@ export function createAutomationTools(deps) {
         const id = String(args.workflowId || '').trim();
         const existing = deps.getStore().get(id);
         if (!existing) throw new Error(`Workflow "${id}" not found.`);
+        const nextAllowUnattendedWrite = Boolean(
+          args.allowUnattendedWrite ?? existing.webhook?.allowUnattendedWrite ?? false
+        );
+        const nextRequireTimestamp = Boolean(args.requireTimestamp ?? existing.webhook?.requireTimestamp ?? true);
         if (deps.requireApproval) {
           await deps.requireApproval(
             'automation_webhook_configure',
-            `Configure webhook for "${id}" (enabled=${Boolean(args.enabled)})`,
-            { signal: ctx?.signal }
+            `Configure webhook for "${id}" (enabled=${Boolean(args.enabled)}, allowUnattendedWrite=${nextAllowUnattendedWrite}, requireTimestamp=${nextRequireTimestamp})`,
+            {
+              signal: ctx?.signal,
+              clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
+            }
           );
+          if (deps.isEffectiveReadOnly()) {
+            throw new Error(
+              'Blocked automation_webhook_configure: Read-Only Mode became active while awaiting approval.'
+            );
+          }
         }
         const updated = await deps.getStore().upsert({
           ...existing,
           webhook: {
             enabled: Boolean(args.enabled),
-            allowUnattendedWrite: Boolean(args.allowUnattendedWrite ?? existing.webhook?.allowUnattendedWrite ?? false),
+            allowUnattendedWrite: nextAllowUnattendedWrite,
             maxPayloadBytes: existing.webhook?.maxPayloadBytes ?? 65_536,
             maxSkewSeconds: existing.webhook?.maxSkewSeconds ?? 300,
-            requireTimestamp: Boolean(args.requireTimestamp ?? existing.webhook?.requireTimestamp ?? false),
+            requireTimestamp: nextRequireTimestamp,
             notifyOn: existing.webhook?.notifyOn ?? 'failure',
           },
         });

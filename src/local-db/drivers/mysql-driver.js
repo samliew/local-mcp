@@ -105,25 +105,51 @@ function buildMysqlConfig(conn) {
   };
 }
 
+/** @type {Map<string, Promise<any>>} */
+const mysqlPoolInflight = new Map();
+
 /**
  * Returns a cached MySQL pool keyed by connection config, closing stale pools on config change.
+ * Deduplicates concurrent cold pool creation per connection ID.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
 async function getOrCreateMysqlPool(conn) {
-  const mysql = await loadMysql();
-  const cfg = buildMysqlConfig(conn);
-  const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
-  const existing = mysqlPools.get(conn.id);
-  if (existing && existing.key === key) {
-    return existing.pool;
+  const inflight = mysqlPoolInflight.get(conn.id);
+  if (inflight) {
+    return inflight;
   }
-  if (existing) {
-    await existing.pool.end().catch(() => {});
+  const promise = (async () => {
+    const mysql = await loadMysql();
+    const cfg = buildMysqlConfig(conn);
+    const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
+    const existing = mysqlPools.get(conn.id);
+    if (existing && existing.key === key) {
+      return existing.pool;
+    }
+    if (existing) {
+      await existing.pool.end().catch(() => {});
+    }
+    const pool = mysql.createPool(cfg);
+    if (typeof pool.on === 'function') {
+      pool.on('error', () => {
+        if (mysqlPools.get(conn.id)?.pool === pool) {
+          mysqlPools.delete(conn.id);
+          void pool.end?.().catch(() => {});
+        }
+      });
+    }
+    mysqlPools.set(conn.id, { key, pool });
+    return pool;
+  })();
+  mysqlPoolInflight.set(conn.id, promise);
+  try {
+    return await promise;
+  } finally {
+    if (mysqlPoolInflight.get(conn.id) === promise) {
+      mysqlPoolInflight.delete(conn.id);
+    }
   }
-  const pool = mysql.createPool(cfg);
-  mysqlPools.set(conn.id, { key, pool });
-  return pool;
 }
 
 /**
@@ -328,6 +354,63 @@ export async function executeMysqlWrite(conn, sql, params) {
         changes: Number(res?.affectedRows ?? 0),
         lastInsertRowid: res?.insertId !== undefined && res?.insertId !== 0 ? Number(res.insertId) : null,
       };
+    } catch (err) {
+      try {
+        await connection.rollback();
+      } catch {
+        dirty = true;
+      }
+      throw err;
+    }
+  } finally {
+    if (dirty && typeof connection.destroy === 'function') {
+      connection.destroy();
+    } else {
+      connection.release();
+    }
+  }
+}
+
+/**
+ * Executes a multi-statement transaction on a single pinned MySQL connection.
+ * Always rolls back on `dryRun: true` or error.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {Array<{ sql: string, params?: unknown[], isRead?: boolean }>} statements
+ * @param {{ dryRun?: boolean }} [opts]
+ * @returns {Promise<{ committed: boolean, dryRun: boolean, statementCount: number, results: Array<{ index: number, changes?: number, rows?: number }> }>}
+ */
+export async function executeMysqlTransaction(conn, statements, opts = {}) {
+  const dryRun = Boolean(opts.dryRun);
+  const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
+  const pool = await getOrCreateMysqlPool(conn);
+  const connection = await pool.getConnection();
+  let dirty = false;
+  /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
+  const results = [];
+  try {
+    await connection.beginTransaction();
+    try {
+      for (let i = 0; i < statements.length; i++) {
+        const st = statements[i];
+        const params = Array.isArray(st.params) ? st.params : [];
+        const [res] = await connection.query({
+          sql: st.sql,
+          values: params,
+          timeout: timeoutMs,
+        });
+        if (st.isRead) {
+          results.push({ index: i, rows: Array.isArray(res) ? res.length : 0 });
+        } else {
+          results.push({ index: i, changes: Number(res?.affectedRows ?? 0) });
+        }
+      }
+      if (dryRun) {
+        await connection.rollback();
+      } else {
+        await connection.commit();
+      }
+      return { committed: !dryRun, dryRun, statementCount: statements.length, results };
     } catch (err) {
       try {
         await connection.rollback();

@@ -21,6 +21,23 @@
  * @property {(req: import('node:http').IncomingMessage) => boolean} [isMaintenanceAuthorized]
  * @property {<T>(req: import('node:http').IncomingMessage, payload: T) => T} [redactForRequest]
  * @property {(ip: string) => string} normalizeIp
+ * @property {import('../audit-log.js').AuditLog} [auditLog]
+ * @property {import('../service-plugin.js').ServiceRegistry | null} [registry]
+ * @property {() => number} [getPort]
+ * @property {(eventName: string, payload: unknown) => void} [broadcastEvent]
+ * @property {(body: unknown) => boolean} [isUiOnlySettingsPatch]
+ * @property {(map: Map<string, number>, ip: string, res: import('node:http').ServerResponse) => void} [trackStreamClient]
+ * @property {(map: Map<string, number>, res: import('node:http').ServerResponse) => void} [releaseStreamClient]
+ * @property {Set<import('node:http').ServerResponse>} [terminalStreams]
+ * @property {Map<string, number>} [terminalStreamsByIp]
+ * @property {number} [maxSseClients]
+ * @property {number} [maxSseClientsPerIp]
+ * @property {number} [maxStreamBackpressureBytes]
+ * @property {number} [maxTerminalReplayBytes]
+ * @property {number} [defaultMaxJsonBodyBytes]
+ * @property {number} [largeMaxJsonBodyBytes]
+ * @property {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, statusCode: number, html: string, opts?: { etag?: boolean, csp?: string }) => Promise<void>} [sendDashboardHtml]
+ * @property {(str: string) => string} [escapeHtml]
  */
 
 /**

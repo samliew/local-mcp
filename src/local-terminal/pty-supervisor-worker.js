@@ -128,6 +128,18 @@ const BLOCKED_ENV_KEYS = new Set([
   'DYLD_INSERT_LIBRARIES',
   'DYLD_LIBRARY_PATH',
   'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'BASH_ENV',
+  'ENV',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'PROMPT_COMMAND',
+  'IFS',
+  'PATH',
+  'COMSPEC',
+  'PATHEXT',
+  'SYSTEMROOT',
   'LOCAL_MCP_PTY_SUPERVISOR_TOKEN',
   'LOCAL_MCP_PTY_SUPERVISOR_SOCKET',
   'LOCAL_MCP_PTY_SUPERVISOR_META',
@@ -301,11 +313,12 @@ async function createSupervisedSession(params) {
       pruneExitedSessions();
     };
 
+    const safeArgs = Array.isArray(params.args) ? params.args.filter((a) => typeof a === 'string').slice(0, 64) : [];
     const pty = await loadNodePty();
     let spawned = false;
     if (pty && typeof pty.spawn === 'function') {
       try {
-        const proc = pty.spawn(shell, [], {
+        const proc = pty.spawn(shell, safeArgs, {
           name: 'xterm-256color',
           cols,
           rows,
@@ -349,7 +362,7 @@ async function createSupervisedSession(params) {
     }
 
     if (!spawned) {
-      const child = spawn(shell, [], {
+      const child = spawn(shell, safeArgs, {
         cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -631,6 +644,9 @@ async function startServer() {
           JSON.stringify({ pid: process.pid, socketPath, token: expectedToken, startedAt: new Date().toISOString() }),
           { mode: 0o600 }
         );
+        if (process.platform !== 'win32') {
+          fs.chmodSync(metaPath, 0o600);
+        }
       } catch {
         // Ignore.
       }

@@ -99,13 +99,39 @@ export class LocalSshService extends McpServiceBase {
             onChanged: notifyChange,
           }));
 
-    this._tunnelManager = options.tunnelManager ?? new SshTunnelManager();
-
     this._sshClient =
       options.sshClient ??
       new ManagedSshClient({
         hostStore: this._hostStore,
         authCooldown: this._authCooldown,
+      });
+
+    this._tunnelManager =
+      options.tunnelManager ??
+      new SshTunnelManager({
+        forwardFactory: async ({ hostId, remoteHost, remotePort }) => {
+          const host = this._hostStore.resolveHost(hostId);
+          if (!host) throw new Error(`SSH host "${hostId}" not found.`);
+          return this._sshClient.withConnection(
+            host,
+            (conn) =>
+              new Promise((resolve, reject) => {
+                conn.forwardOut(
+                  '127.0.0.1',
+                  0,
+                  remoteHost,
+                  remotePort,
+                  (/** @type {Error | null | undefined} */ err, /** @type {any} */ stream) => {
+                    if (err) {
+                      reject(err);
+                      return;
+                    }
+                    resolve(stream);
+                  }
+                );
+              })
+          );
+        },
       });
 
     for (const t of createSshTools({

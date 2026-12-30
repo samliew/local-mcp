@@ -19,7 +19,7 @@
 
 /**
  * @typedef {Object} RequireApprovalAndRevalidateOptions
- * @property {{ requestApproval?: (toolName: string, summary: unknown, opts?: Record<string, unknown>) => Promise<ApprovalDecision> } | null | undefined} ctx
+ * @property {{ requestApproval?: (toolName: string, summary: any, opts?: any) => Promise<ApprovalDecision> } | null | undefined} ctx
  * @property {string} toolName
  * @property {unknown} summary
  * @property {Record<string, unknown>} [opts]

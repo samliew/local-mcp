@@ -8,6 +8,7 @@
  * @property {number} totalRequests
  * @property {number} p50Ms
  * @property {number} p95Ms
+ * @property {number} p99Ms
  * @property {number} allowedCount
  * @property {number} errorCount
  * @property {number} blockedCount
@@ -40,21 +41,21 @@
  */
 
 /**
- * Computes the `p`th percentile (0..1) from an unsorted numeric array.
+ * Computes p50/p95/p99 from a sorted `Int32Array` slice in O(1).
  *
- * @param {number[]} values
+ * @param {Int32Array} sorted
  * @param {number} p
  * @returns {number}
  */
-function percentile(values, p) {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
+function percentileFromSorted(sorted, p) {
+  if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
-  return Math.round(sorted[idx]);
+  return sorted[idx];
 }
 
 /**
- * Tracks proxy performance metrics: p50/p95 latencies, HTTP compression & screenshot savings,
+ * Tracks proxy performance metrics: p50/p95/p99 latencies via a fixed-size
+ * `Int32Array` ring buffer, HTTP compression & screenshot savings,
  * per-tool invocation counts, and auto-recovered stale MCP sessions.
  */
 export class TelemetryTracker {
@@ -62,9 +63,11 @@ export class TelemetryTracker {
    * @param {number} [maxLatencySamples]
    */
   constructor(maxLatencySamples = 400) {
-    this.maxLatencySamples = maxLatencySamples;
-    /** @type {number[]} */
-    this._latencies = [];
+    this.maxLatencySamples = Math.max(1, Math.floor(maxLatencySamples));
+    /** @type {Int32Array} */
+    this._latencies = new Int32Array(this.maxLatencySamples);
+    this._latencyWriteIdx = 0;
+    this._latencyCount = 0;
     /** @type {Map<string, number>} */
     this._toolCounts = new Map();
     this._totalRequests = 0;
@@ -102,10 +105,11 @@ export class TelemetryTracker {
    * @param {TelemetryOutcome | null} [outcome]
    */
   recordRequest(durationMs, toolName = null, outcome = null) {
-    const clean = Math.max(0, Math.round(durationMs));
-    this._latencies.push(clean);
-    if (this._latencies.length > this.maxLatencySamples) {
-      this._latencies.shift();
+    const clean = Math.min(0x7fffffff, Math.max(0, Math.round(durationMs)));
+    this._latencies[this._latencyWriteIdx] = clean;
+    this._latencyWriteIdx = (this._latencyWriteIdx + 1) % this.maxLatencySamples;
+    if (this._latencyCount < this.maxLatencySamples) {
+      this._latencyCount++;
     }
     this._totalRequests++;
     if (outcome) {
@@ -259,11 +263,15 @@ export class TelemetryTracker {
       .slice(0, 8)
       .map(([tool, count]) => ({ tool, count }));
 
+    const sortedLatencies =
+      this._latencyCount > 0 ? this._latencies.slice(0, this._latencyCount).sort() : new Int32Array(0);
+
     return {
-      sampleCount: this._latencies.length,
+      sampleCount: this._latencyCount,
       totalRequests: this._totalRequests,
-      p50Ms: percentile(this._latencies, 0.5),
-      p95Ms: percentile(this._latencies, 0.95),
+      p50Ms: percentileFromSorted(sortedLatencies, 0.5),
+      p95Ms: percentileFromSorted(sortedLatencies, 0.95),
+      p99Ms: percentileFromSorted(sortedLatencies, 0.99),
       allowedCount: this._allowedCount,
       errorCount: this._errorCount,
       blockedCount: this._blockedCount,

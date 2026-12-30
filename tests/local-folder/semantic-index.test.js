@@ -130,10 +130,10 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
       assert.equal(jsOnly.results.length, 1);
       assert.equal(jsOnly.results[0].path, 'src/billing.js');
 
-      // Persisted JSON exists and reloads cleanly
+      // Persisted gzipped JSON exists and reloads cleanly
       const canonicalRepoDir = mounts.listMounts()[0]?.rootPath ?? repoDir;
       const hash = computeMountHash(canonicalRepoDir);
-      const jsonStat = await fs.stat(path.join(cacheDir, `${hash}.json`));
+      const jsonStat = await fs.stat(path.join(cacheDir, `${hash}.json.gz`));
       assert.ok(jsonStat.size > 0);
 
       const idx2 = new MountSemanticIndex({
@@ -147,7 +147,7 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
 
       // Unmount cleanup deletes persisted snapshot
       await idx2.dropMount('repo', canonicalRepoDir);
-      await assert.rejects(() => fs.stat(path.join(cacheDir, `${hash}.json`)));
+      await assert.rejects(() => fs.stat(path.join(cacheDir, `${hash}.json.gz`)));
     } finally {
       idx.stop();
       await fs.rm(tmp, { recursive: true, force: true });

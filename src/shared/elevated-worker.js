@@ -813,7 +813,10 @@ export async function createElevatedWorkerRuntime(options) {
       const shellArgs =
         platform === 'win32' && (lowerShell === 'cmd.exe' || lowerShell === 'cmd')
           ? ['/d', '/s', '/c', command]
-          : lowerShell === 'powershell.exe' || lowerShell === 'pwsh.exe' || lowerShell === 'pwsh'
+          : lowerShell === 'powershell.exe' ||
+              lowerShell === 'powershell' ||
+              lowerShell === 'pwsh.exe' ||
+              lowerShell === 'pwsh'
             ? ['-NoProfile', '-Command', command]
             : ['-c', command];
       return await new Promise((resolve, reject) => {

@@ -137,6 +137,9 @@ export function hasDynamicStepReference(value) {
  */
 function evalAtom(raw, context) {
   const token = raw.trim();
+  if (token.startsWith('!')) {
+    return !evalAtom(token.slice(1), context);
+  }
   if (token === 'true') return true;
   if (token === 'false') return false;
   if (token === 'null') return null;
@@ -146,7 +149,12 @@ function evalAtom(raw, context) {
     (token.startsWith("'") && token.endsWith("'") && token.length >= 2) ||
     (token.startsWith('"') && token.endsWith('"') && token.length >= 2)
   ) {
-    return token.slice(1, -1);
+    return token.slice(1, -1).replace(/\\([\\'"nrt])/g, (_m, ch) => {
+      if (ch === 'n') return '\n';
+      if (ch === 'r') return '\r';
+      if (ch === 't') return '\t';
+      return ch;
+    });
   }
   return resolvePath(context, token);
 }

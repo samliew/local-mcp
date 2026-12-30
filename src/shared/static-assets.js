@@ -1,6 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -121,7 +121,7 @@ export const STATIC_ASSET_SPECS = new Map([
   ],
 ]);
 
-/** @type {Map<string, string>} */
+/** @type {Map<string, { hash: string, mtimeMs: number, size: number }>} */
 const assetVersionCache = new Map();
 
 /**
@@ -136,22 +136,26 @@ export function computeAssetVersionHash(buf) {
 
 /**
  * Returns the cached 8-hex content hash for a registered `/assets/*` path,
- * or `null` if the asset is unknown or not yet built.
+ * invalidating the cache when the file's `mtimeMs` or `size` changes.
+ * Returns `null` if the asset is unknown or not yet built.
  *
  * @param {string} assetPath
  * @returns {string | null}
  */
 export function getAssetVersionHash(assetPath) {
-  if (assetVersionCache.has(assetPath)) {
-    return assetVersionCache.get(assetPath) ?? null;
-  }
   const spec = STATIC_ASSET_SPECS.get(assetPath);
   if (!spec) return null;
   try {
+    const st = statSync(spec.filePath);
+    const cached = assetVersionCache.get(assetPath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.hash;
+    }
     const hash = computeAssetVersionHash(readFileSync(spec.filePath));
-    assetVersionCache.set(assetPath, hash);
+    assetVersionCache.set(assetPath, { hash, mtimeMs: st.mtimeMs, size: st.size });
     return hash;
   } catch {
+    assetVersionCache.delete(assetPath);
     return null;
   }
 }

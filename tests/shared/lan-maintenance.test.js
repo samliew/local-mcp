@@ -200,11 +200,9 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
       ['/api/update/check', '{}'],
       ['/api/update/apply', '{}'],
       ['/api/maintenance/install', JSON.stringify({ target: 'cloudflared', force: true })],
-    ];
-    const loopbackRequiredPosts = [
-      ['/api/browser/launch-cdp', '{}'],
       ['/api/download/pick-folder', '{}'],
     ];
+    const loopbackRequiredPosts = [['/api/browser/launch-cdp', '{}']];
 
     for (const [url, body] of lanAllowedPosts) {
       const res = await invokeDashboard(server, {
@@ -291,8 +289,8 @@ describe('LAN Maintenance Authorisation & Sidecar/Dependency Management', () => 
     });
     assert.equal(
       pickFolderLanRes.statusCode,
-      403,
-      '/api/download/pick-folder requires strict loopback and must return 403 on LAN'
+      200,
+      '/api/download/pick-folder is trusted-local and should succeed on explicitly allowlisted LAN IP'
     );
 
     // 2. Proxied requests (X-Forwarded-For / CF-Connecting-IP) are rejected even when allowlisted

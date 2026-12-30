@@ -6,6 +6,7 @@
 import { execFile } from 'node:child_process';
 import { statfs } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { sharedEventBus } from '../shared/internal-event-bus.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 
@@ -351,6 +352,8 @@ export function createDownloadTools(deps) {
     const deadline = Date.now() + opts.timeoutMs;
     /** @type {Map<number, Record<string, unknown>>} */
     const latestRecords = new Map();
+    /** @type {Set<number>} */
+    const emittedIds = new Set();
     const basePollMs = Math.max(10, Math.min(250, opts.pollIntervalMs));
     const maxPollMs = Math.min(2_000, Math.max(opts.pollIntervalMs, basePollMs * 8));
     let currentPollMs = basePollMs;
@@ -377,8 +380,19 @@ export function createDownloadTools(deps) {
         latestRecords.set(id, formatted);
         totalDownloaded += Number(formatted.downloaded ?? 0);
         totalSize += Number(formatted.size ?? 0);
-        if (TERMINAL_DOWNLOAD_STATUSES.has(String(formatted.status))) {
+        const statusStr = String(formatted.status);
+        if (TERMINAL_DOWNLOAD_STATUSES.has(statusStr)) {
           completedCount += 1;
+          if (!emittedIds.has(id) && (statusStr === 'Complete' || statusStr === 'Error')) {
+            emittedIds.add(id);
+            emitDownloadEvent(statusStr === 'Complete' ? 'download_complete' : 'download_failed', {
+              id: String(id),
+              ...(typeof formatted.url === 'string' ? { url: formatted.url } : {}),
+              ...(typeof formatted.path === 'string' ? { outputPath: formatted.path } : {}),
+              ...(typeof formatted.size === 'number' ? { bytes: formatted.size } : {}),
+              ...(typeof formatted.error === 'string' ? { error: formatted.error } : {}),
+            });
+          }
         }
       }
 
@@ -1134,6 +1148,18 @@ export function createDownloadTools(deps) {
               'download_add_batch blocked: Local Download entered Read-Only mode while awaiting approval.'
             );
           }
+          const liveSettings = deps.getSettings();
+          if (hasMagnet && !liveSettings.allowTorrents) {
+            throw new Error(
+              'download_add_batch blocked: torrent/magnet downloads were disabled while awaiting approval.'
+            );
+          }
+          const postDisk = await statfs(dirRes.dir);
+          const postFreeBytes = Number(postDisk.bavail) * Number(postDisk.bsize);
+          const diskCheck = checkMinFreeDisk(postFreeBytes, liveSettings);
+          if (!diskCheck.ok) {
+            throw new Error(diskCheck.reason);
+          }
         }
 
         /** @type {Array<{ url: string, id: number | null }>} */
@@ -1530,9 +1556,22 @@ export function createDownloadTools(deps) {
           }
         );
 
+        const displayUrl = settings.redactUrlsInAudit !== false ? sanitizeUrlForAudit(urlCheck.url) : urlCheck.url;
+        emitDownloadEvent('download_complete', {
+          id:
+            typeof result?.id === 'string' || typeof result?.id === 'number'
+              ? String(result.id)
+              : `video:${Date.now()}`,
+          url: displayUrl,
+          ...(typeof result?.outputPath === 'string'
+            ? { outputPath: result.outputPath }
+            : typeof result?.filePath === 'string'
+              ? { outputPath: result.filePath }
+              : {}),
+        });
         return {
           ok: true,
-          url: settings.redactUrlsInAudit !== false ? sanitizeUrlForAudit(urlCheck.url) : urlCheck.url,
+          url: displayUrl,
           dir: dirRes.dir,
           ...result,
         };
@@ -1917,56 +1956,69 @@ export function createDownloadTools(deps) {
       name: 'download_schedule_set',
       category: 'write',
       requiredScope: 'download:write',
-      description: 'Configure active download time-window scheduling (start/end hour and timezone).',
+      description: 'Configure active download time-window scheduling (currently UNSUPPORTED by the MDM sidecar IPC).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           enabled: { type: 'boolean' },
-          startHour: { type: 'number', description: 'Window start hour (0-23).' },
-          endHour: { type: 'number', description: 'Window end hour (0-23).' },
-          timezone: { type: 'string', description: 'Optional IANA timezone (default: local).' },
+          startHour: { type: 'number', minimum: 0, maximum: 23 },
+          endHour: { type: 'number', minimum: 0, maximum: 23 },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['enabled'],
       },
-      handler: async (args, ctx) => {
-        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_schedule_set is blocked.');
-        const enabled = Boolean(args.enabled);
-        const startHour = Math.min(23, Math.max(0, Math.floor(Number(args.startHour ?? 0))));
-        const endHour = Math.min(23, Math.max(0, Math.floor(Number(args.endHour ?? 23))));
-        const timezone =
-          typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim().slice(0, 64) : 'local';
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval(
-            'download_schedule_set',
-            `Schedule enabled=${enabled} (${startHour}:00-${endHour}:00 ${timezone})`
-          );
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied download_schedule_set.');
+      zodSchema: z
+        .object({
+          enabled: z.boolean(),
+          startHour: z.number().min(0).max(23).optional(),
+          endHour: z.number().min(0).max(23).optional(),
+          timezone: z.string().max(64).optional(),
+        })
+        .strict(),
+      handler: async (_args, ctx) => {
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error('Read-Only Mode is active. download_schedule_set is blocked.');
         }
-        const schedule = { enabled, startHour, endHour, timezone, updatedAt: new Date().toISOString() };
-        return { ok: true, schedule };
+        return {
+          isError: true,
+          code: 'UNSUPPORTED',
+          error:
+            'download_schedule_set is UNSUPPORTED: the Mister Download Manager sidecar does not expose a scheduling IPC endpoint.',
+        };
       },
     },
     {
       name: 'download_throttle_set',
       category: 'write',
       requiredScope: 'download:write',
-      description: 'Set dynamic download bandwidth throttle in bytes per second (0 = unlimited).',
+      description:
+        'Set dynamic download bandwidth throttle in bytes per second (currently UNSUPPORTED by the MDM sidecar IPC).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
-          maxBytesPerSec: { type: 'number', description: 'Bandwidth limit in bytes/sec (0 = unlimited).' },
+          maxBytesPerSec: { type: 'integer', minimum: 0 },
         },
         required: ['maxBytesPerSec'],
       },
-      handler: async (args, ctx) => {
-        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_throttle_set is blocked.');
-        const maxBytesPerSec = Math.floor(Number(args.maxBytesPerSec));
-        if (!Number.isFinite(maxBytesPerSec) || maxBytesPerSec < 0) {
-          throw new Error('maxBytesPerSec must be a non-negative integer (0 = unlimited).');
+      zodSchema: z
+        .object({
+          maxBytesPerSec: z.number().int().min(0),
+        })
+        .strict(),
+      handler: async (_args, ctx) => {
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error('Read-Only Mode is active. download_throttle_set is blocked.');
         }
-        return { ok: true, maxBytesPerSec, unlimited: maxBytesPerSec === 0 };
+        return {
+          isError: true,
+          code: 'UNSUPPORTED',
+          error:
+            'download_throttle_set is UNSUPPORTED: the Mister Download Manager sidecar does not expose a bandwidth throttle IPC endpoint.',
+        };
       },
     },
     {
@@ -1978,32 +2030,44 @@ export function createDownloadTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
-          filePath: { type: 'string', description: 'Path to a downloaded media file inside allowed download roots.' },
-          format: {
-            type: 'string',
-            enum: ['txt', 'srt', 'vtt'],
-            description: 'Transcript output format (default: txt).',
-          },
-          binary: { type: 'string', description: 'Optional local whisper binary name (whisper or whisper-cli).' },
+          filePath: { type: 'string', minLength: 1 },
+          format: { type: 'string', enum: ['txt', 'srt', 'vtt'] },
+          binary: { type: 'string', enum: ['whisper', 'whisper-cli'] },
         },
         required: ['filePath'],
       },
+      zodSchema: z
+        .object({
+          filePath: z.string().min(1),
+          format: z.enum(['txt', 'srt', 'vtt']).optional(),
+          binary: z.enum(['whisper', 'whisper-cli']).optional(),
+        })
+        .strict(),
       handler: async (args, ctx) => {
-        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_transcribe is blocked.');
-        const resolved = await resolveAllowedDownloadFile(String(args.filePath || ''), ctx.getSettings?.() ?? {});
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error('Read-Only Mode is active. download_transcribe is blocked.');
+        }
+        const settings = deps.getSettings();
+        const resolved = resolveAllowedDownloadFile(String(args.filePath || ''), settings, pathOpts());
         if (!resolved.ok) throw new Error(resolved.reason);
         const resolvedFile = resolved.filePath;
         const format = args.format === 'srt' || args.format === 'vtt' ? args.format : 'txt';
         const binary = args.binary === 'whisper-cli' ? 'whisper-cli' : 'whisper';
 
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval(
-            'download_transcribe',
-            `${binary} (${format}) on ${path.basename(resolvedFile)}`
-          );
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied download_transcribe.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'download_transcribe',
+          summary: { filePath: resolvedFile, binary, format },
+          getReadOnly: () => Boolean(ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly),
+          revalidate: () => {
+            const rechecked = resolveAllowedDownloadFile(resolvedFile, deps.getSettings(), pathOpts());
+            if (!rechecked.ok) {
+              throw new Error(`download_transcribe blocked after approval: ${rechecked.reason}`);
+            }
+          },
+        });
 
         try {
           const { stdout } = await execFileAsync(
@@ -2015,6 +2079,7 @@ export function createDownloadTools(deps) {
               env: buildMinimalSubprocessEnv(),
               timeout: 120_000,
               maxBuffer: 2 * 1024 * 1024,
+              signal: ctx?.signal,
             }
           );
           return { ok: true, filePath: resolvedFile, format, binary, output: String(stdout || '').slice(0, 16 * 1024) };

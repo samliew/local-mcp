@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { homedir } from 'node:os';
+import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_DIFF_PREVIEW_CHARS = 16 * 1024;
@@ -138,6 +139,15 @@ export function createSnapshotTools() {
         if (sgEnabled && checkSecretGuard(rec.relPath).blocked) {
           throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
         }
+        if (sgEnabled && rec.movedFromAbs) {
+          const fromMount = ctx.mounts.listMounts().find((m) => m.name === (rec.movedFromMountName || rec.mountName));
+          const fromRel = fromMount
+            ? path.relative(path.resolve(fromMount.rootPath), path.resolve(rec.movedFromAbs)).replace(/\\/g, '/')
+            : rec.movedFromAbs;
+          if (checkSecretGuard(fromRel).blocked) {
+            throw new Error('Secret Guard blocked snapshot_revert on original source path.');
+          }
+        }
         if (isInsideLocalMcpDataDir(rec.absPath)) {
           throw new Error('Blocked snapshot_revert inside local-mcp data directory.');
         }
@@ -157,14 +167,19 @@ export function createSnapshotTools() {
           };
         }
 
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('snapshot_revert', `${rec.mountName}:${rec.relPath} (${rec.id})`, {
-            scopeKey: `snapshot_revert:${rec.mountName}`,
-          });
-          if (!decision.approved) {
-            throw new Error(decision.reason || 'Operator denied snapshot_revert.');
-          }
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'snapshot_revert',
+          summary: `${rec.mountName}:${rec.relPath} (${rec.id})`,
+          opts: { scopeKey: `snapshot_revert:${rec.mountName}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: () => {
+            const liveSec = ctx.getSecurity();
+            if (liveSec.secretGuardEnabled !== false && checkSecretGuard(rec.relPath).blocked) {
+              throw new Error('Secret Guard blocked snapshot_revert after approval.');
+            }
+          },
+        });
 
         const result = await ctx.snapshots.revert(id, {
           force: Boolean(args.force),
@@ -179,6 +194,12 @@ export function createSnapshotTools() {
             const rel = path.relative(path.resolve(mount.rootPath), path.resolve(absPath));
             if (rel.startsWith('..') || path.isAbsolute(rel)) {
               throw new Error('Snapshot target is outside its mounted root.');
+            }
+            if (typeof ctx.mounts.verifyWithinMount === 'function') {
+              await ctx.mounts.verifyWithinMount(absPath, mountName);
+            }
+            if (ctx.getSecurity().secretGuardEnabled !== false && checkSecretGuard(rel.replace(/\\/g, '/')).blocked) {
+              throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
             }
           },
         });

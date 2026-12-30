@@ -551,7 +551,6 @@ async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) 
       // Ignore interrupt errors on already-closed connections.
     }
   }, boundedTimeout);
-  timer.unref?.();
   let reader;
   try {
     reader =
@@ -754,6 +753,52 @@ export async function executeDuckDbWrite(conn, sql, params = []) {
         changes: Number.isFinite(changes) ? changes : 0,
         lastInsertRowid: null,
       };
+    } catch (err) {
+      try {
+        await connection.run('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  });
+}
+
+/**
+ * @param {any} conn
+ * @param {Array<{ sql: string, params?: unknown[], isRead?: boolean }>} statements
+ * @param {{ dryRun?: boolean }} [opts]
+ */
+export async function executeDuckDbTransaction(conn, statements, opts = {}) {
+  const dryRun = Boolean(opts.dryRun);
+  for (const st of statements) {
+    validateDuckDbSqlPolicy(st.sql, { allowMountedFiles: false, mountedRoots: [] });
+  }
+  const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
+  return withDuckDbPathLock(resolvedPath, async () => {
+    const { connection } = await acquireDuckDbPool(conn, { requireExternalAccess: false });
+    /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
+    const results = [];
+    await connection.run('BEGIN TRANSACTION');
+    try {
+      for (let i = 0; i < statements.length; i++) {
+        const st = statements[i];
+        const params = Array.isArray(st.params) ? st.params : [];
+        const res = await runDuckDbQuery(connection, st.sql, params, conn.timeoutMs);
+        if (st.isRead) {
+          results.push({ index: i, rows: res.rows.length });
+        } else {
+          const firstVal = res.rows[0] ? Object.values(res.rows[0])[0] : 0;
+          const changes = typeof firstVal === 'bigint' ? Number(firstVal) : Number(firstVal || 0);
+          results.push({ index: i, changes: Number.isFinite(changes) ? changes : 0 });
+        }
+      }
+      if (dryRun) {
+        await connection.run('ROLLBACK');
+      } else {
+        await connection.run('COMMIT');
+      }
+      return { committed: !dryRun, dryRun, statementCount: statements.length, results };
     } catch (err) {
       try {
         await connection.run('ROLLBACK');

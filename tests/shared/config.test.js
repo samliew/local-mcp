@@ -78,7 +78,7 @@ describe('config parsing', () => {
       profileDir: '/tmp/p',
       headless: false,
       sharedBrowserContext: true,
-      playwrightExtraArgs: ['--allowed-origins', 'https://example.com'],
+      playwrightExtraArgs: ['--console-level', 'info'],
     });
     assert.deepEqual(extArgs, [
       '--port',
@@ -87,9 +87,21 @@ describe('config parsing', () => {
       '127.0.0.1',
       '--extension',
       '--shared-browser-context',
-      '--allowed-origins',
-      'https://example.com',
+      '--console-level',
+      'info',
     ]);
+    assert.throws(
+      () =>
+        buildPlaywrightArgs({
+          port: 8931,
+          browserMode: 'extension',
+          profileDir: '/tmp/p',
+          headless: false,
+          sharedBrowserContext: true,
+          playwrightExtraArgs: ['--allowed-origins', 'https://example.com'],
+        }),
+      /forbidden for security confinement/
+    );
 
     const fullArgs = buildPlaywrightArgs({
       port: 8931,

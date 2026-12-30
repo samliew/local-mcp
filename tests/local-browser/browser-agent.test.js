@@ -119,7 +119,7 @@ describe('BrowserTaskAgent', () => {
         getSettings: () => settings,
         getPolicy: () => ({
           readOnlyMode: false,
-          blockInternalUrls: true,
+          blockInternalUrls: false,
           blockedDomains: ['evil.example'],
           allowedDomains: [],
           approvalEnabled: false,
@@ -579,7 +579,7 @@ describe('BrowserTaskAgent', () => {
         getSettings: () => settings,
         getPolicy: () => ({
           readOnlyMode: false,
-          blockInternalUrls: true,
+          blockInternalUrls: false,
           blockedDomains: [],
           allowedDomains: [],
           approvalEnabled: false,
@@ -783,7 +783,7 @@ describe('BrowserTaskAgent', () => {
         getSettings: () => DEFAULT_USER_SETTINGS,
         getPolicy: () => ({
           readOnlyMode: false,
-          blockInternalUrls: true,
+          blockInternalUrls: false,
           blockedDomains: [],
           allowedDomains: [],
           approvalEnabled: false,
@@ -926,7 +926,7 @@ describe('BrowserTaskAgent', () => {
         getSettings: () => settings,
         getPolicy: () => ({
           readOnlyMode: false,
-          blockInternalUrls: true,
+          blockInternalUrls: false,
           blockedDomains: [],
           allowedDomains: [],
           approvalEnabled: false,

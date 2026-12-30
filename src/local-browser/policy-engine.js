@@ -2,6 +2,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 } from '../shared/ssrf-guard.js';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 
 export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
 
@@ -93,8 +94,6 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',
-  'browser_app_decide_approval',
-  'browser_app_set_read_only',
 ]);
 
 const BLOCKED_SCHEMES = new Set([
@@ -108,7 +107,7 @@ const BLOCKED_SCHEMES = new Set([
   'view-source:',
 ]);
 
-const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_TTL_MS = 5_000;
 const DNS_CACHE_MAX_ENTRIES = 500;
 const DNS_LOOKUP_TIMEOUT_MS = 3_000;
 /** @type {Map<string, { addresses: Array<{ address: string, family: number }>, expiresAt: number }>} */
@@ -200,10 +199,7 @@ export function checkUrlPolicy(rawUrl, policy) {
         return `Blocked navigation to restricted scheme "${scheme}".`;
       }
     }
-    if (policy.blockInternalUrls || policy.allowedDomains.length > 0 || policy.blockedDomains.length > 0) {
-      return `Blocked invalid or malformed URL "${trimmed.slice(0, 120)}".`;
-    }
-    return null;
+    return `Blocked invalid or malformed URL "${trimmed.slice(0, 120)}".`;
   }
 
   const protocol = parsed.protocol.toLowerCase();
@@ -251,7 +247,51 @@ export function checkUrlPolicy(rawUrl, policy) {
 }
 
 /**
- * Performs full URL policy validation including async DNS resolution (60s TTL cached)
+ * Resolves a hostname once and validates every returned IP against private/loopback/link-local blocks.
+ * Fails closed on `ENOTFOUND`/`ENODATA`/timeouts/empty results.
+ *
+ * @param {string} hostname
+ * @param {DnsLookupFn} [lookupFn]
+ * @returns {Promise<{ address: string, family: number }>}
+ */
+export async function resolveAndValidatePublicHost(hostname, lookupFn = cachedDnsLookup) {
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!host) {
+    throw new Error('Blocked empty hostname while SSRF protection is enabled.');
+  }
+  if (net.isIP(host) !== 0) {
+    if (isPrivateIpAddress(host)) {
+      throw new Error(`Blocked SSRF/private IP navigation to "${host}".`);
+    }
+    return { address: host, family: net.isIP(host) };
+  }
+  let records;
+  try {
+    records = await lookupFn(host);
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'ETIMEOUT' || /timed?\s*out/i.test(msg)) {
+      throw new Error(`Blocked DNS lookup timeout for "${host}" while SSRF protection is enabled.`);
+    }
+    throw new Error(`Blocked DNS lookup error (${code || 'error'}) for "${host}" while SSRF protection is enabled.`);
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error(`Blocked DNS lookup error (EMPTY) for "${host}" while SSRF protection is enabled.`);
+  }
+  for (const rec of records) {
+    if (isPrivateIpAddress(rec.address)) {
+      throw new Error(`Blocked DNS SSRF: "${host}" resolved to private/internal IP "${rec.address}".`);
+    }
+  }
+  return records[0];
+}
+
+/**
+ * Performs full URL policy validation including async DNS resolution (5s TTL cached)
  * to block DNS-based SSRF domains (e.g. `localtest.me`, `127.0.0.1.nip.io`).
  *
  * @param {string} rawUrl
@@ -271,7 +311,7 @@ export async function checkUrlPolicyAsync(rawUrl, policy, lookupFn = cachedDnsLo
   try {
     parsed = new URL(normalizedInput);
   } catch {
-    return null;
+    return `Blocked invalid or malformed URL "${trimmed.slice(0, 120)}".`;
   }
 
   const host = parsed.hostname
@@ -283,21 +323,9 @@ export async function checkUrlPolicyAsync(rawUrl, policy, lookupFn = cachedDnsLo
   }
 
   try {
-    const records = await lookupFn(host);
-    for (const rec of records) {
-      if (isPrivateIpAddress(rec.address)) {
-        return `Blocked DNS SSRF: "${host}" resolved to private/internal IP "${rec.address}".`;
-      }
-    }
+    await resolveAndValidatePublicHost(host, lookupFn);
   } catch (err) {
-    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
-    const msg = err instanceof Error ? err.message : String(err);
-    if (code === 'ETIMEOUT' || /timed?\s*out/i.test(msg)) {
-      return `Blocked DNS lookup timeout for "${host}" while SSRF protection is enabled.`;
-    }
-    if (code !== 'ENOTFOUND' && code !== 'ENODATA') {
-      return `Blocked DNS lookup error (${code || 'error'}) for "${host}" while SSRF protection is enabled.`;
-    }
+    return err instanceof Error ? err.message : String(err);
   }
   return null;
 }
@@ -346,6 +374,7 @@ export function extractToolCallItems(rawBody) {
             ? /** @type {Record<string, unknown>} */ (args.secrets)
             : null;
         const URL_KEYS = new Set(['url', 'href', 'uri', 'targetUrl', 'startUrl']);
+        const URL_LIKE_RE = /^(?:https?|file|ws|wss|chrome|edge|javascript|data|chrome-extension|view-source):/i;
         const interpolateSecret = (/** @type {string} */ raw) => {
           const trimmed = raw.trim();
           if (!secretsMap) return trimmed;
@@ -355,30 +384,30 @@ export function extractToolCallItems(rawBody) {
               : match
           );
         };
-        const collectNestedUrls = (/** @type {unknown} */ node, /** @type {number} */ depth) => {
-          if (depth > 6 || !node || typeof node !== 'object') return;
+        const collectNestedUrls = (
+          /** @type {unknown} */ node,
+          /** @type {number} */ depth,
+          /** @type {string} */ key
+        ) => {
+          if (depth > 8 || node === null || node === undefined) return;
+          if (typeof node === 'string') {
+            const trimmed = node.trim();
+            if (trimmed.length > 0 && (URL_KEYS.has(key) || URL_LIKE_RE.test(trimmed))) {
+              urls.push(interpolateSecret(trimmed));
+            }
+            return;
+          }
+          if (typeof node !== 'object') return;
           if (Array.isArray(node)) {
-            for (const el of node) collectNestedUrls(el, depth + 1);
+            for (const el of node) collectNestedUrls(el, depth + 1, key === 'urls' ? 'url' : '');
             return;
           }
           const rec = /** @type {Record<string, unknown>} */ (node);
           for (const [k, v] of Object.entries(rec)) {
-            if (typeof v === 'string' && URL_KEYS.has(k) && v.trim().length > 0) {
-              urls.push(interpolateSecret(v));
-            } else if (k === 'urls' && Array.isArray(v)) {
-              for (const u of v) {
-                if (typeof u === 'string' && u.trim().length > 0) {
-                  urls.push(interpolateSecret(u));
-                } else if (u && typeof u === 'object') {
-                  collectNestedUrls(u, depth + 1);
-                }
-              }
-            } else if (v && typeof v === 'object') {
-              collectNestedUrls(v, depth + 1);
-            }
+            collectNestedUrls(v, depth + 1, k);
           }
         };
-        collectNestedUrls(args, 0);
+        collectNestedUrls(args, 0, '');
       }
       if (toolName === 'browser_tabs') {
         const rawAction = args?.action;
@@ -387,9 +416,22 @@ export function extractToolCallItems(rawBody) {
       let argsSummary = null;
       if (args) {
         try {
-          const safeArgs = { ...args };
-          if ('secrets' in safeArgs) safeArgs.secrets = '[REDACTED]';
-          const serialized = JSON.stringify(safeArgs);
+          const SENSITIVE_KEY_RE =
+            /^(?:secrets?|tokens?|passwords?|cookies?|authorization|auth|state|params|code|text|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i;
+          /** @type {(val: unknown, depth: number) => unknown} */
+          const redactValue = (val, depth) => {
+            if (depth > 6) return '[TRUNCATED]';
+            if (typeof val === 'string') return redactInlineCredentials(val);
+            if (!val || typeof val !== 'object') return val;
+            if (Array.isArray(val)) return val.map((item) => redactValue(item, depth + 1));
+            /** @type {Record<string, unknown>} */
+            const outObj = {};
+            for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (val))) {
+              outObj[k] = SENSITIVE_KEY_RE.test(k) ? '[REDACTED]' : redactValue(v, depth + 1);
+            }
+            return outObj;
+          };
+          const serialized = JSON.stringify(redactValue(args, 0));
           argsSummary = serialized.length > 180 ? `${serialized.slice(0, 177)}...` : serialized;
         } catch {
           argsSummary = null;

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { createTtlCache } from '../shared/cache.js';
 import { checkSecretGuard } from '../local-folder/secret-guard.js';
 import { scrubSecretsDeep } from '../shared/audit-log.js';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { classifySql, validateReadOnlySql } from '../shared/sql-guard.js';
 import {
@@ -478,7 +479,9 @@ export function createDbTools(deps) {
           throw new Error('SQL statement is empty.');
         }
         const isDestructiveDdl =
-          info.kind === 'ddl' || ['DROP', 'TRUNCATE', 'ALTER'].includes(String(info.firstKeyword || '').toUpperCase());
+          info.grantable === false ||
+          info.kind === 'ddl' ||
+          ['DROP', 'TRUNCATE', 'ALTER'].includes(String(info.firstKeyword || '').toUpperCase());
 
         if (typeof ctx?.requestApproval !== 'function') {
           onMetric('writeBlocked');
@@ -914,22 +917,66 @@ export function createDbTools(deps) {
         const statements = Array.isArray(args.statements)
           ? /** @type {Array<{ sql: string, params?: unknown[] }>} */ (args.statements)
           : [];
-        if (!dryRun && ctx?.requestApproval) {
-          onMetric('approvalRequested');
-          const dec = await ctx.requestApproval('db_transaction', `${conn.id}: ${statements.length} statement(s)`, {
-            scopeKey: `db_write:${conn.id}`,
-          });
-          if (!dec.approved) {
-            onMetric('writeBlocked');
-            throw new Error(dec.reason || 'Operator denied db_transaction.');
+        let hasDestructive = false;
+        for (const st of statements) {
+          const stCls = classifySql(String(st?.sql ?? ''), { dialect: conn.driver });
+          if (
+            stCls.grantable === false ||
+            stCls.kind === 'ddl' ||
+            ['DROP', 'TRUNCATE', 'ALTER'].includes(String(stCls.firstKeyword || '').toUpperCase())
+          ) {
+            hasDestructive = true;
+            break;
           }
         }
-        const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
-          executeDbTransaction(conn, statements, { dryRun })
+        let execConn = conn;
+        if (!dryRun) {
+          const previewSql = statements
+            .map((s, i) => `-- [${i + 1}] ${String(s?.sql ?? '').trim()}`)
+            .join('\n')
+            .slice(0, 4000);
+          onMetric('approvalRequested');
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'db_transaction',
+            summary: `${conn.id}: ${statements.length} statement(s)`,
+            opts: {
+              scopeKey: hasDestructive ? undefined : `db:${conn.id}:write`,
+              grantable: !hasDestructive,
+              preview: {
+                kind: 'sql',
+                title: `SQL Transaction on ${conn.name} (${conn.id})`,
+                language: 'sql',
+                sql: previewSql,
+                fields: {
+                  Connection: `${conn.name} (${conn.id})`,
+                  Driver: conn.driver,
+                  Statements: String(statements.length),
+                  DestructiveDDL: hasDestructive ? 'Yes (always requires explicit approval)' : 'No',
+                },
+              },
+            },
+            getReadOnly,
+            revalidate: () => {
+              execConn = requireEnabledConnection(store, conn.id, ctx, isEnforceRemoteTargetOptIn());
+              if (!execConn.allowWrites) {
+                onMetric('writeBlocked');
+                throw new Error(
+                  `Writes were disabled on "${execConn.id}" while awaiting approval; transaction aborted.`
+                );
+              }
+            },
+          });
+        }
+        const res = await withDbAuthCooldown(execConn, getAuthCooldown(), () =>
+          executeDbTransaction(execConn, statements, { dryRun })
         );
-        store.recordUse(conn.id);
+        if (!dryRun) {
+          schemaCache.deleteByPrefix(`${execConn.id}:`);
+        }
+        store.recordUse(execConn.id);
         onMetric(dryRun ? 'query' : 'write');
-        return { connectionId: conn.id, driver: conn.driver, ...res };
+        return { connectionId: execConn.id, driver: execConn.driver, ...res };
       },
     },
     {
@@ -943,10 +990,22 @@ export function createDbTools(deps) {
       inputSchema: {
         type: 'object',
         properties: { connectionId: { type: 'string' } },
+        additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
+        const store = getStore();
+        const enforceRemote = isEnforceRemoteTargetOptIn();
         const connFilter = typeof args.connectionId === 'string' ? args.connectionId.trim() : '';
-        const list = [...savedQueries.values()].filter((q) => !connFilter || q.connectionId === connFilter);
+        if (connFilter) {
+          requireEnabledConnection(store, connFilter, ctx, enforceRemote);
+        }
+        const list = [...savedQueries.values()].filter((q) => {
+          if (connFilter && q.connectionId !== connFilter) return false;
+          const c = store.getFull(q.connectionId);
+          return Boolean(
+            c && isTargetAllowedForCaller(c, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+          );
+        });
         return { count: list.length, queries: list };
       },
     },
@@ -967,6 +1026,7 @@ export function createDbTools(deps) {
           description: { type: 'string' },
         },
         required: ['connectionId', 'name', 'sql'],
+        additionalProperties: false,
       },
       handler: async (args, ctx) => {
         if (getReadOnly()) throw new Error('Read-Only Mode is active. db_saved_query_save is blocked.');
@@ -990,6 +1050,12 @@ export function createDbTools(deps) {
                 .replace(/[^a-z0-9_-]/g, '-')
                 .slice(0, 48)
             : `q_${crypto.randomBytes(4).toString('hex')}`;
+        const existing = savedQueries.get(id);
+        if (existing && existing.connectionId !== conn.id) {
+          throw new Error(
+            `Saved query "${id}" already belongs to connection "${existing.connectionId}"; refusing cross-connection overwrite.`
+          );
+        }
         const rec = {
           id,
           connectionId: conn.id,
@@ -1013,10 +1079,17 @@ export function createDbTools(deps) {
         type: 'object',
         properties: { id: { type: 'string' } },
         required: ['id'],
+        additionalProperties: false,
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
         if (getReadOnly()) throw new Error('Read-Only Mode is active. db_saved_query_delete is blocked.');
         const id = String(args.id || '').trim();
+        const existing = savedQueries.get(id);
+        if (!existing) {
+          return { ok: true, id, deleted: false };
+        }
+        const store = getStore();
+        requireEnabledConnection(store, existing.connectionId, ctx, isEnforceRemoteTargetOptIn());
         const deleted = savedQueries.delete(id);
         return { ok: true, id, deleted };
       },
@@ -1036,6 +1109,7 @@ export function createDbTools(deps) {
           params: { type: 'array' },
         },
         required: ['id'],
+        additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const id = String(args.id || '').trim();
@@ -1047,18 +1121,56 @@ export function createDbTools(deps) {
         const cls = classifySql(saved.sql, { dialect: conn.driver });
         if (cls.kind !== 'read' && cls.kind !== 'explain') {
           if (getReadOnly() || !conn.allowWrites) {
+            onMetric('writeBlocked');
             throw new Error(`Saved query "${id}" is a write query and writes are blocked.`);
           }
-          if (ctx?.requestApproval) {
-            const dec = await ctx.requestApproval('db_saved_query_run', `${conn.id}: ${saved.name}`, {
-              scopeKey: `db_write:${conn.id}`,
-            });
-            if (!dec.approved) throw new Error(dec.reason || 'Operator denied db_saved_query_run.');
+          const rawScopes = ctx?.scopes;
+          const scopeSet =
+            rawScopes instanceof Set
+              ? rawScopes
+              : Array.isArray(rawScopes)
+                ? new Set(rawScopes.map((s) => String(s)))
+                : null;
+          if (scopeSet && !scopeSet.has('db:write')) {
+            onMetric('writeBlocked');
+            throw new Error(`Saved query "${id}" is a write query and requires the "db:write" scope.`);
           }
-          const res = await withDbAuthCooldown(conn, getAuthCooldown(), () => executeDbWrite(conn, saved.sql, params));
-          store.recordUse(conn.id);
+          const isDestructive =
+            cls.grantable === false ||
+            cls.kind === 'ddl' ||
+            ['DROP', 'TRUNCATE', 'ALTER'].includes(String(cls.firstKeyword || '').toUpperCase());
+          let execConn = conn;
+          onMetric('approvalRequested');
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'db_saved_query_run',
+            summary: `${conn.id}: ${saved.name}`,
+            opts: {
+              scopeKey: isDestructive ? undefined : `db:${conn.id}:write`,
+              grantable: !isDestructive,
+              preview: {
+                kind: 'sql',
+                title: `Saved SQL ${cls.kind.toUpperCase()} "${saved.name}" on ${conn.name} (${conn.id})`,
+                language: 'sql',
+                sql: saved.sql.slice(0, 4000),
+              },
+            },
+            getReadOnly,
+            revalidate: () => {
+              execConn = requireEnabledConnection(store, conn.id, ctx, isEnforceRemoteTargetOptIn());
+              if (!execConn.allowWrites) {
+                onMetric('writeBlocked');
+                throw new Error(`Writes were disabled on "${execConn.id}" while awaiting approval; write aborted.`);
+              }
+            },
+          });
+          const res = await withDbAuthCooldown(execConn, getAuthCooldown(), () =>
+            executeDbWrite(execConn, saved.sql, params)
+          );
+          schemaCache.deleteByPrefix(`${execConn.id}:`);
+          store.recordUse(execConn.id);
           onMetric('write');
-          return { ok: true, id, connectionId: conn.id, readOnly: false, ...res };
+          return { ok: true, id, connectionId: execConn.id, readOnly: false, ...res };
         }
         const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
           queryDb(conn, saved.sql, { params, maxRows: conn.maxRows })
@@ -1168,6 +1280,9 @@ export function createDbTools(deps) {
             modifiedTables.push({ table: name, addedColumns, removedColumns });
           }
         }
+        store.recordUse(connA.id);
+        if (connB.id !== connA.id) store.recordUse(connB.id);
+        onMetric('query');
         return {
           connectionId: connA.id,
           compareConnectionId: connB.id,
@@ -1199,17 +1314,21 @@ export function createDbTools(deps) {
           allowWrites: { type: 'boolean' },
         },
         required: ['id', 'driver'],
+        additionalProperties: false,
       },
       handler: async (args, ctx) => {
         if (getReadOnly()) throw new Error('Read-Only Mode is active. db_connection_add is blocked.');
         if (ctx?.isRemoteClient) {
           throw new Error('db_connection_add is restricted to local loopback callers.');
         }
-        if (ctx?.requestApproval) {
-          onMetric('approvalRequested');
-          const dec = await ctx.requestApproval('db_connection_add', `Add DB connection "${args.id}" (${args.driver})`);
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied db_connection_add.');
-        }
+        onMetric('approvalRequested');
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'db_connection_add',
+          summary: `Add DB connection "${args.id}" (${args.driver})`,
+          opts: { grantable: false },
+          getReadOnly,
+        });
         const store = getStore();
         const saved = await store.upsert(args);
         return { ok: true, connection: saved };
@@ -1226,6 +1345,7 @@ export function createDbTools(deps) {
         type: 'object',
         properties: { id: { type: 'string' } },
         required: ['id'],
+        additionalProperties: false,
       },
       handler: async (args, ctx) => {
         if (getReadOnly()) throw new Error('Read-Only Mode is active. db_connection_delete is blocked.');
@@ -1234,11 +1354,14 @@ export function createDbTools(deps) {
         }
         const id = String(args.id || '').trim();
         if (!id) throw new Error('Connection id is required.');
-        if (ctx?.requestApproval) {
-          onMetric('approvalRequested');
-          const dec = await ctx.requestApproval('db_connection_delete', `Delete DB connection "${id}"`);
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied db_connection_delete.');
-        }
+        onMetric('approvalRequested');
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'db_connection_delete',
+          summary: `Delete DB connection "${id}"`,
+          opts: { grantable: false },
+          getReadOnly,
+        });
         const store = getStore();
         const deleted = (await store.delete(id)).deleted;
         return { ok: true, id, deleted };

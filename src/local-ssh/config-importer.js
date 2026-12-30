@@ -1,6 +1,5 @@
 // @ts-check
-import { realpathSync } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expandHomePath, isUncOrNetworkPath } from '../shared/subprocess-runner.js';
@@ -58,17 +57,17 @@ async function defaultReadInclude(fp) {
     const sshDir = path.join(os.homedir(), '.ssh');
     let canonicalSshDir;
     try {
-      canonicalSshDir = realpathSync.native(sshDir);
+      canonicalSshDir = await realpath(sshDir);
     } catch {
       return null;
     }
     const st = await lstat(fp);
     if (!st.isFile() || st.isSymbolicLink()) return null;
     if (st.size > MAX_INCLUDE_FILE_BYTES) return null;
-    const canonicalParent = realpathSync.native(path.dirname(fp));
+    const canonicalParent = await realpath(path.dirname(fp));
     const parentRel = path.relative(canonicalSshDir, canonicalParent);
     if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) return null;
-    const canonicalFile = realpathSync.native(fp);
+    const canonicalFile = await realpath(fp);
     const fileRel = path.relative(canonicalSshDir, canonicalFile);
     if (fileRel.startsWith('..') || path.isAbsolute(fileRel)) return null;
     return await readFile(canonicalFile, 'utf8');
