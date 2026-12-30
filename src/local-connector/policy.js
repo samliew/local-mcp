@@ -422,6 +422,17 @@ export function decide(input) {
   if (/^https?:\/\//i.test(trimmedPathInput)) {
     try {
       const parsedAbs = new URL(trimmedPathInput);
+      if (parsedAbs.username || parsedAbs.password) {
+        return {
+          allowed: false,
+          reason: 'Request URL must not contain embedded credentials.',
+          needsApproval: false,
+          isWrite: true,
+          allowlisted: false,
+          scopeKey: '',
+          normalizedPath: '/',
+        };
+      }
       const baseOrigin = conn.baseUrl ? new URL(conn.baseUrl).origin.toLowerCase() : '';
       const targetOrigin = parsedAbs.origin.toLowerCase();
       let originOk = Boolean(baseOrigin && targetOrigin === baseOrigin);

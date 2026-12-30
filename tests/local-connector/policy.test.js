@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  ConnectionStore,
   maskWebhookUrl,
   validateActionPathTemplate,
   parseServiceAccountJson,
@@ -11,6 +12,7 @@ import {
   validateConnectorAction,
   validateConnectorHeaders,
 } from '../../src/local-connector/connection-store.js';
+import { mergeConnectorSettings } from '../../src/shared/settings-store.js';
 import {
   TokenBucketLimiter,
   decide,
@@ -383,6 +385,16 @@ describe('Local Connector policy engine', () => {
     });
     assert.equal(badMulti.allowed, false);
 
+    const credUrlDecision = decide({
+      conn: /** @type {any} */ (multiConn),
+      method: 'GET',
+      path: 'https://user:pass@storage.googleapis.com/storage/v1/b',
+      globalReadOnly: false,
+      serviceReadOnly: false,
+    });
+    assert.equal(credUrlDecision.allowed, false);
+    assert.match(String(credUrlDecision.reason || ''), /embedded credentials/i);
+
     const sanitized = sanitizeConnectorArgsForAudit(
       'connection_call',
       {
@@ -426,5 +438,41 @@ describe('Local Connector policy engine', () => {
         ),
       /PEM private key/i
     );
+  });
+
+  it('blocks forbidden idempotency.headerName values in ConnectionStore and settings-store', async () => {
+    const store = new ConnectionStore({
+      settingsStore: /** @type {any} */ ({
+        get: () => ({ services: { connector: { connections: [], defaultRateLimitPerMin: 60 } } }),
+        update: async () => {},
+      }),
+    });
+
+    for (const forbidden of ['Authorization', 'Cookie', 'Host', 'Proxy-Authorization']) {
+      await assert.rejects(
+        () =>
+          store.upsert({
+            id: 'idem-bad',
+            name: 'Idem Bad',
+            kind: 'rest',
+            baseUrl: 'https://api.example.com',
+            idempotency: { autoHeader: true, headerName: forbidden },
+          }),
+        /Forbidden idempotency headerName/i
+      );
+    }
+
+    const merged = mergeConnectorSettings({
+      connections: [
+        {
+          id: 'idem-norm',
+          name: 'Idem Norm',
+          kind: 'rest',
+          baseUrl: 'https://api.example.com',
+          idempotency: { autoHeader: true, headerName: 'Authorization' },
+        },
+      ],
+    });
+    assert.equal(merged.connections[0]?.idempotency?.headerName, 'Idempotency-Key');
   });
 });

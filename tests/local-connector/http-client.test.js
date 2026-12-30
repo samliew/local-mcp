@@ -652,6 +652,17 @@ describe('Local Connector HTTP client', () => {
     assert.equal(r7b.cache, 'MISS');
     assert.equal(etagCalls, 8);
 
+    // 8. Request Cache-Control: no-store bypasses cache lookup and storage
+    mode = 'etag';
+    const r8 = await cacheClient.executeRequest({
+      conn: cachedConn,
+      method: 'GET',
+      path: '/items',
+      headers: { 'Cache-Control': 'no-store' },
+    });
+    assert.equal(r8.cache, 'BYPASS');
+    assert.equal(etagCalls, 9);
+
     cacheClient.clearCache('cache-conn');
     assert.equal(/** @type {any} */ (cacheClient)._httpCaches.has('cache-conn'), false);
   });

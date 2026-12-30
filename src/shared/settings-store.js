@@ -1661,7 +1661,10 @@ function normalizeConnectorIdempotency(raw) {
   const r = /** @type {Record<string, unknown>} */ (raw);
   const autoHeader = Boolean(r.autoHeader);
   const rawName = typeof r.headerName === 'string' ? r.headerName.trim() : '';
-  const headerName = rawName && /^[A-Za-z0-9-]+$/.test(rawName) && rawName.length <= 120 ? rawName : 'Idempotency-Key';
+  const lower = rawName.toLowerCase();
+  const isForbidden = lower === 'authorization' || lower === 'cookie' || lower === 'host' || lower.startsWith('proxy-');
+  const headerName =
+    rawName && !isForbidden && /^[A-Za-z0-9-]+$/.test(rawName) && rawName.length <= 120 ? rawName : 'Idempotency-Key';
   return { autoHeader, headerName };
 }
 

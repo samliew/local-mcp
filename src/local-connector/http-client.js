@@ -808,8 +808,13 @@ export class ConnectorHttpClient {
       }
 
       // Conditional HTTP GET/HEAD cache check (opt-in)
+      const reqCcHeaderKey = Object.keys(mergedHeaders).find((k) => k.toLowerCase() === 'cache-control');
+      const reqCacheControl = reqCcHeaderKey ? parseCacheControl(mergedHeaders[reqCcHeaderKey]) : null;
       const cacheEligible =
-        Boolean(conn.httpCache?.enabled) && (method === 'GET' || method === 'HEAD') && !req.bypassCache;
+        Boolean(conn.httpCache?.enabled) &&
+        (method === 'GET' || method === 'HEAD') &&
+        !req.bypassCache &&
+        !reqCacheControl?.has('no-store');
       /** @type {LRUCache<string, any> | null} */
       const connCache = cacheEligible ? this._getConnectionCache(conn) : null;
       const cacheKey = cacheEligible ? this._buildCacheKey(conn, method, targetUrl, mergedHeaders) : '';
@@ -919,7 +924,15 @@ export class ConnectorHttpClient {
       // Handle 304 Not Modified revalidation
       if (res.status === 304 && cachedEntry && connCache && cacheKey) {
         this._circuitBreaker.recordSuccess(conn.id);
-        const ttlMs = Math.min(3_600_000, Math.max(1_000, Math.floor(conn.httpCache?.ttlMs ?? 60_000)));
+        const respectCC = conn.httpCache?.respectCacheControl !== false;
+        const cc304 = parseCacheControl(res.headers?.['cache-control']);
+        let ttlMs = Math.min(3_600_000, Math.max(1_000, Math.floor(conn.httpCache?.ttlMs ?? 60_000)));
+        if (respectCC && cc304.has('max-age')) {
+          const ma = Number(cc304.get('max-age'));
+          if (Number.isFinite(ma) && ma >= 0) {
+            ttlMs = Math.min(3_600_000, Math.round(ma * 1000));
+          }
+        }
         const nextEtag = res.headers?.etag || cachedEntry.etag;
         const nextLastMod = res.headers?.['last-modified'] || cachedEntry.lastModified;
         connCache.set(cacheKey, {

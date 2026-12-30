@@ -932,6 +932,10 @@ export class ConnectionStore {
         if (!HEADER_NAME_RE.test(rawHeaderName) || rawHeaderName.length > 120) {
           throw new Error(`Invalid idempotency headerName "${rawHeaderName}".`);
         }
+        const lowerIdemHeader = rawHeaderName.toLowerCase();
+        if (FORBIDDEN_HEADER_NAMES.has(lowerIdemHeader) || lowerIdemHeader.startsWith('proxy-')) {
+          throw new Error(`Forbidden idempotency headerName "${rawHeaderName}".`);
+        }
         idempotency = {
           autoHeader: typeof idem.autoHeader === 'boolean' ? idem.autoHeader : Boolean(idempotency?.autoHeader),
           headerName: rawHeaderName,

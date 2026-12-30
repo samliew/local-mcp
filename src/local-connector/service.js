@@ -976,6 +976,8 @@ export class LocalConnectorService extends McpServiceBase {
    *   headers?: Record<string, string>,
    *   body?: unknown,
    *   bypassCache?: boolean,
+   *   select?: string[],
+   *   maxItems?: number,
    * }} payload
    * @returns {Promise<Record<string, unknown>>}
    */
@@ -1008,6 +1010,16 @@ export class LocalConnectorService extends McpServiceBase {
       payload?.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)
         ? /** @type {Record<string, string>} */ (payload.headers)
         : undefined;
+    const select = Array.isArray(payload?.select)
+      ? payload.select
+          .map((s) => String(s).trim())
+          .filter(Boolean)
+          .slice(0, 50)
+      : undefined;
+    const maxItems =
+      typeof payload?.maxItems === 'number' && Number.isFinite(payload.maxItems) && payload.maxItems > 0
+        ? Math.min(10_000, Math.floor(payload.maxItems))
+        : undefined;
 
     const started = Date.now();
     try {
@@ -1027,6 +1039,8 @@ export class LocalConnectorService extends McpServiceBase {
         timeoutMs: settings.timeoutMs,
         maxBytes: settings.maxResponseBytes,
         ...(payload?.bypassCache ? { bypassCache: true } : {}),
+        ...(select && select.length > 0 ? { select } : {}),
+        ...(maxItems !== undefined ? { maxItems } : {}),
       });
       this._telemetry.apiCalls += 1;
       this._auditLog?.record({
