@@ -156,12 +156,17 @@ export async function parseSshConfig(content, opts = {}) {
             warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
             continue;
           }
-          const absPattern = path.isAbsolute(expanded)
-            ? expanded.replace(/\\/g, '/')
-            : path.resolve(baseDir, expanded).replace(/\\/g, '/');
+          const resolvedPattern = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
+          const parsedRoot = path.parse(resolvedPattern).root;
+          const relPattern = path.relative(parsedRoot, resolvedPattern).replace(/\\/g, '/');
           try {
-            const matched = await glob([absPattern], { onlyFiles: true, absolute: true, followSymbolicLinks: false });
-            targetPaths = matched.sort();
+            const matched = await glob([relPattern], {
+              cwd: parsedRoot,
+              onlyFiles: true,
+              absolute: true,
+              followSymbolicLinks: false,
+            });
+            targetPaths = matched.map((m) => path.resolve(m)).sort();
           } catch {
             warnings.push(`Failed to expand glob Include pattern: ${pat}`);
             continue;

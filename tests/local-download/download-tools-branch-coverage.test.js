@@ -230,8 +230,11 @@ describe('local-download tools.js branch coverage', () => {
 
   it('covers download_control_batch, schedule, throttle, transcribe, and verify_checksum branches', async (t) => {
     const dir = await createTempDir('lmcp-dl-misc-', t);
+    const outsideDir = await createTempDir('lmcp-dl-outside-', t);
     const testFile = path.join(dir, 'sample.bin');
+    const outsideFile = path.join(outsideDir, 'outside.bin');
     await writeFile(testFile, 'hello-checksum');
+    await writeFile(outsideFile, 'outside');
     const sha256 = createHash('sha256').update('hello-checksum').digest('hex');
 
     const h = makeToolHarness({
@@ -287,7 +290,7 @@ describe('local-download tools.js branch coverage', () => {
     assert.equal(throttleRes.code, 'UNSUPPORTED');
 
     // Transcribe disallowed path & denied approval
-    await assert.rejects(h.call('download_transcribe', { filePath: '/etc/passwd' }), /outside|allowed/i);
+    await assert.rejects(h.call('download_transcribe', { filePath: outsideFile }), /outside|allowed/i);
     await assert.rejects(
       h.call(
         'download_transcribe',
@@ -307,7 +310,7 @@ describe('local-download tools.js branch coverage', () => {
     const ckBad = /** @type {any} */ (await h.call('download_verify_checksum', { filePath: testFile, expected: '00' }));
     assert.equal(ckBad.match, false);
     await assert.rejects(
-      h.call('download_verify_checksum', { filePath: '/etc/passwd', expected: '00' }),
+      h.call('download_verify_checksum', { filePath: outsideFile, expected: '00' }),
       /outside|allowed/i
     );
   });

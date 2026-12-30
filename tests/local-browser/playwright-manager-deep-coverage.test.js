@@ -47,8 +47,8 @@ describe('playwright-manager deep coverage: pure helpers', () => {
     assert.ok(mac[1].includes('Microsoft Edge'));
 
     const linux = getDefaultBrowserUserDataDirs('linux', {}, '/home/alice');
-    assert.ok(linux[0].includes('.config/google-chrome'));
-    assert.ok(linux[1].includes('.config/microsoft-edge'));
+    assert.ok(linux[0].replace(/\\/g, '/').includes('.config/google-chrome'));
+    assert.ok(linux[1].replace(/\\/g, '/').includes('.config/microsoft-edge'));
   });
 
   it('buildPlaywrightEnv preserves safe PLAYWRIGHT_*/CHROME_PATH vars and strips secrets', () => {
@@ -89,7 +89,7 @@ describe('playwright-manager deep coverage: pure helpers', () => {
     const hintDefault = getChrome136CdpLaunchHint();
     assert.match(hintDefault, /--remote-debugging-port=9222/);
     const hintCustom = getChrome136CdpLaunchHint('/tmp/my-data');
-    assert.ok(hintCustom.includes('/tmp/my-data'));
+    assert.ok(hintCustom.replace(/\\/g, '/').includes('my-data'));
   });
 
   it('launchLocalChromeForCdp validates port, handles missing binary, and spawns with mock', async (t) => {

@@ -99,7 +99,7 @@ describe('ElevatedHelper uncovered error and fallback branches', () => {
       /** @type {any} */ ({
         registry,
         runtimeDir: tmpDir,
-        platform: 'linux',
+        platform: process.platform,
         customLaunchFn: async () => {
           throw new Error('spawn exploded');
         },

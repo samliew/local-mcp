@@ -77,7 +77,10 @@ describe('local-terminal pty-supervisor-worker.js coverage', () => {
 
   it('exercises auth, invalid JSON, session lifecycle, error guards, and shutdown', async (t) => {
     const dir = await createTempDir('lmcp-pty-worker-', t);
-    const socketPath = path.join(dir, 'sup.sock');
+    const socketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\lmcp-pty-sup-${crypto.randomBytes(8).toString('hex')}`
+        : path.join(dir, 'sup.sock');
     const metaPath = path.join(dir, 'sup.json');
     const token = crypto.randomBytes(32).toString('hex');
     const notADir = path.join(dir, 'file.txt');

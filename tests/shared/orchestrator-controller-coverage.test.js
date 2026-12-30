@@ -55,7 +55,6 @@ async function createTestOrchestrator(t) {
   await orch.settingsStore.load();
   if (orch.keyringStore.keys.length === 0) await orch.keyringStore.rotateKey();
   t.after(async () => {
-    orch._stopping = true;
     for (const timer of [orch._updateCheckTimer, orch._updateRetryTimer, orch._stateBroadcastTimer]) {
       if (timer) clearTimeout(timer);
     }
@@ -63,6 +62,8 @@ async function createTestOrchestrator(t) {
     orch._updateRetryTimer = null;
     orch._stateBroadcastTimer = null;
     await orch.stop().catch(() => {});
+    orch.folderService?.snapshots?.close?.();
+    orch.auditLog?.close?.();
   });
   return { orch, tmpDir, ctrl: /** @type {any} */ (orch.dashboard)._controller };
 }

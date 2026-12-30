@@ -58,7 +58,6 @@ async function createTestOrchestrator(t) {
   });
   await orch.settingsStore.load();
   t.after(async () => {
-    orch._stopping = true;
     if (orch._updateCheckTimer) {
       clearInterval(orch._updateCheckTimer);
       orch._updateCheckTimer = null;
@@ -72,6 +71,8 @@ async function createTestOrchestrator(t) {
       orch._stateBroadcastTimer = null;
     }
     await orch.stop().catch(() => {});
+    orch.folderService?.snapshots?.close?.();
+    orch.auditLog?.close?.();
   });
   return { orch, tmpDir };
 }

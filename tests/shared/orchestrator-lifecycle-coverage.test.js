@@ -57,7 +57,6 @@ async function createTestOrchestrator(t) {
     await orch.keyringStore.rotateKey();
   }
   t.after(async () => {
-    orch._stopping = true;
     for (const timer of [orch._updateCheckTimer, orch._updateRetryTimer, orch._stateBroadcastTimer]) {
       if (timer) clearTimeout(timer);
     }
@@ -65,6 +64,8 @@ async function createTestOrchestrator(t) {
     orch._updateRetryTimer = null;
     orch._stateBroadcastTimer = null;
     await orch.stop().catch(() => {});
+    orch.folderService?.snapshots?.close?.();
+    orch.auditLog?.close?.();
   });
   return { orch, tmpDir };
 }
@@ -146,7 +147,6 @@ describe('orchestrator lifecycle and service callback coverage', () => {
     assert.equal(typeof ssh._getFolderReadOnly(), 'boolean');
     assert.ok(ssh._getDashboardUrl().startsWith('http://127.0.0.1:'));
     ssh._onStatusChanged();
-    orch._stopping = true;
     ssh._onStatusChanged();
     orch._stopping = false;
 

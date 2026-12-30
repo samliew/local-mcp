@@ -194,6 +194,8 @@ describe('LocalBrowserMcpOrchestrator controller & update branches', () => {
     });
     t.after(async () => {
       await orch.stop().catch(() => {});
+      orch.folderService?.snapshots?.close?.();
+      orch.auditLog?.close?.();
     });
 
     await orch.settingsStore.load();

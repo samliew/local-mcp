@@ -53,7 +53,11 @@ async function startMockBroker(pipeName, opts = {}) {
 
 test('elevated-worker: RPC capability guards, platform guards, pty spawn fallback, invalid/oversized frames', async (t) => {
   const dir = await createTempDir('lmcp-ew-deep-', t);
-  const pipeName = path.join(dir, `local-mcp-elevated-${crypto.randomBytes(16).toString('hex')}.sock`);
+  const pipeHex = crypto.randomBytes(16).toString('hex');
+  const pipeName =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\local-mcp-elevated-${pipeHex}`
+      : path.join(dir, `local-mcp-elevated-${pipeHex}.sock`);
   const bootstrapPath = path.join(dir, 'bootstrap.json');
   const secret = crypto.randomBytes(32).toString('hex');
 
@@ -200,7 +204,11 @@ test('elevated-worker: RPC capability guards, platform guards, pty spawn fallbac
 
 test('elevated-worker: oversized frame closes worker cleanly and CLI rejects missing bootstrap', async (t) => {
   const dir = await createTempDir('lmcp-ew-ovf-', t);
-  const pipeName = path.join(dir, `local-mcp-elevated-${crypto.randomBytes(16).toString('hex')}.sock`);
+  const pipeHex = crypto.randomBytes(16).toString('hex');
+  const pipeName =
+    process.platform === 'win32'
+      ? `\\\\.\\pipe\\local-mcp-elevated-${pipeHex}`
+      : path.join(dir, `local-mcp-elevated-${pipeHex}.sock`);
   const bootstrapPath = path.join(dir, 'bootstrap.json');
   await writeFile(
     bootstrapPath,
