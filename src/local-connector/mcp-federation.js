@@ -13,6 +13,7 @@
  * - 250 ms debounced `notifications/tools/list_changed` forwarding
  * - Secret scrubbing and 1 MiB response cap
  */
+import { PACKAGE_VERSION } from '../shared/version.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -796,7 +797,7 @@ export class McpFederationManager {
       stderr: 'pipe',
     });
 
-    const client = new Client({ name: 'local-mcp-federation', version: '3.2.0' }, { capabilities: {} });
+    const client = new Client({ name: 'local-mcp-federation', version: PACKAGE_VERSION }, { capabilities: {} });
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       onToolsListChanged();
     });
@@ -901,7 +902,7 @@ export class McpFederationManager {
       requestInit: { headers },
       fetch: guardedFetch,
     });
-    const client = new Client({ name: 'local-mcp-federation', version: '3.2.0' }, { capabilities: {} });
+    const client = new Client({ name: 'local-mcp-federation', version: PACKAGE_VERSION }, { capabilities: {} });
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       onToolsListChanged();
     });

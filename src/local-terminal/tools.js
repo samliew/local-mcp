@@ -410,8 +410,9 @@ export function createTerminalTools(options = {}) {
         if (ctx?.getSecurity?.().readOnly) {
           throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
         }
-        if (typeof ctx?.requireApproval === 'function') {
-          await ctx.requireApproval('terminal_signal', args);
+        await ctx.requireApproval('terminal_signal', args);
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
         }
         const sessionId = String(args.sessionId || '');
         const signal = /** @type {'SIGINT' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} */ (args.signal);
