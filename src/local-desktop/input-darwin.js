@@ -118,7 +118,7 @@ export function resolveDarwinKeycode(key) {
  * @property {() => { x: number, y: number, left?: number, top?: number, width: number, height: number }} getCursorAndBounds
  * @property {(x: number, y: number) => void} postMouseMove
  * @property {(button: 'left' | 'right' | 'middle', phase: 'down' | 'up', x: number, y: number) => void} postMouseButton
- * @property {(notches: number) => void} postScroll
+ * @property {(notches: number, deltaX?: number) => void} postScroll
  * @property {(keyCode: number, keyDown: boolean) => void} postKey
  * @property {(text: string) => void} postUnicodeString
  * @property {() => boolean} [isEscapeKeyDown]
@@ -164,6 +164,9 @@ async function loadDarwinBindings(loadKoffiFn) {
   );
   const CGEventCreateScrollWheelEvent = appServices.func(
     'void* CGEventCreateScrollWheelEvent(void*, uint32, uint32, int32)'
+  );
+  const CGEventCreateScrollWheelEvent2 = appServices.func(
+    'void* CGEventCreateScrollWheelEvent2(void*, uint32, uint32, int32, int32, int32)'
   );
   const CGEventCreateKeyboardEvent = appServices.func('void* CGEventCreateKeyboardEvent(void*, uint16, bool)');
   const CGEventKeyboardSetUnicodeString = appServices.func(
@@ -316,8 +319,13 @@ async function loadDarwinBindings(loadKoffiFn) {
       const ev = CGEventCreateMouseEvent(null, evType, { x, y }, cgBtn);
       postAndRelease(ev);
     },
-    postScroll: (notches) => {
-      const ev = CGEventCreateScrollWheelEvent(null, kCGScrollEventUnitLine, 1, Math.trunc(notches));
+    postScroll: (notches, deltaX = 0) => {
+      const dy = Math.trunc(notches);
+      const dx = Math.trunc(deltaX);
+      const ev =
+        dx !== 0
+          ? CGEventCreateScrollWheelEvent2(null, kCGScrollEventUnitLine, 2, dy, dx, 0)
+          : CGEventCreateScrollWheelEvent(null, kCGScrollEventUnitLine, 1, dy);
       postAndRelease(ev);
     },
     postKey: (keyCode, keyDown) => {
@@ -422,11 +430,14 @@ export function createDarwinInputBackend(opts = {}) {
       assertTrusted(api);
       api.postMouseButton(button, phase, lastX, lastY);
     },
-    /** @param {number} notches */
-    async mouseScroll(notches) {
+    /**
+     * @param {number} notches
+     * @param {number} [deltaX=0]
+     */
+    async mouseScroll(notches, deltaX = 0) {
       const api = await ensureBindings();
       assertTrusted(api);
-      api.postScroll(Math.trunc(notches));
+      api.postScroll(Math.trunc(notches), Math.trunc(deltaX));
     },
     /**
      * @param {string} key

@@ -18,21 +18,8 @@ const MAX_TASK_BYTES = 8 * 1024;
 const MAX_SKILL_BYTES = 6 * 1024;
 const MAX_ACTIVE_PLANS = 12;
 const MAX_TOOL_DESC_CHARS = 200;
-const LEGACY_MKDTEMP_SYNC_TESTS = new Set([
-  'tests/local-automation/scheduler-and-service.test.js',
-  'tests/local-automation/webhook-trigger.test.js',
-  'tests/local-automation/workflow-runner.test.js',
-  'tests/local-connector/mcp-federation.test.js',
-  'tests/local-folder/code-intel-doc-tools.test.js',
-  'tests/local-folder/mount-watcher.test.js',
-  'tests/local-folder/snapshot-archive-git.test.js',
-  'tests/local-ssh/tunnels-and-fs.test.js',
-  'tests/shared/audit-store.test.js',
-  'tests/shared/cross-service-edge-cases.test.js',
-  'tests/shared/p1-performance-optimisations.test.js',
-  'tests/shared/settings-store.test.js',
-  'tests/shared/state-presets-transactions.test.js',
-]);
+/** @type {Set<string>} */
+const LEGACY_MKDTEMP_SYNC_TESTS = new Set();
 // Pre-existing Wave 2 files using optional `if (ctx?.requestApproval)` / `if (deps.requestApproval)`.
 // Remove entries as each service is migrated to `requireApprovalAndRevalidate()`.
 const LEGACY_OPTIONAL_APPROVAL_FILES = new Set([]);
@@ -258,22 +245,27 @@ export async function checkActivePlans(specDir = path.join(ROOT, 'spec'), maxAct
 export function checkOptionalApprovalGuards(files, allowlist = LEGACY_OPTIONAL_APPROVAL_FILES) {
   /** @type {InvariantIssue[]} */
   const issues = [];
-  const pattern = /\bif\s*\(\s*(?:ctx|deps)\??\.requestApproval\b/;
+  const pattern = /\bif\s*\(\s*(?:ctx|deps|context)(?:\s*&&\s*(?:ctx|deps|context))?\??\.requestApproval\b/g;
   for (const { file, content } of files) {
     if (allowlist.has(file)) continue;
-    const lines = content.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i += 1) {
-      const trimmed = lines[i].trim();
-      if (isCommentLine(trimmed)) continue;
-      if (pattern.test(trimmed)) {
-        issues.push({
-          file,
-          line: i + 1,
-          rule: 'no-optional-approval-guard',
-          message: 'Bare optional `requestApproval` guard can fail open when approval queue is absent.',
-          fix: 'Use `requireApprovalAndRevalidate()` from `src/shared/approval-guard.js` so missing approval queues fail closed.',
-        });
+    const stripped = content
+      .split(/\r?\n/)
+      .map((line) => (isCommentLine(line.trim()) ? '' : line))
+      .join('\n');
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(stripped)) !== null) {
+      let lineNum = 1;
+      for (let i = 0; i < match.index; i += 1) {
+        if (stripped.charCodeAt(i) === 10) lineNum += 1;
       }
+      issues.push({
+        file,
+        line: lineNum,
+        rule: 'no-optional-approval-guard',
+        message: 'Bare optional `requestApproval` guard can fail open when approval queue is absent.',
+        fix: 'Use `requireApprovalAndRevalidate()` from `src/shared/approval-guard.js` so missing approval queues fail closed.',
+      });
     }
   }
   return issues;

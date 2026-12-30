@@ -87,7 +87,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Sessions & batch | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_read_batch`, `terminal_write`, `terminal_resize`, `terminal_signal`, `terminal_kill`, `terminal_exec`, `terminal_exec_batch` |
-| Command Presets | `terminal_run_preset`, `terminal_create_preset`, `terminal_run_checks` |
+| Command Presets | `terminal_list_presets`, `terminal_run_preset`, `terminal_create_preset`, `terminal_delete_preset`, `terminal_run_checks` |
 | MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
 
@@ -106,7 +106,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Core MDM | `download_status`, `download_list`, `download_add`, `download_pause` (allowed in Read-Only mode), `download_resume`, `download_remove` (`ApprovalQueue` on `delete_files: true`), `download_queue_control` (`stop` allowed in Read-Only mode), `download_inspect_video`, `download_inspect_torrent` |
-| Synthetic & batch workflows | `download_probe_url`, `download_probe_batch`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_control_batch` (`ApprovalQueue` on `delete_files: true`), `download_retry_failed`, `download_cleanup`, `download_video`, `download_verify_checksum`, `download_schedule_set`, `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
+| Synthetic & batch workflows | `download_probe_url`, `download_probe_batch`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_control_batch` (`ApprovalQueue` on `delete_files: true`), `download_retry_failed`, `download_cleanup`, `download_video`, `download_verify_checksum`, `download_schedule_set`, `download_throttle_set` (`UNSUPPORTED`), `download_transcribe` (`ApprovalQueue` gated), `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
 | MCP App Panel | `download_open_panel`, `download_app_get_state` |
 | 🤖 Task agent | `download_run_task` (`ApprovalQueue` gated) |
 

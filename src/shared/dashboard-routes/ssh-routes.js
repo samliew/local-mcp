@@ -180,8 +180,8 @@ export async function handleSshRoutes(ctx) {
         return true;
       }
       const rawHosts = Array.isArray(body.hosts) ? body.hosts : [];
-      if (rawHosts.length > 50) {
-        sendJson(res, 400, { ok: false, error: 'Too many hosts in batch request (max 50).' });
+      if (rawHosts.length > 10) {
+        sendJson(res, 400, { ok: false, error: 'Too many hosts in batch request (max 10).' });
         return true;
       }
       /** @type {string[]} */

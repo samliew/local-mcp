@@ -9,6 +9,7 @@ let _sharpModPromise = null;
 async function loadSharp() {
   return (await (_sharpModPromise ??= import('sharp'))).default;
 }
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 
 /**
@@ -132,6 +133,25 @@ export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
 const MAX_INLINE_SNAPSHOT_CHARS = 60_000;
 const MAX_INLINE_LOG_CHARS = 6_000;
 
+const SENSITIVE_HEADER_LINE_RE =
+  /^(\s*(?:[-*]\s+)?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|x-session-token|sec-websocket-key)\s*:\s*)(.+)$/gim;
+const SENSITIVE_JSON_FIELD_RE =
+  /("(?:password|passwd|secret|token|access_?token|refresh_?token|id_?token|api_?key|authorization|cookie|set-cookie|session_?id|csrf_?token)"\s*:\s*)("(?:[^"\\]|\\.)*"|[^\s,}\]]+)/gi;
+
+/**
+ * Redacts sensitive headers, cookies, auth tokens, and credential body fields from
+ * `browser_network_request` tool responses before returning them to MCP clients.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactNetworkRequestText(text) {
+  if (typeof text !== 'string' || !text) return text;
+  let out = text.replace(SENSITIVE_HEADER_LINE_RE, '$1[REDACTED]');
+  out = out.replace(SENSITIVE_JSON_FIELD_RE, '$1"[REDACTED]"');
+  return redactInlineCredentials(out);
+}
+
 /**
  * Replaces `- [Snapshot](path.yml)` and `- New console entries: path.log#L...` links in MCP `text`
  * blocks with their inline file contents (strictly within canonicalized `allowedRoots`)
@@ -172,7 +192,10 @@ export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_AL
           let yaml = (await readFile(safePath, 'utf8')).trim();
           if (!yaml) return null;
           if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
-            yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated)`;
+            const totalChars = yaml.length;
+            const totalBytes = Buffer.byteLength(yaml, 'utf8');
+            const omittedChars = totalChars - MAX_INLINE_SNAPSHOT_CHARS;
+            yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated: omitted ${omittedChars} chars of ${totalChars} chars / ${totalBytes} bytes; use browser_find to query specific elements in the full page tree)`;
           }
           return { full: item.full, yaml };
         } catch {
@@ -582,10 +605,19 @@ async function transformRpcObject(obj, ctx) {
         if (!block || typeof block !== 'object') continue;
         const item = /** @type {Record<string, unknown>} */ (block);
         if (item.type !== 'text' || typeof item.text !== 'string') continue;
-        const inlined = await inlineSavedSnapshotsInText(item.text, allowedRoots);
+        const origText = item.text;
+        const inlined = await inlineSavedSnapshotsInText(origText, allowedRoots);
+        const currentText = inlined !== null ? inlined : origText;
         if (inlined !== null) {
           item.text = inlined;
           modified = true;
+        }
+        if (ctx.toolName === 'browser_network_request') {
+          const redacted = redactNetworkRequestText(currentText);
+          if (redacted !== currentText) {
+            item.text = redacted;
+            modified = true;
+          }
         }
       }
     }

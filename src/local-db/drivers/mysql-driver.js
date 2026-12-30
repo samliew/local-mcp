@@ -115,14 +115,19 @@ const mysqlPoolInflight = new Map();
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
 async function getOrCreateMysqlPool(conn) {
-  const inflight = mysqlPoolInflight.get(conn.id);
+  const cfg = buildMysqlConfig(conn);
+  const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
+  const inflightKey = `${conn.id}:${key}`;
+  const existingReady = mysqlPools.get(conn.id);
+  if (existingReady && existingReady.key === key) {
+    return existingReady.pool;
+  }
+  const inflight = mysqlPoolInflight.get(inflightKey);
   if (inflight) {
     return inflight;
   }
   const promise = (async () => {
     const mysql = await loadMysql();
-    const cfg = buildMysqlConfig(conn);
-    const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
     const existing = mysqlPools.get(conn.id);
     if (existing && existing.key === key) {
       return existing.pool;
@@ -142,12 +147,12 @@ async function getOrCreateMysqlPool(conn) {
     mysqlPools.set(conn.id, { key, pool });
     return pool;
   })();
-  mysqlPoolInflight.set(conn.id, promise);
+  mysqlPoolInflight.set(inflightKey, promise);
   try {
     return await promise;
   } finally {
-    if (mysqlPoolInflight.get(conn.id) === promise) {
-      mysqlPoolInflight.delete(conn.id);
+    if (mysqlPoolInflight.get(inflightKey) === promise) {
+      mysqlPoolInflight.delete(inflightKey);
     }
   }
 }

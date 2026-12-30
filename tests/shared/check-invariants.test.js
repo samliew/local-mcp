@@ -84,6 +84,17 @@ describe('check-invariants', () => {
             'if (ctx.requestApproval) {',
             '  await ctx.requestApproval("op", {});',
             '}',
+            'if (context?.requestApproval) {',
+            '  await context.requestApproval("op", {});',
+            '}',
+            'if (ctx && ctx.requestApproval) {',
+            '  await ctx.requestApproval("op", {});',
+            '}',
+            'if (',
+            '  ctx?.requestApproval',
+            ') {',
+            '  await ctx.requestApproval("op", {});',
+            '}',
           ].join('\n'),
         },
         {
@@ -97,10 +108,10 @@ describe('check-invariants', () => {
       ],
       new Set(['src/local-legacy/tools.js'])
     );
-    assert.equal(issues.length, 3);
+    assert.equal(issues.length, 6);
     assert.deepEqual(
       issues.map((i) => i.line),
-      [2, 5, 8]
+      [2, 5, 8, 11, 14, 17]
     );
     assert.ok(issues.every((i) => i.rule === 'no-optional-approval-guard'));
   });

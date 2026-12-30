@@ -68,4 +68,21 @@ describe('TelemetryTracker', () => {
     assert.equal(snap.p95Ms, 50);
     assert.equal(snap.p99Ms, 50);
   });
+
+  it('ignores non-finite and NaN durations when recording latency samples', () => {
+    const tracker = new TelemetryTracker(5);
+    tracker.recordRequest(40, 'ok_tool', 'allowed');
+    tracker.recordRequest(Number.NaN, 'nan_tool', 'error');
+    tracker.recordRequest(Number.POSITIVE_INFINITY, 'inf_tool', 'error');
+    tracker.recordRequest(Number.NEGATIVE_INFINITY, 'ninf_tool', 'blocked');
+    const snap = tracker.getSnapshot();
+    assert.equal(snap.sampleCount, 1);
+    assert.equal(snap.totalRequests, 4);
+    assert.equal(snap.allowedCount, 1);
+    assert.equal(snap.errorCount, 2);
+    assert.equal(snap.blockedCount, 1);
+    assert.equal(snap.p50Ms, 40);
+    assert.equal(snap.p95Ms, 40);
+    assert.equal(snap.p99Ms, 40);
+  });
 });

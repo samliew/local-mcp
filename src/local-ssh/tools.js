@@ -1,7 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { checkSecretGuard } from '../shared/secret-guard.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -884,74 +884,131 @@ export function createSshTools(options) {
         if (direction === 'upload') {
           const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
           const createdDirs = new Set();
-          for (const item of planned) {
-            if (ctx?.signal?.aborted) break;
-            if (checkSecretGuard(item.relPath).blocked) continue;
-            const remainingBudget = maxTotalBytes - bytesTransferred;
-            if (remainingBudget <= 0) break;
-            const fh = await open(item.absPath, openFlags);
-            /** @type {Buffer} */
-            let data;
+          /** @type {Promise<void>} */
+          let mkdirChain = Promise.resolve();
+          const ensureRemoteParent = async (/** @type {string} */ remoteParent) => {
+            if (!remoteParent || remoteParent === '/' || remoteParent === '.' || createdDirs.has(remoteParent)) return;
+            const prev = mkdirChain;
+            /** @type {(value?: void) => void} */
+            let release = () => {};
+            mkdirChain = new Promise((r) => {
+              release = r;
+            });
+            await prev;
             try {
-              const st = await fh.stat();
-              if (!st.isFile()) continue;
-              const toReadMax = Math.min(remainingBudget, MAX_TRANSFER_BYTES, st.size);
-              const chunks = [];
-              let offset = 0;
-              while (offset < toReadMax) {
-                const buf = Buffer.allocUnsafe(Math.min(64 * 1024, toReadMax - offset));
-                const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
-                if (bytesRead <= 0) break;
-                chunks.push(buf.subarray(0, bytesRead));
-                offset += bytesRead;
+              if (!createdDirs.has(remoteParent)) {
+                await options.getClient().execCommand(host, `mkdir -p -- ${shQuote(remoteParent)}`, {
+                  timeoutMs: 10_000,
+                  signal: ctx?.signal,
+                });
+                createdDirs.add(remoteParent);
               }
-              data = Buffer.concat(chunks);
             } finally {
-              await fh.close();
+              release?.();
             }
-            const targetRemote = `${remoteDir.replace(/\/+$/, '')}/${item.relPath}`;
-            const remoteParent = path.posix.dirname(targetRemote);
-            if (remoteParent && remoteParent !== '/' && remoteParent !== '.' && !createdDirs.has(remoteParent)) {
-              await options.getClient().execCommand(host, `mkdir -p -- ${shQuote(remoteParent)}`, {
-                timeoutMs: 10_000,
-                signal: ctx?.signal,
-              });
-              createdDirs.add(remoteParent);
-            }
-            await options.getClient().sftpWriteFile(host, targetRemote, data);
-            bytesTransferred += data.length;
-            transferred += 1;
-            onMetric('sftpWrite');
-          }
+          };
+          let reservedBytes = 0;
+          await runWithConcurrency(
+            planned,
+            4,
+            async (item) => {
+              if (ctx?.signal?.aborted) return;
+              if (checkSecretGuard(item.relPath).blocked) return;
+              if (reservedBytes >= maxTotalBytes) return;
+              const fh = await open(item.absPath, openFlags);
+              /** @type {Buffer} */
+              let data;
+              let reserved = 0;
+              try {
+                const st = await fh.stat();
+                if (!st.isFile()) return;
+                const remainingBudget = maxTotalBytes - reservedBytes;
+                if (remainingBudget <= 0) return;
+                reserved = Math.min(remainingBudget, MAX_TRANSFER_BYTES, st.size);
+                reservedBytes += reserved;
+                const chunks = [];
+                let offset = 0;
+                while (offset < reserved) {
+                  const buf = Buffer.allocUnsafe(Math.min(64 * 1024, reserved - offset));
+                  const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+                  if (bytesRead <= 0) break;
+                  chunks.push(buf.subarray(0, bytesRead));
+                  offset += bytesRead;
+                }
+                data = Buffer.concat(chunks);
+                reservedBytes -= reserved - data.length;
+                reserved = data.length;
+              } catch (err) {
+                reservedBytes -= reserved;
+                throw err;
+              } finally {
+                await fh.close();
+              }
+              const targetRemote = `${remoteDir.replace(/\/+$/, '')}/${item.relPath}`;
+              await ensureRemoteParent(path.posix.dirname(targetRemote));
+              await options.getClient().sftpWriteFile(host, targetRemote, data, { signal: ctx?.signal });
+              bytesTransferred += data.length;
+              transferred += 1;
+              onMetric('sftpWrite');
+            },
+            { signal: ctx?.signal }
+          );
         } else {
           const client = options.getClient();
-          for (const item of planned) {
-            if (ctx?.signal?.aborted) break;
-            if (checkSecretGuard(item.relPath).blocked) continue;
-            const remainingBudget = maxTotalBytes - bytesTransferred;
-            if (remainingBudget <= 0) break;
-            const readLimit = Math.min(remainingBudget, MAX_TRANSFER_BYTES);
-            const res = await client.sftpReadBytes(host, item.absPath, { maxBytes: readLimit });
-            const data = Buffer.isBuffer(res) ? res : res.data;
-            const targetLocal = path.resolve(localAbs, item.relPath);
-            if (targetLocal !== localAbs && !targetLocal.startsWith(`${localAbs}${path.sep}`)) continue;
-            const targetDir = path.dirname(targetLocal);
-            await mounts.verifyWithinMount(targetDir, mount.name);
-            await mkdir(targetDir, { recursive: true });
-            await mounts.verifyWithinMount(targetLocal, mount.name);
-            const tmpPath = `${targetLocal}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-            try {
-              await writeFile(tmpPath, data);
-              await mounts.verifyWithinMount(targetLocal, mount.name);
-              await rename(tmpPath, targetLocal);
-            } catch (err) {
-              await rm(tmpPath, { force: true }).catch(() => {});
-              throw err;
-            }
-            bytesTransferred += data.length;
-            transferred += 1;
-            onMetric('sftpRead');
-          }
+          const writeFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+          let reservedBytes = 0;
+          await runWithConcurrency(
+            planned,
+            4,
+            async (item) => {
+              if (ctx?.signal?.aborted) return;
+              if (checkSecretGuard(item.relPath).blocked) return;
+              const remainingBudget = maxTotalBytes - reservedBytes;
+              if (remainingBudget <= 0) return;
+              const readLimit = Math.min(
+                remainingBudget,
+                MAX_TRANSFER_BYTES,
+                Math.max(1, item.size || remainingBudget)
+              );
+              reservedBytes += readLimit;
+              let actualBytes = 0;
+              try {
+                const res = await client.sftpReadBytes(host, item.absPath, {
+                  maxBytes: readLimit,
+                  signal: ctx?.signal,
+                });
+                const data = Buffer.isBuffer(res) ? res : res.data;
+                actualBytes = data.length;
+                const targetLocal = path.resolve(localAbs, item.relPath);
+                if (targetLocal !== localAbs && !targetLocal.startsWith(`${localAbs}${path.sep}`)) return;
+                const targetDir = path.dirname(targetLocal);
+                await mounts.verifyWithinMount(targetDir, mount.name);
+                await mkdir(targetDir, { recursive: true });
+                await mounts.verifyWithinMount(targetLocal, mount.name);
+                const tmpPath = `${targetLocal}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+                /** @type {import('node:fs/promises').FileHandle | null} */
+                let outFh = null;
+                try {
+                  outFh = await open(tmpPath, writeFlags, 0o600);
+                  await outFh.writeFile(data);
+                  await outFh.close();
+                  outFh = null;
+                  await mounts.verifyWithinMount(targetLocal, mount.name);
+                  await rename(tmpPath, targetLocal);
+                } catch (err) {
+                  if (outFh) await outFh.close().catch(() => {});
+                  await rm(tmpPath, { force: true }).catch(() => {});
+                  throw err;
+                }
+                bytesTransferred += data.length;
+                transferred += 1;
+                onMetric('sftpRead');
+              } finally {
+                reservedBytes -= readLimit - actualBytes;
+              }
+            },
+            { signal: ctx?.signal }
+          );
         }
         return {
           ok: true,

@@ -347,6 +347,8 @@ export class WorkflowRunner {
     const stepPreviews = workflow.steps.map((step) => {
       const info = this.classifyStep(step);
       const hasDyn = hasDynamicStepReference(step.args);
+      const hasDynWhen = Boolean(step.when && hasDynamicStepReference(step.when));
+      const wouldSkip = step.when ? (hasDynWhen ? null : !evaluatePredicate(step.when, baseCtx)) : false;
       return {
         id: step.id,
         service: step.service,
@@ -354,6 +356,13 @@ export class WorkflowRunner {
         dependsOn: step.dependsOn,
         isReadOnly: info.isReadOnly,
         requiredScope: info.requiredScope,
+        when: step.when ?? null,
+        wouldSkip,
+        onError: step.onError ?? 'fail',
+        onErrorStepId: step.onErrorStepId ?? null,
+        retries: step.retries ?? 0,
+        retryBackoffMs: step.retryBackoffMs ?? 0,
+        timeoutMs: step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
         hasDynamicStepArgs: hasDyn,
         previewArgs: hasDyn ? step.args : interpolateValue(step.args, baseCtx),
       };
@@ -780,6 +789,12 @@ export class WorkflowRunner {
         const errorHandlersByStep = new Map();
         /** @type {Set<string>} */
         const errorHandlerTargets = new Set();
+        /** @type {Map<string, number>} */
+        const remainingErrorSources = new Map();
+        /** @type {Set<string>} */
+        const errorHandlerTriggered = new Set();
+        /** @type {Map<string, Set<string>>} */
+        const readersByStep = new Map();
         for (const step of workflow.steps) {
           const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
           inDegree.set(step.id, deps.length);
@@ -790,6 +805,12 @@ export class WorkflowRunner {
               dependents.set(dep, list);
             }
             list.push(step.id);
+            let readers = readersByStep.get(dep);
+            if (!readers) {
+              readers = new Set();
+              readersByStep.set(dep, readers);
+            }
+            readers.add(step.id);
           }
           if (step.onErrorStepId && stepMap.has(step.onErrorStepId) && step.onErrorStepId !== step.id) {
             let handlers = errorHandlersByStep.get(step.id);
@@ -799,8 +820,41 @@ export class WorkflowRunner {
             }
             handlers.push(step.onErrorStepId);
             errorHandlerTargets.add(step.onErrorStepId);
+            remainingErrorSources.set(step.onErrorStepId, (remainingErrorSources.get(step.onErrorStepId) ?? 0) + 1);
           }
         }
+        // Also track explicit `steps.<id>` references inside args/when/forEach so stepContext is never pruned early
+        for (const step of workflow.steps) {
+          const exprBlob = `${step.when ?? ''} ${JSON.stringify(step.args ?? {})} ${JSON.stringify(step.forEach ?? {})}`;
+          const refRe = /\bsteps\.([a-zA-Z0-9_-]+)/g;
+          let match;
+          while ((match = refRe.exec(exprBlob)) !== null) {
+            const refId = match[1];
+            if (refId !== step.id && stepMap.has(refId)) {
+              let readers = readersByStep.get(refId);
+              if (!readers) {
+                readers = new Set();
+                readersByStep.set(refId, readers);
+              }
+              readers.add(step.id);
+            }
+          }
+        }
+        /** @type {Set<string>} */
+        const settledSteps = new Set();
+        const pruneSettledStepContexts = (/** @type {string} */ finishedId) => {
+          settledSteps.add(finishedId);
+          for (const [stepId, readers] of readersByStep.entries()) {
+            readers.delete(finishedId);
+            if (readers.size === 0 && settledSteps.has(stepId)) {
+              delete stepContext[stepId];
+              readersByStep.delete(stepId);
+            }
+          }
+          if (stepContext[finishedId] !== undefined && !readersByStep.has(finishedId)) {
+            delete stepContext[finishedId];
+          }
+        };
 
         const limit = pLimit(this._maxParallel);
         let settledCount = 0;
@@ -835,13 +889,17 @@ export class WorkflowRunner {
               () => {
                 if (finished) return;
                 checkDone();
+                pruneSettledStepContexts(stepId);
                 if (finished) return;
                 const res = stepResults[stepId];
                 const failed = Boolean(res && !res.ok && !res.skipped);
                 for (const handlerId of errorHandlersByStep.get(stepId) ?? []) {
+                  const rem = Math.max(0, (remainingErrorSources.get(handlerId) ?? 1) - 1);
+                  remainingErrorSources.set(handlerId, rem);
                   if (failed) {
+                    errorHandlerTriggered.add(handlerId);
                     enqueue(handlerId);
-                  } else if (!enqueuedOrSettled.has(handlerId)) {
+                  } else if (rem === 0 && !errorHandlerTriggered.has(handlerId) && !enqueuedOrSettled.has(handlerId)) {
                     enqueuedOrSettled.add(handlerId);
                     const hStep = stepMap.get(handlerId);
                     if (hStep) {
@@ -862,6 +920,7 @@ export class WorkflowRunner {
                         message: `Skipped ${handlerId}`,
                       });
                       checkDone();
+                      pruneSettledStepContexts(handlerId);
                     }
                   }
                 }

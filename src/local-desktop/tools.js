@@ -22,7 +22,13 @@ import {
   physicalToImagePoint,
 } from './capture-helpers.js';
 import { findMatchingUiNodes, invalidateUiTreeCache, queryOsUiTree } from './ui-tree.js';
-import { focusWindowWin32, listWindowsWin32, queryActiveWindowWin32, resizeWindowWin32 } from './win32-window.js';
+import {
+  focusWindowWin32,
+  listWindowsWin32,
+  queryActiveWindowWin32,
+  resizeWindowWin32,
+  setWindowStateWin32,
+} from './win32-window.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -489,6 +495,96 @@ export async function resizeDesktopWindow(target) {
 }
 
 /**
+ * Minimizes, maximizes, or restores a desktop window by ID or title substring.
+ *
+ * @param {{ id?: string, title?: string, state: 'minimize' | 'maximize' | 'restore', signal?: AbortSignal }} target
+ * @returns {Promise<{ ok: boolean, state: 'minimize' | 'maximize' | 'restore', title?: string }>}
+ */
+export async function setDesktopWindowState(target) {
+  const state = target?.state;
+  if (state !== 'minimize' && state !== 'maximize' && state !== 'restore') {
+    throw new Error('state must be one of "minimize", "maximize", or "restore".');
+  }
+  const hasId = target?.id !== undefined && String(target.id).trim() !== '';
+  const hasTitle = Boolean(target?.title && String(target.title).trim());
+  if (!hasId && !hasTitle) {
+    throw new Error('Either a valid window id or non-empty title is required.');
+  }
+  if (process.platform === 'win32') {
+    const nativeRes = await setWindowStateWin32({
+      ...(hasId ? { id: String(target.id) } : {}),
+      ...(hasTitle ? { title: String(target.title) } : {}),
+      state,
+    });
+    if (nativeRes) return nativeRes;
+    const cmdShow = state === 'minimize' ? 6 : state === 'maximize' ? 3 : 9;
+    let useId = false;
+    let idNum = 0;
+    if (hasId) {
+      idNum = Number(target.id);
+      if (!Number.isSafeInteger(idNum) || idNum <= 0) {
+        throw new Error(`Invalid window id "${target.id}". Expected a positive integer.`);
+      }
+      useId = true;
+    }
+    const ps = [
+      'Add-Type -TypeDefinition @"',
+      'using System; using System.Runtime.InteropServices;',
+      'public class Win32State {',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
+      '}',
+      '"@;',
+      useId
+        ? `$h=[IntPtr]${Math.trunc(idNum)};`
+        : "$t=$env:LMCP_WIN_TITLE; $p=Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1; if(-not $p){throw 'Window not found'}; $h=$p.MainWindowHandle;",
+      `[void][Win32State]::ShowWindow($h, ${cmdShow});`,
+      `@{ok=$true;state='${state}'}|ConvertTo-Json -Compress`,
+    ].join(' ');
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      timeout: 4_000,
+      windowsHide: true,
+      env: { ...buildScrubbedEnv(), LMCP_WIN_TITLE: String(target.title || '') },
+      ...(target.signal ? { signal: target.signal } : {}),
+    });
+    const parsed = JSON.parse(stdout.trim() || '{}');
+    return {
+      ok: Boolean(parsed.ok ?? true),
+      state,
+      ...(hasTitle ? { title: String(target.title) } : {}),
+    };
+  }
+  if (process.platform === 'linux') {
+    const modeArgs =
+      state === 'minimize'
+        ? ['-b', 'add,hidden']
+        : state === 'maximize'
+          ? ['-b', 'add,maximized_vert,maximized_horz']
+          : ['-b', 'remove,maximized_vert,maximized_horz,hidden'];
+    if (hasId) {
+      const winId = String(target.id);
+      if (winId.startsWith('-') || /[\x00-\x1f\x7f]/.test(winId)) {
+        throw new Error('Invalid wmctrl window ID.');
+      }
+      await execFileAsync('wmctrl', ['-ir', winId, ...modeArgs], {
+        timeout: 3_000,
+        ...(target.signal ? { signal: target.signal } : {}),
+      });
+    } else {
+      const winTitle = String(target.title);
+      if (winTitle.startsWith('-') || /[\x00-\x1f\x7f]/.test(winTitle)) {
+        throw new Error('Invalid wmctrl window title.');
+      }
+      await execFileAsync('wmctrl', ['-r', winTitle, ...modeArgs], {
+        timeout: 3_000,
+        ...(target.signal ? { signal: target.signal } : {}),
+      });
+    }
+    return { ok: true, state, ...(hasTitle ? { title: String(target.title) } : {}) };
+  }
+  throw new Error(`window state "${state}" is not supported on ${process.platform}`);
+}
+
+/**
  * Runs offline OCR on a PNG/JPEG buffer using `tesseract.js`.
  *
  * @param {Buffer} imageBuf
@@ -532,9 +628,10 @@ export async function terminateOcrWorkers() {
  *
  * @param {Buffer} imageBuf
  * @param {string} [language]
- * @returns {Promise<{ text: string, confidence: number, language: string }>}
+ * @param {{ includeBoxes?: boolean }} [opts]
+ * @returns {Promise<{ text: string, confidence: number, language: string, boxes?: Array<{ text: string, confidence: number, x0: number, y0: number, x1: number, y1: number }> }>}
  */
-async function defaultRecognizeImage(imageBuf, language = 'eng') {
+async function defaultRecognizeImage(imageBuf, language = 'eng', opts = {}) {
   let entry = _ocrWorkerPool.get(language);
   if (!entry) {
     const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
@@ -555,13 +652,19 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
   const runTask = async () => {
     try {
       let ocrInput = imageBuf;
+      let scaleX = 1;
+      let scaleY = 1;
       try {
         const sharpFn = await loadSharp();
-        ocrInput = await sharpFn(imageBuf)
+        const meta = await sharpFn(imageBuf).metadata();
+        const resized = await sharpFn(imageBuf)
           .resize({ width: 1600, withoutEnlargement: true })
           .greyscale()
           .png({ compressionLevel: 1 })
-          .toBuffer();
+          .toBuffer({ resolveWithObject: true });
+        ocrInput = resized.data;
+        if (meta.width && resized.info.width) scaleX = meta.width / resized.info.width;
+        if (meta.height && resized.info.height) scaleY = meta.height / resized.info.height;
       } catch {
         // Fall back to original buffer if sharp cannot decode synthetic/raw test inputs.
       }
@@ -571,11 +674,26 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
         OCR_RECOGNIZE_TIMEOUT_MS,
         `OCR recognize (${language})`
       );
-      return {
+      /** @type {{ text: string, confidence: number, language: string, boxes?: Array<{ text: string, confidence: number, x0: number, y0: number, x1: number, y1: number }> }} */
+      const out = {
         text: String(res.data?.text ?? '').trim(),
         confidence: Number(res.data?.confidence ?? 0),
         language,
       };
+      if (opts.includeBoxes && Array.isArray(res.data?.words)) {
+        out.boxes = res.data.words
+          .filter((/** @type {any} */ w) => w && w.bbox && String(w.text ?? '').trim())
+          .slice(0, 500)
+          .map((/** @type {any} */ w) => ({
+            text: String(w.text).trim(),
+            confidence: Number(w.confidence ?? 0),
+            x0: Math.round(Number(w.bbox.x0 ?? 0) * scaleX),
+            y0: Math.round(Number(w.bbox.y0 ?? 0) * scaleY),
+            x1: Math.round(Number(w.bbox.x1 ?? 0) * scaleX),
+            y1: Math.round(Number(w.bbox.y1 ?? 0) * scaleY),
+          }));
+      }
+      return out;
     } catch (err) {
       if (_ocrWorkerPool.get(language) === activeEntry) {
         _ocrWorkerPool.delete(language);
@@ -607,11 +725,12 @@ async function defaultRecognizeImage(imageBuf, language = 'eng') {
  *   screenshot?: { capture: (opts?: Record<string, unknown>) => Promise<Buffer>, listDisplays: () => Promise<unknown[]> },
  *   activeWindow?: (signal?: AbortSignal) => Promise<{ supported: boolean, title?: string, processName?: string, bounds?: import('./capture-helpers.js').CaptureRegion }>,
  *   getCursorPosition?: () => Promise<{ x: number, y: number }>,
- *   ocr?: (imageBuf: Buffer, language?: string) => Promise<{ text: string, confidence: number, language: string }>,
+ *   ocr?: (imageBuf: Buffer, language?: string, opts?: { includeBoxes?: boolean }) => Promise<{ text: string, confidence: number, language: string, boxes?: Array<{ text: string, confidence: number, x0: number, y0: number, x1: number, y1: number }> }>,
  *   window?: {
  *     list?: () => Promise<{ supported: boolean, windows: DesktopWindowInfo[] }>,
  *     focus?: (target: { id?: string, title?: string }) => Promise<{ focused: boolean, title?: string }>,
  *     resize?: (target: { id?: string, title?: string, x: number, y: number, width: number, height: number }) => Promise<{ resized: boolean }>,
+ *     setState?: (target: { id?: string, title?: string, state: 'minimize' | 'maximize' | 'restore', signal?: AbortSignal }) => Promise<{ ok: boolean, state: 'minimize' | 'maximize' | 'restore', title?: string }>,
  *   },
  * }} [providers]
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
@@ -625,8 +744,8 @@ export function createDesktopTools(providers = {}) {
     list: providers.window?.list ?? listDesktopWindows,
     focus: providers.window?.focus ?? focusDesktopWindow,
     resize: providers.window?.resize ?? resizeDesktopWindow,
+    setState: providers.window?.setState ?? setDesktopWindowState,
   };
-
   /** @type {ReturnType<typeof createTtlCache<string, { frameHash: string, width: number, height: number, format: string, bytes: number, viewport: import('./capture-helpers.js').CaptureViewport }>>} */
   const lastFrameByKey = createTtlCache({ max: 32, ttlMs: 300_000 });
 
@@ -635,14 +754,21 @@ export function createDesktopTools(providers = {}) {
       name: 'clipboard_read',
       category: 'read',
       requiredScope: 'desktop:read',
-      description: 'Read plain text from the local system clipboard.',
+      description: 'Read plain text from the local system clipboard (inline credentials redacted by default).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
-        properties: { maxChars: { type: 'number' } },
+        properties: {
+          maxChars: { type: 'number' },
+          redact: {
+            type: 'boolean',
+            description: 'Redact inline credentials (default: true). Setting false requires operator approval.',
+          },
+        },
       },
       zodSchema: z.object({
         maxChars: z.number().finite().positive().optional(),
+        redact: z.boolean().optional(),
       }),
       outputSchema: {
         type: 'object',
@@ -650,17 +776,28 @@ export function createDesktopTools(providers = {}) {
           text: { type: 'string' },
           length: { type: 'integer' },
           truncated: { type: 'boolean' },
+          redacted: { type: 'boolean' },
         },
         required: ['text', 'length', 'truncated'],
       },
-      handler: async (args) => {
+      handler: async (args, ctx) => {
+        const shouldRedact = args.redact !== false;
+        if (!shouldRedact) {
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'clipboard_read',
+            summary: { redact: false, reason: 'Operator approval required to return unredacted clipboard text.' },
+            allowMissingApproval: false,
+          });
+        }
         const raw = await clip.read();
         const maxChars = Math.min(128_000, Math.max(100, Number(args.maxChars) || 32_000));
-        const redacted = redactInlineCredentials(raw.slice(0, maxChars));
+        const slice = raw.slice(0, maxChars);
         return {
-          text: redacted,
+          text: shouldRedact ? redactInlineCredentials(slice) : slice,
           length: raw.length,
           truncated: raw.length > maxChars,
+          redacted: shouldRedact,
         };
       },
     },
@@ -730,7 +867,7 @@ export function createDesktopTools(providers = {}) {
         type: 'object',
         properties: {
           screen: { type: 'string', description: 'Optional display ID from screen_displays.' },
-          format: { type: 'string', enum: ['jpeg', 'png'] },
+          format: { type: 'string', enum: ['jpeg', 'png', 'webp'] },
           maxWidth: { type: 'number' },
           quality: { type: 'number' },
           region: {
@@ -765,7 +902,7 @@ export function createDesktopTools(providers = {}) {
       },
       zodSchema: z.object({
         screen: z.string().min(1).max(64).optional(),
-        format: z.enum(['jpeg', 'png']).optional(),
+        format: z.enum(['jpeg', 'png', 'webp']).optional(),
         maxWidth: z.number().finite().min(320).max(3840).optional(),
         quality: z.number().finite().min(20).max(100).optional(),
         region: z
@@ -1019,13 +1156,37 @@ export function createDesktopTools(providers = {}) {
       name: 'screen_ocr',
       category: 'read',
       requiredScope: 'desktop:read',
-      description: 'Capture a display and extract visible text offline via Tesseract OCR without needing a vision LLM.',
+      description:
+        'Capture a display (or cropped region/active window) and extract visible text offline via Tesseract OCR without needing a vision LLM (inline credentials redacted by default).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
           screen: { type: 'string', description: 'Optional display ID.' },
           language: { type: 'string', description: 'Tesseract language code (default "eng").' },
+          region: {
+            type: 'object',
+            description: 'Optional crop rectangle in display pixels { left, top, width, height }.',
+            properties: {
+              left: { type: 'number' },
+              top: { type: 'number' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+            },
+            required: ['left', 'top', 'width', 'height'],
+          },
+          activeWindowOnly: {
+            type: 'boolean',
+            description: 'When true, crops to the foreground window bounds if available.',
+          },
+          includeBoxes: {
+            type: 'boolean',
+            description: 'When true, returns word bounding boxes { text, confidence, x0, y0, x1, y1 }.',
+          },
+          redact: {
+            type: 'boolean',
+            description: 'Redact inline credentials (default: true). Setting false requires operator approval.',
+          },
         },
       },
       zodSchema: z.object({
@@ -1036,25 +1197,75 @@ export function createDesktopTools(providers = {}) {
           .max(32)
           .regex(/^[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*$/, 'Invalid Tesseract language code')
           .optional(),
+        region: z
+          .object({
+            left: z.number().finite(),
+            top: z.number().finite(),
+            width: z.number().finite().positive(),
+            height: z.number().finite().positive(),
+          })
+          .optional(),
+        activeWindowOnly: z.boolean().optional(),
+        includeBoxes: z.boolean().optional(),
+        redact: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
         const sec = ctx.getDesktopSecurity();
         if (!sec.allowScreenCapture) {
           throw new Error('Screen capture is disabled in Local Desktop settings.');
         }
+        const shouldRedact = args.redact !== false;
+        if (!shouldRedact) {
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'screen_ocr',
+            summary: { redact: false, reason: 'Operator approval required to return unredacted OCR text.' },
+            allowMissingApproval: false,
+          });
+        }
         const scr = await getScreen();
-        const rawBuf = await scr.capture(
+        let ocrBuf = await scr.capture(
           args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
         );
+        if (args.region || args.activeWindowOnly) {
+          try {
+            const sharpFn = await loadSharp();
+            const rawMeta = await sharpFn(ocrBuf).metadata();
+            const rawWidth = rawMeta.width ?? 1;
+            const rawHeight = rawMeta.height ?? 1;
+            let cropRegion = null;
+            if (args.region && typeof args.region === 'object') {
+              cropRegion = clampRegion(/** @type {any} */ (args.region), rawWidth, rawHeight);
+            } else if (args.activeWindowOnly) {
+              const fg = await getActiveWin(ctx?.signal);
+              const wb = /** @type {{ bounds?: import('./capture-helpers.js').CaptureRegion } | null} */ (fg)?.bounds;
+              if (wb && wb.width > 0 && wb.height > 0) {
+                cropRegion = clampRegion(wb, rawWidth, rawHeight);
+              }
+            }
+            if (cropRegion) {
+              ocrBuf = await sharpFn(ocrBuf).extract(cropRegion).png().toBuffer();
+            }
+          } catch {
+            // Fall back to uncropped buffer if sharp cannot decode synthetic test inputs.
+          }
+        }
         const lang = typeof args.language === 'string' && args.language.trim() ? args.language.trim() : 'eng';
         if (!/^[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*$/.test(lang)) {
           throw new Error(`Invalid Tesseract language code "${lang}".`);
         }
-        const ocrRes = await recognizeImage(rawBuf, lang);
-        return {
+        const includeBoxes = args.includeBoxes === true;
+        const ocrRes = await recognizeImage(ocrBuf, lang, includeBoxes ? { includeBoxes: true } : undefined);
+        const text = String(ocrRes.text ?? '');
+        const out = {
           ...ocrRes,
-          text: redactInlineCredentials(String(ocrRes.text ?? '')),
+          text: shouldRedact ? redactInlineCredentials(text) : text,
+          redacted: shouldRedact,
         };
+        if (shouldRedact && Array.isArray(out.boxes)) {
+          out.boxes = out.boxes.map((b) => ({ ...b, text: redactInlineCredentials(String(b.text ?? '')) }));
+        }
+        return out;
       },
     },
     {
@@ -1379,7 +1590,12 @@ export function createDesktopTools(providers = {}) {
                     bytes: outBuf.length,
                     frameHash,
                     unchanged: false,
-                    dataBase64: outBuf.toString('base64'),
+                    width: imgWidth,
+                    height: imgHeight,
+                  };
+                  out.__imageBlock = {
+                    data: outBuf.toString('base64'),
+                    mimeType,
                   };
                 })
                 .catch((err) => {
@@ -1397,7 +1613,8 @@ export function createDesktopTools(providers = {}) {
       name: 'window_batch_manage',
       category: 'write',
       requiredScope: 'desktop:write',
-      description: 'Focus or resize multiple desktop windows in one MCP call with a single batched approval.',
+      description:
+        'Focus, resize, minimize, maximize, or restore multiple desktop windows in one MCP call with a single batched approval.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
@@ -1409,7 +1626,7 @@ export function createDesktopTools(providers = {}) {
             items: {
               type: 'object',
               properties: {
-                action: { type: 'string', enum: ['focus', 'resize'] },
+                action: { type: 'string', enum: ['focus', 'resize', 'minimize', 'maximize', 'restore'] },
                 id: { type: 'string' },
                 title: { type: 'string' },
                 x: { type: 'integer' },
@@ -1429,7 +1646,7 @@ export function createDesktopTools(providers = {}) {
           .array(
             z
               .object({
-                action: z.enum(['focus', 'resize']),
+                action: z.enum(['focus', 'resize', 'minimize', 'maximize', 'restore']),
                 id: z.string().min(1).optional(),
                 title: z.string().min(1).optional(),
                 x: z.number().int().optional(),
@@ -1504,6 +1721,22 @@ export function createDesktopTools(providers = {}) {
                     });
               succeeded += 1;
               results.push({ index: i, action: 'focus', ok: true, result: res });
+            } else if (op.action === 'minimize' || op.action === 'maximize' || op.action === 'restore') {
+              const state = /** @type {'minimize' | 'maximize' | 'restore'} */ (op.action);
+              const payload = {
+                ...(op.id ? { id: String(op.id) } : {}),
+                ...(op.title ? { title: String(op.title) } : {}),
+                state,
+              };
+              const res =
+                useElevatedWindow && ctx.elevatedHelper?.hasCapability?.('desktop.window')
+                  ? await ctx.elevatedHelper.request('desktop.window.setState', payload, { signal: ctx?.signal })
+                  : await winProvider.setState({
+                      ...payload,
+                      ...(ctx?.signal ? { signal: ctx.signal } : {}),
+                    });
+              succeeded += 1;
+              results.push({ index: i, action: state, ok: true, result: res });
             } else {
               const payload = {
                 ...(op.id ? { id: String(op.id) } : {}),

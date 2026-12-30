@@ -168,4 +168,31 @@ describe('local-ssh wave4 completeness', () => {
     const saved = await fs.readFile(path.join(dir, 'readme.txt'), 'utf8');
     assert.equal(saved, 'hello download');
   });
+
+  it('rejects glob Include patterns pointing outside ~/.ssh/', async (t) => {
+    const dir = await createTempDir('lmcp-ssh-glob-block-', t);
+    const outsideDir = path.join(dir, 'outside');
+    const sshDir = path.join(dir, '.ssh');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.mkdir(sshDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'leak.conf'), 'Host leaked\n  HostName leak.example.test\n', 'utf8');
+    const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
+    process.env.HOME = dir;
+    process.env.USERPROFILE = dir;
+    try {
+      const cfg = `Include ${path.join(outsideDir, '*.conf')}\nHost ok\n  HostName ok.example.test\n`;
+      const parsed = await parseSshConfig(cfg, { baseDir: sshDir });
+      assert.deepEqual(
+        parsed.hosts.map((h) => h.name),
+        ['ok']
+      );
+      assert.ok(parsed.warnings.some((w) => /outside ~\/\.ssh/i.test(w)));
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = prevUserProfile;
+    }
+  });
 });

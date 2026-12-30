@@ -99,6 +99,15 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_state_list',
   'browser_state_export',
   'browser_recipe_list',
+  'browser_find',
+  'browser_network_request',
+  'browser_verify_element_visible',
+  'browser_verify_text_visible',
+  'browser_verify_list_visible',
+  'browser_verify_value',
+  'browser_generate_locator',
+  'browser_route_list',
+  'browser_get_config',
 ]);
 
 const BLOCKED_SCHEMES = new Set([

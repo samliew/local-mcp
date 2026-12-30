@@ -399,4 +399,107 @@ describe('LocalBrowserMcpOrchestrator lifecycle, serialisation, and security gat
       orch.desktopService.hudController.stop = origHudStop;
     }
   });
+
+  it('wires egress proxy policy into PlaywrightManager and state/recipe callbacks into AuthProxyServer', async () => {
+    assert.equal(typeof orch.playwright.options.getPolicy, 'function');
+    assert.equal(
+      Boolean(orch.playwright.options.blockInternalUrls),
+      Boolean(orch.settingsStore.getReadOnly().blockInternalUrls)
+    );
+    const origPwRestart = orch.playwright.restart.bind(orch.playwright);
+    let pwRestarts = 0;
+    orch.playwright.restart = async () => {
+      pwRestarts += 1;
+    };
+    const prevBlock = Boolean(orch.settingsStore.getReadOnly().blockInternalUrls);
+    try {
+      await orch.applySettings({ blockInternalUrls: !prevBlock });
+      assert.equal(Boolean(orch.playwright.options.blockInternalUrls), !prevBlock);
+      assert.ok(pwRestarts >= 1);
+    } finally {
+      await orch.applySettings({ blockInternalUrls: prevBlock });
+      orch.playwright.restart = origPwRestart;
+    }
+
+    const proxy = /** @type {any} */ (orch.proxy);
+    assert.equal(proxy._dataDir, orch.config.dataDir);
+    assert.equal(typeof proxy._getBrowserEngine, 'function');
+    assert.equal(proxy._getRecipeStore(), orch.recipeStore);
+    assert.equal(typeof proxy._onApplyStorageState, 'function');
+    assert.equal(typeof proxy._onCaptureStorageState, 'function');
+    assert.equal(typeof proxy._onRunRecipe, 'function');
+
+    // Mock running Playwright + internal upstream POST to verify capture & recipe wiring end-to-end
+    const origSnap = orch.playwright.getSnapshot.bind(orch.playwright);
+    const origPost = proxy._internalUpstreamPost.bind(proxy);
+    const origRunBatch = orch.browserAgent.runBatchSteps.bind(orch.browserAgent);
+    /** @type {any} */
+    let capturedBatchArgs = null;
+    orch.playwright.getSnapshot = () => ({ ...origSnap(), status: 'running' });
+    proxy._internalUpstreamPost = async (/** @type {Buffer} */ buf) => {
+      const rpc = JSON.parse(buf.toString('utf8'));
+      if (rpc.method === 'initialize') {
+        return {
+          statusCode: 200,
+          headers: { 'content-type': 'application/json', 'mcp-session-id': 'up-sid-1' },
+          body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: {} })),
+        };
+      }
+      if (rpc.method === 'tools/call' && rpc.params?.name === 'browser_evaluate') {
+        return {
+          statusCode: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: '### Result\n{"origin":"https://app.example","cookie":"sid=abc; theme=dark","localStorage":[{"name":"k","value":"v"}]}\n### Ran Playwright code\n```js\n() => { return 1; }\n```',
+                  },
+                ],
+              },
+            })
+          ),
+        };
+      }
+      return {
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: {} })),
+      };
+    };
+    orch.browserAgent.runBatchSteps = async (ctx) => {
+      capturedBatchArgs = ctx.args;
+      return { isError: false, content: [{ type: 'text', text: 'ok' }], structuredContent: { ok: true, count: 1 } };
+    };
+    try {
+      const state = await proxy._onCaptureStorageState();
+      assert.deepEqual(state.cookies, [
+        { name: 'sid', value: 'abc', domain: 'app.example', path: '/' },
+        { name: 'theme', value: 'dark', domain: 'app.example', path: '/' },
+      ]);
+      assert.deepEqual(state.origins, [{ origin: 'https://app.example', localStorage: [{ name: 'k', value: 'v' }] }]);
+
+      const recipeRes = await proxy._onRunRecipe(
+        {
+          key: 'app.example::search',
+          domain: 'app.example',
+          taskNormalized: 'search',
+          steps: [{ tool: 'browser_type', arguments: { text: '{{query}}' } }],
+          hits: 1,
+          updatedAt: new Date().toISOString(),
+        },
+        { query: 'hello' }
+      );
+      assert.deepEqual(recipeRes, { ok: true, count: 1 });
+      assert.equal(capturedBatchArgs.steps[0].arguments.text, 'hello');
+    } finally {
+      orch.playwright.getSnapshot = origSnap;
+      proxy._internalUpstreamPost = origPost;
+      orch.browserAgent.runBatchSteps = origRunBatch;
+    }
+  });
 });

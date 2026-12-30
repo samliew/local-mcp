@@ -100,14 +100,19 @@ const pgPoolInflight = new Map();
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
 async function getOrCreatePgPool(conn) {
-  const inflight = pgPoolInflight.get(conn.id);
+  const cfg = buildPgConfig(conn);
+  const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
+  const inflightKey = `${conn.id}:${key}`;
+  const existingReady = pgPools.get(conn.id);
+  if (existingReady && existingReady.key === key) {
+    return existingReady.pool;
+  }
+  const inflight = pgPoolInflight.get(inflightKey);
   if (inflight) {
     return inflight;
   }
   const promise = (async () => {
     const pg = await loadPg();
-    const cfg = buildPgConfig(conn);
-    const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
     const existing = pgPools.get(conn.id);
     if (existing && existing.key === key) {
       return existing.pool;
@@ -127,12 +132,12 @@ async function getOrCreatePgPool(conn) {
     pgPools.set(conn.id, { key, pool });
     return pool;
   })();
-  pgPoolInflight.set(conn.id, promise);
+  pgPoolInflight.set(inflightKey, promise);
   try {
     return await promise;
   } finally {
-    if (pgPoolInflight.get(conn.id) === promise) {
-      pgPoolInflight.delete(conn.id);
+    if (pgPoolInflight.get(inflightKey) === promise) {
+      pgPoolInflight.delete(inflightKey);
     }
   }
 }

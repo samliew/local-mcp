@@ -386,4 +386,33 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     const names = JSON.parse(res.text).result.tools.map((/** @type {{ name: string }} */ t) => t.name);
     assert.deepEqual(names, ['browser_snapshot', 'browser_extract']);
   });
+
+  it('redacts headers, cookies, and sensitive JSON fields in browser_network_request responses', async () => {
+    const raw = [
+      'GET https://api.example.com/me',
+      'Authorization: Bearer super-secret-token',
+      'Cookie: session=abc123; theme=dark',
+      'Set-Cookie: sid=xyz789; HttpOnly',
+      '{"token":"tok_live_123","password":"pw","ok":true}',
+    ].join('\n');
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 32,
+      result: { content: [{ type: 'text', text: raw }] },
+    };
+    const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: false,
+      rpcMethod: 'tools/call',
+      toolName: 'browser_network_request',
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+    });
+    assert.equal(res.modified, true);
+    const out = JSON.parse(res.text).result.content[0].text;
+    assert.doesNotMatch(out, /super-secret-token|abc123|xyz789|tok_live_123|"pw"/);
+    assert.match(out, /Authorization: \[REDACTED\]/);
+    assert.match(out, /Cookie: \[REDACTED\]/);
+    assert.match(out, /Set-Cookie: \[REDACTED\]/);
+    assert.match(out, /"ok":true/);
+  });
 });

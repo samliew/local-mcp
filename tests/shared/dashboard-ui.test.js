@@ -1999,4 +1999,81 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     });
     assert.match(desktopErrHtml, /class="svc-note svc-note-error" role="alert"/);
   });
+
+  it('Wave 3 audit fixes: RO-off attrs, browser toolset refresh, escaped Ctrl+C, 3-tier breakpoints, and MCP App polish', async () => {
+    const { renderSecurityPostureCardHtml } = await import('../../src/shared/service-dashboard-helpers.js');
+    const offCard = renderSecurityPostureCardHtml({
+      readOnly: false,
+      statusLabel: 'PROTECTED',
+      statusClass: 'status-ok',
+    });
+    assert.match(offCard, /data-ro-off-label="PROTECTED"/);
+    assert.match(offCard, /data-ro-off-class="status-ok"/);
+
+    const onCard = renderSecurityPostureCardHtml({
+      readOnly: true,
+      statusLabel: 'READ-ONLY',
+      statusClass: 'status-warn',
+      roOffLabel: 'PROTECTED',
+      roOffClass: 'status-ok',
+    });
+    assert.match(onCard, /data-ro-off-label="PROTECTED"/);
+    assert.match(onCard, /data-ro-off-class="status-ok"/);
+
+    const shellClient = fs.readFileSync('src/shared/client/dashboard-shell-client.js', 'utf8');
+    assert.match(shellClient, /typeof window\.lmcpRefreshBrowserStatus === 'function'/);
+
+    const termHtml = renderTerminalDashboardView({
+      proxy: { paused: false },
+      services: [],
+      sessions: [],
+      presets: [],
+      audit: [],
+      registeredTools: [],
+      disabledTools: [],
+      maxSessions: 5,
+      persistSessionsAcrossRestarts: true,
+      approvalRequired: true,
+      readOnly: false,
+      globalReadOnly: false,
+    });
+    assert.ok(!termHtml.includes('\x03'), 'Rendered terminal HTML must not contain raw ETX byte');
+    assert.match(termHtml, /data: '\\x03'/);
+    assert.match(termHtml, /id="term-host-metrics" class="terminal-metrics-strip">/);
+    assert.match(termHtml, /id="btn-term-stop-persistent" aria-describedby="term-persist-desc"/);
+    assert.match(termHtml, /class="controls mt-8"><button[^>]+id="btn-term-stop-persistent"/);
+    assert.match(termHtml, /data-ro-off-label="PROTECTED"/);
+
+    const sharedSrc = fs.readFileSync('src/shared/shared-dashboard-view.js', 'utf8');
+    assert.match(sharedSrc, /role="region" aria-label="Remote connections"><table aria-label="Remote connections">/);
+
+    const ccTemplate = fs.readFileSync('src/shared/mcp-app/template.html', 'utf8');
+    assert.match(ccTemplate, /<main>[\s\S]*id="panel-services"[\s\S]*<\/main>/);
+    const ccApp = fs.readFileSync('src/shared/mcp-app/app.js', 'utf8');
+    assert.match(ccApp, /startAutoRefresh\(\(\) => refreshState\(\), 15_000\)/);
+    assert.match(ccApp, /autoRefreshHandle\?\.stop\(\)/);
+
+    const connApp = fs.readFileSync('src/local-connector/mcp-app/app.js', 'utf8');
+    assert.match(connApp, /className: 'kv-list-row'/);
+    const connView = fs.readFileSync('src/local-connector/dashboard-view.js', 'utf8');
+    assert.match(
+      connView,
+      /document\.getElementById\('conn-id'\);\s*if \(idEl instanceof HTMLElement\) idEl\.focus\(\)/
+    );
+
+    const termTemplate = fs.readFileSync('src/local-terminal/mcp-app/template.html', 'utf8');
+    assert.doesNotMatch(termTemplate, /\sstyle="/);
+    const termApp = fs.readFileSync('src/local-terminal/mcp-app/app.js', 'utf8');
+    assert.match(termApp, /\$\('input-write'\)\?\.addEventListener\('keydown'/);
+    assert.match(termApp, /\$\('input-exec'\)\?\.addEventListener\('keydown'/);
+
+    const scss = fs.readFileSync('src/shared/css/common.scss', 'utf8');
+    const maxWidths = [...scss.matchAll(/@media\s*\([^)]*max-width:\s*(\d+)px/g)].map((m) => Number(m[1]));
+    for (const px of maxWidths) {
+      assert.ok([640, 1023, 1439].includes(px), `Unexpected non-tier breakpoint max-width: ${px}px`);
+    }
+    assert.match(scss, /--red-text:/);
+    assert.match(scss, /--green-text:/);
+    assert.match(scss, /--amber-text:/);
+  });
 });

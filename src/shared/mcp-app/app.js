@@ -12,6 +12,7 @@ import {
   renderReadOnlyNotice,
   setBadge,
   showToast,
+  startAutoRefresh,
 } from '../mcp-app-shell.js';
 
 /**
@@ -446,6 +447,9 @@ $('btn-toggle-global-ro')?.addEventListener('click', async () => {
   }
 });
 
+/** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
+let autoRefreshHandle = null;
+
 connectApp({
   name: 'Local-MCP Control Center',
   version: getMcpAppVersion(),
@@ -456,6 +460,8 @@ connectApp({
     render(st);
   },
   onClose: () => {
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = null;
     callServerTool = null;
     setBadge($('badge-mode'), 'DISCONNECTED', 'err');
     disablePanelActions();
@@ -468,6 +474,8 @@ connectApp({
 })
   .then(({ callTool }) => {
     callServerTool = callTool;
+    autoRefreshHandle?.stop();
+    autoRefreshHandle = startAutoRefresh(() => refreshState(), 15_000);
     return refreshState();
   })
   .catch((err) => {

@@ -410,3 +410,84 @@ describe('Phase 4.6 — file_outline / read_symbol coverage', () => {
     assert.ok(rsOut.some((e) => e.name === 'start' && e.kind === 'function'));
   });
 });
+
+describe('Audit fixes — Secret Guard write protection, DuckDB lockdown, and schema alignment', () => {
+  it('blocks .git/hooks writes when shellEnabled=false and always blocks browser states/*.json', async (t) => {
+    const dir = await createTempDir('lmcp-audit-sg-', t);
+    const svc = new LocalFolderService({
+      initialMounts: [{ name: 'ws', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+      enableWatcher: false,
+      readOnly: false,
+      secretGuardEnabled: false,
+      shellEnabled: false,
+    });
+    await svc.start();
+    t.after(async () => {
+      await svc.stop();
+    });
+
+    // batch_file_ops schema no longer exposes ignored recursive option
+    const batchOps = svc._tools.get('batch_file_ops');
+    assert.ok(batchOps);
+    const schemaProps = /** @type {any} */ (batchOps.inputSchema?.properties);
+    assert.equal('recursive' in (schemaProps?.ops?.items?.properties || {}), false);
+
+    // SnapshotStore default maxEntries aligns with snapshot_list (100)
+    assert.equal(svc.snapshots.maxEntries, 100);
+
+    // git_diff_apply blocks writing browser states/*.json even when secretGuardEnabled=false
+    const statePatch = [
+      'diff --git a/profiles/chrome/states/auth.json b/profiles/chrome/states/auth.json',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/profiles/chrome/states/auth.json',
+      '@@ -0,0 +1 @@',
+      '+{}',
+    ].join('\n');
+    await assert.rejects(
+      () =>
+        svc.callTool(
+          'git_diff_apply',
+          { mount: 'ws', patch: statePatch, checkOnly: true },
+          { scopes: ['folder:read', 'folder:write'] }
+        ),
+      /storageState|Secret Guard/i
+    );
+
+    // git_diff_apply blocks .git/hooks/* when secretGuardEnabled=true and shellEnabled=false
+    svc.secretGuardEnabled = true;
+    const hookPatch = [
+      'diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit',
+      'new file mode 100755',
+      '--- /dev/null',
+      '+++ b/.git/hooks/pre-commit',
+      '@@ -0,0 +1 @@',
+      '+#!/bin/sh',
+    ].join('\n');
+    await assert.rejects(
+      () =>
+        svc.callTool(
+          'git_diff_apply',
+          { mount: 'ws', patch: hookPatch, checkOnly: true },
+          { scopes: ['folder:read', 'folder:write'] }
+        ),
+      /\.git\/|Secret Guard/i
+    );
+
+    // DuckDB replacement scan on raw path string fails closed
+    const { dataQuery, DUCKDB_FAST_PATH_BYTES } = await import('../../src/shared/workers/data-worker-tasks.js');
+    const csvPath = path.join(dir, 'ok.csv');
+    await writeFile(csvPath, 'id,name\n1,a\n', 'utf8');
+    await assert.rejects(
+      () =>
+        dataQuery({
+          engine: 'duckdb',
+          tables: [
+            { name: 'ok', filePath: csvPath, mountRoot: dir, format: 'csv', sizeBytes: DUCKDB_FAST_PATH_BYTES + 1 },
+          ],
+          sql: `SELECT * FROM '${csvPath.replace(/'/g, "''")}'`,
+        }),
+      /Error|no such table|syntax|external|blocked/i
+    );
+  });
+});

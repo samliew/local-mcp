@@ -19,7 +19,7 @@ import { applyPatch, createTwoFilesPatch } from 'diff';
 import ignore from 'ignore';
 import pLimit from 'p-limit';
 import { glob, isDynamicPattern } from 'tinyglobby';
-import { checkSecretGuard } from '../secret-guard.js';
+import { checkSecretGuard, SECRET_GUARD_IGNORE_GLOBS } from '../secret-guard.js';
 import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
 import { decodeCursor, encodeCursor } from '../cursor.js';
 import { fileIntelCache } from '../perf.js';
@@ -707,7 +707,10 @@ export function createFsTools() {
             throw new Error('Glob pattern must be relative and cannot contain ".." segments.');
           }
           const isGitignored = await loadGitignoreFilter(mount.rootPath);
-          const globIgnore = Array.from(IGNORED_DIRS).map((d) => `**/${d}/**`);
+          const globIgnore = [
+            ...Array.from(IGNORED_DIRS).map((d) => `**/${d}/**`),
+            ...(sgEnabled ? SECRET_GUARD_IGNORE_GLOBS : []),
+          ];
           const globAc = new AbortController();
           const globTimer = setTimeout(() => globAc.abort(), WALK_TIMEOUT_MS);
           const onCallerAbort = () => globAc.abort();

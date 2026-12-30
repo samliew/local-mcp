@@ -241,7 +241,7 @@ export function resolveInputCoordinates(opts) {
  * @property {() => Promise<{ x: number, y: number, virtualBounds: { left: number, top: number, width: number, height: number }, scaleFactor?: number }>} getCursorPosition
  * @property {(x: number, y: number) => Promise<void>} mouseMove
  * @property {(button: 'left' | 'right' | 'middle', phase: 'down' | 'up') => Promise<void>} mouseButton
- * @property {(notches: number) => Promise<void>} mouseScroll
+ * @property {(notches: number, deltaX?: number) => Promise<void>} mouseScroll
  * @property {(key: string, phase: 'down' | 'up') => Promise<void>} keyboardKey
  * @property {(text: string, delayMs?: number, signal?: AbortSignal) => Promise<void>} keyboardType
  * @property {() => Promise<Record<string, unknown>>} [checkPermissions]

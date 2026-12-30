@@ -31,6 +31,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   allowScreenCapture?: boolean,
    *   allowClipboardWrite?: boolean,
    *   allowDesktopInput?: boolean,
+   *   allowWindowControl?: boolean,
    *   allowElevated?: boolean,
    *   hudOverlayEnabled?: boolean,
    *   cornerFailsafeEnabled?: boolean,
@@ -92,6 +93,7 @@ export class LocalDesktopService extends McpServiceBase {
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
     this.allowDesktopInput = options.allowDesktopInput ?? false;
+    this.allowWindowControl = options.allowWindowControl ?? this.allowDesktopInput;
     this.allowElevated = options.allowElevated ?? false;
     this.hudOverlayEnabled = options.hudOverlayEnabled ?? true;
     this.cornerFailsafeEnabled = options.cornerFailsafeEnabled ?? true;
@@ -436,7 +438,7 @@ export class LocalDesktopService extends McpServiceBase {
         allowScreenCapture: this.allowScreenCapture,
         allowClipboardWrite: this.allowClipboardWrite,
         allowDesktopInput: this.allowDesktopInput,
-        allowWindowControl: /** @type {any} */ (this).allowWindowControl ?? this.allowDesktopInput,
+        allowWindowControl: this.allowWindowControl,
         allowElevated: this.allowElevated,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,

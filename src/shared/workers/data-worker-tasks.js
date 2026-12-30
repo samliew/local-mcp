@@ -584,15 +584,15 @@ async function runDuckDbQuery(payload, sql, maxRows, maxOutputBytes, start) {
       const ident = quoteSqliteIdent(tbl.name);
 
       if (tbl.format === 'parquet') {
-        await conn.run(`CREATE VIEW ${ident} AS SELECT * FROM read_parquet(${quotedPath})`);
+        await conn.run(`CREATE TABLE ${ident} AS SELECT * FROM read_parquet(${quotedPath})`);
       } else if (tbl.format === 'jsonl') {
-        await conn.run(`CREATE VIEW ${ident} AS SELECT * FROM read_json_auto(${quotedPath})`);
+        await conn.run(`CREATE TABLE ${ident} AS SELECT * FROM read_json_auto(${quotedPath})`);
       } else if (tbl.format === 'csv' || tbl.format === 'tsv') {
         const delim = tbl.delimiter ?? (tbl.format === 'tsv' ? '\t' : '');
         const opts = delim
           ? `read_csv_auto(${quotedPath}, header=true, delim=${escapeDuckDbLiteral(delim)})`
           : `read_csv_auto(${quotedPath}, header=true)`;
-        await conn.run(`CREATE VIEW ${ident} AS SELECT * FROM ${opts}`);
+        await conn.run(`CREATE TABLE ${ident} AS SELECT * FROM ${opts}`);
       } else {
         throw new Error(`Unsupported DuckDB fast-path format: ${tbl.format}`);
       }
@@ -610,6 +610,10 @@ async function runDuckDbQuery(payload, sql, maxRows, maxOutputBytes, start) {
         columns: cols,
       });
     }
+
+    // Lock down external access after binding validated views so DuckDB replacement scans
+    // (e.g. SELECT * FROM '/etc/passwd') cannot read arbitrary host files.
+    await conn.run('SET enable_external_access = false');
 
     const wrappedSql = `SELECT * FROM (${sql}) AS _lmcp_q LIMIT ${maxRows + 1}`;
     const reader = await conn.runAndReadAll(wrappedSql);

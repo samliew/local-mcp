@@ -136,18 +136,24 @@ export function createSnapshotTools() {
         const rec = ctx.snapshots.get(id);
         if (!rec) throw new Error(`Snapshot "${id}" not found.`);
         const sgEnabled = sec.secretGuardEnabled !== false;
-        if (sgEnabled && checkSecretGuard(rec.relPath).blocked) {
-          throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
-        }
-        if (sgEnabled && rec.movedFromAbs) {
+        const shellEnabled = Boolean(sec.shellEnabled);
+        const checkMovedFromGuard = (/** @type {boolean} */ enabled, /** @type {boolean} */ liveShell) => {
+          if (!rec.movedFromAbs) return;
           const fromMount = ctx.mounts.listMounts().find((m) => m.name === (rec.movedFromMountName || rec.mountName));
           const fromRel = fromMount
             ? path.relative(path.resolve(fromMount.rootPath), path.resolve(rec.movedFromAbs)).replace(/\\/g, '/')
             : rec.movedFromAbs;
-          if (checkSecretGuard(fromRel).blocked) {
-            throw new Error('Secret Guard blocked snapshot_revert on original source path.');
+          const fromGuard = checkSecretGuard(fromRel, { isWrite: true, shellEnabled: liveShell, enabled });
+          if (fromGuard.blocked) {
+            throw new Error(
+              `Secret Guard blocked snapshot_revert on original source path.${fromGuard.reason ? ` (${fromGuard.reason})` : ''}`
+            );
           }
+        };
+        if (checkSecretGuard(rec.relPath, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked) {
+          throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
         }
+        checkMovedFromGuard(sgEnabled, shellEnabled);
         if (isInsideLocalMcpDataDir(rec.absPath)) {
           throw new Error('Blocked snapshot_revert inside local-mcp data directory.');
         }
@@ -175,9 +181,12 @@ export function createSnapshotTools() {
           getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
           revalidate: () => {
             const liveSec = ctx.getSecurity();
-            if (liveSec.secretGuardEnabled !== false && checkSecretGuard(rec.relPath).blocked) {
+            const liveSg = liveSec.secretGuardEnabled !== false;
+            const liveShell = Boolean(liveSec.shellEnabled);
+            if (checkSecretGuard(rec.relPath, { isWrite: true, shellEnabled: liveShell, enabled: liveSg }).blocked) {
               throw new Error('Secret Guard blocked snapshot_revert after approval.');
             }
+            checkMovedFromGuard(liveSg, liveShell);
           },
         });
 
@@ -198,7 +207,14 @@ export function createSnapshotTools() {
             if (typeof ctx.mounts.verifyWithinMount === 'function') {
               await ctx.mounts.verifyWithinMount(absPath, mountName);
             }
-            if (ctx.getSecurity().secretGuardEnabled !== false && checkSecretGuard(rel.replace(/\\/g, '/')).blocked) {
+            const liveSec = ctx.getSecurity();
+            if (
+              checkSecretGuard(rel.replace(/\\/g, '/'), {
+                isWrite: true,
+                shellEnabled: Boolean(liveSec.shellEnabled),
+                enabled: liveSec.secretGuardEnabled !== false,
+              }).blocked
+            ) {
               throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
             }
           },

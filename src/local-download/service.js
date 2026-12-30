@@ -109,6 +109,7 @@ export class LocalDownloadService extends McpServiceBase {
         getHomeDir: () => this._homeDir,
         getSchedule: () => this._scheduler.getStatus(),
         setSchedule: (cfg) => this._scheduler.applySchedule(cfg),
+        recordThroughputSample: (bps) => this.recordThroughputSample(bps),
       }),
       ...createDownloadTaskAgentTools({
         getLlmRouter: () => this._llmRouter,
@@ -143,6 +144,7 @@ export class LocalDownloadService extends McpServiceBase {
       if (mdmSnap?.state === 'running') {
         try {
           const listRes = await this._ipcClient.list();
+          this.recordThroughputSample(listRes?.speed ?? 0);
           if (Array.isArray(listRes?.downloads)) {
             const redact = dlSettings.redactUrlsInAudit !== false;
             downloads = redact

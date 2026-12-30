@@ -82,6 +82,12 @@ export class WorkflowStore {
     this.loadErrors = [];
     this.storageDegraded = false;
     this._loaded = false;
+    this._version = 0;
+  }
+
+  /** @returns {number} */
+  get version() {
+    return this._version;
   }
 
   /** @returns {string} */
@@ -127,6 +133,7 @@ export class WorkflowStore {
       }
     }
     this._loaded = true;
+    this._version += 1;
     return this.list();
   }
 
@@ -191,6 +198,7 @@ export class WorkflowStore {
     }
 
     this._workflows.set(saved.id, saved);
+    this._version += 1;
     return saved;
   }
 
@@ -216,6 +224,7 @@ export class WorkflowStore {
       }
     }
     if (existed) {
+      this._version += 1;
       try {
         this._onDelete?.(cleanId);
       } catch {

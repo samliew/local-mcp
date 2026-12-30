@@ -527,4 +527,76 @@ describe('LocalDownload tools branch coverage', () => {
     assert.equal(batchRes.failed, 1);
     assert.equal(batchRes.results[2].deletedFiles, true);
   });
+
+  it('supports download_add_batch object entries with name/checksum and resolves missing IDs via post-batch ipc.list()', async (t) => {
+    const rawTmp = await createTempDir('lmcp-dl-batch-meta-', t);
+    const tmpDir = await realpath(rawTmp);
+    /** @type {any[]} */
+    const addedPayloads = [];
+    let listCall = 0;
+    const tools = createDownloadTools({
+      getManager: () => /** @type {any} */ ({ getSnapshot: () => ({ state: 'running', installed: true }) }),
+      getIpcClient: () =>
+        /** @type {any} */ ({
+          list: async () => {
+            listCall += 1;
+            if (listCall === 1) {
+              return { downloads: [], speed: 1024, free: 10 * 1024 * 1024 * 1024, queues: ['main'], categories: [] };
+            }
+            return {
+              downloads: [{ id: 777, url: 'https://example.com/archive.tar.gz', status: 'Downloading' }],
+              speed: 4096,
+              free: 10 * 1024 * 1024 * 1024,
+              queues: ['main'],
+              categories: [],
+            };
+          },
+          add: async (/** @type {any} */ payload) => {
+            addedPayloads.push(payload);
+            return {};
+          },
+        }),
+      getCliClient: () => /** @type {any} */ ({}),
+      getSettings: () => ({
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        allowedDownloadDirs: [tmpDir],
+        defaultDownloadDir: tmpDir,
+        requireApprovalForAdd: false,
+        blockInternalUrls: false,
+      }),
+      getProbeFn: () =>
+        /** @type {any} */ (
+          async (/** @type {string} */ url) => ({
+            ok: true,
+            finalUrl: url,
+            status: 200,
+            contentDisposition: '',
+            contentType: 'application/gzip',
+            contentLength: 100,
+            acceptRanges: 'bytes',
+            etag: null,
+            lastModified: null,
+          })
+        ),
+    });
+    const addBatch = tools.find((entry) => entry.name === 'download_add_batch');
+    assert.ok(addBatch);
+    const res = /** @type {any} */ (
+      await addBatch.handler(
+        {
+          urls: [
+            { url: 'https://example.com/archive.tar.gz', name: 'my-archive.tar.gz', checksum: 'sha256:abc123' },
+            { url: 'https://example.com/bad.bin', name: '../escape.bin' },
+          ],
+          dir: tmpDir,
+        },
+        {}
+      )
+    );
+    assert.equal(res.added.length, 1);
+    assert.equal(res.added[0].id, 777);
+    assert.equal(addedPayloads[0].name, 'my-archive.tar.gz');
+    assert.equal(addedPayloads[0].checksum, 'sha256:abc123');
+    assert.equal(res.blocked.length, 1);
+  });
 });

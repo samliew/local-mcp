@@ -292,16 +292,17 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       assert.equal(out1.stdout, 'from-private');
       assert.equal(jumpEndedDuringTargetExec, false, 'jump connection must remain open while target exec runs');
       assert.equal(jumpEnded, false, 'pooled bastion connection must remain open for reuse after target exec finishes');
-      assert.equal(targetEndedCount, 1, 'target connection must close after exec finishes');
-      assert.equal(client.getPooledConnectionCount(), 1);
+      assert.equal(targetEndedCount, 0, 'target connection must stay pooled after exec finishes');
+      assert.equal(client.getPooledConnectionCount(), 2);
 
       const out2 = await client.execCommand(target, 'id');
       assert.equal(out2.exitCode, 0);
       assert.equal(jumpCreatedCount, 1, 'second exec must reuse pooled bastion connection');
-      assert.equal(targetEndedCount, 2);
+      assert.equal(targetEndedCount, 0, 'second exec must reuse pooled target connection');
 
       client.closeAll();
       assert.equal(jumpEnded, true, 'pooled bastion connection must close on closeAll()');
+      assert.equal(targetEndedCount, 1, 'pooled target connection must close on closeAll()');
       assert.equal(client.getPooledConnectionCount(), 0);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
@@ -361,12 +362,12 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       assert.equal(withoutPipe.config.agent, undefined);
       assert.notEqual(withPipe.credFingerprint, withoutPipe.credFingerprint);
 
-      // Concurrent target calls share a single pooled bastion connection (inFlight refcount = 2).
+      // Concurrent target calls share pooled bastion + target connections.
       await Promise.all([client.execCommand(target, 'echo 1'), client.execCommand(target, 'echo 2')]);
-      assert.equal(client.getPooledConnectionCount(), 1);
+      assert.equal(client.getPooledConnectionCount(), 2);
       assert.ok(capturedConfigs.every((c) => c.keepaliveInterval === 15_000 && c.keepaliveCountMax === 3));
 
-      // Dropping bastion evicts it from the pool.
+      // Dropping bastion evicts both the bastion and dependent target connection from the pool.
       assert.ok(lastJumpConn);
       lastJumpConn.emit('close');
       assert.equal(client.getPooledConnectionCount(), 0);

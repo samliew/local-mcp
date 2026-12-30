@@ -26,7 +26,31 @@ const PEM_END_PREFIX = '-----END ';
 const PEM_KEY_SUFFIX = 'PRIVATE KEY-----';
 
 /**
- * Redacts PEM private key blocks using linear-time indexOf scanning to avoid regex backtracking.
+ * Finds the next valid `-----END [A-Z0-9 ]*PRIVATE KEY-----` footer at or after `from`.
+ *
+ * @param {string} input
+ * @param {number} from
+ * @returns {{ start: number, end: number } | null}
+ */
+function findNextValidPemEnd(input, from) {
+  let searchFrom = from;
+  while (searchFrom < input.length) {
+    const endStart = input.indexOf(PEM_END_PREFIX, searchFrom);
+    if (endStart === -1) return null;
+    const footerEnd = input.indexOf(PEM_KEY_SUFFIX, endStart + PEM_END_PREFIX.length);
+    if (footerEnd === -1) return null;
+    const endLabel = input.slice(endStart + PEM_END_PREFIX.length, footerEnd);
+    if (/^[A-Z0-9 ]*$/.test(endLabel)) {
+      return { start: endStart, end: footerEnd + PEM_KEY_SUFFIX.length };
+    }
+    searchFrom = endStart + PEM_END_PREFIX.length;
+  }
+  return null;
+}
+
+/**
+ * Redacts PEM private key blocks using linear-time indexOf scanning to avoid regex backtracking
+ * or quadratic rescanning on crafted inputs.
  *
  * @param {string} input
  * @returns {string}
@@ -34,6 +58,8 @@ const PEM_KEY_SUFFIX = 'PRIVATE KEY-----';
 function redactPemPrivateKeys(input) {
   let out = '';
   let cursor = 0;
+  /** @type {{ start: number, end: number } | null | undefined} */
+  let nextValidEnd;
   while (cursor < input.length) {
     const start = input.indexOf(PEM_BEGIN_PREFIX, cursor);
     if (start === -1) {
@@ -52,27 +78,15 @@ function redactPemPrivateKeys(input) {
       continue;
     }
     const bodyStart = headerEnd + PEM_KEY_SUFFIX.length;
-    let searchFrom = bodyStart;
-    let matchEnd = -1;
-    while (searchFrom < input.length) {
-      const endStart = input.indexOf(PEM_END_PREFIX, searchFrom);
-      if (endStart === -1) break;
-      const footerEnd = input.indexOf(PEM_KEY_SUFFIX, endStart + PEM_END_PREFIX.length);
-      if (footerEnd === -1) break;
-      const endLabel = input.slice(endStart + PEM_END_PREFIX.length, footerEnd);
-      if (/^[A-Z0-9 ]*$/.test(endLabel)) {
-        matchEnd = footerEnd + PEM_KEY_SUFFIX.length;
-        break;
-      }
-      searchFrom = endStart + PEM_END_PREFIX.length;
+    if (nextValidEnd === undefined || (nextValidEnd !== null && nextValidEnd.start < bodyStart)) {
+      nextValidEnd = findNextValidPemEnd(input, bodyStart);
     }
-    if (matchEnd === -1) {
-      out += input.slice(cursor, bodyStart);
-      cursor = bodyStart;
-      continue;
+    if (nextValidEnd === null) {
+      out += input.slice(cursor);
+      break;
     }
     out += input.slice(cursor, start) + '[REDACTED PRIVATE KEY]';
-    cursor = matchEnd;
+    cursor = nextValidEnd.end;
   }
   return out;
 }

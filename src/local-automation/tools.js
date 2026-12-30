@@ -453,23 +453,22 @@ export function createAutomationTools(deps) {
         if (deps.getStore().get(wf.id)) {
           throw new Error(`Workflow "${wf.id}" already exists. Use automation_workflow_update instead.`);
         }
-        if (deps.requireApproval) {
-          await deps.requireApproval(
-            'automation_workflow_create',
-            `Create workflow "${wf.id}" (${wf.steps.length} steps)`,
-            {
-              signal: ctx?.signal,
-              clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
-            }
-          );
-          if (deps.isEffectiveReadOnly()) {
-            throw new Error(
-              'Blocked automation_workflow_create: Read-Only Mode became active while awaiting approval.'
-            );
+        if (typeof deps.requireApproval !== 'function') {
+          throw new Error('Blocked automation_workflow_create: operator approval queue is unavailable.');
+        }
+        await deps.requireApproval(
+          'automation_workflow_create',
+          `Create workflow "${wf.id}" (${wf.steps.length} steps)`,
+          {
+            signal: ctx?.signal,
+            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
           }
-          if (deps.getStore().get(wf.id)) {
-            throw new Error(`Workflow "${wf.id}" already exists. Use automation_workflow_update instead.`);
-          }
+        );
+        if (deps.isEffectiveReadOnly()) {
+          throw new Error('Blocked automation_workflow_create: Read-Only Mode became active while awaiting approval.');
+        }
+        if (deps.getStore().get(wf.id)) {
+          throw new Error(`Workflow "${wf.id}" already exists. Use automation_workflow_update instead.`);
         }
         const saved = await deps.getStore().upsert(wf);
         deps.onSchedulesChanged?.();
@@ -494,16 +493,30 @@ export function createAutomationTools(deps) {
           typeof args.document === 'string'
             ? parseWorkflowDocument(args.document)
             : validateWorkflowDefinition(args.document);
-        if (deps.requireApproval) {
-          await deps.requireApproval('automation_workflow_update', `Update workflow "${wf.id}"`, {
-            signal: ctx?.signal,
-            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
-          });
-          if (deps.isEffectiveReadOnly()) {
-            throw new Error(
-              'Blocked automation_workflow_update: Read-Only Mode became active while awaiting approval.'
-            );
-          }
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        const existing = deps.getStore().get(wf.id);
+        if (
+          existing &&
+          !isTargetAllowedForCaller(existing, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${wf.id}" not found or not available to remote clients.`);
+        }
+        if (typeof deps.requireApproval !== 'function') {
+          throw new Error('Blocked automation_workflow_update: operator approval queue is unavailable.');
+        }
+        await deps.requireApproval('automation_workflow_update', `Update workflow "${wf.id}"`, {
+          signal: ctx?.signal,
+          clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
+        });
+        if (deps.isEffectiveReadOnly()) {
+          throw new Error('Blocked automation_workflow_update: Read-Only Mode became active while awaiting approval.');
+        }
+        const liveExisting = deps.getStore().get(wf.id);
+        if (
+          liveExisting &&
+          !isTargetAllowedForCaller(liveExisting, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${wf.id}" is no longer available to remote clients.`);
         }
         const saved = await deps.getStore().upsert(wf);
         deps.onSchedulesChanged?.();
@@ -531,16 +544,15 @@ export function createAutomationTools(deps) {
         ) {
           throw new Error(`Workflow "${id}" not found or not available to remote clients.`);
         }
-        if (deps.requireApproval) {
-          await deps.requireApproval('automation_workflow_delete', `Delete workflow "${id}"`, {
-            signal: ctx?.signal,
-            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
-          });
-          if (deps.isEffectiveReadOnly()) {
-            throw new Error(
-              'Blocked automation_workflow_delete: Read-Only Mode became active while awaiting approval.'
-            );
-          }
+        if (typeof deps.requireApproval !== 'function') {
+          throw new Error('Blocked automation_workflow_delete: operator approval queue is unavailable.');
+        }
+        await deps.requireApproval('automation_workflow_delete', `Delete workflow "${id}"`, {
+          signal: ctx?.signal,
+          clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
+        });
+        if (deps.isEffectiveReadOnly()) {
+          throw new Error('Blocked automation_workflow_delete: Read-Only Mode became active while awaiting approval.');
         }
         const deleted = await deps.getStore().delete(id);
         deps.onSchedulesChanged?.();
@@ -566,35 +578,50 @@ export function createAutomationTools(deps) {
           throw new Error('Read-Only Mode is active. automation_webhook_configure is blocked.');
         const id = String(args.workflowId || '').trim();
         const existing = deps.getStore().get(id);
-        if (!existing) throw new Error(`Workflow "${id}" not found.`);
+        const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
+        if (
+          !existing ||
+          !isTargetAllowedForCaller(existing, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${id}" not found or not available to remote clients.`);
+        }
         const nextAllowUnattendedWrite = Boolean(
           args.allowUnattendedWrite ?? existing.webhook?.allowUnattendedWrite ?? false
         );
-        const nextRequireTimestamp = Boolean(args.requireTimestamp ?? existing.webhook?.requireTimestamp ?? true);
-        if (deps.requireApproval) {
-          await deps.requireApproval(
-            'automation_webhook_configure',
-            `Configure webhook for "${id}" (enabled=${Boolean(args.enabled)}, allowUnattendedWrite=${nextAllowUnattendedWrite}, requireTimestamp=${nextRequireTimestamp})`,
-            {
-              signal: ctx?.signal,
-              clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
-            }
-          );
-          if (deps.isEffectiveReadOnly()) {
-            throw new Error(
-              'Blocked automation_webhook_configure: Read-Only Mode became active while awaiting approval.'
-            );
+        const nextRequireTimestamp =
+          typeof args.requireTimestamp === 'boolean' ? args.requireTimestamp : existing.webhook?.requireTimestamp;
+        if (typeof deps.requireApproval !== 'function') {
+          throw new Error('Blocked automation_webhook_configure: operator approval queue is unavailable.');
+        }
+        await deps.requireApproval(
+          'automation_webhook_configure',
+          `Configure webhook for "${id}" (enabled=${Boolean(args.enabled)}, allowUnattendedWrite=${nextAllowUnattendedWrite}, requireTimestamp=${nextRequireTimestamp ?? 'auto'})`,
+          {
+            signal: ctx?.signal,
+            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
           }
+        );
+        if (deps.isEffectiveReadOnly()) {
+          throw new Error(
+            'Blocked automation_webhook_configure: Read-Only Mode became active while awaiting approval.'
+          );
+        }
+        const liveExisting = deps.getStore().get(id);
+        if (
+          !liveExisting ||
+          !isTargetAllowedForCaller(liveExisting, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
+        ) {
+          throw new Error(`Workflow "${id}" is no longer available to remote clients.`);
         }
         const updated = await deps.getStore().upsert({
-          ...existing,
+          ...liveExisting,
           webhook: {
             enabled: Boolean(args.enabled),
             allowUnattendedWrite: nextAllowUnattendedWrite,
-            maxPayloadBytes: existing.webhook?.maxPayloadBytes ?? 65_536,
-            maxSkewSeconds: existing.webhook?.maxSkewSeconds ?? 300,
-            requireTimestamp: nextRequireTimestamp,
-            notifyOn: existing.webhook?.notifyOn ?? 'failure',
+            maxPayloadBytes: liveExisting.webhook?.maxPayloadBytes ?? 65_536,
+            maxSkewSeconds: liveExisting.webhook?.maxSkewSeconds ?? 300,
+            ...(nextRequireTimestamp !== undefined ? { requireTimestamp: nextRequireTimestamp } : {}),
+            notifyOn: liveExisting.webhook?.notifyOn ?? 'failure',
           },
         });
         return jsonResult({ ok: true, workflowId: id, webhook: updated.webhook });

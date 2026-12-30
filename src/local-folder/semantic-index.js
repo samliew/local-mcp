@@ -682,11 +682,33 @@ export class MountSemanticIndex {
     for (const state of this._states.values()) {
       if (state.dirty) {
         state.dirty = false;
-        tasks.push(this._persistState(state).catch(() => {}));
+        tasks.push(
+          this._persistState(state).catch((err) => {
+            console.warn(
+              `[semantic-index] failed to persist mount "${state.mountName}" during stop: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
+          })
+        );
       }
     }
     if (tasks.length > 0) {
-      await Promise.allSettled(tasks);
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let timer;
+      try {
+        await Promise.race([
+          Promise.allSettled(tasks),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              console.warn('[semantic-index] timed out waiting for persistence flush during stop()');
+              resolve(undefined);
+            }, 10_000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
   }
 

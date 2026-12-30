@@ -44,9 +44,11 @@ import {
   testPostgresConnection,
 } from './postgres-driver.js';
 import {
+  closeSqliteHandles,
   describeSqliteTable,
   executeSqliteWrite,
   explainSqlite,
+  invalidateSqliteHandle,
   listSqliteSchemas,
   querySqlite,
   resolveSafeSqlitePath,
@@ -100,6 +102,7 @@ export async function withDbAuthCooldown(conn, authCooldown, fn) {
  * Closes any cached PostgreSQL and MySQL pools cleanly on service shutdown.
  */
 export async function closeAllDbPools() {
+  closeSqliteHandles();
   await Promise.all([closePostgresPools(), closeMysqlPools(), closeDuckDbPools(), closeRedisPools()]);
 }
 
@@ -479,6 +482,7 @@ export async function executeDbTransaction(conn, statements, opts = {}) {
       }
     }
     return runWithBusyRetry(conn.timeoutMs, () => {
+      if (!dryRun) invalidateSqliteHandle(safePath);
       const db = new DatabaseSync(safePath);
       /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
       const results = [];

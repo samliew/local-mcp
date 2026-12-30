@@ -286,8 +286,10 @@ describe('local-download tools.js branch coverage', () => {
     await assert.rejects(h.call('download_transcribe', { filePath: testFile }), /Read-Only Mode/i);
     h.settings.readOnly = false;
 
-    const throttleRes = /** @type {any} */ (await h.call('download_throttle_set', { maxBytesPerSec: 100 }));
-    assert.equal(throttleRes.code, 'UNSUPPORTED');
+    await assert.rejects(
+      () => h.call('download_throttle_set', { maxBytesPerSec: 100 }),
+      (/** @type {any} */ err) => err?.code === 'UNSUPPORTED' && /UNSUPPORTED/i.test(String(err?.message))
+    );
 
     // Transcribe disallowed path & denied approval
     await assert.rejects(h.call('download_transcribe', { filePath: outsideFile }), /outside|allowed/i);

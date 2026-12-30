@@ -252,8 +252,33 @@ describe('DashboardServer extended routes, LAN redaction, and error handling', (
       assert.equal((await apiReq(barePort, 'GET', '/api/connector/state')).statusCode, 501);
       assert.equal((await apiReq(barePort, 'GET', '/api/db/state')).statusCode, 501);
       assert.equal((await apiReq(barePort, 'GET', '/api/automation/state')).statusCode, 501);
+      assert.equal(/** @type {any} */ (bare)._sseEventStore.ttlMs, Number.MAX_SAFE_INTEGER);
     } finally {
       await bare.stop();
     }
+  });
+
+  it('keeps dashboard SSE event IDs strictly monotonic without idle TTL eviction', () => {
+    const srv = new DashboardServer({
+      auditLog,
+      listenPort: 0,
+      screenshotGallery: gallery,
+      approvalQueue,
+      controller: /** @type {any} */ ({
+        getStatusSnapshot: async () => baseStatus(),
+        setPaused: async () => baseStatus(),
+        setFunnelEnabled: async () => baseStatus(),
+        rotateToken: async () => baseStatus(),
+        restartPlaywright: async () => baseStatus(),
+        clearAuditLog: async () => baseStatus(),
+      }),
+    });
+    const store = /** @type {any} */ (srv)._sseEventStore;
+    assert.equal(store.ttlMs, Number.MAX_SAFE_INTEGER);
+    const first = store.append('local', 'ping', { n: 1 });
+    store.prune(Date.now() + 24 * 60 * 60_000);
+    const second = store.append('local', 'ping', { n: 2 });
+    assert.equal(first.eventId, 'local:1');
+    assert.equal(second.eventId, 'local:2');
   });
 });

@@ -207,6 +207,7 @@ export class OAuthServer {
     this._registerCreateLimiter = new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._authorizeLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._authorizeCreateLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
+    this._revokeLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._getAvailableScopes =
       options.getAvailableScopes ??
       (() => ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell']);
@@ -1271,6 +1272,12 @@ export class OAuthServer {
           return true;
         }
       }
+      const revokeLock = this._revokeLimiter.check(clientIp);
+      if (!revokeLock.allowed) {
+        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: revokeLock.retryAfterSec });
+        return true;
+      }
+      this._revokeLimiter.recordFailure(clientIp);
       const rawBody = await readBody(req, 16 * 1024).catch(() => '');
       const params = Object.fromEntries(new URLSearchParams(rawBody));
       const token = String(params.token || '').trim();
@@ -1279,12 +1286,12 @@ export class OAuthServer {
         if (this.accessTokens.delete(token)) changed = true;
         if (this.refreshTokens.delete(token)) changed = true;
         for (const [rotToken, rotRec] of this._recentRefreshRotations.entries()) {
-          if (
-            rotToken === token ||
-            rotRec.response?.access_token === token ||
-            rotRec.response?.refresh_token === token
-          ) {
+          const rotAccess = typeof rotRec.response?.access_token === 'string' ? rotRec.response.access_token : '';
+          const rotRefresh = typeof rotRec.response?.refresh_token === 'string' ? rotRec.response.refresh_token : '';
+          if (rotToken === token || rotAccess === token || rotRefresh === token) {
             this._recentRefreshRotations.delete(rotToken);
+            if (rotAccess) this.accessTokens.delete(rotAccess);
+            if (rotRefresh) this.refreshTokens.delete(rotRefresh);
             changed = true;
           }
         }

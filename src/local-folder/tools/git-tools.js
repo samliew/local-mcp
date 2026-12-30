@@ -24,8 +24,9 @@ function assertMountWritable(mount, toolName) {
  *
  * @param {string} rawTarget
  * @param {boolean} sgEnabled
+ * @param {boolean} [shellEnabled=false]
  */
-function validatePatchTargetPath(rawTarget, sgEnabled) {
+function validatePatchTargetPath(rawTarget, sgEnabled, shellEnabled = false) {
   const noTimestamp = rawTarget.split('\t', 1)[0] ?? '';
   const target = unquoteGitPath(noTimestamp);
   if (!target || target === '/dev/null') return;
@@ -40,8 +41,9 @@ function validatePatchTargetPath(rawTarget, sgEnabled) {
   ) {
     throw new Error(`Patch target "${target}" escapes repository root.`);
   }
-  if (sgEnabled && checkSecretGuard(target).blocked) {
-    throw new Error('Secret Guard blocked git_diff_apply on sensitive path.');
+  const guard = checkSecretGuard(target, { isWrite: true, shellEnabled, enabled: sgEnabled });
+  if (guard.blocked) {
+    throw new Error(guard.reason || 'Secret Guard blocked git_diff_apply on sensitive path.');
   }
 }
 
@@ -50,8 +52,9 @@ function validatePatchTargetPath(rawTarget, sgEnabled) {
  *
  * @param {string} patch
  * @param {boolean} sgEnabled
+ * @param {boolean} [shellEnabled=false]
  */
-function validatePatchSafety(patch, sgEnabled) {
+function validatePatchSafety(patch, sgEnabled, shellEnabled = false) {
   for (const line of patch.split(/\r?\n/)) {
     if (
       /^(?:new file mode|old mode|new mode|deleted file mode)\s+120000\b/.test(line) ||
@@ -61,24 +64,24 @@ function validatePatchSafety(patch, sgEnabled) {
     }
     const headerMatch = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
     if (headerMatch) {
-      validatePatchTargetPath(headerMatch[1], sgEnabled);
+      validatePatchTargetPath(headerMatch[1], sgEnabled, shellEnabled);
       continue;
     }
     const renameCopyMatch = /^(?:rename from|rename to|copy from|copy to)\s+(.+)$/.exec(line);
     if (renameCopyMatch) {
-      validatePatchTargetPath(renameCopyMatch[1], sgEnabled);
+      validatePatchTargetPath(renameCopyMatch[1], sgEnabled, shellEnabled);
       continue;
     }
     if (line.startsWith('diff --git ')) {
       const quoted = /^diff --git "(?:a\/)?(.+?)" "(?:b\/)?(.+?)"$/.exec(line);
       if (quoted) {
-        validatePatchTargetPath(`"${quoted[1]}"`, sgEnabled);
-        validatePatchTargetPath(`"${quoted[2]}"`, sgEnabled);
+        validatePatchTargetPath(`"${quoted[1]}"`, sgEnabled, shellEnabled);
+        validatePatchTargetPath(`"${quoted[2]}"`, sgEnabled, shellEnabled);
       } else {
         const unquoted = /^diff --git a\/(.+?) b\/(.+?)$/.exec(line);
         if (unquoted) {
-          validatePatchTargetPath(unquoted[1], sgEnabled);
-          validatePatchTargetPath(unquoted[2], sgEnabled);
+          validatePatchTargetPath(unquoted[1], sgEnabled, shellEnabled);
+          validatePatchTargetPath(unquoted[2], sgEnabled, shellEnabled);
         }
       }
     }
@@ -862,7 +865,7 @@ export function createGitTools() {
         if (Buffer.byteLength(patch, 'utf8') > MAX_PATCH_BYTES) {
           throw new Error(`Patch exceeds ${MAX_PATCH_BYTES} bytes limit.`);
         }
-        validatePatchSafety(patch, sgEnabled);
+        validatePatchSafety(patch, sgEnabled, Boolean(sec.shellEnabled));
         if (!checkOnly) {
           await requireApprovalAndRevalidate({
             ctx,
@@ -873,7 +876,8 @@ export function createGitTools() {
             revalidate: async () => {
               const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
               assertMountWritable(liveMount, 'git_diff_apply');
-              validatePatchSafety(patch, ctx.getSecurity().secretGuardEnabled !== false);
+              const liveSec = ctx.getSecurity();
+              validatePatchSafety(patch, liveSec.secretGuardEnabled !== false, Boolean(liveSec.shellEnabled));
             },
           });
         }

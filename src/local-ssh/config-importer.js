@@ -156,15 +156,36 @@ export async function parseSshConfig(content, opts = {}) {
             warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
             continue;
           }
+          const sshDir = path.join(os.homedir(), '.ssh');
+          let canonicalSshDir;
+          try {
+            canonicalSshDir = await realpath(sshDir);
+          } catch {
+            warnings.push(`Skipped glob Include pattern (cannot resolve ~/.ssh): ${pat}`);
+            continue;
+          }
           const resolvedPattern = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
           let globCwd = path.dirname(resolvedPattern);
           while (/[*?]/.test(globCwd) && path.dirname(globCwd) !== globCwd) {
             globCwd = path.dirname(globCwd);
           }
-          const relPattern = path.relative(globCwd, resolvedPattern).replace(/\\/g, '/');
+          let canonicalGlobCwd;
+          try {
+            canonicalGlobCwd = await realpath(globCwd);
+          } catch {
+            continue;
+          }
+          const relToSsh = path.relative(canonicalSshDir, canonicalGlobCwd);
+          if (relToSsh.startsWith('..') || path.isAbsolute(relToSsh)) {
+            warnings.push(`Skipped glob Include pattern outside ~/.ssh/: ${pat}`);
+            continue;
+          }
+          const relPattern = path
+            .relative(canonicalGlobCwd, path.resolve(canonicalGlobCwd, path.relative(globCwd, resolvedPattern)))
+            .replace(/\\/g, '/');
           try {
             const matched = await glob([relPattern], {
-              cwd: globCwd,
+              cwd: canonicalGlobCwd,
               dot: true,
               onlyFiles: true,
               absolute: true,

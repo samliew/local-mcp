@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DownloadScheduler, isHourInWindow, validateDownloadSchedule } from '../../src/local-download/scheduler.js';
 import { LocalDownloadService } from '../../src/local-download/service.js';
+import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
 
 describe('validateDownloadSchedule', () => {
   it('accepts valid standard and overnight windows', () => {
@@ -106,11 +107,31 @@ describe('DownloadScheduler', () => {
 });
 
 describe('LocalDownloadService download_schedule_set & download_throttle_set', () => {
-  it('wires download_schedule_set to croner scheduler and keeps download_throttle_set UNSUPPORTED', async () => {
+  it('fails closed on download_schedule_set without approval queue, approves via queue, and surfaces UNSUPPORTED isError:true on download_throttle_set over JSON-RPC', async () => {
     /** @type {Array<Record<string, unknown>>} */
     const persisted = [];
+    const noApprovalSvc = new LocalDownloadService({ enabled: true });
+    await assert.rejects(
+      () =>
+        noApprovalSvc.callTool(
+          'download_schedule_set',
+          { enabled: true, startHour: 1, endHour: 5, timezone: 'UTC' },
+          { scopes: ['download:write'] }
+        ),
+      /requires operator approval/i
+    );
+    await noApprovalSvc.close();
+
+    /** @type {string[]} */
+    const approvedTools = [];
     const svc = new LocalDownloadService({
       enabled: true,
+      approvalQueue: /** @type {any} */ ({
+        requestApproval: async (/** @type {{ toolName: string }} */ req) => {
+          approvedTools.push(req.toolName);
+          return { approved: true };
+        },
+      }),
       onScheduleChange: (cfg) => {
         persisted.push({ ...cfg });
       },
@@ -130,17 +151,54 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
       assert.equal(schedRes.startCron, '0 1 * * *');
       assert.equal(schedRes.stopCron, '0 5 * * *');
       assert.equal(persisted.length, 1);
+      assert.deepEqual(approvedTools, ['download_schedule_set']);
 
-      const throttleRes = /** @type {Record<string, unknown>} */ (
-        await svc.callTool('download_throttle_set', { maxBytesPerSec: 1024 }, { scopes: ['download:write'] })
+      await assert.rejects(
+        () => svc.callTool('download_throttle_set', { maxBytesPerSec: 1024 }, { scopes: ['download:write'] }),
+        (/** @type {any} */ err) => err?.code === 'UNSUPPORTED' && /UNSUPPORTED/i.test(String(err?.message))
       );
-      assert.equal(throttleRes.isError, true);
-      assert.equal(throttleRes.code, 'UNSUPPORTED');
+
+      const rpcRes = /** @type {any} */ (
+        await svc._dispatchRpc(
+          {
+            jsonrpc: '2.0',
+            id: 99,
+            method: 'tools/call',
+            params: { name: 'download_throttle_set', arguments: { maxBytesPerSec: 1024 } },
+          },
+          { method: 'token', scopes: ['download:write'] },
+          '127.0.0.1',
+          'POST',
+          '/download/mcp'
+        )
+      );
+      assert.equal(rpcRes?.result?.isError, true);
+      assert.match(String(rpcRes?.result?.content?.[0]?.text ?? ''), /UNSUPPORTED/i);
     } finally {
       await svc.stop();
     }
 
     assert.equal(svc._scheduler.getStatus().active, false);
+  });
+
+  it('preserves existing cron jobs when onPersist throws in applySchedule', async () => {
+    let failPersist = false;
+    const scheduler = new DownloadScheduler({
+      queueControl: async () => ({ done: [], skipped: [] }),
+      onPersist: async () => {
+        if (failPersist) throw new Error('disk full');
+      },
+    });
+    await scheduler.applySchedule({ enabled: true, startHour: 1, endHour: 4, timezone: 'UTC' });
+    assert.equal(scheduler.getStatus().active, true);
+    failPersist = true;
+    await assert.rejects(
+      () => scheduler.applySchedule({ enabled: true, startHour: 2, endHour: 6, timezone: 'UTC' }),
+      /disk full/
+    );
+    assert.equal(scheduler.getStatus().active, true);
+    assert.equal(scheduler.getSchedule().startHour, 1);
+    scheduler.stop();
   });
 
   it('blocks download_schedule_set in Read-Only mode', async () => {
@@ -154,6 +212,40 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
         ),
       /Read-Only/i
     );
+    await svc.close();
+  });
+
+  it('populates cliAvailable and recentThroughputKbps on download_status polling', async () => {
+    const svc = new LocalDownloadService({
+      enabled: true,
+      cliClient: /** @type {any} */ ({}),
+      getDownloadSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS, defaultDownloadDir: process.cwd() }),
+      mdmManager: /** @type {any} */ ({
+        getSnapshot: () => ({
+          state: 'running',
+          installed: true,
+          version: '1.0.0',
+          cliBin: '/usr/local/bin/mdm-cli',
+          downloadDir: process.cwd(),
+          lastError: null,
+        }),
+        start: async () => {},
+        stop: async () => {},
+      }),
+      ipcClient: /** @type {any} */ ({
+        list: async () => ({
+          downloads: [],
+          speed: 2048,
+          free: 1024 * 1024 * 1024,
+          queues: ['main'],
+          categories: ['General'],
+        }),
+        queueControl: async () => ({ done: [], skipped: [] }),
+      }),
+    });
+    const status = /** @type {any} */ (await svc.callTool('download_status', {}, { scopes: ['download:read'] }));
+    assert.equal(status.cliAvailable, true);
+    assert.deepEqual(svc.getTelemetry().recentThroughputKbps, [2]);
     await svc.close();
   });
 });

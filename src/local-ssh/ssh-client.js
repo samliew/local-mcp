@@ -333,6 +333,7 @@ export class ManagedSshClient {
       this._authCooldown.assertNotBlocked('ssh', host.id, credFingerprint, host.name);
     }
 
+    const usePool = !opts.allowTofuPin && !opts.pinOnConnect && opts.bypassPool !== true;
     if (host.proxyJump) {
       const jumpHost = this._hostStore.resolveHost(host.proxyJump);
       if (!jumpHost) {
@@ -340,6 +341,19 @@ export class ManagedSshClient {
       }
       if (jumpHost.enabled === false) {
         throw new Error(`SSH ProxyJump host "${jumpHost.name}" is disabled.`);
+      }
+      if (usePool) {
+        const pinnedFp = this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null;
+        const cached = this._pool.get(host.id);
+        if (
+          cached &&
+          !cached.closed &&
+          cached.credFingerprint === credFingerprint &&
+          cached.hostKeyFingerprint === pinnedFp &&
+          cached.parentHostId === jumpHost.id
+        ) {
+          return this._withPooledConnection(host, config, credFingerprint, verifierState, fn, jumpHost.id);
+        }
       }
       const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(opts.timeoutMs) || 15_000));
       // Strip TOFU auto-pin flags so bastion hosts must be explicitly pinned first.
@@ -390,6 +404,19 @@ export class ManagedSshClient {
           });
           let reachedReady = false;
           try {
+            if (usePool) {
+              return await this._withPooledConnection(
+                host,
+                { ...config, sock },
+                credFingerprint,
+                verifierState,
+                fn,
+                jumpHost.id,
+                () => {
+                  reachedReady = true;
+                }
+              );
+            }
             return await this._connectAndRun(host, { ...config, sock }, credFingerprint, verifierState, fn, {
               onReady: () => {
                 reachedReady = true;
@@ -409,7 +436,6 @@ export class ManagedSshClient {
       );
     }
 
-    const usePool = !opts.allowTofuPin && !opts.pinOnConnect && opts.bypassPool !== true;
     if (usePool) {
       return this._withPooledConnection(host, config, credFingerprint, verifierState, fn);
     }
@@ -427,9 +453,10 @@ export class ManagedSshClient {
    * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
    * @param {(conn: any) => Promise<T>} fn
    * @param {string | null} [parentHostId]
+   * @param {(() => void) | null} [onReady]
    * @returns {Promise<T>}
    */
-  async _withPooledConnection(host, config, credFingerprint, verifierState, fn, parentHostId = null) {
+  async _withPooledConnection(host, config, credFingerprint, verifierState, fn, parentHostId = null, onReady = null) {
     const pinnedFp = this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null;
     let entry = this._pool.get(host.id);
     if (entry && (entry.closed || entry.credFingerprint !== credFingerprint || entry.hostKeyFingerprint !== pinnedFp)) {
@@ -506,6 +533,7 @@ export class ManagedSshClient {
       }
     }
 
+    onReady?.();
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
@@ -668,11 +696,17 @@ export class ManagedSshClient {
 
           /** @type {ReturnType<typeof setTimeout> | null} */
           let timer = null;
+          /** @type {ReturnType<typeof setTimeout> | null} */
+          let graceTimer = null;
           /** @param {Error | null} err @param {number} [exitCode] */
           const finish = (err, exitCode = 0) => {
             if (settled) return;
             settled = true;
             if (timer !== null) clearTimeout(timer);
+            if (graceTimer !== null) {
+              clearTimeout(graceTimer);
+              graceTimer = null;
+            }
             opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve({ exitCode, stdout, stderr, truncated, durationMs: Date.now() - started });
@@ -729,7 +763,7 @@ export class ManagedSshClient {
                 } catch {
                   // ignore
                 }
-                setTimeout(() => finish(null, 0), 300);
+                graceTimer = setTimeout(() => finish(null, 0), 300);
                 return;
               }
               totalBytes += bytes;
@@ -830,10 +864,16 @@ export class ManagedSshClient {
           let settled = false;
           /** @type {any} */
           let activeStream = null;
+          /** @type {ReturnType<typeof setTimeout> | null} */
+          let graceTimer = null;
           const finish = (/** @type {Error | null} */ err, /** @type {any} */ result = undefined) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            if (graceTimer !== null) {
+              clearTimeout(graceTimer);
+              graceTimer = null;
+            }
             opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve(result);
@@ -878,7 +918,7 @@ export class ManagedSshClient {
                   total = maxBytes;
                   truncated = true;
                   stream.destroy();
-                  setTimeout(() => {
+                  graceTimer = setTimeout(() => {
                     const combined = Buffer.concat(chunks);
                     finish(null, {
                       path: remotePath,

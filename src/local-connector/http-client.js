@@ -641,6 +641,7 @@ export class ConnectorHttpClient {
    *   getBlockedLocalPorts?: () => Set<number>,
    *   fetchFn?: typeof pinnedFetch,
    *   fetchStreamFn?: typeof pinnedFetchStream,
+   *   lookupFn?: import('node:dns/promises').lookup,
    *   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>,
    *   onBytesIn?: (bytes: number) => void,
    *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
@@ -652,6 +653,7 @@ export class ConnectorHttpClient {
     this._getBlockedLocalPorts = options.getBlockedLocalPorts;
     this._fetchFn = options.fetchFn ?? pinnedFetch;
     this._fetchStreamFn = options.fetchStreamFn ?? pinnedFetchStream;
+    this._lookupFn = options.lookupFn;
     this._sleepFn = options.sleepFn ?? sleepWithSignal;
     this._onBytesIn = options.onBytesIn ?? (() => {});
     this._authCooldown = options.authCooldown ?? null;
@@ -1138,6 +1140,7 @@ export class ConnectorHttpClient {
         allowPrivate: true,
         blockedLocalPorts: this._getBlockedLocalPorts,
         blockMetadataIps: true,
+        ...(this._lookupFn ? { lookupFn: this._lookupFn } : {}),
       });
       if (!preCheck.ok) {
         throw new Error(preCheck.reason);
@@ -1184,6 +1187,7 @@ export class ConnectorHttpClient {
         allowPrivate: true,
         blockedLocalPorts: this._getBlockedLocalPorts,
         blockMetadataIps: true,
+        ...(this._lookupFn ? { lookupFn: this._lookupFn } : {}),
       });
 
       const shaped = this._shapeResponse(res, scrubList, Date.now() - startedAt);

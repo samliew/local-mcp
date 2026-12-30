@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
  * - Routes failure/completion alerts through `WebhookNotifier`.
  */
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Cron } from 'croner';
@@ -54,11 +55,16 @@ export class CronScheduler {
     this._auditLog = opts.auditLog ?? null;
     /** @type {Map<string, Cron>} */
     this._jobs = new Map();
+    /** @type {Map<string, string>} */
+    this._jobSignatures = new Map();
     /** @type {Set<string>} */
     this._inFlight = new Set();
     /** @type {Record<string, { lastScheduledSlot?: string, lastRunAt?: string, lastStatus?: string, lastError?: string | null }>} */
     this._state = this._loadState();
     this._running = false;
+    /** @type {Promise<void> | null} */
+    this._savePromise = null;
+    this._saveDirty = false;
   }
 
   /** @returns {Record<string, { lastScheduledSlot?: string, lastRunAt?: string, lastStatus?: string, lastError?: string | null }>} */
@@ -76,15 +82,43 @@ export class CronScheduler {
     return {};
   }
 
+  /**
+   * Coalesces concurrent state updates into sequential atomic async temp-file writes (`0o600`).
+   *
+   * @returns {Promise<void>}
+   */
   _saveState() {
-    try {
-      const dir = path.dirname(this._statePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const tmp = `${this._statePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this._state, null, 2), { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmp, this._statePath);
-    } catch {
-      // best-effort persistence
+    this._saveDirty = true;
+    if (this._savePromise) return this._savePromise;
+    this._savePromise = (async () => {
+      try {
+        while (this._saveDirty) {
+          this._saveDirty = false;
+          try {
+            const dir = path.dirname(this._statePath);
+            await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+            const tmp = `${this._statePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+            await fsp.writeFile(tmp, JSON.stringify(this._state, null, 2), { encoding: 'utf8', mode: 0o600 });
+            await fsp.rename(tmp, this._statePath);
+          } catch {
+            // best-effort persistence
+          }
+        }
+      } finally {
+        this._savePromise = null;
+      }
+    })();
+    return this._savePromise;
+  }
+
+  /**
+   * Waits for any in-flight async scheduler-state write to finish.
+   *
+   * @returns {Promise<void>}
+   */
+  async flushState() {
+    if (this._savePromise) {
+      await this._savePromise;
     }
   }
 
@@ -109,24 +143,51 @@ export class CronScheduler {
       }
     }
     this._jobs.clear();
+    this._jobSignatures.clear();
   }
 
   /**
-   * Synchronises active `croner` jobs with the current `WorkflowStore`.
+   * Synchronises active `croner` jobs with the current `WorkflowStore`, diffing by schedule signature
+   * so unrelated cron jobs are not torn down and restarted on every edit.
    */
   syncSchedules() {
-    for (const job of this._jobs.values()) {
-      try {
-        job.stop();
-      } catch {
-        // ignore
+    if (!this._running) {
+      for (const job of this._jobs.values()) {
+        try {
+          job.stop();
+        } catch {
+          // ignore
+        }
       }
+      this._jobs.clear();
+      this._jobSignatures.clear();
+      return;
     }
-    this._jobs.clear();
-    if (!this._running) return;
 
+    /** @type {Set<string>} */
+    const activeIds = new Set();
     for (const wf of this._store.list()) {
       if (!wf.enabled || !wf.schedule || !wf.schedule.enabled) continue;
+      activeIds.add(wf.id);
+      const sig = JSON.stringify({
+        enabled: true,
+        cron: wf.schedule.cron,
+        timezone: wf.schedule.timezone || 'UTC',
+        missedRunPolicy: wf.schedule.missedRunPolicy || 'skip',
+      });
+      if (this._jobs.has(wf.id) && this._jobSignatures.get(wf.id) === sig) {
+        continue;
+      }
+      const prevJob = this._jobs.get(wf.id);
+      if (prevJob) {
+        try {
+          prevJob.stop();
+        } catch {
+          // ignore
+        }
+        this._jobs.delete(wf.id);
+        this._jobSignatures.delete(wf.id);
+      }
       try {
         const job = new Cron(
           wf.schedule.cron,
@@ -144,11 +205,12 @@ export class CronScheduler {
                   lastStatus: 'failed',
                   lastError: msg,
                 };
-                this._saveState();
+                void this._saveState();
               }
             )
         );
         this._jobs.set(wf.id, job);
+        this._jobSignatures.set(wf.id, sig);
         if (wf.schedule.missedRunPolicy === 'run_once') {
           const MAX_MISSED_RUN_CATCHUP_MS = 24 * 60 * 60 * 1000;
           const lastRunMs = this._state[wf.id]?.lastRunAt ? Date.parse(String(this._state[wf.id].lastRunAt)) : NaN;
@@ -167,7 +229,7 @@ export class CronScheduler {
                   lastStatus: 'failed',
                   lastError: msg,
                 };
-                this._saveState();
+                void this._saveState();
               });
             }
           }
@@ -179,7 +241,19 @@ export class CronScheduler {
           lastStatus: 'invalid_cron',
           lastError: msg,
         };
-        this._saveState();
+        void this._saveState();
+      }
+    }
+
+    for (const [id, job] of this._jobs.entries()) {
+      if (!activeIds.has(id)) {
+        try {
+          job.stop();
+        } catch {
+          // ignore
+        }
+        this._jobs.delete(id);
+        this._jobSignatures.delete(id);
       }
     }
   }
@@ -231,13 +305,6 @@ export class CronScheduler {
       }
     }
 
-    this._state[wf.id] = {
-      ...(this._state[wf.id] ?? {}),
-      lastScheduledSlot: slotKey,
-      lastRunAt: slotDate.toISOString(),
-    };
-    this._saveState();
-
     // Narrowly scoped synthetic authContext: strictly the workflow's declared step scopes (never '*')
     const narrowScopes = analysis.requiredScopes.filter((s) => s !== '*');
     this._inFlight.add(workflowId);
@@ -259,7 +326,7 @@ export class CronScheduler {
       lastStatus: run.status,
       lastError: run.error,
     };
-    this._saveState();
+    await this._saveState();
 
     const notifyOn = wf.schedule.notifyOn ?? 'failure';
     const shouldNotify =

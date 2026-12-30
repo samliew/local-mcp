@@ -80,6 +80,7 @@ const VIDEO_QUALITIES = /** @type {const} */ ([
  * @property {() => string | undefined} [getHomeDir]
  * @property {() => ReturnType<import('./scheduler.js').DownloadScheduler['getStatus']> | null} [getSchedule]
  * @property {(cfg: import('./scheduler.js').DownloadScheduleConfig) => Promise<ReturnType<import('./scheduler.js').DownloadScheduler['getStatus']> & { ok: true }>} [setSchedule]
+ * @property {(bytesPerSec: number) => void} [recordThroughputSample]
  */
 
 /**
@@ -459,6 +460,7 @@ export function createDownloadTools(deps) {
         properties: {
           sidecarState: { type: 'string' },
           installed: { type: 'boolean' },
+          cliAvailable: { type: 'boolean' },
           version: { type: ['string', 'null'] },
           defaultDownloadDir: { type: 'string' },
           counts: { type: 'object' },
@@ -498,6 +500,7 @@ export function createDownloadTools(deps) {
               else if (st === 'error') counts.error += 1;
             }
             speedBytesPerSec = listRes.speed;
+            deps.recordThroughputSample?.(speedBytesPerSec);
             freeDiskBytes = listRes.free;
             queues = listRes.queues;
             categories = listRes.categories;
@@ -509,6 +512,7 @@ export function createDownloadTools(deps) {
         return {
           sidecarState: snap?.state ?? 'running',
           installed: snap?.installed ?? true,
+          cliAvailable: Boolean(snap?.cliBin),
           version: snap?.version ?? null,
           defaultDownloadDir,
           counts,
@@ -1035,11 +1039,25 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Adds up to 50 URLs in one call with shared defaults (dir, category, queue, later, skip_existing). Validates SSRF/protocol rules and free disk space on every URL and skips active/completed duplicates.',
+        'Adds up to 50 URLs (string or { url, name?, checksum? }) with shared defaults, SSRF/disk/dedupe checks, and post-batch ID resolution.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          urls: z.array(z.string().min(1).max(8192)).min(1).max(50),
+          urls: z
+            .array(
+              z.union([
+                z.string().min(1).max(8192),
+                z
+                  .object({
+                    url: z.string().min(1).max(8192),
+                    name: z.string().min(1).max(200).optional(),
+                    checksum: z.string().min(1).max(256).optional(),
+                  })
+                  .strict(),
+              ])
+            )
+            .min(1)
+            .max(50),
           dir: z.string().min(1).max(1024).optional(),
           category: z.string().min(1).max(100).optional(),
           queue: z.string().min(1).max(100).optional(),
@@ -1050,7 +1068,26 @@ export function createDownloadTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 50 },
+          urls: {
+            type: 'array',
+            items: {
+              oneOf: [
+                { type: 'string' },
+                {
+                  type: 'object',
+                  properties: {
+                    url: { type: 'string' },
+                    name: { type: 'string' },
+                    checksum: { type: 'string' },
+                  },
+                  required: ['url'],
+                  additionalProperties: false,
+                },
+              ],
+            },
+            minItems: 1,
+            maxItems: 50,
+          },
           dir: { type: 'string' },
           category: { type: 'string' },
           queue: { type: 'string' },
@@ -1076,11 +1113,17 @@ export function createDownloadTools(deps) {
         }
 
         const listBefore = await ipc.list();
+        deps.recordThroughputSample?.(listBefore.speed);
         const diskCheck = checkMinFreeDisk(listBefore.free, settings);
         if (!diskCheck.ok) {
           throw new Error(diskCheck.reason);
         }
 
+        const existingIds = new Set(
+          listBefore.downloads
+            .map((d) => (typeof d.id === 'number' && Number.isInteger(d.id) ? d.id : null))
+            .filter((id) => id !== null)
+        );
         const existingNorms = new Set(
           listBefore.downloads
             .filter((d) => ACTIVE_DEDUPE_STATUSES.has(String(d.status ?? '')))
@@ -1088,25 +1131,38 @@ export function createDownloadTools(deps) {
             .filter(Boolean)
         );
 
-        const rawUrls = /** @type {string[]} */ (args.urls);
-        /** @type {Array<{ rawUrl: string, validatedUrl: string, isMagnet: boolean }>} */
+        const rawEntries = /** @type {Array<string | { url: string, name?: string, checksum?: string }>} */ (args.urls);
+        /** @type {Array<{ rawUrl: string, validatedUrl: string, isMagnet: boolean, name?: string, checksum?: string }>} */
         const validItems = [];
         /** @type {Array<{ url: string, reason: string }>} */
         const blocked = [];
 
-        const validationConcurrency = Math.min(6, Math.max(1, rawUrls.length));
-        /** @type {Array<{ rawUrl: string, check: Awaited<ReturnType<typeof validateDownloadUrl>> }>} */
-        const validationResults = new Array(rawUrls.length);
+        const validationConcurrency = Math.min(6, Math.max(1, rawEntries.length));
+        /** @type {Array<{ rawUrl: string, name?: string, checksum?: string, nameError?: string, check?: Awaited<ReturnType<typeof validateDownloadUrl>> }>} */
+        const validationResults = new Array(rawEntries.length);
         let nextValIdx = 0;
         await Promise.all(
           Array.from({ length: validationConcurrency }, async () => {
-            while (nextValIdx < rawUrls.length) {
+            while (nextValIdx < rawEntries.length) {
               if (ctx?.signal?.aborted) {
                 throw new Error('Request cancelled.');
               }
               const idx = nextValIdx;
               nextValIdx += 1;
-              const rawUrl = rawUrls[idx];
+              const entry = rawEntries[idx];
+              const rawUrl = typeof entry === 'string' ? entry : entry.url;
+              const rawName = typeof entry === 'object' && entry.name ? entry.name : undefined;
+              const rawChecksum =
+                typeof entry === 'object' && typeof entry.checksum === 'string' && entry.checksum.trim()
+                  ? entry.checksum.trim()
+                  : undefined;
+              if (rawName !== undefined) {
+                const nameCheck = validateDownloadFilename(rawName);
+                if (!nameCheck.ok) {
+                  validationResults[idx] = { rawUrl, nameError: nameCheck.reason };
+                  continue;
+                }
+              }
               const check = await validateDownloadUrl(
                 rawUrl,
                 settings,
@@ -1115,22 +1171,34 @@ export function createDownloadTools(deps) {
               if (!check.ok && /cancelled/i.test(check.reason) && ctx?.signal?.aborted) {
                 throw new Error(check.reason);
               }
-              validationResults[idx] = { rawUrl, check };
+              validationResults[idx] = {
+                rawUrl,
+                ...(rawName !== undefined ? { name: rawName } : {}),
+                ...(rawChecksum !== undefined ? { checksum: rawChecksum } : {}),
+                check,
+              };
             }
           })
         );
         for (const entry of validationResults) {
           if (!entry) continue;
-          if (!entry.check.ok) {
+          if (entry.nameError) {
             blocked.push({
               url: redact ? sanitizeUrlForAudit(entry.rawUrl) : entry.rawUrl,
-              reason: entry.check.reason,
+              reason: entry.nameError,
+            });
+          } else if (!entry.check || !entry.check.ok) {
+            blocked.push({
+              url: redact ? sanitizeUrlForAudit(entry.rawUrl) : entry.rawUrl,
+              reason: entry.check ? entry.check.reason : 'Validation failed.',
             });
           } else {
             validItems.push({
               rawUrl: entry.rawUrl,
               validatedUrl: entry.check.url,
               isMagnet: entry.check.isMagnet,
+              ...(entry.name !== undefined ? { name: entry.name } : {}),
+              ...(entry.checksum !== undefined ? { checksum: entry.checksum } : {}),
             });
           }
         }
@@ -1161,13 +1229,13 @@ export function createDownloadTools(deps) {
           }
           const postDisk = await statfs(dirRes.dir);
           const postFreeBytes = Number(postDisk.bavail) * Number(postDisk.bsize);
-          const diskCheck = checkMinFreeDisk(postFreeBytes, liveSettings);
-          if (!diskCheck.ok) {
-            throw new Error(diskCheck.reason);
+          const postDiskCheck = checkMinFreeDisk(postFreeBytes, liveSettings);
+          if (!postDiskCheck.ok) {
+            throw new Error(postDiskCheck.reason);
           }
         }
 
-        /** @type {Array<{ url: string, id: number | null }>} */
+        /** @type {Array<{ url: string, id: number | null, _norm?: string }>} */
         const added = [];
         /** @type {Array<{ url: string }>} */
         const duplicates = [];
@@ -1185,6 +1253,8 @@ export function createDownloadTools(deps) {
             const res = await ipc.add({
               url: item.validatedUrl,
               dir: dirRes.dir,
+              ...(item.name !== undefined ? { name: item.name } : {}),
+              ...(item.checksum !== undefined ? { checksum: item.checksum } : {}),
               ...(typeof args.category === 'string' && args.category ? { category: args.category } : {}),
               ...(typeof args.queue === 'string' && args.queue ? { queue: args.queue } : {}),
               ...(typeof args.later === 'boolean' ? { later: args.later } : {}),
@@ -1194,15 +1264,39 @@ export function createDownloadTools(deps) {
             added.push({
               url: displayUrl,
               id: typeof res.id === 'number' && Number.isInteger(res.id) ? res.id : null,
+              _norm: norm,
             });
           } catch (err) {
             errors.push({ url: displayUrl, error: err instanceof Error ? err.message : String(err) });
           }
         }
 
+        if (added.some((a) => a.id === null)) {
+          try {
+            const listAfter = await ipc.list();
+            deps.recordThroughputSample?.(listAfter.speed);
+            /** @type {Map<string, number>} */
+            const newIdByNorm = new Map();
+            for (const d of listAfter.downloads) {
+              if (typeof d.id !== 'number' || !Number.isInteger(d.id) || existingIds.has(d.id)) continue;
+              const norm = normalizeUrlForDedupe(d.url || '');
+              if (norm && !newIdByNorm.has(norm)) {
+                newIdByNorm.set(norm, d.id);
+              }
+            }
+            for (const a of added) {
+              if (a.id === null && a._norm && newIdByNorm.has(a._norm)) {
+                a.id = /** @type {number} */ (newIdByNorm.get(a._norm));
+              }
+            }
+          } catch {
+            // Keep null IDs if post-batch list diff fails transiently.
+          }
+        }
+
         return {
           dir: dirRes.dir,
-          added,
+          added: added.map(({ url, id }) => ({ url, id })),
           duplicates,
           blocked,
           errors,
@@ -1996,6 +2090,17 @@ export function createDownloadTools(deps) {
         if (!deps.setSchedule) {
           throw new Error('Download scheduler is not wired for this service instance.');
         }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'download_schedule_set',
+          summary: {
+            enabled: cfg.enabled,
+            startHour: cfg.startHour,
+            endHour: cfg.endHour,
+            timezone: cfg.timezone,
+          },
+          getReadOnly: () => Boolean(ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly),
+        });
         return deps.setSchedule({
           enabled: cfg.enabled,
           ...(cfg.startHour !== null ? { startHour: cfg.startHour } : {}),
@@ -2028,12 +2133,11 @@ export function createDownloadTools(deps) {
         if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
           throw new Error('Read-Only Mode is active. download_throttle_set is blocked.');
         }
-        return {
-          isError: true,
-          code: 'UNSUPPORTED',
-          error:
-            'download_throttle_set is UNSUPPORTED: the Mister Download Manager sidecar does not expose a bandwidth throttle IPC endpoint.',
-        };
+        const err = new Error(
+          'UNSUPPORTED: download_throttle_set is not supported because the Mister Download Manager sidecar does not expose a bandwidth throttle IPC endpoint.'
+        );
+        /** @type {Error & { code?: string }} */ (err).code = 'UNSUPPORTED';
+        throw err;
       },
     },
     {

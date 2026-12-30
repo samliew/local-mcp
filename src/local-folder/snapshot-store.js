@@ -95,7 +95,7 @@ export class SnapshotStore {
    * @param {{ maxEntries?: number, maxBytes?: number, dbPath?: string | null }} [options]
    */
   constructor(options = {}) {
-    this.maxEntries = options.maxEntries ?? 30;
+    this.maxEntries = options.maxEntries ?? 100;
     this.maxBytes = options.maxBytes ?? 20 * 1024 * 1024;
     this.dbPath = options.dbPath ?? null;
     /** @type {FileSnapshotRecord[]} */

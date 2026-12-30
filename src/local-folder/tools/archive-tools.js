@@ -59,7 +59,11 @@ async function runTarCreateFromStdin(outAbsPath, rootAbsPath, relPaths, signal) 
       if (code === 0) resolve(undefined);
       else reject(new Error(`tar failed with exit code ${code}: ${stderr.trim()}`));
     });
-    child.stdin?.end(relPaths.join('\n') + '\n', 'utf8');
+    const safeLines = relPaths.map((p) => {
+      const normalized = p.replace(/\\/g, '/').replace(/^\.\//, '');
+      return `./${normalized}`;
+    });
+    child.stdin?.end(safeLines.join('\n') + '\n', 'utf8');
   });
 }
 
@@ -348,13 +352,13 @@ export function createArchiveTools() {
           useWorker: true,
           signal: ctx.signal,
           validateEntry: (entry) => {
-            if (!sgEnabled) return;
+            const liveSec = ctx.getSecurity();
+            const liveSg = liveSec.secretGuardEnabled !== false;
+            const liveShell = Boolean(liveSec.shellEnabled);
             const entryPath = String(entry.path || '').replace(/\\/g, '/');
             const entryRel = path.posix.join(outResolved.relPath.replace(/\\/g, '/'), entryPath);
-            if (
-              checkSecretGuard(entryRel, { enabled: true }).blocked ||
-              checkSecretGuard(entryPath, { enabled: true }).blocked
-            ) {
+            const guardOpts = { isWrite: true, shellEnabled: liveShell, enabled: liveSg };
+            if (checkSecretGuard(entryRel, guardOpts).blocked || checkSecretGuard(entryPath, guardOpts).blocked) {
               return { blocked: true, reason: `Secret Guard blocked archive entry "${entryPath}".` };
             }
           },

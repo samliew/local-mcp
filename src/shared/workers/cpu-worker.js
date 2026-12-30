@@ -231,11 +231,19 @@ async function extractDocument(payload) {
       if (typeof createWorker !== 'function') {
         throw new Error('tesseract.js createWorker is unavailable.');
       }
+      let canvasMod;
+      try {
+        canvasMod = await import('@napi-rs/canvas');
+      } catch {
+        throw new Error(
+          'Optional dependency "@napi-rs/canvas" is not installed; PDF page rasterization for OCR requires it.'
+        );
+      }
       worker = await createWorker('eng', 1, { cachePath: tmpdir() });
       for (let i = 0; i < pageTexts.length; i += 1) {
         const pageNum = pStart + i;
         const imgBuf = await unpdf.renderPageAsImage(u8, pageNum, {
-          canvasImport: () => import('@napi-rs/canvas'),
+          canvasImport: async () => canvasMod,
           scale: 2,
         });
         const rec = await worker.recognize(Buffer.from(imgBuf));
@@ -437,6 +445,8 @@ export default async function runWorkerTask(input) {
       return await (await loadPdfTasks()).pdfMerge(/** @type {any} */ (input.payload));
     case 'pdfStamp':
       return await (await loadPdfTasks()).pdfStamp(/** @type {any} */ (input.payload));
+    case 'pdfSplit':
+      return await (await loadPdfTasks()).pdfSplit(/** @type {any} */ (input.payload));
     default:
       throw new Error(`Unknown CPU worker task: ${String(input.task)}`);
   }

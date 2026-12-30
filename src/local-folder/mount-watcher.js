@@ -531,6 +531,9 @@ export class MountWatcherManager {
           }
           collected.add(safe.canonicalRel);
           if (collected.size > this._maxIndexedFiles) {
+            if (!entry.overflowed) {
+              this._warnOverflow(entry);
+            }
             entry.overflowed = true;
             entry.files = null;
             return;
@@ -551,6 +554,29 @@ export class MountWatcherManager {
     entry.files = collected;
     entry.sortedFiles = Array.from(collected).sort();
     return entry.sortedFiles.slice();
+  }
+
+  /**
+   * Emits a rate-limited structured warning when a watched mount exceeds `maxIndexedFiles`.
+   *
+   * @param {MountWatchEntry} entry
+   */
+  _warnOverflow(entry) {
+    const now = Date.now();
+    const last = this._lastOverflowWarnAt?.get(entry.mountName) ?? 0;
+    if (now - last < 60_000) return;
+    if (!this._lastOverflowWarnAt) {
+      /** @type {Map<string, number>} */
+      this._lastOverflowWarnAt = new Map();
+    }
+    this._lastOverflowWarnAt.set(entry.mountName, now);
+    console.warn(
+      JSON.stringify({
+        event: 'mount_watcher_overflow',
+        mount: entry.mountName,
+        maxIndexedFiles: this._maxIndexedFiles,
+      })
+    );
   }
 
   /**
@@ -611,6 +637,9 @@ export class MountWatcherManager {
               entry.files.add(safe.canonicalRel);
               entry.sortedFiles = null;
               if (entry.files.size > this._maxIndexedFiles) {
+                if (!entry.overflowed) {
+                  this._warnOverflow(entry);
+                }
                 entry.overflowed = true;
                 entry.files = null;
               }

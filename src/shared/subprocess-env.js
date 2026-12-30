@@ -59,6 +59,33 @@ const ALLOWED_SUBPROCESS_ENV_KEYS = new Set([
 ]);
 
 /**
+ * Canonical set of environment variable keys stripped from caller-supplied overrides
+ * to prevent loader, interpreter, shell, or supervisor-IPC injection.
+ */
+export const BLOCKED_CALLER_ENV_KEYS = new Set([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'BASH_ENV',
+  'ENV',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'PROMPT_COMMAND',
+  'IFS',
+  'PATH',
+  'COMSPEC',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'LOCAL_MCP_PTY_SUPERVISOR_TOKEN',
+  'LOCAL_MCP_PTY_SUPERVISOR_SOCKET',
+  'LOCAL_MCP_PTY_SUPERVISOR_META',
+]);
+
+/**
  * Builds an allowlisted subprocess environment map from `baseEnv`, merged with explicit `extra` overrides.
  *
  * @param {Record<string, string | undefined>} [extra]

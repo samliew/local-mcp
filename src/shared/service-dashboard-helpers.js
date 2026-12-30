@@ -754,6 +754,8 @@ export function renderServiceStatusCardHtml(opts) {
  *   toggleTooltip?: string,
  *   extraHtml?: string,
  *   statusClass?: string,
+ *   roOffLabel?: string,
+ *   roOffClass?: string,
  *   showToggle?: boolean,
  * }} opts
  * @returns {string}
@@ -766,6 +768,8 @@ export function renderSecurityPostureCardHtml(opts) {
   const statusClass = opts.statusClass !== undefined ? opts.statusClass : effectiveRo ? 'status-warn' : 'status-info';
   const cardCls = ['card', 'overview-card', statusClass].filter(Boolean).join(' ');
   const label = opts.statusLabel ?? (effectiveRo ? 'READ-ONLY' : 'STANDARD');
+  const roOffLabel = opts.roOffLabel ?? (!effectiveRo ? label : 'STANDARD');
+  const roOffClass = opts.roOffClass ?? (!effectiveRo ? statusClass || 'status-info' : 'status-info');
   const metricIdAttr = opts.metricId ? ` id="${escapeHtml(opts.metricId)}"` : '';
   const detailIdAttr = opts.detailId ? ` id="${escapeHtml(opts.detailId)}"` : '';
   const toggleIdAttr = opts.toggleBtnId ? ` id="${escapeHtml(opts.toggleBtnId)}"` : '';
@@ -785,7 +789,7 @@ export function renderSecurityPostureCardHtml(opts) {
   const controlsHtml = hasControls
     ? `\n              <div class="controls">${controlsInner ? `\n                ${controlsInner}` : ''}${opts.extraHtml ? `\n                ${opts.extraHtml}` : ''}\n              </div>`
     : '';
-  return `<div class="${cardCls}">
+  return `<div class="${cardCls}" data-ro-off-label="${escapeHtml(roOffLabel)}" data-ro-off-class="${escapeHtml(roOffClass)}">
               <h2>Security Posture</h2>
               <div class="metric"${metricIdAttr}>${escapeHtml(label)}</div>${detailHtml}${controlsHtml}
             </div>`;

@@ -157,6 +157,7 @@ const terminalKillSchema = z.object({
 });
 const ALLOWED_TERMINAL_SIGNALS = /** @type {const} */ ([
   'SIGINT',
+  'EOF',
   'SIGTERM',
   'SIGKILL',
   'SIGHUP',
@@ -393,7 +394,7 @@ export function createTerminalTools(options = {}) {
       requiredScope: 'terminal:write',
       readOnlyAllowed: false,
       description:
-        'Send a POSIX signal (SIGINT, SIGTERM, SIGKILL, SIGHUP, SIGTSTP, or SIGCONT) to an active terminal session.',
+        'Send a signal (SIGINT, EOF, SIGTERM, SIGKILL, SIGHUP, SIGTSTP, or SIGCONT) to an active terminal session.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       zodSchema: terminalSignalSchema,
       inputSchema: zodToToolInputSchema(terminalSignalSchema),
@@ -416,7 +417,9 @@ export function createTerminalTools(options = {}) {
           throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
         }
         const sessionId = String(args.sessionId || '');
-        const signal = /** @type {'SIGINT' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} */ (args.signal);
+        const signal = /** @type {'SIGINT' | 'EOF' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} */ (
+          args.signal
+        );
         const res = await ctx.pty.signalSession(sessionId, signal);
         return {
           ok: true,
@@ -480,9 +483,16 @@ export function createTerminalTools(options = {}) {
           throw new Error(`Unknown command preset "${presetId}".`);
         }
         const cwdRaw = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
-        const cwd = await validatePresetCwd(cwdRaw);
+        let cwd = await validatePresetCwd(cwdRaw);
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_run_preset is blocked.');
+        }
         if (!preset.autoApprove) {
           await ctx.requireApproval('terminal_run_preset', { ...args, cwd, preset: preset.name });
+          if (ctx?.getSecurity?.().readOnly) {
+            throw new Error('Read-Only Mode is active. terminal_run_preset aborted after approval.');
+          }
+          cwd = await validatePresetCwd(cwdRaw);
         }
         const presetParams =
           args.params && typeof args.params === 'object' && !Array.isArray(args.params)
@@ -613,7 +623,23 @@ export function createTerminalTools(options = {}) {
         }
 
         if (needsApproval) {
+          if (ctx?.getSecurity?.().readOnly) {
+            throw new Error('Read-Only Mode is active. terminal_run_checks is blocked.');
+          }
           await ctx.requireApproval('terminal_run_checks', args);
+          if (ctx?.getSecurity?.().readOnly) {
+            throw new Error('Read-Only Mode is active. terminal_run_checks aborted after approval.');
+          }
+          const revalidatedDefaultCwd = await validatePresetCwd(defaultCwdRaw);
+          for (let i = 0; i < checks.length; i += 1) {
+            const item = /** @type {Record<string, unknown>} */ (
+              checks[i] && typeof checks[i] === 'object' ? checks[i] : {}
+            );
+            planned[i].cwd =
+              typeof item.cwd === 'string' && item.cwd.trim()
+                ? await validatePresetCwd(item.cwd.trim())
+                : revalidatedDefaultCwd;
+          }
         }
 
         return runChecksBatch(planned, { concurrency, timeoutMs, outputMode, signal: ctx.signal });

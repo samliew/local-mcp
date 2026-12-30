@@ -1,11 +1,30 @@
 // @ts-check
+import { LRUCache } from 'lru-cache';
 import { WebSocket as UndiciWebSocket } from 'undici';
 import YAML from 'yaml';
 import { getPinnedPool, pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
 
+/** @type {LRUCache<string, RegExp>} */
+const schemaRegexCache = new LRUCache({ max: 128 });
+
+/**
+ * Compiles or retrieves a cached RegExp for JSON Schema `pattern` validation.
+ *
+ * @param {string} pattern
+ * @returns {RegExp}
+ */
+function getCachedSchemaRegex(pattern) {
+  let re = schemaRegexCache.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern);
+    schemaRegexCache.set(pattern, re);
+  }
+  return re;
+}
+
 /**
  * Parses an OpenAPI document from JSON or YAML text.
- * Tries JSON first for speed, then falls back to strict YAML parsing.
+ * Tries JSON first for speed, then falls back to strict YAML parsing with alias cap.
  *
  * @param {string} text
  * @returns {Record<string, unknown>}
@@ -19,7 +38,7 @@ function parseOpenApiText(text) {
   } catch {
     // Fall back to YAML parsing below.
   }
-  const parsed = YAML.parse(text, { merge: false });
+  const parsed = YAML.parse(text, { merge: false, maxAliasCount: 50 });
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('OpenAPI spec must parse to a JSON or YAML object.');
   }
@@ -359,7 +378,7 @@ export function validateAgainstJsonSchema(value, schema, path = '$', depth = 0) 
       if (!isSafeSchemaRegex(schema.pattern)) {
         errors.push(`${path}: unsafe schema regex pattern rejected.`);
       } else {
-        const re = new RegExp(schema.pattern);
+        const re = getCachedSchemaRegex(schema.pattern);
         if (!re.test(value)) {
           errors.push(`${path}: string does not match pattern /${schema.pattern}/.`);
         }
@@ -548,10 +567,17 @@ function enforceActionSchemaCap(schemas) {
  * Parses an OpenAPI 3.x JSON document (or fetches from an `https://` URL via `pinnedFetch`)
  * and extracts up to 100 safe operation action definitions with compact pre-flight schemas.
  *
- * @param {{ spec?: string | Record<string, unknown>, url?: string }} input
+ * @param {{
+ *   spec?: string | Record<string, unknown>,
+ *   url?: string,
+ *   pathPrefix?: string,
+ *   tag?: string,
+ *   methods?: string[],
+ * }} input
  * @returns {Promise<{
  *   title: string,
  *   version: string,
+ *   baseUrl?: string,
  *   actionCount: number,
  *   truncated: boolean,
  *   actions: Array<{
@@ -559,6 +585,7 @@ function enforceActionSchemaCap(schemas) {
  *     method: string,
  *     path: string,
  *     summary: string,
+ *     tags?: string[],
  *     pathParams?: Record<string, unknown>,
  *     queryParams?: Record<string, unknown>,
  *     requestBodySchema?: Record<string, unknown>,
@@ -603,22 +630,48 @@ export async function parseOpenApiOperations(input) {
   assertNoRecursiveRefs(doc);
 
   const info = /** @type {Record<string, unknown>} */ (doc.info && typeof doc.info === 'object' ? doc.info : {});
-  /** @type {Array<{ id: string, method: string, path: string, summary: string, pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }>} */
+  const servers = Array.isArray(doc.servers) ? doc.servers : [];
+  let baseUrl;
+  const firstServer = servers[0];
+  if (firstServer && typeof firstServer === 'object' && typeof (/** @type {any} */ (firstServer).url) === 'string') {
+    const candidate = /** @type {any} */ (firstServer).url.trim();
+    if (/^https?:\/\//i.test(candidate)) {
+      baseUrl = candidate;
+    } else if (input.url && candidate.startsWith('/')) {
+      try {
+        baseUrl = new URL(candidate, input.url).toString();
+      } catch {
+        baseUrl = undefined;
+      }
+    }
+  }
+  const pathPrefix = typeof input.pathPrefix === 'string' && input.pathPrefix.trim() ? input.pathPrefix.trim() : '';
+  const tagFilter = typeof input.tag === 'string' && input.tag.trim() ? input.tag.trim().toLowerCase() : '';
+  const methodFilter =
+    Array.isArray(input.methods) && input.methods.length > 0
+      ? new Set(input.methods.map((m) => String(m).trim().toLowerCase()).filter((m) => ALLOWED_METHODS.has(m)))
+      : null;
+
+  /** @type {Array<{ id: string, method: string, path: string, summary: string, tags?: string[], pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }>} */
   const actions = [];
   let truncated = false;
 
   for (const [routePath, pathItem] of Object.entries(/** @type {Record<string, unknown>} */ (doc.paths))) {
+    if (pathPrefix && !routePath.startsWith(pathPrefix)) continue;
     if (!pathItem || typeof pathItem !== 'object') continue;
     const pathRec = /** @type {Record<string, unknown>} */ (pathItem);
     const sharedParams = Array.isArray(pathRec.parameters) ? pathRec.parameters : [];
     for (const [method, op] of Object.entries(pathRec)) {
       const m = method.toLowerCase();
       if (!ALLOWED_METHODS.has(m) || !op || typeof op !== 'object') continue;
+      if (methodFilter && !methodFilter.has(m)) continue;
+      const opRec = /** @type {Record<string, unknown>} */ (op);
+      const opTags = Array.isArray(opRec.tags) ? opRec.tags.map((t) => String(t)) : [];
+      if (tagFilter && !opTags.some((t) => t.toLowerCase() === tagFilter)) continue;
       if (actions.length >= MAX_OPENAPI_ACTIONS) {
         truncated = true;
         break;
       }
-      const opRec = /** @type {Record<string, unknown>} */ (op);
       const rawId =
         typeof opRec.operationId === 'string' && opRec.operationId.trim()
           ? opRec.operationId.trim()
@@ -635,6 +688,7 @@ export async function parseOpenApiOperations(input) {
         method: m.toUpperCase(),
         path: routePath,
         summary: String(opRec.summary || opRec.description || '').slice(0, 200),
+        ...(opTags.length > 0 ? { tags: opTags } : {}),
         ...cappedSchemas,
       });
     }
@@ -644,6 +698,7 @@ export async function parseOpenApiOperations(input) {
   return {
     title: String(info.title || 'Untitled API'),
     version: String(info.version || '1.0.0'),
+    ...(baseUrl ? { baseUrl } : {}),
     actionCount: actions.length,
     truncated,
     actions,
@@ -727,6 +782,7 @@ export async function runBoundedWebSocket(opts) {
     /** @type {string[]} */
     const messages = [];
     let totalBytes = 0;
+    let reservedBytes = 0;
     let settled = false;
     let timedOut = false;
 
@@ -774,20 +830,35 @@ export async function runBoundedWebSocket(opts) {
         text = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8');
       } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
         bytes = data.size;
-        if (totalBytes + bytes > maxBytes) {
+        if (reservedBytes + bytes > maxBytes) {
           finish(null);
           return;
         }
-        text = await data.text();
+        reservedBytes += bytes;
+        try {
+          text = await data.text();
+        } catch (err) {
+          reservedBytes = Math.max(0, reservedBytes - bytes);
+          finish(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+        if (settled) return;
+        totalBytes += bytes;
+        messages.push(text);
+        if (messages.length >= maxMessages) {
+          finish(null);
+        }
+        return;
       } else {
         text = String(data ?? '');
         bytes = Buffer.byteLength(text, 'utf8');
       }
       if (settled) return;
-      if (totalBytes + bytes > maxBytes) {
+      if (reservedBytes + bytes > maxBytes) {
         finish(null);
         return;
       }
+      reservedBytes += bytes;
       totalBytes += bytes;
       messages.push(text);
       if (messages.length >= maxMessages) {

@@ -145,4 +145,81 @@ describe('local-automation wave4 completeness', () => {
     assert.equal(okRun.steps.fallback_step.skipped, true);
     assert.deepEqual(called, ['primary']);
   });
+
+  it('runs shared onErrorStepId even if another step targeting it succeeds first', async (t) => {
+    const dir = await createTempDir('lmcp-auto-shared-err-', t);
+    const store = new WorkflowStore({ dataDir: dir });
+    /** @type {string[]} */
+    const called = [];
+    const runner = new WorkflowRunner({
+      workflowStore: store,
+      inspectTool: () => ({ isReadOnly: true, requiredScope: 'db:read', isFederatedUntrusted: false }),
+      dispatchTool: async (_db, tool) => {
+        called.push(tool);
+        if (tool === 'slow_fail') {
+          await new Promise((r) => setTimeout(r, 20));
+          throw new Error('late failure');
+        }
+        return { ok: true };
+      },
+    });
+
+    const wf = store.upsert({
+      id: 'wf_shared_err',
+      name: 'Shared Error Handler',
+      steps: [
+        { id: 'fast_ok', service: 'db', tool: 'fast_ok', args: {}, onErrorStepId: 'handler', readOnlyHint: true },
+        { id: 'slow_fail', service: 'db', tool: 'slow_fail', args: {}, onErrorStepId: 'handler', readOnlyHint: true },
+        { id: 'handler', service: 'db', tool: 'notify', args: {}, readOnlyHint: true },
+      ],
+    });
+
+    const run = await runner.run(wf, { callerScopes: ['db:read'], trigger: 'manual' });
+    assert.equal(run.status, 'completed');
+    assert.equal(run.steps.fast_ok.ok, true);
+    assert.equal(run.steps.slow_fail.ok, false);
+    assert.equal(run.steps.handler.ok, true);
+    assert.equal(run.steps.handler.skipped, false);
+    assert.ok(called.includes('notify'));
+  });
+
+  it('enriches dryRun previews and increments WorkflowStore.version on mutations', async (t) => {
+    const dir = await createTempDir('lmcp-auto-dryrun-', t);
+    const store = new WorkflowStore({ dataDir: dir });
+    const v0 = store.version;
+    const wf = store.upsert({
+      id: 'wf_dryrun',
+      name: 'DryRun Rich',
+      inputs: { flag: { type: 'boolean', default: false } },
+      steps: [
+        {
+          id: 's1',
+          service: 'db',
+          tool: 'get',
+          args: {},
+          when: 'inputs.flag',
+          retries: 1,
+          retryBackoffMs: 50,
+          timeoutMs: 5000,
+          readOnlyHint: true,
+        },
+      ],
+    });
+    assert.ok(store.version > v0);
+    const v1 = store.version;
+    const runner = new WorkflowRunner({
+      workflowStore: store,
+      inspectTool: () => ({ isReadOnly: true, requiredScope: 'db:read', isFederatedUntrusted: false }),
+      dispatchTool: async () => ({ ok: true }),
+    });
+    const plan = runner.dryRun(wf, { flag: false });
+    assert.equal(plan.steps[0].wouldSkip, true);
+    assert.equal(plan.steps[0].when, 'inputs.flag');
+    assert.equal(plan.steps[0].onError, 'fail');
+    assert.equal(plan.steps[0].retries, 1);
+    assert.equal(plan.steps[0].retryBackoffMs, 50);
+    assert.equal(plan.steps[0].timeoutMs, 5000);
+    store.delete(wf.id);
+    assert.ok(store.version > v1);
+  });
 });

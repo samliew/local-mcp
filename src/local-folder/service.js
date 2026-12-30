@@ -1,7 +1,8 @@
 // @ts-check
-import { watch } from 'node:fs';
+import { constants as fsConstants, watch } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 import { z } from 'zod';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { createPanelHtmlLoader, McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
@@ -234,12 +235,9 @@ export class LocalFolderService extends McpServiceBase {
       loadHtml: loadFolderPanelHtml,
     });
 
-    const buildPanelState = (
-      /** @type {Record<string, unknown>} */ ctx,
-      /** @type {string | undefined} */ activeTab
-    ) => {
-      const mounts = this.mounts.listMounts();
-      const allowedMounts = mounts.map((m) => m.name);
+    const buildPanelState = (/** @type {Record<string, any>} */ ctx, /** @type {string | undefined} */ activeTab) => {
+      const mounts = typeof ctx?.mounts?.listMounts === 'function' ? ctx.mounts.listMounts() : this.mounts.listMounts();
+      const allowedMounts = mounts.map((/** @type {{ name: string }} */ m) => m.name);
       const rawIdx = this.semanticIndex.getStatus({ allowedMounts });
       const idxMounts = Array.isArray(rawIdx?.mounts) ? rawIdx.mounts : [];
       const indexedFiles = idxMounts.reduce((sum, m) => sum + Number(m.fileCount ?? 0), 0);
@@ -441,8 +439,12 @@ export class LocalFolderService extends McpServiceBase {
         }
         const maxBytes = Math.min(65536, Math.max(256, Number(args?.maxBytes ?? 16384)));
         const toRead = Math.min(info.size, maxBytes);
-        const fh = await open(absPath, 'r');
+        const fh = await open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
         try {
+          const fInfo = await fh.stat();
+          if (!fInfo.isFile()) {
+            throw new Error(`Path is not a file: ${relPath}`);
+          }
           const buf = Buffer.allocUnsafe(toRead);
           let totalRead = 0;
           while (totalRead < toRead) {

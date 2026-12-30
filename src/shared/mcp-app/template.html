@@ -83,37 +83,39 @@
       </button>
     </div>
 
-    <section id="panel-services" role="tabpanel" aria-labelledby="tab-btn-services">
-      <div id="kpi-grid" class="kv-grid"></div>
-      <div class="card">
-        <div class="row-between" style="margin-bottom: 6px">
-          <h2>Services</h2>
-          <button id="btn-toggle-global-ro" type="button" aria-pressed="false" disabled>Global Read-Only: OFF</button>
+    <main>
+      <section id="panel-services" role="tabpanel" aria-labelledby="tab-btn-services">
+        <div id="kpi-grid" class="kv-grid"></div>
+        <div class="card">
+          <div class="row-between" style="margin-bottom: 6px">
+            <h2>Services</h2>
+            <button id="btn-toggle-global-ro" type="button" aria-pressed="false" disabled>Global Read-Only: OFF</button>
+          </div>
+          <div id="services-list" class="empty">Loading services…</div>
         </div>
-        <div id="services-list" class="empty">Loading services…</div>
-      </div>
-    </section>
+      </section>
 
-    <section id="panel-approvals" class="hidden" role="tabpanel" aria-labelledby="tab-btn-approvals">
-      <div class="card">
-        <h2>Pending Tool Approvals</h2>
-        <div id="approvals-list" class="empty">No pending approvals.</div>
-      </div>
-      <div class="card">
-        <div class="row-between" style="margin-bottom: 6px">
-          <h2>Active Approval Grants</h2>
-          <button id="btn-revoke-all-grants" type="button" class="sm danger hidden">Revoke All</button>
+      <section id="panel-approvals" class="hidden" role="tabpanel" aria-labelledby="tab-btn-approvals">
+        <div class="card">
+          <h2>Pending Tool Approvals</h2>
+          <div id="approvals-list" class="empty">No pending approvals.</div>
         </div>
-        <div id="grants-list" class="empty">No active approval grants.</div>
-      </div>
-    </section>
+        <div class="card">
+          <div class="row-between" style="margin-bottom: 6px">
+            <h2>Active Approval Grants</h2>
+            <button id="btn-revoke-all-grants" type="button" class="sm danger hidden">Revoke All</button>
+          </div>
+          <div id="grants-list" class="empty">No active approval grants.</div>
+        </div>
+      </section>
 
-    <section id="panel-settings" class="hidden" role="tabpanel" aria-labelledby="tab-btn-settings">
-      <div class="card">
-        <h2>Global Safety &amp; Runtime Settings</h2>
-        <div id="settings-list" class="empty">Loading settings…</div>
-      </div>
-    </section>
+      <section id="panel-settings" class="hidden" role="tabpanel" aria-labelledby="tab-btn-settings">
+        <div class="card">
+          <h2>Global Safety &amp; Runtime Settings</h2>
+          <div id="settings-list" class="empty">Loading settings…</div>
+        </div>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

@@ -1,7 +1,9 @@
 // @ts-check
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+const _require = createRequire(import.meta.url);
 import { createTwoFilesPatch } from 'diff';
 import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
 import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanConfig, sleepHuman } from './humanize.js';
@@ -17,6 +19,90 @@ import {
 import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
+
+/** @type {Promise<any> | null} */
+let _xxhashPromise = null;
+
+/**
+ * Computes a fast 64-bit xxHash hex digest of a screenshot buffer for identical-frame skipping.
+ * Falls back to `null` if `xxhash-wasm` is unavailable.
+ *
+ * @param {Buffer | Uint8Array} buf
+ * @returns {Promise<string | null>}
+ */
+export async function computeFrameHashHex(buf) {
+  try {
+    if (!_xxhashPromise) {
+      _xxhashPromise = import('xxhash-wasm')
+        .then((m) => (m.default ?? m)())
+        .catch(() => {
+          _xxhashPromise = null;
+          return null;
+        });
+    }
+    const hasher = await _xxhashPromise;
+    if (!hasher || typeof hasher.h64Raw !== 'function') return null;
+    const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    return hasher.h64Raw(u8).toString(16);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Converts raw HTML into Readability reader text or GFM Markdown using already-installed libraries.
+ *
+ * @param {string} html
+ * @param {string} pageUrl
+ * @param {'reader' | 'markdown'} format
+ * @param {number} maxChars
+ * @returns {Promise<{ title?: string, byline?: string | null, excerpt?: string | null, content: string, truncated: boolean }>}
+ */
+export async function convertHtmlForExtract(html, pageUrl, format, maxChars) {
+  const [{ parseHTML }, { Readability }, { default: TurndownService }] = await Promise.all([
+    import('linkedom'),
+    import('@mozilla/readability'),
+    import('turndown'),
+  ]);
+  const gfmMod = _require('turndown-plugin-gfm');
+  const { document } = parseHTML(html || '<html><body></body></html>');
+  try {
+    if (pageUrl && document.baseURI !== pageUrl && document.head) {
+      const base = document.createElement('base');
+      base.setAttribute('href', pageUrl);
+      document.head.appendChild(base);
+    }
+  } catch {
+    // Ignore invalid base URL
+  }
+  const reader = new Readability(/** @type {any} */ (document.cloneNode(true)));
+  const article = reader.parse();
+  const limit = maxChars > 0 ? maxChars : 4000;
+
+  if (format === 'reader') {
+    const raw = (article?.textContent || document.body?.textContent || '').replace(/\s+\n/g, '\n').trim();
+    return {
+      title: article?.title || document.title || '',
+      byline: article?.byline ?? null,
+      excerpt: article?.excerpt ?? null,
+      content: raw.slice(0, limit),
+      truncated: raw.length > limit,
+    };
+  }
+
+  const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
+  const gfm = gfmMod?.gfm ?? gfmMod?.default?.gfm;
+  if (typeof gfm === 'function') td.use(gfm);
+  const sourceHtml = article?.content || document.body?.innerHTML || html || '';
+  const md = td.turndown(sourceHtml).trim();
+  return {
+    title: article?.title || document.title || '',
+    byline: article?.byline ?? null,
+    excerpt: article?.excerpt ?? null,
+    content: md.slice(0, limit),
+    truncated: md.length > limit,
+  };
+}
 /**
  * Computes a compact unified diff between consecutive compacted ARIA snapshots
  * to reduce multi-step LLM input tokens while preserving full-snapshot fallbacks.
@@ -355,6 +441,18 @@ export const BROWSER_EXTRACT_TOOL = {
         minimum: 0,
         maximum: 50000,
         description: 'Max characters of document.body.innerText to include (default: 4000; 0 omits).',
+      },
+      format: {
+        type: 'string',
+        enum: ['json', 'reader', 'markdown'],
+        description:
+          'Output mode: "json" (default structured extraction), "reader" (Readability article extraction), or "markdown" (GFM Markdown conversion).',
+      },
+      maxDepth: {
+        type: 'integer',
+        minimum: 0,
+        maximum: 3,
+        description: 'Max recursion depth for Shadow DOM and same-origin iframe traversal (default: 3).',
       },
     },
     additionalProperties: false,
@@ -890,6 +988,8 @@ export class BrowserTaskAgent {
     this._nextRpcId = 9000;
     /** @type {{ expiresAt: number, tools: import('../shared/llm-providers.js').LlmToolSpec[] } | null} */
     this._toolsCache = null;
+    /** @type {string | null} */
+    this._lastScrollFrameHash = null;
   }
 
   /**
@@ -2339,6 +2439,11 @@ export class BrowserTaskAgent {
     const includeLinks = Boolean(args.includeLinks);
     const includeTables = Boolean(args.includeTables);
     const includeMeta = args.includeMeta !== false;
+    const format = args.format === 'reader' || args.format === 'markdown' ? args.format : 'json';
+    const maxDepth =
+      typeof args.maxDepth === 'number' && Number.isFinite(args.maxDepth)
+        ? Math.min(3, Math.max(0, Math.round(args.maxDepth)))
+        : 3;
     const maxTextChars =
       typeof args.maxTextChars === 'number' && Number.isFinite(args.maxTextChars)
         ? Math.min(50_000, Math.max(0, Math.round(args.maxTextChars)))
@@ -2388,24 +2493,62 @@ export class BrowserTaskAgent {
       includeTables,
       includeMeta,
       maxTextChars,
+      format,
+      maxDepth,
     });
 
     const extractorFn = `async () => {
       const cfg = ${extractCfg};
+      const collectRoots = (root, depth, outRoots) => {
+        if (!root || depth > cfg.maxDepth) return;
+        outRoots.push(root);
+        if (depth >= cfg.maxDepth) return;
+        let nodes = [];
+        try {
+          nodes = Array.from(root.querySelectorAll('*'));
+        } catch {
+          return;
+        }
+        for (const el of nodes) {
+          if (el.shadowRoot) {
+            collectRoots(el.shadowRoot, depth + 1, outRoots);
+          }
+          if (el.tagName === 'IFRAME') {
+            try {
+              const doc = el.contentDocument;
+              if (doc && doc.body) {
+                collectRoots(doc, depth + 1, outRoots);
+              }
+            } catch {
+              // Cross-origin iframe blocked
+            }
+          }
+        }
+      };
+      const findInRoots = (roots, sel) => {
+        for (const r of roots) {
+          try {
+            const el = r.querySelector(sel);
+            if (el) return el;
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      };
       if (cfg.waitForSelector) {
         const deadline = Date.now() + 5000;
         while (Date.now() < deadline) {
-          let found = null;
-          try {
-            found = document.querySelector(cfg.waitForSelector);
-          } catch {
-            break;
-          }
+          const roots = [];
+          collectRoots(document, 0, roots);
+          const found = findInRoots(roots, cfg.waitForSelector);
           if (found) break;
           await new Promise((r) => setTimeout(r, 150));
         }
       }
-      const out = { url: location.href, title: document.title };
+      const roots = [];
+      collectRoots(document, 0, roots);
+      const out = { url: location.href, title: document.title, traversedRoots: roots.length };
       if (cfg.includeMeta) {
         const meta = {};
         document.querySelectorAll('meta[name], meta[property]').forEach((el) => {
@@ -2415,35 +2558,59 @@ export class BrowserTaskAgent {
         });
         out.meta = meta;
       }
+      if (cfg.format === 'reader' || cfg.format === 'markdown') {
+        const extraFragments = [];
+        for (let i = 1; i < roots.length && extraFragments.length < 20; i++) {
+          const r = roots[i];
+          const htmlPart = r.innerHTML || (r.body ? r.body.innerHTML : '');
+          if (htmlPart && htmlPart.trim()) extraFragments.push('<section data-lmcp-nested="1">' + htmlPart + '</section>');
+        }
+        out.html = (document.documentElement?.outerHTML || document.body?.innerHTML || '') + extraFragments.join('');
+        return out;
+      }
       if (cfg.selectors && Object.keys(cfg.selectors).length > 0) {
         out.fields = {};
         for (const [key, sel] of Object.entries(cfg.selectors)) {
-          let el = null;
-          if (typeof sel === 'string') {
-            try {
-              el = document.querySelector(sel);
-            } catch {
-              el = null;
-            }
-          }
+          const el = typeof sel === 'string' ? findInRoots(roots, sel) : null;
           out.fields[key] = el ? (el.textContent || '').trim() : null;
         }
       }
       if (cfg.includeLinks) {
-        out.links = Array.from(document.querySelectorAll('a[href]')).slice(0, 150).map((a) => ({
-          text: (a.textContent || '').trim().slice(0, 120),
-          href: a.href,
-        }));
+        const links = [];
+        for (const r of roots) {
+          if (links.length >= 150) break;
+          for (const a of Array.from(r.querySelectorAll('a[href]'))) {
+            if (links.length >= 150) break;
+            links.push({ text: (a.textContent || '').trim().slice(0, 120), href: a.href });
+          }
+        }
+        out.links = links;
       }
       if (cfg.includeTables) {
-        out.tables = Array.from(document.querySelectorAll('table')).slice(0, 10).map((t) =>
-          Array.from(t.querySelectorAll('tr')).slice(0, 100).map((tr) =>
-            Array.from(tr.querySelectorAll('th,td')).map((c) => (c.textContent || '').trim())
-          )
-        );
+        const tables = [];
+        for (const r of roots) {
+          if (tables.length >= 10) break;
+          for (const t of Array.from(r.querySelectorAll('table'))) {
+            if (tables.length >= 10) break;
+            tables.push(
+              Array.from(t.querySelectorAll('tr')).slice(0, 100).map((tr) =>
+                Array.from(tr.querySelectorAll('th,td')).map((c) => (c.textContent || '').trim())
+              )
+            );
+          }
+        }
+        out.tables = tables;
       }
       if (cfg.maxTextChars > 0) {
-        out.text = (document.body?.innerText || '').trim().slice(0, cfg.maxTextChars);
+        const textParts = [];
+        const mainText = (document.body?.innerText || '').trim();
+        if (mainText) textParts.push(mainText);
+        for (let i = 1; i < roots.length; i++) {
+          const r = roots[i];
+          const t = (r.body?.innerText || r.textContent || '').trim();
+          if (t && !mainText.includes(t)) textParts.push(t);
+        }
+        out.text = textParts.join('\\n').slice(0, cfg.maxTextChars);
       }
       return out;
     }`;
@@ -2605,10 +2772,52 @@ export class BrowserTaskAgent {
       };
     }
     const cleanText = redactSecretsInText(parsed.text, {}, ctx.activeToken);
+    if (format === 'reader' || format === 'markdown') {
+      /** @type {{ url?: string, title?: string, meta?: Record<string, string>, html?: string, traversedRoots?: number } | null} */
+      let extractedObj = null;
+      const resultSection = /###\s*Result\s*\n([\s\S]*?)(?:\n###\s|$)/i.exec(cleanText);
+      const jsonCandidate = (resultSection ? resultSection[1] : cleanText).trim();
+      const firstBrace = jsonCandidate.indexOf('{');
+      const lastBrace = jsonCandidate.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+          extractedObj = JSON.parse(jsonCandidate.slice(firstBrace, lastBrace + 1));
+        } catch {
+          extractedObj = null;
+        }
+      }
+      if (extractedObj && typeof extractedObj.html === 'string') {
+        const converted = await convertHtmlForExtract(
+          extractedObj.html,
+          typeof extractedObj.url === 'string' ? extractedObj.url : url || '',
+          format,
+          maxTextChars
+        );
+        const safeContent = redactSecretsInText(converted.content, {}, ctx.activeToken);
+        const structured = {
+          kind: 'extract',
+          format,
+          status: 'completed',
+          url: extractedObj.url || url || '',
+          title: converted.title || extractedObj.title || '',
+          byline: converted.byline ?? null,
+          excerpt: converted.excerpt ?? null,
+          ...(extractedObj.meta ? { meta: extractedObj.meta } : {}),
+          traversedRoots: extractedObj.traversedRoots ?? 1,
+          truncated: converted.truncated,
+          content: safeContent,
+        };
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(structured, null, 2) }],
+          structuredContent: structured,
+        };
+      }
+    }
     return {
       isError: false,
       content: [{ type: 'text', text: cleanText }],
-      structuredContent: { kind: 'extract', status: 'completed', summary: cleanText.slice(0, 500) },
+      structuredContent: { kind: 'extract', format, status: 'completed', summary: cleanText.slice(0, 500) },
     };
   }
 
@@ -2858,11 +3067,25 @@ export class BrowserTaskAgent {
     const scrollFailed = !imgBlock && (!includeSnapshot || !snapRes?.ok);
     const scrollStatus = scrollFailed ? 'error' : 'completed';
 
+    /** @type {string | null} */
+    let frameHash = null;
+    let skippedDuplicateFrame = false;
+    if (imgBlock && imgBlock.data) {
+      frameHash = await computeFrameHashHex(Buffer.from(imgBlock.data, 'base64'));
+      if (frameHash && this._lastScrollFrameHash === frameHash) {
+        skippedDuplicateFrame = true;
+      } else if (frameHash) {
+        this._lastScrollFrameHash = frameHash;
+      }
+    }
+
     const payload = redactSecretsInValue(
       {
         status: scrollStatus,
         scrollSteps: steps,
         fullPage,
+        ...(frameHash ? { frameHash } : {}),
+        ...(skippedDuplicateFrame ? { skippedDuplicateFrame: true } : {}),
         ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
       },
       {},
@@ -2871,7 +3094,7 @@ export class BrowserTaskAgent {
 
     /** @type {Array<{ type: 'text', text: string } | { type: 'image', data: string, mimeType: string }>} */
     const content = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
-    if (imgBlock) content.push(imgBlock);
+    if (imgBlock && !skippedDuplicateFrame) content.push(imgBlock);
 
     return {
       isError: scrollFailed,
@@ -2881,6 +3104,8 @@ export class BrowserTaskAgent {
         status: scrollStatus,
         scrollSteps: steps,
         hasScreenshot: Boolean(imgBlock),
+        ...(frameHash ? { frameHash } : {}),
+        skippedDuplicateFrame,
       },
     };
   }

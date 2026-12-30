@@ -9,7 +9,9 @@ import {
   isPlaywrightExtensionInstalled,
   PLAYWRIGHT_EXTENSION_ID,
   PlaywrightManager,
+  preflightCdpEndpoint,
   quoteWindowsCmdArg,
+  validateCdpEndpointAsync,
 } from '../../src/local-browser/playwright-manager.js';
 import { createTempDir, getFreePort, waitFor } from '../helpers/test-utils.js';
 
@@ -252,5 +254,43 @@ server.listen(port, '127.0.0.1');
       await mgr.stop();
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('verifies localhost DNS in validateCdpEndpointAsync and redacts tokens in preflightCdpEndpoint', async () => {
+    await assert.rejects(
+      () =>
+        validateCdpEndpointAsync('http://localhost:9222', { allowRemoteCdp: false }, async () => [
+          { address: '10.0.0.5', family: 4 },
+        ]),
+      /non-loopback/i
+    );
+    const okUrl = await validateCdpEndpointAsync('http://localhost:9222', { allowRemoteCdp: false }, async () => [
+      { address: '127.0.0.1', family: 4 },
+    ]);
+    assert.equal(okUrl, 'http://localhost:9222');
+
+    const info = await preflightCdpEndpoint('http://127.0.0.1:9222', {
+      fetchFn: async () =>
+        /** @type {any} */ ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            Browser: 'Chrome/136.0',
+            'Protocol-Version': '1.3',
+            webSocketDebuggerUrl: 'ws://user:pass@127.0.0.1:9222/devtools/browser/abc?token=secret',
+          }),
+        }),
+    });
+    assert.equal(info.ok, true);
+    assert.equal(info.browser, 'Chrome/136.0');
+    assert.equal(info.webSocketDebuggerUrl, 'ws://127.0.0.1:9222/devtools/browser/abc');
+
+    await assert.rejects(
+      () =>
+        preflightCdpEndpoint('http://127.0.0.1:9222', {
+          fetchFn: async () => /** @type {any} */ ({ ok: false, status: 500 }),
+        }),
+      /HTTP 500/
+    );
   });
 });

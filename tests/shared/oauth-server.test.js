@@ -1029,4 +1029,63 @@ describe('OAuthServer error, validation, and redirect URI edge cases', () => {
     const badAuth = await callOAuth(oauth, 'GET', '/oauth/authorize?client_id=nope');
     assert.equal(badAuth.status, 400);
   });
+
+  it('rate-limits POST /oauth/revoke bursts and revokes rotated token pairs when old refresh token is revoked', async (t) => {
+    const tmpDir = await createTempDir('lmcp-oauth-revoke-', t);
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    await keyring.ensure();
+    const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+    await oauth.load();
+
+    // Seed an active rotated pair and grace-period entry referencing an old refresh token
+    const oldRefresh = 'old-refresh-token-123';
+    const newAccess = 'new-access-token-456';
+    const newRefresh = 'new-refresh-token-789';
+    const future = Date.now() + 60_000;
+    oauth.accessTokens.set(newAccess, {
+      token: newAccess,
+      clientId: 'lmcp_client_rot',
+      scopes: ['browser:read'],
+      resource: null,
+      expiresAt: future,
+      createdAt: new Date().toISOString(),
+    });
+    oauth.refreshTokens.set(newRefresh, {
+      token: newRefresh,
+      clientId: 'lmcp_client_rot',
+      scopes: ['browser:read'],
+      resource: null,
+      expiresAt: future,
+      createdAt: new Date().toISOString(),
+    });
+    oauth._recentRefreshRotations.set(oldRefresh, {
+      clientId: 'lmcp_client_rot',
+      response: { access_token: newAccess, refresh_token: newRefresh, token_type: 'Bearer', expires_in: 60 },
+      expiresAt: future,
+    });
+
+    const revRes = await callOAuth(
+      oauth,
+      'POST',
+      '/oauth/revoke',
+      `token=${encodeURIComponent(oldRefresh)}`,
+      'application/x-www-form-urlencoded'
+    );
+    assert.equal(revRes.status, 200);
+    assert.equal(oauth._recentRefreshRotations.has(oldRefresh), false);
+    assert.equal(oauth.accessTokens.has(newAccess), false);
+    assert.equal(oauth.refreshTokens.has(newRefresh), false);
+
+    // Exhaust the 30 req/min burst limiter (1 call already made above)
+    let hit429 = false;
+    for (let i = 0; i < 31; i += 1) {
+      const r = await callOAuth(oauth, 'POST', '/oauth/revoke', 'token=noop', 'application/x-www-form-urlencoded');
+      if (r.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    assert.equal(hit429, true);
+    await oauth.flush();
+  });
 });

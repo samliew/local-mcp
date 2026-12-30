@@ -1,4 +1,5 @@
 // @ts-check
+import { constants as fsConstants } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -8,10 +9,33 @@ import { checkSecretGuard } from '../secret-guard.js';
 const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024; // 25 MiB
 const DOCUMENT_TIMEOUT_MS = 15_000;
 const PLAIN_TEXT_READ_SLACK_BYTES = 4096;
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 const OFFICE_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp', '.rtf']);
 
 /**
- * Reads at most `maxChars * 4 + slack` bytes from a plain-text file using a bounded file-descriptor read,
+ * Trims an incomplete trailing multi-byte UTF-8 sequence from a byte-truncated slice.
+ *
+ * @param {Buffer} slice
+ * @returns {Buffer}
+ */
+function trimIncompleteUtf8Tail(slice) {
+  let i = slice.length - 1;
+  let cont = 0;
+  while (i >= 0 && cont < 3 && (slice[i] & 0xc0) === 0x80) {
+    i -= 1;
+    cont += 1;
+  }
+  if (i < 0) return slice;
+  const lead = slice[i];
+  let expectedLen = 1;
+  if ((lead & 0xe0) === 0xc0) expectedLen = 2;
+  else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
+  else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
+  return cont + 1 < expectedLen ? slice.subarray(0, i) : slice;
+}
+
+/**
+ * Reads at most `maxChars * 4 + slack` bytes from a plain-text file using a bounded `O_NOFOLLOW` FD read,
  * avoiding loading an entire 25 MiB file into memory when `maxChars` is small.
  *
  * @param {string} absPath
@@ -24,8 +48,12 @@ async function readBoundedPlainText(absPath, fileSize, maxChars) {
   if (byteBudget === 0) {
     return { text: '', truncated: false, isBinary: false };
   }
-  const fh = await open(absPath, 'r');
+  const fh = await open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
   try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new Error(`Path is not a regular file: ${absPath}`);
+    }
     const buf = Buffer.allocUnsafe(byteBudget);
     let totalRead = 0;
     while (totalRead < byteBudget) {
@@ -33,10 +61,11 @@ async function readBoundedPlainText(absPath, fileSize, maxChars) {
       if (bytesRead === 0) break;
       totalRead += bytesRead;
     }
-    const slice = buf.subarray(0, totalRead);
-    if (slice.includes(0)) {
+    const rawSlice = buf.subarray(0, totalRead);
+    if (rawSlice.includes(0)) {
       return { text: '', truncated: false, isBinary: true };
     }
+    const slice = totalRead < fileSize ? trimIncompleteUtf8Tail(rawSlice) : rawSlice;
     const decoded = slice.toString('utf8');
     const truncated = totalRead < fileSize || decoded.length > maxChars;
     return {

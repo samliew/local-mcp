@@ -321,6 +321,11 @@ it('ApprovalQueue redacts PEM keys linearly, redacts filePath, and caps sql stri
   assert.equal(redactPreviewText(pathOnly), pathOnly);
   assert.ok(Date.now() - start < 200);
 
+  const craftedPem = '-----BEGIN PRIVATE KEY-----'.repeat(1000) + '-----END invalid PRIVATE KEY-----'.repeat(1000);
+  const craftedStart = Date.now();
+  assert.equal(redactPreviewText(craftedPem), craftedPem);
+  assert.ok(Date.now() - craftedStart < 200);
+
   const preview = sanitizeApprovalPreview({
     kind: 'sql',
     filePath: '/tmp/secret.txt?api_key=supersecretvalue123',

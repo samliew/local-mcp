@@ -483,7 +483,8 @@ describe('SQLite driver edge branches', () => {
 
       // Empty query result + non-array params
       const qEmpty = await querySqlite(conn, 'SELECT * FROM items WHERE id = 999', /** @type {any} */ (null), 10);
-      assert.deepEqual(qEmpty.columns, []);
+      assert.deepEqual(qEmpty.columns, ['id', 'label', 'payload', 'note']);
+      assert.equal(qEmpty.rows.length, 0);
       assert.equal(qEmpty.truncated, false);
 
       // Explain query plan

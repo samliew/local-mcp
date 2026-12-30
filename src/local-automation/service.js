@@ -97,6 +97,7 @@ export class LocalAutomationService extends McpServiceBase {
     });
     this._webhookNotifier = options.webhookNotifier ?? null;
     this._webhookInFlight = { count: 0 };
+    this._lastSyncedWorkflowVersion = -1;
 
     this._workflowStore =
       options.workflowStore ??
@@ -317,6 +318,7 @@ export class LocalAutomationService extends McpServiceBase {
       );
       this._projectedMacroNames.add(tool.name);
     }
+    this._lastSyncedWorkflowVersion = this._workflowStore.version;
   }
 
   /**
@@ -346,7 +348,9 @@ export class LocalAutomationService extends McpServiceBase {
 
   /** @override */
   async _beforeListTools() {
-    this.syncMacroTools();
+    if (this._lastSyncedWorkflowVersion !== this._workflowStore.version) {
+      this.syncMacroTools();
+    }
     await super._beforeListTools();
   }
 
@@ -366,6 +370,7 @@ export class LocalAutomationService extends McpServiceBase {
     this._eventTriggers.stop();
     this._scheduler.stop();
     this._runner.cancelAll();
+    await this._scheduler.flushState();
     await super.stop();
   }
 

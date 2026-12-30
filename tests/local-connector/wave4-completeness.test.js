@@ -79,4 +79,137 @@ paths:
   it('rejects forbidden prototype keys in wildcard projection paths', () => {
     assert.throws(() => projectResponse({ items: [{}] }, ['items.*.__proto__']), /Forbidden projection path segment/);
   });
+
+  it('supports OpenAPI pathPrefix/tag/methods filters and resolves servers[0].url', async () => {
+    const yamlSpec = `
+openapi: "3.0.3"
+info:
+  title: Filtered API
+  version: "2.0.0"
+servers:
+  - url: https://api.example.test/v2
+paths:
+  /v2/users:
+    get:
+      operationId: listUsers
+      tags: [Users]
+    post:
+      operationId: createUser
+      tags: [Users]
+  /v2/admin/audit:
+    get:
+      operationId: listAudit
+      tags: [Admin]
+`;
+    const parsed = await parseOpenApiOperations({
+      spec: yamlSpec,
+      pathPrefix: '/v2/users',
+      tag: 'users',
+      methods: ['GET'],
+    });
+    assert.equal(parsed.baseUrl, 'https://api.example.test/v2');
+    assert.equal(parsed.actions.length, 1);
+    assert.equal(parsed.actions[0].id, 'listUsers');
+  });
+
+  it('passes blockedLocalPorts from connection_ws_send and connection_ws_listen', async () => {
+    const { createConnectorTools } = await import('../../src/local-connector/tools.js');
+    const tools = createConnectorTools(
+      /** @type {any} */ ({
+        getStore: () => ({
+          get: () => null,
+          resolveEffective: (/** @type {any} */ c) => c,
+        }),
+        getHttpClient: () => ({}),
+        getOAuth: () => ({}),
+        getSettings: () => ({ readOnly: false, maxResponseBytes: 65_536 }),
+        getReadOnly: () => false,
+        getBlockedLocalPorts: () => [8933],
+      })
+    );
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    const wsListen = byName.get('connection_ws_listen');
+    const wsSend = byName.get('connection_ws_send');
+    assert.ok(wsListen);
+    assert.ok(wsSend);
+    await assert.rejects(
+      () => wsListen.handler({ url: 'ws://127.0.0.1:8933/ws' }, { isLocalhost: true }),
+      /8933|blocked/i
+    );
+    await assert.rejects(
+      () =>
+        wsSend.handler(
+          { url: 'ws://127.0.0.1:8933/ws', message: 'hi' },
+          { isLocalhost: true, requestApproval: async () => ({ approved: true }) }
+        ),
+      /8933|blocked/i
+    );
+  });
+
+  it('filters connection_action_list with ufuzzy and supports offset_limit/page_number in connection_paginate', async () => {
+    const { createConnectorTools } = await import('../../src/local-connector/tools.js');
+    /** @type {Array<Record<string, unknown>>} */
+    const seenQueries = [];
+    const mockConn = {
+      id: 'demo',
+      name: 'Demo',
+      kind: 'http',
+      enabled: true,
+      baseUrl: 'https://api.example.test',
+      auth: { type: 'none' },
+      allowRemoteMcp: true,
+      actions: [
+        { id: 'list-invoices', name: 'List Invoices', method: 'GET', pathTemplate: '/invoices', readOnly: true },
+        { id: 'create-user', name: 'Create User', method: 'POST', pathTemplate: '/users', readOnly: false },
+      ],
+    };
+    const tools = createConnectorTools(
+      /** @type {any} */ ({
+        getStore: () => ({
+          get: (/** @type {string} */ id) => (id === 'demo' ? mockConn : null),
+          resolveEffective: (/** @type {any} */ c) => c,
+        }),
+        getHttpClient: () => ({
+          executeRequest: async (/** @type {any} */ req) => {
+            seenQueries.push({ ...req.query });
+            const offset = Number(req.query?.offset ?? 0);
+            const items = offset === 0 ? [{ id: 1 }, { id: 2 }] : [{ id: 3 }];
+            return { ok: true, status: 200, bytes: 32, headers: {}, body: { items } };
+          },
+        }),
+        getOAuth: () => ({}),
+        getRateLimiter: () => ({ consume: () => ({ allowed: true }) }),
+        getSettings: () => ({ readOnly: false, maxResponseBytes: 65_536 }),
+        getReadOnly: () => false,
+        getBlockedLocalPorts: () => [8933],
+      })
+    );
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    const filtered = /** @type {any} */ (
+      await byName.get('connection_action_list')?.handler({ connectionId: 'demo', query: 'inv' }, { isLocalhost: true })
+    );
+    assert.equal(filtered.count, 1);
+    assert.equal(filtered.actions[0].id, 'list-invoices');
+
+    const paged = /** @type {any} */ (
+      await byName.get('connection_paginate')?.handler(
+        {
+          connectionId: 'demo',
+          path: '/items',
+          nextMode: 'offset_limit',
+          pageSize: 2,
+          itemsField: 'items',
+          maxPages: 3,
+        },
+        { isLocalhost: true }
+      )
+    );
+    assert.equal(paged.pageCount, 2);
+    assert.equal(paged.hasMore, false);
+    assert.deepEqual(paged.items, [{ id: 1 }, { id: 2 }, { id: 3 }]);
+    assert.deepEqual(seenQueries, [
+      { offset: 0, limit: 2 },
+      { offset: 2, limit: 2 },
+    ]);
+  });
 });

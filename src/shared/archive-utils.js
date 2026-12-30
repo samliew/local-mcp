@@ -620,9 +620,10 @@ function isWithinRoot(rootRealPath, candidatePath) {
  *
  * @param {string} stagingDir
  * @param {number} maxTotalBytes
+ * @param {((entry: ArchiveEntryInfo) => { blocked: boolean, reason?: string } | void)} [validateEntry]
  * @returns {Promise<{ files: string[], totalBytes: number }>}
  */
-async function verifyExtractedTree(stagingDir, maxTotalBytes) {
+async function verifyExtractedTree(stagingDir, maxTotalBytes, validateEntry) {
   const stagingReal = await realpath(stagingDir);
   /** @type {string[]} */
   const files = [];
@@ -651,6 +652,14 @@ async function verifyExtractedTree(stagingDir, maxTotalBytes) {
         totalBytes += lst.size;
         if (totalBytes > maxTotalBytes) {
           throw new Error(`Archive extraction aborted: extracted bytes exceed ${maxTotalBytes} byte limit.`);
+        }
+        if (validateEntry) {
+          const check = validateEntry({ path: rel, type: 'file', size: lst.size, safe: true });
+          if (check && check.blocked) {
+            throw new Error(
+              `Archive extraction blocked after unpack: ${check.reason || `entry "${rel}" failed validation.`}`
+            );
+          }
         }
         files.push(rel);
       } else {
@@ -955,7 +964,7 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
     }
 
     // 3. Post-extraction tree verification (zero symlinks, zero escapes, actual bytes <= cap).
-    const verified = await verifyExtractedTree(stagingDir, maxTotalBytes);
+    const verified = await verifyExtractedTree(stagingDir, maxTotalBytes, options.validateEntry);
 
     // 4. Merge staged entries into destDir without wiping unrelated files in existing subdirectories.
     const mergeDir = async (/** @type {string} */ srcDir, /** @type {string} */ dstDir) => {

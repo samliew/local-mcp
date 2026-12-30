@@ -146,7 +146,9 @@ test('Phase 9: automation authoring MCP tools validate, create, update, configur
   assert.equal(createRes.structuredContent.ok, true);
 
   const whRes = /** @type {any} */ (
-    await byName.get('automation_webhook_configure')?.handler({ workflowId: 'daily-check', enabled: true }, {})
+    await byName
+      .get('automation_webhook_configure')
+      ?.handler({ workflowId: 'daily-check', enabled: true }, { isLocalhost: true })
   );
   assert.equal(whRes.structuredContent.webhook.enabled, true);
 

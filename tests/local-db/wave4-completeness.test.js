@@ -176,4 +176,95 @@ describe('local-db wave4 completeness', () => {
     assert.equal(del.deleted, true);
     await store._settingsStore.save();
   });
+
+  it('exports tsv, jsonl, and neutralises formula injection when escapeFormulas is enabled', async (t) => {
+    const dir = await createTempDir('lmcp-db-exp2-', t);
+    const dbFile = path.join(dir, 'exp2.sqlite');
+    createSqliteFixture(dbFile, [
+      'CREATE TABLE rows_t (id INTEGER PRIMARY KEY, val TEXT);',
+      `INSERT INTO rows_t (id, val) VALUES (1, '=SUM(A1:A2)');`,
+      `INSERT INTO rows_t (id, val) VALUES (2, '+cmd');`,
+    ]);
+    const store = await makeTempStore(dir);
+    store.upsert({ id: 'exp2-db', name: 'Exp2', driver: 'sqlite', filePath: dbFile, enabled: true });
+    const tools = createDbTools({
+      getStore: () => store,
+      getReadOnly: () => false,
+      getFolderMounts: () => /** @type {any} */ (makeFakeMounts(dir)),
+      getFolderReadOnly: () => false,
+    });
+    const exportTool = tools.find((x) => x.name === 'db_export');
+    assert.ok(exportTool);
+    const ctx = { scopes: ['db:read', 'db:write'], isLocalhost: true };
+
+    await exportTool.handler(
+      {
+        connectionId: 'exp2-db',
+        sql: 'SELECT id, val FROM rows_t ORDER BY id',
+        mount: 'tmp',
+        path: 'out.tsv',
+        format: 'tsv',
+      },
+      ctx
+    );
+    const tsv = await fs.readFile(path.join(dir, 'out.tsv'), 'utf8');
+    assert.ok(tsv.includes("1\t'=SUM(A1:A2)"));
+    assert.ok(tsv.includes("2\t'+cmd"));
+
+    await exportTool.handler(
+      {
+        connectionId: 'exp2-db',
+        sql: 'SELECT id, val FROM rows_t ORDER BY id',
+        mount: 'tmp',
+        path: 'out.jsonl',
+        format: 'jsonl',
+      },
+      ctx
+    );
+    const jsonlLines = (await fs.readFile(path.join(dir, 'out.jsonl'), 'utf8')).trim().split('\n');
+    assert.equal(jsonlLines.length, 2);
+    assert.deepEqual(JSON.parse(jsonlLines[0]), { id: 1, val: '=SUM(A1:A2)' });
+    await store._settingsStore.save();
+  });
+
+  it('persists savedQueries via savedQueryStore and enforces fail-closed scopes with wildcard support on write run', async (t) => {
+    const dir = await createTempDir('lmcp-db-sq-sec-', t);
+    const dbFile = path.join(dir, 'sqsec.sqlite');
+    createSqliteFixture(dbFile, ['CREATE TABLE t (id INTEGER PRIMARY KEY);']);
+    const store = await makeTempStore(dir);
+    store.upsert({ id: 'w-db', name: 'W DB', driver: 'sqlite', filePath: dbFile, enabled: true, allowWrites: true });
+    /** @type {any[]} */
+    let persisted = [];
+    const savedQueryStore = {
+      load: () => persisted,
+      save: async (/** @type {any[]} */ q) => {
+        persisted = q;
+      },
+    };
+    const tools = createDbTools({ getStore: () => store, getReadOnly: () => false, savedQueryStore });
+    const byName = (/** @type {string} */ n) => /** @type {any} */ (tools.find((x) => x.name === n));
+    await byName('db_saved_query_save').handler(
+      { id: 'ins_row', name: 'Insert', connectionId: 'w-db', sql: 'INSERT INTO t (id) VALUES (1)' },
+      { isLocalhost: true, scopes: ['db:write'] }
+    );
+    assert.equal(persisted.length, 1);
+
+    // Missing scopes must fail closed for write saved query
+    await assert.rejects(
+      () =>
+        byName('db_saved_query_run').handler(
+          { id: 'ins_row' },
+          { isLocalhost: true, requestApproval: async () => ({ approved: true }) }
+        ),
+      /db:write/
+    );
+
+    // Wildcard '*' scope must be accepted
+    const ok = await byName('db_saved_query_run').handler(
+      { id: 'ins_row' },
+      { isLocalhost: true, scopes: ['*'], requestApproval: async () => ({ approved: true }) }
+    );
+    assert.equal(ok.ok, true);
+    await store._settingsStore.save();
+  });
 });

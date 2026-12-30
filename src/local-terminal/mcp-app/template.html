@@ -11,6 +11,13 @@
         gap: 6px;
         margin-top: 8px;
       }
+      .cmd-bar-flush {
+        margin-top: 0;
+        margin-bottom: 8px;
+      }
+      .mb-8 {
+        margin-bottom: 8px;
+      }
       .cmd-bar input[type='text'] {
         flex: 1;
         min-width: 0;
@@ -80,7 +87,7 @@
 
       <section id="panel-output" class="hidden" role="tabpanel" aria-labelledby="tab-btn-output">
         <div class="card">
-          <div class="row-between" style="margin-bottom: 8px">
+          <div class="row-between mb-8">
             <div class="row">
               <label for="session-select">Session:</label>
               <select id="session-select"></select>
@@ -91,7 +98,7 @@
               <button id="btn-read-output" class="sm" type="button" disabled>Reload</button>
             </div>
           </div>
-          <div class="cmd-bar" style="margin-top: 0; margin-bottom: 8px">
+          <div class="cmd-bar cmd-bar-flush">
             <input
               id="input-search-scrollback"
               type="search"
@@ -133,7 +140,7 @@
       <section id="panel-exec" class="hidden" role="tabpanel" aria-labelledby="tab-btn-exec">
         <div class="card">
           <h2>Run One-Shot Command</h2>
-          <div class="cmd-bar" style="margin-top: 0; margin-bottom: 8px">
+          <div class="cmd-bar cmd-bar-flush">
             <input
               id="input-exec"
               type="text"

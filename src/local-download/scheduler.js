@@ -215,12 +215,13 @@ export class DownloadScheduler {
    */
   async applySchedule(input, opts = {}) {
     const normalized = validateDownloadSchedule(input);
-    this.stop();
-    this._schedule = normalized;
 
     if (opts.persist !== false && this._onPersist) {
       await this._onPersist({ ...normalized });
     }
+
+    this.stop();
+    this._schedule = normalized;
 
     if (normalized.enabled && normalized.startHour !== null && normalized.endHour !== null) {
       const startCron = `0 ${normalized.startHour} * * *`;

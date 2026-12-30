@@ -243,14 +243,26 @@ export function createX11InputBackend(opts = {}) {
       api.fakeButton(btnNum, phase === 'down');
       api.flush();
     },
-    /** @param {number} notches */
-    async mouseScroll(notches) {
+    /**
+     * @param {number} notches
+     * @param {number} [deltaX=0]
+     */
+    async mouseScroll(notches, deltaX = 0) {
       const api = await ensureBindings();
-      const count = Math.abs(Math.trunc(notches));
-      const btnNum = notches >= 0 ? 4 : 5;
-      for (let i = 0; i < count; i += 1) {
-        api.fakeButton(btnNum, true);
-        api.fakeButton(btnNum, false);
+      const countY = Math.abs(Math.trunc(notches));
+      const btnY = notches >= 0 ? 4 : 5;
+      for (let i = 0; i < countY; i += 1) {
+        api.fakeButton(btnY, true);
+        api.fakeButton(btnY, false);
+      }
+      const countX = Math.abs(Math.trunc(deltaX));
+      if (countX > 0) {
+        // X11 horizontal wheel buttons: 6 = scroll left (deltaX < 0), 7 = scroll right (deltaX > 0).
+        const btnX = deltaX < 0 ? 6 : 7;
+        for (let i = 0; i < countX; i += 1) {
+          api.fakeButton(btnX, true);
+          api.fakeButton(btnX, false);
+        }
       }
       api.flush();
     },

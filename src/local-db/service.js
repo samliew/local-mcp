@@ -6,6 +6,10 @@
  * plus lazy-loaded PostgreSQL (`pg`) and MySQL (`mysql2`), with encrypted credential
  * isolation, `sql-guard`, `blockedTables`, `redactedColumns`, and bounded `local-folder` exports.
  */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { scrubSecretsDeep } from '../shared/audit-log.js';
 import { createTtlCache } from '../shared/cache.js';
@@ -109,6 +113,31 @@ export class LocalDbService extends McpServiceBase {
             onChanged: notifyChange,
           }));
 
+    const savedQueriesPath =
+      this._settingsStore && typeof (/** @type {any} */ (this._settingsStore).filePath) === 'string'
+        ? path.join(path.dirname(/** @type {any} */ (this._settingsStore).filePath), 'db-saved-queries.json')
+        : null;
+    const savedQueryStore = savedQueriesPath
+      ? {
+          load: () => {
+            try {
+              if (!fs.existsSync(savedQueriesPath)) return [];
+              const parsed = JSON.parse(fs.readFileSync(savedQueriesPath, 'utf8'));
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          },
+          save: async (/** @type {Array<Record<string, unknown>>} */ queries) => {
+            const dir = path.dirname(savedQueriesPath);
+            await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+            const tmp = `${savedQueriesPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+            await fsp.writeFile(tmp, JSON.stringify(queries, null, 2), { encoding: 'utf8', mode: 0o600 });
+            await fsp.rename(tmp, savedQueriesPath);
+          },
+        }
+      : null;
+
     for (const t of createDbTools({
       getStore: () => this._connectionStore,
       getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
@@ -117,6 +146,7 @@ export class LocalDbService extends McpServiceBase {
       getFolderMounts: this._getFolderMounts,
       getFolderReadOnly: this._getFolderReadOnly,
       schemaCache: this._schemaCache,
+      savedQueryStore,
       onMetric: (kind) => {
         if (kind === 'query') this._telemetry.queriesRun += 1;
         else if (kind === 'write') this._telemetry.writesExecuted += 1;

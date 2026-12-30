@@ -192,6 +192,8 @@ export function renderTerminalDashboardView(state) {
               globalReadOnly: Boolean(state.globalReadOnly),
               statusLabel: effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'PROTECTED' : 'STANDARD',
               statusClass: effectiveRo ? 'status-warn' : state.approvalRequired ? 'status-ok' : 'status-info',
+              roOffLabel: state.approvalRequired ? 'PROTECTED' : 'STANDARD',
+              roOffClass: state.approvalRequired ? 'status-ok' : 'status-info',
               detailText: `Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Active Tools: ${availableCount}`,
               toggleTooltip:
                 'Toggle Read-Only mode for Local Terminal (blocks creating, editing, and running commands).',
@@ -278,10 +280,10 @@ export function renderTerminalDashboardView(state) {
                     <span class="toggle-title">Persist Sessions Across Restarts</span>
                     <span class="switch"><input id="set-term-persist" type="checkbox" role="switch" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
+                  <div id="term-persist-desc" class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
                   ${
                     state.persistSessionsAcrossRestarts
-                      ? '<div class="controls mt-4"><button type="button" class="btn danger" id="btn-term-stop-persistent">Stop All Persistent Shells</button></div>'
+                      ? '<div class="controls mt-8"><button type="button" class="btn danger" id="btn-term-stop-persistent" aria-describedby="term-persist-desc">Stop All Persistent Shells</button></div>'
                       : ''
                   }
                 </div>
@@ -368,7 +370,7 @@ export function renderTerminalDashboardView(state) {
             </div>
           </div>
           <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>
-          <div id="term-host-metrics" class="terminal-metrics-strip" aria-live="polite">CPU — · Memory — · Disk — · Load —</div>
+          <div id="term-host-metrics" class="terminal-metrics-strip">CPU — · Memory — · Disk — · Load —</div>
         </div>
       </details>
     </div>
@@ -875,7 +877,7 @@ export function renderTerminalDashboardView(state) {
       ctrlCBtn.dataset.bound = '1';
       ctrlCBtn.addEventListener('click', () => {
         if (!activeSid) return;
-        window.lmcpPostJson('/api/terminal/input', { id: activeSid, data: '\x03' }).catch((err) => {
+        window.lmcpPostJson('/api/terminal/input', { id: activeSid, data: '\\x03' }).catch((err) => {
           if (typeof window.showToast === 'function') {
             window.showToast('Ctrl+C failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }

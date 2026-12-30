@@ -73,7 +73,7 @@ export const WorkflowWebhookSchema = z.object({
   allowUnattendedWrite: z.boolean().default(false),
   maxPayloadBytes: z.number().int().min(1024).max(262_144).default(65_536),
   maxSkewSeconds: z.number().int().min(30).max(3600).default(300),
-  requireTimestamp: z.boolean().default(true),
+  requireTimestamp: z.boolean().optional(),
   notifyOn: z.enum(['never', 'failure', 'always']).default('failure'),
 });
 

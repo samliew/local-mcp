@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { access, lstat, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { PDFDocument } from 'pdf-lib';
 import { z } from 'zod';
 import { runCpuTask } from '../../shared/worker-pool.js';
 import { checkSecretGuard } from '../secret-guard.js';
@@ -16,7 +15,7 @@ const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NO
  * Runs a PDF worker task with a 15 s timeout and caller `AbortSignal` forwarding.
  *
  * @template T
- * @param {'pdfInspectForm' | 'pdfFillForm' | 'pdfMerge' | 'pdfStamp'} task
+ * @param {'pdfInspectForm' | 'pdfFillForm' | 'pdfMerge' | 'pdfStamp' | 'pdfSplit'} task
  * @param {unknown} payload
  * @param {Array<ArrayBuffer>} transferList
  * @param {AbortSignal} [signal]
@@ -41,7 +40,7 @@ async function runPdfWorker(task, payload, transferList, signal) {
   signal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
-    return await runCpuTask(task, payload, { signal: taskAc.signal, transferList });
+    return await runCpuTask(/** @type {any} */ (task), payload, { signal: taskAc.signal, transferList });
   } catch (err) {
     if (cancelled || signal?.aborted) {
       throw new Error('Request cancelled.');
@@ -605,55 +604,23 @@ export function createPdfTools() {
           await fh.close();
         }
 
-        const srcDoc = await PDFDocument.load(srcBytes, { ignoreEncryption: false });
-        const totalPages = srcDoc.getPageCount();
-        /** @type {number[]} */
-        const selectedPages = [];
-
-        if (pagesArg) {
-          for (const rawPart of pagesArg.split(',')) {
-            const part = rawPart.trim();
-            if (!part) continue;
-            const rangeMatch = /^(\d+)-(\d+)$/.exec(part);
-            if (rangeMatch) {
-              const a = Number(rangeMatch[1]);
-              const b = Number(rangeMatch[2]);
-              if (a < 1 || b < a || b > totalPages) {
-                throw new Error(`Invalid page range "${part}" for PDF with ${totalPages} page(s).`);
-              }
-              for (let p = a; p <= b; p++) selectedPages.push(p);
-            } else if (/^\d+$/.test(part)) {
-              const p = Number(part);
-              if (p < 1 || p > totalPages) {
-                throw new Error(`Page ${p} is out of range for PDF with ${totalPages} page(s).`);
-              }
-              selectedPages.push(p);
-            } else {
-              throw new Error(`Invalid page specification "${part}". Use formats like "1-3" or "1,3,5-7".`);
-            }
-          }
-        } else {
-          const start = startPageArg ?? 1;
-          const end = endPageArg ?? totalPages;
-          if (start < 1 || end < start || end > totalPages) {
-            throw new Error(`Invalid page range ${start}-${end} for PDF with ${totalPages} page(s).`);
-          }
-          for (let p = start; p <= end; p++) selectedPages.push(p);
-        }
-
-        if (selectedPages.length === 0) {
-          throw new Error('No pages selected to split.');
-        }
-
-        const outDoc = await PDFDocument.create();
-        const copied = await outDoc.copyPages(
-          srcDoc,
-          selectedPages.map((p) => p - 1)
-        );
-        for (const page of copied) {
-          outDoc.addPage(page);
-        }
-        const outBytes = await outDoc.save();
+        const srcCopy = new Uint8Array(srcBytes.byteLength);
+        srcCopy.set(srcBytes);
+        const splitRes =
+          /** @type {{ buffer: Uint8Array, sourcePages: number, pageCount: number, pages: number[] }} */ (
+            await runPdfWorker(
+              'pdfSplit',
+              {
+                buffer: srcCopy.buffer,
+                pages: pagesArg,
+                startPage: startPageArg,
+                endPage: endPageArg,
+              },
+              [srcCopy.buffer],
+              ctx?.signal
+            )
+          );
+        const outBytes = splitRes.buffer instanceof Uint8Array ? splitRes.buffer : new Uint8Array(splitRes.buffer);
         await writeBytesAtomically(dest.absPath, outBytes);
 
         return {
@@ -661,9 +628,9 @@ export function createPdfTools() {
           mount: dest.mount.name,
           path: dest.relPath,
           sizeBytes: outBytes.byteLength,
-          sourcePages: totalPages,
-          pageCount: selectedPages.length,
-          pages: selectedPages,
+          sourcePages: splitRes.sourcePages,
+          pageCount: splitRes.pageCount,
+          pages: splitRes.pages,
         };
       },
     },

@@ -67,7 +67,7 @@ import { z } from 'zod';
 import { LruCache } from '../../shared/perf.js';
 import { processRegistry } from '../../shared/process-registry.js';
 import { runCpuTask } from '../../shared/worker-pool.js';
-import { checkSecretGuard } from '../secret-guard.js';
+import { checkSecretGuard, SECRET_GUARD_IGNORE_GLOBS } from '../secret-guard.js';
 
 const AST_WORKER_MIN_FILES = 6;
 const AST_WORKER_CHUNK_SIZE = 25;
@@ -148,37 +148,8 @@ export async function searchWithRipgrep(opts) {
     args.push('--glob', `!**/${dir}/**`);
   }
   if (opts.secretGuardEnabled !== false) {
-    for (const pat of [
-      '!**/.ssh/**',
-      '!**/.gnupg/**',
-      '!**/.kube/config',
-      '!**/.docker/config.json',
-      '!**/.aws/credentials',
-      '!**/.aws/config',
-      '!**/*.pem',
-      '!**/*.key',
-      '!**/*.pfx',
-      '!**/*.p12',
-      '!**/*.kdbx',
-      '!**/*.jks',
-      '!**/*.ppk',
-      '!**/*.p8',
-      '!**/*.ovpn',
-      '!**/*.der',
-      '!**/id_rsa',
-      '!**/id_ed25519',
-      '!**/id_ecdsa',
-      '!**/id_dsa',
-      '!**/.npmrc',
-      '!**/.netrc',
-      '!**/.pypirc',
-      '!**/.git-credentials',
-      '!**/.envrc',
-      '!**/.htpasswd',
-      '!**/.env',
-      '!**/.env.*',
-    ]) {
-      args.push('--iglob', pat);
+    for (const pat of SECRET_GUARD_IGNORE_GLOBS) {
+      args.push('--iglob', `!${pat}`);
     }
   }
   args.push('--', opts.query, '.');

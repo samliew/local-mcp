@@ -533,15 +533,19 @@ export async function closeDuckDbPools() {
 }
 
 /**
- * Reads all rows from a DuckDB query into normalised JS objects.
+ * Reads rows from a DuckDB query into normalised JS objects, streaming with early cap
+ * via `connection.stream()` when available and falling back to `runAndReadAll()`.
  *
  * @param {any} connection
  * @param {string} sql
  * @param {unknown[]} [params]
+ * @param {number} [timeoutMs]
+ * @param {number} [maxRows]
  * @returns {Promise<{ columns: string[], rows: Array<Record<string, unknown>> }>}
  */
-async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) {
+async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000, maxRows = Infinity) {
   const boundedTimeout = Math.max(1000, Math.min(60_000, Math.round(timeoutMs || 10_000)));
+  const rowCap = Number.isFinite(maxRows) && maxRows > 0 ? Math.floor(maxRows) : Infinity;
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -551,12 +555,76 @@ async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) 
       // Ignore interrupt errors on already-closed connections.
     }
   }, boundedTimeout);
-  let reader;
   try {
-    reader =
+    if (typeof connection.stream === 'function') {
+      const result =
+        Array.isArray(params) && params.length > 0
+          ? await connection.stream(sql, params)
+          : await connection.stream(sql);
+      const columns = typeof result?.columnNames === 'function' ? result.columnNames().map(String) : [];
+      /** @type {Array<Record<string, unknown>>} */
+      const rows = [];
+      if (typeof result?.fetchChunk === 'function') {
+        try {
+          while (rows.length < rowCap) {
+            const chunk = await result.fetchChunk();
+            if (!chunk || !chunk.rowCount) break;
+            const rawChunkRows = typeof chunk.getRows === 'function' ? chunk.getRows() : [];
+            for (const arr of rawChunkRows) {
+              if (rows.length >= rowCap) break;
+              /** @type {Record<string, unknown>} */
+              const clean = {};
+              for (let i = 0; i < columns.length; i += 1) {
+                clean[columns[i]] = normaliseCell(arr[i]);
+              }
+              rows.push(clean);
+            }
+          }
+          return { columns, rows };
+        } finally {
+          if (typeof result.closeSync === 'function') {
+            try {
+              result.closeSync();
+            } catch {
+              // Ignore closeSync errors on already-closed result streams.
+            }
+          }
+        }
+      }
+      if (result && Symbol.asyncIterator in result) {
+        for await (const rawRow of result) {
+          if (rows.length >= rowCap) break;
+          /** @type {Record<string, unknown>} */
+          const clean = {};
+          for (const col of columns) {
+            clean[col] = normaliseCell(rawRow[col]);
+          }
+          rows.push(clean);
+        }
+        return { columns, rows };
+      }
+    }
+    const reader =
       Array.isArray(params) && params.length > 0
         ? await connection.runAndReadAll(sql, params)
         : await connection.runAndReadAll(sql);
+    const columns = typeof reader.columnNames === 'function' ? reader.columnNames().map(String) : [];
+    const rawRows =
+      typeof reader.getRowObjectsJS === 'function'
+        ? reader.getRowObjectsJS()
+        : typeof reader.getRowObjects === 'function'
+          ? reader.getRowObjects()
+          : [];
+    const bounded = Number.isFinite(rowCap) ? rawRows.slice(0, rowCap) : rawRows;
+    const rows = bounded.map((/** @type {Record<string, unknown>} */ rawRow) => {
+      /** @type {Record<string, unknown>} */
+      const clean = {};
+      for (const col of columns) {
+        clean[col] = normaliseCell(rawRow[col]);
+      }
+      return clean;
+    });
+    return { columns, rows };
   } catch (err) {
     if (timedOut) {
       throw new Error(`DuckDB query timed out after ${boundedTimeout}ms.`);
@@ -565,22 +633,6 @@ async function runDuckDbQuery(connection, sql, params = [], timeoutMs = 10_000) 
   } finally {
     clearTimeout(timer);
   }
-  const columns = typeof reader.columnNames === 'function' ? reader.columnNames().map(String) : [];
-  const rawRows =
-    typeof reader.getRowObjectsJS === 'function'
-      ? reader.getRowObjectsJS()
-      : typeof reader.getRowObjects === 'function'
-        ? reader.getRowObjects()
-        : [];
-  const rows = rawRows.map((/** @type {Record<string, unknown>} */ rawRow) => {
-    /** @type {Record<string, unknown>} */
-    const clean = {};
-    for (const col of columns) {
-      clean[col] = normaliseCell(rawRow[col]);
-    }
-    return clean;
-  });
-  return { columns, rows };
 }
 
 /**
@@ -694,10 +746,9 @@ export async function queryDuckDb(conn, sql, params, maxRows, opts = {}) {
     const cleanSql = sql.trim().replace(/;+\s*$/, '');
     const strippedLead = cleanSql.replace(/^(?:\s|--[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)+/, '');
     const isSelectLike = /^(?:SELECT|WITH)\b/i.test(strippedLead);
-    const boundedSql = isSelectLike
-      ? `SELECT * FROM (${cleanSql}\n) AS _lmcp_q LIMIT ${Math.max(1, Math.round(maxRows)) + 1}`
-      : cleanSql;
-    const res = await runDuckDbQuery(connection, boundedSql, params, conn.timeoutMs);
+    const rowLimit = Math.max(1, Math.round(maxRows)) + 1;
+    const boundedSql = isSelectLike ? `SELECT * FROM (${cleanSql}\n) AS _lmcp_q LIMIT ${rowLimit}` : cleanSql;
+    const res = await runDuckDbQuery(connection, boundedSql, params, conn.timeoutMs, rowLimit);
     const truncated = res.rows.length > maxRows;
     return {
       columns: res.columns,

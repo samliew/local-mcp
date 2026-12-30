@@ -10,6 +10,7 @@ import { AuditLog } from '../../src/shared/audit-log.js';
 import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
 import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
 import { createTempDir, waitFor } from '../helpers/test-utils.js';
+import { buildTestZip } from '../helpers/zip.js';
 
 /** @param {Record<string, any>} [initial] */
 function createMockMdmHarness(initial = {}) {
@@ -325,37 +326,8 @@ describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
 
     // Create a minimal valid stored ZIP archive on disk
     const zipPath = path.join(dlDir, 'bundle.zip');
-    const fileName = Buffer.from('hello.txt', 'utf8');
     const fileData = Buffer.from('hello world', 'utf8');
-    const lfh = Buffer.alloc(30 + fileName.length);
-    lfh.writeUInt32LE(0x04034b50, 0);
-    lfh.writeUInt16LE(20, 4);
-    lfh.writeUInt32LE(0x0d4a1185, 14);
-    lfh.writeUInt32LE(fileData.length, 18);
-    lfh.writeUInt32LE(fileData.length, 22);
-    lfh.writeUInt16LE(fileName.length, 26);
-    fileName.copy(lfh, 30);
-
-    const cdh = Buffer.alloc(46 + fileName.length);
-    cdh.writeUInt32LE(0x02014b50, 0);
-    cdh.writeUInt16LE(20, 4);
-    cdh.writeUInt16LE(20, 6);
-    cdh.writeUInt32LE(0x0d4a1185, 16);
-    cdh.writeUInt32LE(fileData.length, 20);
-    cdh.writeUInt32LE(fileData.length, 24);
-    cdh.writeUInt16LE(fileName.length, 28);
-    cdh.writeUInt32LE(0, 42);
-    fileName.copy(cdh, 46);
-
-    const cdOffset = lfh.length + fileData.length;
-    const eocd = Buffer.alloc(22);
-    eocd.writeUInt32LE(0x06054b50, 0);
-    eocd.writeUInt16LE(1, 8);
-    eocd.writeUInt16LE(1, 10);
-    eocd.writeUInt32LE(cdh.length, 12);
-    eocd.writeUInt32LE(cdOffset, 16);
-
-    await writeFile(zipPath, Buffer.concat([lfh, fileData, cdh, eocd]));
+    await writeFile(zipPath, buildTestZip([{ name: 'hello.txt', data: fileData }]));
 
     const approvalQueue = new ApprovalQueue();
     const harness = createMockMdmHarness({

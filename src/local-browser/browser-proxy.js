@@ -944,7 +944,7 @@ export class AuthProxyServer {
     };
   }
 
-  async _buildInjectedTools(isLocalhost = false) {
+  async _buildInjectedTools(_isLocalhost = false) {
     /** @type {Array<Record<string, unknown>>} */
     const injected = [
       BROWSER_OPEN_MONITOR_TOOL,
@@ -953,9 +953,6 @@ export class AuthProxyServer {
       BROWSER_SCREENSHOT_DIFF_TOOL,
       ...BROWSER_STATE_RECIPE_TOOL_DEFS,
     ];
-    if (isLocalhost) {
-      injected.push(BROWSER_APP_DECIDE_APPROVAL_TOOL, BROWSER_APP_SET_READ_ONLY_TOOL);
-    }
     if (this._browserAgent) {
       injected.push(
         BROWSER_BATCH_STEPS_TOOL,
@@ -1113,7 +1110,7 @@ export class AuthProxyServer {
       await this._handleRequestInner(req, res);
     } catch (err) {
       const activeToken = this._getActiveToken();
-      const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      const msg = redactInlineCredentials(redactToken(err instanceof Error ? err.message : String(err), activeToken));
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 500, { error: 'Internal proxy error', detail: msg });
       } else if (!res.writableEnded && !res.destroyed) {
@@ -1240,7 +1237,7 @@ export class AuthProxyServer {
             statusCode: status,
             durationMs: Date.now() - startedAt,
             outcome: 'error',
-            note: redactToken(err instanceof Error ? err.message : String(err), activeToken),
+            note: redactInlineCredentials(redactToken(err instanceof Error ? err.message : String(err), activeToken)),
           },
           activeToken
         );
@@ -1398,7 +1395,9 @@ export class AuthProxyServer {
             ? approvalItems.map((item) => ({
                 toolName: item.toolName,
                 args: item.args ?? null,
-                argsSummary: item.argsSummary ? redactToken(item.argsSummary, activeToken) : rpcInfo.argsSummary,
+                argsSummary: item.argsSummary
+                  ? redactInlineCredentials(redactToken(item.argsSummary, activeToken))
+                  : rpcInfo.argsSummary,
               }))
             : (decision.approvalTools && decision.approvalTools.length > 0
                 ? decision.approvalTools
@@ -1966,7 +1965,7 @@ export class AuthProxyServer {
 
         const handleStreamError = (/** @type {Error} */ streamErr) => {
           cleanupInFlight();
-          const msg = redactToken(streamErr.message, activeToken);
+          const msg = redactInlineCredentials(redactToken(streamErr.message, activeToken));
           recordAudit(`Upstream stream error: ${msg}`);
           if (!res.writableEnded) {
             res.end();
@@ -2198,7 +2197,7 @@ export class AuthProxyServer {
       if (currentEntry.abortedByControl) {
         return;
       }
-      const message = redactToken(err.message, activeToken);
+      const message = redactInlineCredentials(redactToken(err.message, activeToken));
       if (!res.headersSent) {
         sendJson(res, 502, { error: 'Upstream Playwright MCP unavailable', detail: message });
       } else if (!res.writableEnded) {
@@ -2515,11 +2514,12 @@ export class AuthProxyServer {
     try {
       upstream = await executeAttempt(mappedSessionId);
 
+      const initCacheKey = this._deriveInitCacheKey(req, clientIp);
       // Transparent stale-session recovery on 400/404 "Session not found"
       if (
         this._isSessionRecoveryEnabled() &&
         clientSessionId &&
-        this._getInitEntry(clientSessionId, mappedSessionId, clientIp) &&
+        this._getInitEntry(clientSessionId, mappedSessionId, initCacheKey) &&
         (upstream.statusCode === 400 || upstream.statusCode === 404) &&
         /session not found/i.test(upstream.body.toString('utf8'))
       ) {
@@ -2528,7 +2528,6 @@ export class AuthProxyServer {
           if (!res.writableEnded) recoverAbort.abort();
         };
         res.once('close', onDisconnect);
-        const initCacheKey = this._deriveInitCacheKey(req, clientIp);
         let newUpstreamSessionId = null;
         try {
           newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, recoverAbort.signal, initCacheKey);
@@ -2638,10 +2637,11 @@ export class AuthProxyServer {
         if (clientSessionId && clientSessionId !== sidStr) {
           this._setBoundedInitEntry(this._sessionInitCache, clientSessionId, initEntry);
         }
-        if (this._clientInitCache.get(clientIp) === pendingInit) {
-          this._clientInitCache.delete(clientIp);
+        const initCacheKey = this._deriveInitCacheKey(req, clientIp);
+        if (this._clientInitCache.get(initCacheKey) === pendingInit) {
+          this._clientInitCache.delete(initCacheKey);
         }
-        this._setBoundedInitEntry(this._clientInitCache, clientIp, initEntry);
+        this._setBoundedInitEntry(this._clientInitCache, initCacheKey, initEntry);
       }
     }
 
@@ -2883,7 +2883,8 @@ export class AuthProxyServer {
           path: rawUrl,
           rpcMethod,
           toolName: null,
-          argsSummary: typeof params.uri === 'string' ? redactToken(params.uri, activeToken) : '',
+          argsSummary:
+            typeof params.uri === 'string' ? redactInlineCredentials(redactToken(params.uri, activeToken)) : '',
           statusCode: 202,
           durationMs,
           outcome: 'error' in rpcResponse ? 'error' : 'allowed',
@@ -2930,7 +2931,8 @@ export class AuthProxyServer {
         path: rawUrl,
         rpcMethod,
         toolName: null,
-        argsSummary: typeof params.uri === 'string' ? redactToken(params.uri, activeToken) : '',
+        argsSummary:
+          typeof params.uri === 'string' ? redactInlineCredentials(redactToken(params.uri, activeToken)) : '',
         statusCode: 200,
         durationMs,
         outcome: 'error' in rpcResponse ? 'error' : 'allowed',
@@ -2981,7 +2983,7 @@ export class AuthProxyServer {
       requestedAt: item.requestedAt,
       expiresAt: item.expiresAt,
       remainingMs: item.remainingMs,
-      argsSummary: redactToken(String(item.argsSummary ?? ''), activeToken),
+      argsSummary: redactInlineCredentials(redactToken(String(item.argsSummary ?? ''), activeToken)),
     }));
     const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
 
@@ -3532,17 +3534,18 @@ export class AuthProxyServer {
         timeoutMs: upstreamTimeoutMs,
       });
 
+      const initCacheKey = this._deriveInitCacheKey(req, clientIp);
       if (
         this._isSessionRecoveryEnabled() &&
         clientSessionId &&
-        this._getInitEntry(clientSessionId, activeUpstreamSession, clientIp) &&
+        this._getInitEntry(clientSessionId, activeUpstreamSession, initCacheKey) &&
         (resp.statusCode === 400 || resp.statusCode === 404) &&
         /session not found/i.test(resp.body.toString('utf8'))
       ) {
         const newUpstreamSessionId = await this._recoverUpstreamSession(
           clientSessionId,
           abortController.signal,
-          clientIp
+          initCacheKey
         );
         if (newUpstreamSessionId) {
           if (activeToken && !verifyToken(activeToken, this._getActiveToken())) {
@@ -3703,7 +3706,7 @@ export class AuthProxyServer {
         activeToken
       );
     } catch (err) {
-      const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      const msg = redactInlineCredentials(redactToken(err instanceof Error ? err.message : String(err), activeToken));
       const errPayload = {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,

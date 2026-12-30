@@ -105,11 +105,13 @@ export class TelemetryTracker {
    * @param {TelemetryOutcome | null} [outcome]
    */
   recordRequest(durationMs, toolName = null, outcome = null) {
-    const clean = Math.min(0x7fffffff, Math.max(0, Math.round(durationMs)));
-    this._latencies[this._latencyWriteIdx] = clean;
-    this._latencyWriteIdx = (this._latencyWriteIdx + 1) % this.maxLatencySamples;
-    if (this._latencyCount < this.maxLatencySamples) {
-      this._latencyCount++;
+    if (Number.isFinite(durationMs)) {
+      const clean = Math.min(0x7fffffff, Math.max(0, Math.round(durationMs)));
+      this._latencies[this._latencyWriteIdx] = clean;
+      this._latencyWriteIdx = (this._latencyWriteIdx + 1) % this.maxLatencySamples;
+      if (this._latencyCount < this.maxLatencySamples) {
+        this._latencyCount++;
+      }
     }
     this._totalRequests++;
     if (outcome) {

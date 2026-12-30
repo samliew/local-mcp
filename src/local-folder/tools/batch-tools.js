@@ -591,7 +591,7 @@ export function createBatchTools() {
       category: 'write',
       requiredScope: 'folder:write',
       description:
-        'Execute sequential mkdir, move, or delete file operations (up to 50 ops) with per-op Undo snapshots. Stops on first error unless continueOnError is true.',
+        'Execute sequential mkdir, move, or non-recursive delete file operations (up to 50 ops) with per-op Undo snapshots. Stops on first error unless continueOnError is true.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
@@ -607,7 +607,6 @@ export function createBatchTools() {
                 mount: { type: 'string' },
                 path: { type: 'string' },
                 destination: { type: 'string' },
-                recursive: { type: 'boolean' },
               },
               required: ['op', 'path'],
             },

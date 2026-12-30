@@ -1,5 +1,6 @@
 // @ts-check
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { isPrivateIpAddress, matchesDomainPattern, resolveAndValidatePublicHost } from './policy-engine.js';
 
@@ -160,7 +161,8 @@ export async function startEgressProxy(options = {}) {
       forwardHeaders.host = parsed.host;
     }
 
-    const upstreamReq = http.request(
+    const requester = parsed.protocol === 'https:' ? https.request : http.request;
+    const upstreamReq = requester(
       {
         host: pinned.address,
         family: pinned.family,
@@ -169,9 +171,13 @@ export async function startEgressProxy(options = {}) {
         path: `${parsed.pathname}${parsed.search}`,
         headers: forwardHeaders,
         timeout: connectTimeoutMs,
+        ...(parsed.protocol === 'https:' ? { servername: parsed.hostname } : {}),
       },
       (upstreamRes) => {
         res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+        res.on('close', () => {
+          if (!upstreamRes.destroyed) upstreamRes.destroy();
+        });
         upstreamRes.pipe(res);
       }
     );
@@ -220,6 +226,7 @@ export async function startEgressProxy(options = {}) {
       return;
     }
 
+    let connected = false;
     const upstream = net.connect({
       host: pinned.address,
       family: pinned.family,
@@ -233,7 +240,9 @@ export async function startEgressProxy(options = {}) {
     upstream.on('close', () => sockets.delete(upstream));
     upstream.on('error', () => {
       if (!netClient.destroyed) {
-        netClient.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        if (!connected) {
+          netClient.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        }
         netClient.destroy();
       }
     });
@@ -243,6 +252,7 @@ export async function startEgressProxy(options = {}) {
         upstream.destroy();
         return;
       }
+      connected = true;
       netClient.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head && head.length > 0) {
         upstream.write(head);

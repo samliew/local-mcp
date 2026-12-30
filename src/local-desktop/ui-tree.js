@@ -192,6 +192,17 @@ async function _queryOsUiTreeUncached(opts = {}) {
   const platform = opts.platform ?? process.platform;
   const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(opts.maxDepth) || 4)));
   const maxNodes = Math.min(500, Math.max(1, Math.floor(Number(opts.maxNodes) || 200)));
+  const windowTitleFilter =
+    typeof opts.windowTitle === 'string' && opts.windowTitle.trim() ? opts.windowTitle.trim() : '';
+  const filterByWindowTitle = (/** @type {any[]} */ roots) => {
+    if (!windowTitleFilter) return roots;
+    const needle = windowTitleFilter.toLowerCase();
+    return roots.filter((r) =>
+      String(r?.name ?? '')
+        .toLowerCase()
+        .includes(needle)
+    );
+  };
   const execFn =
     opts.execFn ??
     ((file, args, execOpts) =>
@@ -203,7 +214,14 @@ async function _queryOsUiTreeUncached(opts = {}) {
     if (platform === 'win32') {
       const ps = [
         'Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;',
-        '$root = [System.Windows.Automation.AutomationElement]::FocusedElement;',
+        '$root = $null;',
+        'if ($env:LMCP_UI_WINDOW_TITLE) {',
+        '  $t = $env:LMCP_UI_WINDOW_TITLE;',
+        '  $top = [System.Windows.Automation.AutomationElement]::RootElement;',
+        '  $wins = $top.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition);',
+        '  foreach ($win in $wins) { if ($win.Current.Name -and $win.Current.Name.IndexOf($t, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $root = $win; break } }',
+        '}',
+        'if (-not $root) { $root = [System.Windows.Automation.AutomationElement]::FocusedElement }',
         'if (-not $root) { $root = [System.Windows.Automation.AutomationElement]::RootElement }',
         `function Walk($el, $d) { if ($d -gt ${maxDepth}) { return $null }`,
         '  $r = $el.Current.BoundingRectangle;',
@@ -221,10 +239,10 @@ async function _queryOsUiTreeUncached(opts = {}) {
         windowsHide: true,
         timeout: 10_000,
         maxBuffer: 2 * 1024 * 1024,
-        env: buildMinimalSubprocessEnv(),
+        env: buildMinimalSubprocessEnv(windowTitleFilter ? { LMCP_UI_WINDOW_TITLE: windowTitleFilter } : {}),
       });
       const parsed = JSON.parse(stdout || '[]');
-      const roots = Array.isArray(parsed) ? parsed : [parsed];
+      const roots = filterByWindowTitle(Array.isArray(parsed) ? parsed : [parsed]);
       return {
         supported: true,
         backend: 'win32-uia',
@@ -235,10 +253,26 @@ async function _queryOsUiTreeUncached(opts = {}) {
     if (platform === 'darwin') {
       const script = [
         'const se = Application("System Events");',
-        'const frontApp = se.applicationProcesses.whose({ frontmost: true })[0];',
-        'let winTitle = "";',
-        'try { winTitle = String(frontApp.windows[0].name() || ""); } catch (e) {}',
-        'JSON.stringify([{ role: "AXWindow", name: winTitle }]);',
+        'const filter = ' + JSON.stringify(windowTitleFilter.toLowerCase()) + ';',
+        'const out = [];',
+        'if (filter) {',
+        '  const procs = se.applicationProcesses();',
+        '  for (const p of procs) {',
+        '    try {',
+        '      const wins = p.windows();',
+        '      for (const w of wins) {',
+        '        const n = String(w.name() || "");',
+        '        if (n.toLowerCase().includes(filter)) out.push({ role: "AXWindow", name: n });',
+        '      }',
+        '    } catch (e) {}',
+        '  }',
+        '} else {',
+        '  const frontApp = se.applicationProcesses.whose({ frontmost: true })[0];',
+        '  let winTitle = "";',
+        '  try { winTitle = String(frontApp.windows[0].name() || ""); } catch (e) {}',
+        '  out.push({ role: "AXWindow", name: winTitle });',
+        '}',
+        'JSON.stringify(out);',
       ].join(' ');
       const { stdout } = await execFn('osascript', ['-l', 'JavaScript', '-e', script], {
         shell: false,
@@ -247,7 +281,7 @@ async function _queryOsUiTreeUncached(opts = {}) {
         env: buildMinimalSubprocessEnv(),
       });
       const parsed = JSON.parse(stdout || '[]');
-      const roots = Array.isArray(parsed) ? parsed : [parsed];
+      const roots = filterByWindowTitle(Array.isArray(parsed) ? parsed : [parsed]);
       return {
         supported: true,
         backend: 'darwin-ax',
@@ -257,23 +291,31 @@ async function _queryOsUiTreeUncached(opts = {}) {
 
     // Linux AT-SPI via python3-pyatspi (graceful fallback on headless environments)
     const py = [
-      'import json, sys',
+      'import json, os, sys',
       'try:',
       '  import pyatspi',
       'except Exception as e:',
       '  print(json.dumps({"supported": False, "reason": f"AT-SPI unavailable: {e}"})); sys.exit(0)',
+      'title_filter = os.environ.get("LMCP_UI_WINDOW_TITLE", "").lower()',
       'desk = pyatspi.Registry.getDesktop(0)',
       'out = []',
       'for app in desk:',
       '  if app is None: continue',
-      '  out.append({"role": app.getRoleName(), "name": app.name or ""})',
+      '  if title_filter:',
+      '    for win in app:',
+      '      if win is None: continue',
+      '      wname = win.name or ""',
+      '      if title_filter in wname.lower():',
+      '        out.append({"role": win.getRoleName(), "name": wname})',
+      '  else:',
+      '    out.append({"role": app.getRoleName(), "name": app.name or ""})',
       'print(json.dumps({"supported": True, "nodes": out}))',
     ].join('\n');
     const { stdout } = await execFn('python3', ['-c', py], {
       shell: false,
       timeout: 8_000,
       maxBuffer: 1024 * 1024,
-      env: buildMinimalSubprocessEnv(),
+      env: buildMinimalSubprocessEnv(windowTitleFilter ? { LMCP_UI_WINDOW_TITLE: windowTitleFilter } : {}),
     });
     const parsed = JSON.parse(stdout || '{"supported":false}');
     if (!parsed.supported) {
@@ -289,7 +331,11 @@ async function _queryOsUiTreeUncached(opts = {}) {
     return {
       supported: true,
       backend: 'linux-atspi',
-      ...sanitizeUiTree(parsed.nodes ?? [], { maxDepth, maxNodes, includeBounds: opts.includeBounds }),
+      ...sanitizeUiTree(filterByWindowTitle(Array.isArray(parsed.nodes) ? parsed.nodes : []), {
+        maxDepth,
+        maxNodes,
+        includeBounds: opts.includeBounds,
+      }),
     };
   } catch (err) {
     return {

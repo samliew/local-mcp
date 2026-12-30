@@ -3821,7 +3821,9 @@
           if (typeof window.showToast === 'function') {
             window.showToast('Toolset profile updated to ' + nextVal, { type: 'success' });
           }
-          if (typeof window.lmcpRefreshView === 'function') {
+          if (typeof window.lmcpRefreshBrowserStatus === 'function') {
+            await window.lmcpRefreshBrowserStatus();
+          } else if (typeof window.lmcpRefreshView === 'function') {
             await window.lmcpRefreshView();
           }
         } catch (err) {

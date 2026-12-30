@@ -326,6 +326,8 @@ export class LocalBrowserMcpOrchestrator {
         browserEngine: this.config.browserEngine,
         cdpEndpoint: this.config.cdpEndpoint,
         allowRemoteCdp: this.config.allowRemoteCdp,
+        blockInternalUrls: Boolean(this.settingsStore.getReadOnly().blockInternalUrls),
+        getPolicy,
         stealthPreset: this.config.stealthPreset,
         storageStatePath: this.config.storageStateName
           ? resolveStorageStatePath(
@@ -455,6 +457,88 @@ export class LocalBrowserMcpOrchestrator {
       );
     });
 
+    /**
+     * Substitutes `{{placeholder}}` templates in recipe step arguments and match specs.
+     *
+     * @param {unknown} value
+     * @param {Record<string, unknown>} params
+     * @returns {unknown}
+     */
+    const substituteRecipeParams = (value, params) => {
+      if (typeof value === 'string') {
+        return value.replace(/\{\{([A-Za-z0-9_.-]+)\}\}/g, (match, key) =>
+          Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : match
+        );
+      }
+      if (Array.isArray(value)) {
+        return value.map((item) => substituteRecipeParams(item, params));
+      }
+      if (value && typeof value === 'object') {
+        /** @type {Record<string, unknown>} */
+        const out = {};
+        for (const [k, v] of Object.entries(value)) {
+          out[k] = substituteRecipeParams(v, params);
+        }
+        return out;
+      }
+      return value;
+    };
+
+    /**
+     * Opens a short-lived loopback MCP session against upstream `@playwright/mcp`
+     * for live storage-state capture and semantic recipe replay.
+     *
+     * @param {AbortSignal} signal
+     * @returns {Promise<(rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>>}
+     */
+    const openUpstreamBrowserSession = async (signal) => {
+      const timeoutMs = Math.max(60_000, this.settingsStore.getReadOnly().playwrightNavigationTimeoutMs + 30_000);
+      const initBuf = Buffer.from(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'local-mcp-orchestrator', version: cachedOrchestratorPkgVersion },
+          },
+        }),
+        'utf8'
+      );
+      const initResp = await this.proxy._internalUpstreamPost(
+        initBuf,
+        {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        { signal, timeoutMs }
+      );
+      const rawSid = initResp.headers['mcp-session-id'];
+      const sid = Array.isArray(rawSid) ? rawSid[0] : rawSid;
+      /** @type {import('node:http').OutgoingHttpHeaders} */
+      const baseHeaders = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      };
+      if (sid) {
+        baseHeaders['mcp-session-id'] = sid;
+        const notifBuf = Buffer.from(
+          JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
+          'utf8'
+        );
+        await this.proxy._internalUpstreamPost(notifBuf, baseHeaders, { signal, timeoutMs }).catch(() => {});
+      }
+      return async (rpcPayload) => {
+        const resp = await this.proxy._internalUpstreamPost(
+          Buffer.from(JSON.stringify(rpcPayload), 'utf8'),
+          baseHeaders,
+          { signal, timeoutMs }
+        );
+        return this.proxy._parseMcpRpcResponse(resp.body, String(resp.headers['content-type'] ?? 'application/json'));
+      };
+    };
+
     /** @type {AuthProxyServer} */
     this.proxy = new AuthProxyServer({
       host: '127.0.0.1',
@@ -472,6 +556,123 @@ export class LocalBrowserMcpOrchestrator {
       telemetry: this.telemetry,
       llmRouter: this.llmRouter,
       browserAgent: this.browserAgent,
+      dataDir: this.config.dataDir,
+      getBrowserEngine: () => this.settingsStore.getReadOnly().browserEngine || 'chrome',
+      getRecipeStore: () => this.recipeStore,
+      onApplyStorageState: async (name) => {
+        await this.applySettings({ storageStateName: name });
+        return true;
+      },
+      onCaptureStorageState: async () => {
+        if (this.playwright.getSnapshot().status !== 'running') {
+          throw new Error('Cannot capture live browser storage state: Playwright MCP is not running.');
+        }
+        const signal = AbortSignal.timeout(30_000);
+        const upstreamCall = await openUpstreamBrowserSession(signal);
+        const rpcResp = await upstreamCall({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'browser_evaluate',
+            arguments: {
+              function:
+                '() => ({ origin: location.origin, cookie: document.cookie, localStorage: Object.entries(localStorage).map(([name, value]) => ({ name, value })) })',
+            },
+          },
+        });
+        const rpcErr = /** @type {any} */ (rpcResp)?.error;
+        if (rpcErr) {
+          throw new Error(`browser_evaluate failed: ${rpcErr.message || String(rpcErr)}`);
+        }
+        const rpcResult = /** @type {any} */ (rpcResp)?.result;
+        if (rpcResult?.isError) {
+          const errText = Array.isArray(rpcResult.content)
+            ? rpcResult.content
+                .map((/** @type {any} */ c) => c?.text || '')
+                .join('\n')
+                .trim()
+            : 'browser_evaluate returned an error.';
+          throw new Error(`Cannot capture live browser storage state: ${errText}`);
+        }
+        const text = Array.isArray(rpcResult?.content)
+          ? rpcResult.content.map((/** @type {any} */ c) => (c?.type === 'text' ? c.text : '')).join('\n')
+          : '';
+        const resultHeading = text.match(/###\s*Result\s*\r?\n([\s\S]*?)(?=\r?\n###\s|$)/i);
+        const resultText = (resultHeading ? resultHeading[1] : text).trim();
+        const jsonMatch = /\{[\s\S]*\}/.exec(resultText);
+        if (!jsonMatch) {
+          throw new Error('Cannot capture live browser storage state: unparseable browser_evaluate output.');
+        }
+        const parsed =
+          /** @type {{ origin?: string, cookie?: string, localStorage?: Array<{ name: string, value: string }> }} */ (
+            JSON.parse(jsonMatch[0])
+          );
+        const origin = typeof parsed.origin === 'string' && parsed.origin !== 'null' ? parsed.origin : '';
+        /** @type {Array<{ name: string, value: string, domain: string, path: string }>} */
+        const cookies = [];
+        if (origin && typeof parsed.cookie === 'string' && parsed.cookie.trim()) {
+          let domain;
+          try {
+            domain = new URL(origin).hostname;
+          } catch {
+            domain = '';
+          }
+          if (domain) {
+            for (const pair of parsed.cookie.split(';')) {
+              const eq = pair.indexOf('=');
+              if (eq === -1) continue;
+              const cookieName = pair.slice(0, eq).trim();
+              const cookieValue = pair.slice(eq + 1).trim();
+              if (cookieName) {
+                cookies.push({ name: cookieName, value: cookieValue, domain, path: '/' });
+              }
+            }
+          }
+        }
+        const localStorageItems = Array.isArray(parsed.localStorage)
+          ? parsed.localStorage.filter(
+              (item) => item && typeof item.name === 'string' && typeof item.value === 'string'
+            )
+          : [];
+        const origins = origin && localStorageItems.length > 0 ? [{ origin, localStorage: localStorageItems }] : [];
+        return { cookies, origins };
+      },
+      onRunRecipe: async (recipe, params) => {
+        if (this.playwright.getSnapshot().status !== 'running') {
+          throw new Error('Cannot run browser recipe: Playwright MCP is not running.');
+        }
+        const timeoutMs = Math.max(60_000, this.settingsStore.getReadOnly().playwrightNavigationTimeoutMs + 30_000);
+        const signal = AbortSignal.timeout(timeoutMs);
+        const upstreamCall = await openUpstreamBrowserSession(signal);
+        const steps = recipe.steps.map((step) => ({
+          ...step,
+          arguments: /** @type {Record<string, unknown>} */ (substituteRecipeParams(step.arguments ?? {}, params)),
+          ...(step.match
+            ? {
+                match: /** @type {import('../local-browser/aria-resolver.js').AriaMatchSpec} */ (
+                  substituteRecipeParams(step.match, params)
+                ),
+              }
+            : {}),
+        }));
+        const res = await this.browserAgent.runBatchSteps({
+          args: { steps, stopOnError: true, taskDescription: recipe.taskNormalized },
+          clientIp: '127.0.0.1',
+          activeToken: this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '',
+          upstreamCall,
+          signal,
+        });
+        if (res.isError) {
+          const msg = res.content
+            .map((c) => (c.type === 'text' ? c.text : ''))
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+          throw new Error(msg || `Recipe "${recipe.key}" failed.`);
+        }
+        return res.structuredContent ?? { ok: true, content: res.content };
+      },
       isAgentEnabled: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'browser').enabled,
       getPolicy,
       isGlobalReadOnly: () => Boolean(this.settingsStore.getReadOnly().readOnlyMode),
@@ -3681,6 +3882,7 @@ export class LocalBrowserMcpOrchestrator {
       (this.playwright.options.browserEngine ?? 'chrome') !== updated.browserEngine ||
       (this.playwright.options.cdpEndpoint ?? null) !== updated.cdpEndpoint ||
       Boolean(this.playwright.options.allowRemoteCdp) !== updated.allowRemoteCdp ||
+      Boolean(this.playwright.options.blockInternalUrls) !== Boolean(updated.blockInternalUrls) ||
       (this.playwright.options.stealthPreset ?? 'standard') !== updated.stealthPreset ||
       ((updated.browserProfileName ?? 'default') !== 'default'
         ? resolveNamedProfileDir(this.config.dataDir, updated.browserEngine, updated.browserProfileName)
@@ -3708,6 +3910,7 @@ export class LocalBrowserMcpOrchestrator {
       this.playwright.options.browserEngine = updated.browserEngine;
       this.playwright.options.cdpEndpoint = updated.cdpEndpoint;
       this.playwright.options.allowRemoteCdp = updated.allowRemoteCdp;
+      this.playwright.options.blockInternalUrls = Boolean(updated.blockInternalUrls);
       this.playwright.options.stealthPreset = updated.stealthPreset;
       this.playwright.options.profileDir =
         (updated.browserProfileName ?? 'default') !== 'default'

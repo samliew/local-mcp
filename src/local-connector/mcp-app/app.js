@@ -299,14 +299,10 @@ function render(st) {
     ];
     for (const [label, val] of rows) {
       safetyRows.appendChild(
-        el(
-          'div',
-          {
-            className: 'row-between',
-            style: 'padding:6px 0;border-bottom:1px solid var(--color-border-primary,#e5e7eb);',
-          },
-          [el('span', {}, [label]), el('span', { className: 'badge mono' }, [val])]
-        )
+        el('div', { className: 'kv-list-row' }, [
+          el('span', {}, [label]),
+          el('span', { className: 'badge mono' }, [val]),
+        ])
       );
     }
   }

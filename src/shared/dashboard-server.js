@@ -1083,7 +1083,11 @@ export class DashboardServer {
     /** @type {ReturnType<typeof createTtlCache<string, { beforeLen: number, afterLen: number, hash: string, addedLines: number, removedLines: number, diff: string }>>} */
     this._snapshotDiffCache = createTtlCache({ max: MAX_SNAPSHOT_DIFF_CACHE_ENTRIES, ttlMs: 10 * 60_000 });
     /** @type {SseEventStore} */
-    this._sseEventStore = new SseEventStore({ maxEventsPerSession: 200, maxSessions: 4, ttlMs: 15 * 60_000 });
+    this._sseEventStore = new SseEventStore({
+      maxEventsPerSession: 200,
+      maxSessions: 4,
+      ttlMs: Number.MAX_SAFE_INTEGER,
+    });
     this._sseEventStore.registerSession('local');
     this._sseEventStore.registerSession('lan');
     /** @type {Set<import('node:net').Socket>} */
@@ -2496,15 +2500,17 @@ export class DashboardServer {
         sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
         return;
       }
-      const isLoopback = this._isTrustedLocalRequest(req);
-      if (!isLoopback) {
-        sendJson(res, 403, { error: 'Exporting browser storage state is restricted to loopback requests.' });
+      const trustedLocal = this._isTrustedLocalRequest(req);
+      if (!trustedLocal) {
+        sendJson(res, 403, {
+          error: 'Exporting browser storage state requires loopback or allowlisted LAN access.',
+        });
         return;
       }
       const engine = parsedUrl.searchParams.get('engine') || undefined;
       const name = parsedUrl.searchParams.get('name') || '';
       try {
-        const result = await this._controller.exportBrowserStorageState({ engine, name, isLoopback });
+        const result = await this._controller.exportBrowserStorageState({ engine, name, isLoopback: trustedLocal });
         sendJson(res, 200, result);
       } catch (err) {
         sendJson(res, 400, { error: formatSafeErrorMessage(err) });
@@ -2517,9 +2523,11 @@ export class DashboardServer {
         sendJson(res, 501, { error: 'Browser storage state management is not enabled.' });
         return;
       }
-      const isLoopback = this._isTrustedLocalRequest(req);
-      if (!isLoopback) {
-        sendJson(res, 403, { error: 'Importing browser storage state is restricted to loopback requests.' });
+      const trustedLocal = this._isTrustedLocalRequest(req);
+      if (!trustedLocal) {
+        sendJson(res, 403, {
+          error: 'Importing browser storage state requires loopback or allowlisted LAN access.',
+        });
         return;
       }
       const body = await readJsonBody(req, { maxBytes: LARGE_MAX_JSON_BODY_BYTES });
@@ -2530,7 +2538,7 @@ export class DashboardServer {
           engine,
           name,
           state: body.state,
-          isLoopback,
+          isLoopback: trustedLocal,
         });
         sendJson(res, 200, result);
       } catch (err) {

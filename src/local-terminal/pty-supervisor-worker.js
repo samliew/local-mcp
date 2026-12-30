@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from '../shared/force-stop.js';
+import { BLOCKED_CALLER_ENV_KEYS } from '../shared/subprocess-env.js';
 import {
   ChunkedRingBuffer,
   attachPreAuthGuard,
@@ -122,28 +123,7 @@ if (!socketPath || !expectedToken) {
 }
 
 const MAX_EXITED_SESSIONS = 20;
-const BLOCKED_ENV_KEYS = new Set([
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'NODE_OPTIONS',
-  'NODE_EXTRA_CA_CERTS',
-  'BASH_ENV',
-  'ENV',
-  'PYTHONSTARTUP',
-  'PERL5OPT',
-  'RUBYOPT',
-  'PROMPT_COMMAND',
-  'IFS',
-  'PATH',
-  'COMSPEC',
-  'PATHEXT',
-  'SYSTEMROOT',
-  'LOCAL_MCP_PTY_SUPERVISOR_TOKEN',
-  'LOCAL_MCP_PTY_SUPERVISOR_SOCKET',
-  'LOCAL_MCP_PTY_SUPERVISOR_META',
-]);
+const BLOCKED_ENV_KEYS = BLOCKED_CALLER_ENV_KEYS;
 
 function pruneExitedSessions() {
   const exited = Array.from(sessions.values())

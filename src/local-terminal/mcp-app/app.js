@@ -421,6 +421,26 @@ $('btn-run-exec')?.addEventListener('click', async () => {
   }
 });
 
+$('input-write')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    const btn = /** @type {HTMLButtonElement | null} */ ($('btn-send-write'));
+    if (btn && !btn.disabled) {
+      ev.preventDefault();
+      btn.click();
+    }
+  }
+});
+
+$('input-exec')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    const btn = /** @type {HTMLButtonElement | null} */ ($('btn-run-exec'));
+    if (btn && !btn.disabled) {
+      ev.preventDefault();
+      btn.click();
+    }
+  }
+});
+
 /** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
 let autoRefreshHandle = null;
 

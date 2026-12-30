@@ -10,6 +10,9 @@ import { killProcessTree } from '../shared/force-stop.js';
 import { ChunkedRingBuffer } from '../shared/ndjson-ipc.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import { processRegistry } from '../shared/process-registry.js';
+import { BLOCKED_CALLER_ENV_KEYS } from '../shared/subprocess-env.js';
+
+export { BLOCKED_CALLER_ENV_KEYS };
 
 const DEFAULT_BUFFER_LIMIT = 512 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
@@ -33,34 +36,6 @@ const DEFAULT_MAX_SESSIONS = 8;
  * @property {string} createdAt
  * @property {string} lastActivityAt
  */
-
-/**
- * Resolves the default platform shell executable.
- *
- * @returns {string}
- */
-export const BLOCKED_CALLER_ENV_KEYS = new Set([
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'NODE_OPTIONS',
-  'NODE_EXTRA_CA_CERTS',
-  'BASH_ENV',
-  'ENV',
-  'PYTHONSTARTUP',
-  'PERL5OPT',
-  'RUBYOPT',
-  'PROMPT_COMMAND',
-  'IFS',
-  'PATH',
-  'COMSPEC',
-  'PATHEXT',
-  'SYSTEMROOT',
-  'LOCAL_MCP_PTY_SUPERVISOR_TOKEN',
-  'LOCAL_MCP_PTY_SUPERVISOR_SOCKET',
-  'LOCAL_MCP_PTY_SUPERVISOR_META',
-]);
 
 /** @type {any} */
 let cachedNodePty;
@@ -936,25 +911,68 @@ export class PtyManager {
   }
 
   /**
-   * Sends a POSIX signal to an active terminal session process.
+   * Sends a signal (`SIGINT`, `EOF`, `SIGTERM`, `SIGKILL`, `SIGHUP`, `SIGTSTP`, `SIGCONT`)
+   * to an active terminal session using control bytes for `EOF`/`SIGINT` on PTY/elevated/persistent/Windows
+   * sessions and backend-safe termination for `SIGTERM`/`SIGKILL`.
    *
    * @param {string} id
-   * @param {'SIGINT' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} signal
+   * @param {'SIGINT' | 'EOF' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} signal
    * @returns {Promise<{ signaled: boolean, pid: number, signal: string }>}
    */
   async signalSession(id, signal) {
-    const allowed = new Set(['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGTSTP', 'SIGCONT']);
+    const allowed = new Set(['SIGINT', 'EOF', 'SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGTSTP', 'SIGCONT']);
     if (!allowed.has(signal)) {
       throw new Error(`Unsupported signal "${signal}". Allowed: ${Array.from(allowed).join(', ')}.`);
     }
     const s = this._sessions.get(id);
     if (!s) throw new Error(`Unknown terminal session "${id}".`);
     if (!s.alive) throw new Error(`Terminal session "${id}" has already exited (code ${s.exitCode ?? 0}).`);
-    if (typeof s.pid !== 'number' || s.pid <= 0) {
+    const pid = typeof s.pid === 'number' && s.pid > 0 ? s.pid : 0;
+
+    if (signal === 'EOF') {
+      if (typeof s.write !== 'function') {
+        throw new Error(`Terminal session "${id}" does not support writing EOF.`);
+      }
+      await s.write('\x04');
+      return { signaled: true, pid, signal };
+    }
+
+    if (
+      signal === 'SIGINT' &&
+      (s.backend === 'pty' || s.backend === 'elevated-pipe' || s.persistent || process.platform === 'win32')
+    ) {
+      if (typeof s.write !== 'function') {
+        throw new Error(`Terminal session "${id}" does not support sending SIGINT.`);
+      }
+      await s.write('\x03');
+      return { signaled: true, pid, signal };
+    }
+
+    if (s.backend === 'elevated-pipe' || s.persistent) {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        s.alive = false;
+        await s.kill();
+        return { signaled: true, pid, signal };
+      }
+      throw new Error(
+        `Signal "${signal}" is not supported for ${s.backend === 'elevated-pipe' ? 'elevated' : 'persistent supervisor'} terminal sessions.`
+      );
+    }
+
+    if (process.platform === 'win32') {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        s.alive = false;
+        await s.kill();
+        return { signaled: true, pid, signal };
+      }
+      throw new Error(`Signal "${signal}" is not supported on Windows.`);
+    }
+
+    if (pid <= 0) {
       throw new Error(`Terminal session "${id}" does not have an active process ID.`);
     }
-    process.kill(s.pid, signal);
-    return { signaled: true, pid: s.pid, signal };
+    process.kill(pid, signal);
+    return { signaled: true, pid, signal };
   }
 
   /**
@@ -1000,8 +1018,10 @@ export class PtyManager {
     }
     const allowedShells = this._getAllowedShells?.() ?? [];
     const defShell = defaultShell();
-    const execShell =
-      allowedShells.length > 0 ? (allowedShells.includes(defShell) ? defShell : allowedShells[0]) : true;
+    if (allowedShells.length > 0 && !allowedShells.includes(defShell)) {
+      throw new Error(`Shell "${defShell}" is not in the allowedShells list.`);
+    }
+    const execShell = allowedShells.length > 0 ? defShell : true;
 
     return new Promise((resolve, reject) => {
       const child = spawn(command, {

@@ -29,23 +29,49 @@ import {
 } from './drivers/driver-manager.js';
 
 const MAX_EXPORT_BYTES = 5 * 1024 * 1024; // 5 MiB
+const MAX_SAVED_QUERIES = 200;
+const MAX_SAVED_QUERY_SQL_BYTES = 32 * 1024; // 32 KiB
 
 /**
- * Serialises rows to RFC 4180 CSV text via `papaparse`.
+ * Neutralises spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`) when `escapeFormulas` is enabled.
+ *
+ * @param {unknown} val
+ * @param {boolean} escapeFormulas
+ * @returns {unknown}
+ */
+function sanitizeSpreadsheetCell(val, escapeFormulas) {
+  if (val === null || val === undefined) return '';
+  const out = typeof val === 'object' ? JSON.stringify(val) : val;
+  if (escapeFormulas && typeof out === 'string' && /^[=+\-@\t\r]/.test(out)) {
+    return `'${out}`;
+  }
+  return out;
+}
+
+/**
+ * Serialises rows to RFC 4180 CSV or TSV text via `papaparse`.
  *
  * @param {string[]} columns
  * @param {Array<Record<string, unknown>>} rows
+ * @param {{ delimiter?: string, escapeFormulas?: boolean }} [opts]
  * @returns {string}
  */
-function rowsToCsv(columns, rows) {
-  const data = rows.map((row) =>
-    columns.map((c) => {
-      const val = row[c];
-      if (val === null || val === undefined) return '';
-      return typeof val === 'object' ? JSON.stringify(val) : val;
-    })
-  );
-  return `${Papa.unparse({ fields: columns, data }, { newline: '\n' })}\n`;
+function rowsToDelimited(columns, rows, opts = {}) {
+  const delimiter = opts.delimiter ?? ',';
+  const escapeFormulas = opts.escapeFormulas !== false;
+  const data = rows.map((row) => columns.map((c) => sanitizeSpreadsheetCell(row[c], escapeFormulas)));
+  const safeFields = columns.map((c) => (escapeFormulas && /^[=+\-@\t\r]/.test(c) ? `'${c}` : c));
+  return `${Papa.unparse({ fields: safeFields, data }, { delimiter, newline: '\n' })}\n`;
+}
+
+/**
+ * Serialises rows to newline-delimited JSON (JSONL).
+ *
+ * @param {Array<Record<string, unknown>>} rows
+ * @returns {string}
+ */
+function rowsToJsonl(rows) {
+  return rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length > 0 ? '\n' : '');
 }
 
 /**
@@ -77,6 +103,10 @@ function requireEnabledConnection(store, connectionId, ctx = undefined, enforceR
  *   getFolderMounts?: () => import('../local-folder/mount-manager.js').MountManager | null,
  *   getFolderReadOnly?: () => boolean,
  *   schemaCache?: ReturnType<typeof createTtlCache<string, any>>,
+ *   savedQueryStore?: {
+ *     load?: () => Array<{ id: string, connectionId: string, name: string, sql: string, description: string, updatedAt: string }>,
+ *     save?: (queries: Array<{ id: string, connectionId: string, name: string, sql: string, description: string, updatedAt: string }>) => Promise<void> | void,
+ *   } | null,
  *   onMetric?: (kind: 'query' | 'write' | 'writeBlocked' | 'approvalRequested' | 'export') => void,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
@@ -85,6 +115,23 @@ export function createDbTools(deps) {
   const schemaCache = deps.schemaCache ?? createTtlCache({ max: 64, ttlMs: 15_000 });
   /** @type {Map<string, { id: string, connectionId: string, name: string, sql: string, description: string, updatedAt: string }>} */
   const savedQueries = new Map();
+  if (deps.savedQueryStore?.load) {
+    try {
+      for (const q of deps.savedQueryStore.load()) {
+        if (savedQueries.size >= MAX_SAVED_QUERIES) break;
+        if (q && q.id && q.connectionId && q.sql && Buffer.byteLength(q.sql, 'utf8') <= MAX_SAVED_QUERY_SQL_BYTES) {
+          savedQueries.set(q.id, q);
+        }
+      }
+    } catch {
+      // Ignore corrupt saved query state and start empty.
+    }
+  }
+  const persistSavedQueries = async () => {
+    if (deps.savedQueryStore?.save) {
+      await deps.savedQueryStore.save([...savedQueries.values()]);
+    }
+  };
   const {
     getStore,
     getReadOnly,
@@ -547,7 +594,8 @@ export function createDbTools(deps) {
           .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
           .max(100)
           .optional(),
-        format: z.enum(['csv', 'json']).optional(),
+        format: z.enum(['csv', 'tsv', 'json', 'jsonl']).optional(),
+        escapeFormulas: z.boolean().optional(),
         mount: z.string().min(1).max(128),
         path: z.string().min(1).max(1024),
         maxRows: z.number().int().min(1).max(MAX_EXPORT_ROWS).optional(),
@@ -563,7 +611,15 @@ export function createDbTools(deps) {
             items: { type: ['string', 'number', 'boolean', 'null'] },
             description: 'Optional positional parameters.',
           },
-          format: { type: 'string', enum: ['csv', 'json'], description: 'Export format (default: csv).' },
+          format: {
+            type: 'string',
+            enum: ['csv', 'tsv', 'json', 'jsonl'],
+            description: 'Export format (default: csv).',
+          },
+          escapeFormulas: {
+            type: 'boolean',
+            description: 'Neutralise spreadsheet formula injection in CSV/TSV cells (default: true).',
+          },
           mount: { type: 'string', description: 'Target Local Folder mount name.' },
           path: { type: 'string', description: 'Relative output path inside the mount (e.g. "exports/report.csv").' },
           maxRows: {
@@ -619,7 +675,8 @@ export function createDbTools(deps) {
           }
         }
         const maxRows = typeof args.maxRows === 'number' ? Math.min(MAX_EXPORT_ROWS, args.maxRows) : 2000;
-        const format = args.format === 'json' ? 'json' : 'csv';
+        const format = args.format === 'json' || args.format === 'jsonl' || args.format === 'tsv' ? args.format : 'csv';
+        const escapeFormulas = args.escapeFormulas !== false;
 
         const result = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
           queryDb(conn, sql, {
@@ -633,7 +690,11 @@ export function createDbTools(deps) {
         const payload =
           format === 'json'
             ? `${JSON.stringify({ columns: result.columns, rows: result.rows, truncated: result.truncated }, null, 2)}\n`
-            : rowsToCsv(result.columns, result.rows);
+            : format === 'jsonl'
+              ? rowsToJsonl(result.rows)
+              : format === 'tsv'
+                ? rowsToDelimited(result.columns, result.rows, { delimiter: '\t', escapeFormulas })
+                : rowsToDelimited(result.columns, result.rows, { delimiter: ',', escapeFormulas });
 
         const byteLen = Buffer.byteLength(payload, 'utf8');
         if (byteLen > MAX_EXPORT_BYTES) {
@@ -864,6 +925,23 @@ export function createDbTools(deps) {
       description:
         'Execute multiple SQL statements atomically inside BEGIN/COMMIT with automatic ROLLBACK on error (supports dryRun). Rejects Redis connections.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: z
+        .object({
+          connectionId: z.string().min(1).max(64),
+          statements: z
+            .array(
+              z
+                .object({
+                  sql: z.string().min(1).max(32_768),
+                  params: z.array(z.unknown()).max(100).optional(),
+                })
+                .strict()
+            )
+            .min(1)
+            .max(50),
+          dryRun: z.boolean().optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -877,11 +955,13 @@ export function createDbTools(deps) {
                 params: { type: 'array' },
               },
               required: ['sql'],
+              additionalProperties: false,
             },
           },
           dryRun: { type: 'boolean', description: 'Execute statements then ROLLBACK without committing.' },
         },
         required: ['connectionId', 'statements'],
+        additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const dryRun = Boolean(args.dryRun);
@@ -976,6 +1056,7 @@ export function createDbTools(deps) {
       readOnlyAllowed: true,
       description: 'List saved parameterised SQL queries, optionally filtered by connectionId.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z.object({ connectionId: z.string().max(64).optional() }).strict(),
       inputSchema: {
         type: 'object',
         properties: { connectionId: { type: 'string' } },
@@ -1005,6 +1086,15 @@ export function createDbTools(deps) {
       requiredScope: 'db:write',
       description: 'Save or update a named parameterised SQL query for a database connection.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          id: z.string().max(64).optional(),
+          connectionId: z.string().min(1).max(64),
+          name: z.string().min(1).max(120),
+          sql: z.string().min(1).max(MAX_SAVED_QUERY_SQL_BYTES),
+          description: z.string().max(240).optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -1031,6 +1121,9 @@ export function createDbTools(deps) {
           .slice(0, 120);
         const sql = String(args.sql || '').trim();
         if (!name || !sql) throw new Error('name and sql are required.');
+        if (Buffer.byteLength(sql, 'utf8') > MAX_SAVED_QUERY_SQL_BYTES) {
+          throw new Error(`Saved query SQL exceeds the ${MAX_SAVED_QUERY_SQL_BYTES} byte limit.`);
+        }
         const id =
           typeof args.id === 'string' && args.id.trim()
             ? args.id
@@ -1045,6 +1138,9 @@ export function createDbTools(deps) {
             `Saved query "${id}" already belongs to connection "${existing.connectionId}"; refusing cross-connection overwrite.`
           );
         }
+        if (!existing && savedQueries.size >= MAX_SAVED_QUERIES) {
+          throw new Error(`Saved query limit reached (${MAX_SAVED_QUERIES}). Delete an unused query first.`);
+        }
         const rec = {
           id,
           connectionId: conn.id,
@@ -1054,6 +1150,7 @@ export function createDbTools(deps) {
           updatedAt: new Date().toISOString(),
         };
         savedQueries.set(id, rec);
+        await persistSavedQueries();
         return { ok: true, query: rec };
       },
     },
@@ -1064,6 +1161,7 @@ export function createDbTools(deps) {
       requiredScope: 'db:write',
       description: 'Delete a saved SQL query by ID.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      zodSchema: z.object({ id: z.string().min(1).max(64) }).strict(),
       inputSchema: {
         type: 'object',
         properties: { id: { type: 'string' } },
@@ -1080,6 +1178,7 @@ export function createDbTools(deps) {
         const store = getStore();
         requireEnabledConnection(store, existing.connectionId, ctx, isEnforceRemoteTargetOptIn());
         const deleted = savedQueries.delete(id);
+        if (deleted) await persistSavedQueries();
         return { ok: true, id, deleted };
       },
     },
@@ -1091,6 +1190,12 @@ export function createDbTools(deps) {
       readOnlyAllowed: true,
       description: 'Execute a saved SQL query with optional bound parameters (enforces write/read-only guards).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      zodSchema: z
+        .object({
+          id: z.string().min(1).max(64),
+          params: z.array(z.unknown()).max(100).optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -1120,7 +1225,7 @@ export function createDbTools(deps) {
               : Array.isArray(rawScopes)
                 ? new Set(rawScopes.map((s) => String(s)))
                 : null;
-          if (scopeSet && !scopeSet.has('db:write')) {
+          if (!scopeSet || (!scopeSet.has('db:write') && !scopeSet.has('*'))) {
             onMetric('writeBlocked');
             throw new Error(`Saved query "${id}" is a write query and requires the "db:write" scope.`);
           }
@@ -1178,6 +1283,12 @@ export function createDbTools(deps) {
       description:
         'Introspect one database connection (or diff two connections) and return structured table/column diffs plus a Mermaid erDiagram.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          connectionId: z.string().min(1).max(64),
+          compareConnectionId: z.string().min(1).max(64).optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -1185,6 +1296,7 @@ export function createDbTools(deps) {
           compareConnectionId: { type: 'string', description: 'Optional second connection ID to diff against.' },
         },
         required: ['connectionId'],
+        additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
@@ -1296,6 +1408,19 @@ export function createDbTools(deps) {
       requiredScope: 'db:write',
       description: 'Register or update a database connection (loopback/approval gated; never returns credentials).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          id: z.string().min(1).max(64),
+          name: z.string().max(120).optional(),
+          driver: z.enum(['sqlite', 'postgres', 'mysql', 'duckdb', 'redis']),
+          filePath: z.string().max(1024).optional(),
+          host: z.string().max(255).optional(),
+          port: z.number().int().min(1).max(65_535).optional(),
+          database: z.string().max(128).optional(),
+          username: z.string().max(128).optional(),
+          allowWrites: z.boolean().optional(),
+        })
+        .strict(),
       inputSchema: {
         type: 'object',
         properties: {
@@ -1337,6 +1462,7 @@ export function createDbTools(deps) {
       requiredScope: 'db:write',
       description: 'Remove a configured database connection by ID (loopback/approval gated).',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      zodSchema: z.object({ id: z.string().min(1).max(64) }).strict(),
       inputSchema: {
         type: 'object',
         properties: { id: { type: 'string' } },
