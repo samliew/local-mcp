@@ -12,8 +12,6 @@ import { getPackageVersion } from './version.js';
 
 export { escapeHtml };
 
-const cachedShellPackageVersion = getPackageVersion();
-
 /**
  * Shared HTML shell for the unified `local-mcp` loopback dashboard.
  * Renders the top-left clickable `<h1>` service-selector dropdown that navigates
@@ -94,6 +92,24 @@ export function buildServiceNavItems(services, paused = false) {
       };
     }),
   ];
+}
+
+/**
+ * Renders the shared, reusable Local MCP page footer with the live package version
+ * read dynamically from `package.json` via `getPackageVersion()` unless explicitly overridden.
+ *
+ * @param {{ version?: string }} [options]
+ * @returns {string}
+ */
+export function renderDashboardFooterHtml(options = {}) {
+  const resolvedVersion =
+    typeof options?.version === 'string' && options.version.trim() ? options.version.trim() : getPackageVersion();
+  return `<footer class="dashboard-footer">
+      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
+        <span>Local MCP v${escapeHtml(resolvedVersion)}</span>
+        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
+      </a>
+    </footer>`;
 }
 
 /**
@@ -214,12 +230,7 @@ export function renderDashboardShell(options) {
       ${options.bodyHtml}
       </main>
     </div>
-    <footer class="dashboard-footer">
-      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
-        <span>Local MCP v${escapeHtml(options.version || cachedShellPackageVersion)}</span>
-        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
-      </a>
-    </footer>
+    ${renderDashboardFooterHtml({ version: options.version })}
   </div>
   <dialog id="lmcp-mobile-nav-dialog" class="lmcp-section-drawer" aria-modal="true" aria-labelledby="lmcp-mobile-nav-title">
     <div class="lmcp-section-drawer-header">

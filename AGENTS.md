@@ -32,7 +32,7 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 - `src/shared/` — Orchestrator, gateway, OAuth, dashboard server/shell, LLM providers, security guards
 - `src/local-{browser,folder,terminal,desktop,download,connector,db,automation,ssh}/` — Per-service tools, managers, views, `mcp-app/` panels
 - `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `context-budget-report.mjs`, `typecheck.mjs`, `find-symbol.mjs`, setup scripts
-- `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 75/75/75)
+- `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 80/80/80)
 - `.github/workflows/` — `ci.yml` (`ubuntu-latest` + `windows-latest`, Node 22 & 24), `pages.yml`, `release.yml`
 
 ## Non-Negotiable Rules (Not Caught by CI)

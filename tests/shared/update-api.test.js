@@ -5,6 +5,8 @@ import { after, before, describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { parseConfig } from '../../src/shared/config.js';
 import { renderDeveloperHubView } from '../../src/shared/dashboard-hub.js';
+import { renderDashboardFooterHtml, renderDashboardShell } from '../../src/shared/dashboard-shell.js';
+import { PACKAGE_VERSION } from '../../src/shared/version.js';
 import { DashboardServer } from '../../src/shared/dashboard-server.js';
 import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
 
@@ -255,5 +257,23 @@ describe('Update API (/api/update/*), CLI flags, Developer Hub System tab, and G
     });
     assert.ok(lanHtml.includes('data-loopback-locked="true"'));
     assert.ok(!lanHtml.includes('javascript:alert(1)'));
+  });
+
+  it('renders shared reusable dashboard footer with dynamic package version', () => {
+    const defaultFooter = renderDashboardFooterHtml();
+    assert.ok(defaultFooter.includes('class="dashboard-footer"'));
+    assert.ok(defaultFooter.includes(`Local MCP v${PACKAGE_VERSION}`));
+    assert.ok(defaultFooter.includes('href="/hub?tab=system"'));
+
+    const customFooter = renderDashboardFooterHtml({ version: '9.9.9-<tag>' });
+    assert.ok(customFooter.includes('Local MCP v9.9.9-&lt;tag&gt;'));
+
+    const shellHtml = renderDashboardShell({
+      title: 'Test Page',
+      activeId: 'shared',
+      navItems: [{ id: 'shared', label: 'Shared', href: '/' }],
+      bodyHtml: '<section>ok</section>',
+    });
+    assert.ok(shellHtml.includes(defaultFooter));
   });
 });

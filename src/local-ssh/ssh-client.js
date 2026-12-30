@@ -666,11 +666,13 @@ export class ManagedSshClient {
           let truncated = false;
           let settled = false;
 
+          /** @type {ReturnType<typeof setTimeout> | null} */
+          let timer = null;
           /** @param {Error | null} err @param {number} [exitCode] */
           const finish = (err, exitCode = 0) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
+            if (timer !== null) clearTimeout(timer);
             opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve({ exitCode, stdout, stderr, truncated, durationMs: Date.now() - started });
@@ -691,7 +693,7 @@ export class ManagedSshClient {
             return;
           }
           opts.signal?.addEventListener('abort', onAbort, { once: true });
-          const timer = setTimeout(() => {
+          timer = setTimeout(() => {
             try {
               activeStream?.destroy?.();
             } catch {

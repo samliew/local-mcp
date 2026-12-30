@@ -31,7 +31,7 @@ import { handleSettingsRoutes } from './dashboard-routes/settings-routes.js';
 import { handleSshRoutes } from './dashboard-routes/ssh-routes.js';
 import { handleTerminalRoutes } from './dashboard-routes/terminal-routes.js';
 import { renderSshDashboardHtml } from '../local-ssh/dashboard-view.js';
-import { buildServiceNavItems, escapeHtml } from './dashboard-shell.js';
+import { buildServiceNavItems, escapeHtml, renderDashboardFooterHtml } from './dashboard-shell.js';
 import {
   buildClientConfigPayload,
   getDefaultClientConfigPath,
@@ -778,6 +778,7 @@ function renderDisabledServiceHtml(serviceName) {
       <p><a class="btn primary" href="/">Back to Shared Dashboard</a></p>
     </section>
   </main>
+  ${renderDashboardFooterHtml()}
 </body>
 </html>`;
 }

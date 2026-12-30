@@ -43,7 +43,7 @@ Prior completed plan archived to `spec/done/implementation-plan-quick-wins-and-m
 
 ### Workflow & Delivery Policy
 - **Milestone 1 (ship first)**: Waves 0–3 (housekeeping, shared + per-service security/stability, single shared UI/CSS/MCP App pass).
-- **Milestone 2 (follow-up)**: Wave 4 (remaining P2/P4 feature upgrades, `pixelmatch`, splitting the 5 monolithic test files, ratcheting `test:coverage:ci` from `75/75/75` → `85/85/85`).
+- **Milestone 2 (follow-up)**: Wave 4 (remaining P2/P4 feature upgrades, `pixelmatch`, splitting the 5 monolithic test files, ratcheting `test:coverage:ci` from `75/75/75` → `80/80/80` for now per user direction).
 - Land waves sequentially on `main` (or one branch per wave) using the next 5-digit commit prefix, running local `npm run ci` and polling all 4 GitHub Actions matrix jobs after each wave.
 
 ---
@@ -101,4 +101,4 @@ Prior completed plan archived to `spec/done/implementation-plan-quick-wins-and-m
 ### - [x] Wave 4 — Milestone 2: Service Features, Test Refactors & 85/85/85 Gate
 - Remaining P2/P4 feature upgrades across all 9 services (including `pixelmatch@^8.0.0` in `local-browser` Phase 4.4 with raw `sharp` RGBA buffers, `state-recipe-tools` wiring, `local-db` `savedQueries` + `p-limit` schema diff + `papaparse` export, `local-folder` `archive_list` + DuckDB + `read_document` MD/OCR + `pdf_split` + `file_outline`, `local-ssh` sync download + SSH Agent + ProxyJump pooling + glob `Include`, `local-terminal` `terminal_signal` + fuzzy search + Live toolbar, `local-connector` YAML OpenAPI + `items.*.id` + pagination, `local-download` `croner` schedule + `download_verify_checksum`, `local-automation` `retryBackoffMs`/`forEach`/`onErrorStepId`, `local-desktop` `webp`/OCR/`deltaX`/`ui-tree`).
 - Shared test hygiene: extract `buildTestZip` to `tests/helpers/`, migrate remaining raw `mkdtemp` → `createTempDir(prefix, t)`, remove fixed `setTimeout` sleeps and hardcoded ports, split the 5 monolithic test files (`browser-agent`, `browser-proxy`, `local-folder`, `connector-tools`, `download-tools`), and lift per-file coverage.
-- Ratchet `package.json` `test:coverage:ci` from `75/75/75` → `85/85/85`, sync `docs/`, and verify 4/4 CI matrix green.
+- Ratchet `package.json` `test:coverage:ci` from `75/75/75` → `80/80/80` (for now, per user direction), sync `README.md`, and verify local CI green (visual diff uses raw `sharp` RGBA buffers in offline sandbox).

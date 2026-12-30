@@ -661,7 +661,7 @@ export function disablePanelActions(keepEnabledIds = []) {
  */
 export function getMcpAppVersion() {
   const injected = /** @type {{ __LMCP_VERSION__?: unknown }} */ (globalThis).__LMCP_VERSION__;
-  return typeof injected === 'string' && injected ? injected : '3.4.0';
+  return typeof injected === 'string' && injected ? injected : '0.0.0';
 }
 
 /**

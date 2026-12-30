@@ -17,7 +17,7 @@ Execute a lockstep release of `@samliew/local-mcp` across npm, GitHub Releases, 
 
 1. **Two-step gate — never bump or release in the same commit as code changes.** Confirm all 4 CI matrix jobs (`ubuntu-latest` + `windows-latest`, Node 22 & 24) pass on `main` first.
 2. **Verify live remote version:** Query `GET /repos/samliew/local-mcp/releases/latest` and `package.json` on remote `main` before bumping or reverting (never trust a stale local checkout after API pushes).
-3. **Bump in lockstep across all 4 locations:** `package.json` (`version`), `package-lock.json` (root + `packages[""]`), `server.json` (`version` + `packages[0].version`), and `src/shared/mcp-app-shell.js` (default client version), then run `npm run build` so git-tracked MCP App HTML bundles stay in sync.
+3. **Bump in lockstep across all 3 locations:** `package.json` (`version`), `package-lock.json` (root + `packages[""]`), and `server.json` (`version` + `packages[0].version`), then run `npm run build` so git-tracked MCP App HTML bundles receive the new `package.json` version automatically (dashboard footers and API docs also read `package.json` dynamically).
 4. **Update history & docs:** Append the release entry to `spec/context.md` (keep `< 12 KB`) and verify `README.md` covers any new tools or CLI flags.
 5. **Verify parity, packaging & CI:**
    - Run `node .agents/skills/release-and-registry/scripts/check-version-parity.mjs`.

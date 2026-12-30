@@ -8,6 +8,7 @@ import {
   disablePanelActions,
   extractStructured,
   extractToolError,
+  getMcpAppVersion,
   setBadge,
   startAutoRefresh,
 } from '../../shared/mcp-app-shell.js';
@@ -53,7 +54,7 @@ import {
 const app = new App(
   {
     name: 'Local Browser MCP Inspector',
-    version: /** @type {any} */ (globalThis).__LMCP_VERSION__ || '3.4.0',
+    version: getMcpAppVersion(),
   },
   {}
 );

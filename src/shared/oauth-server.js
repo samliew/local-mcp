@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { escapeHtml } from './audit-formatter.js';
+import { renderDashboardFooterHtml } from './dashboard-shell.js';
 import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
 import { extractClientIp, isLoopbackAddress, isSameMachineRequest, RateLimiter } from './rate-limiter.js';
 
@@ -1464,6 +1465,10 @@ export class OAuthServer {
   input { width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; background: #0b0e14; color: #e6ecf5; border: 1px solid #253045; border-radius: 8px; font-size: 14px; }
   button { width: 100%; padding: 10px; background: #0369a1; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 500; cursor: pointer; }
   button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+  .dashboard-footer { margin-top: 18px; text-align: center; font-size: 13px; color: #93a3ba; }
+  .footer-version-link { display: inline-flex; align-items: center; gap: 6px; color: inherit; text-decoration: none; }
+  .footer-version-link:hover { color: #e6ecf5; text-decoration: underline; }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -1483,6 +1488,7 @@ export class OAuthServer {
         <button type="submit">Approve with Master Token</button>
       </form>
     </details>
+    ${renderDashboardFooterHtml()}
   </div>
   <script>
     const reqId = ${JSON.stringify(pending.requestId).replace(/</g, '\\u003c')};
