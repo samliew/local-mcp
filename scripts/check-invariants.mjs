@@ -33,6 +33,20 @@ const LEGACY_MKDTEMP_SYNC_TESTS = new Set([
   'tests/shared/settings-store.test.js',
   'tests/shared/state-presets-transactions.test.js',
 ]);
+// Pre-existing Wave 2 files using optional `if (ctx?.requestApproval)` / `if (deps.requestApproval)`.
+// Remove entries as each service is migrated to `requireApprovalAndRevalidate()`.
+const LEGACY_OPTIONAL_APPROVAL_FILES = new Set([
+  'src/local-browser/state-recipe-tools.js',
+  'src/local-connector/tools.js',
+  'src/local-db/tools.js',
+  'src/local-desktop/tools.js',
+  'src/local-download/tools.js',
+  'src/local-folder/tools/archive-tools.js',
+  'src/local-folder/tools/git-tools.js',
+  'src/local-folder/tools/snapshot-tools.js',
+  'src/local-ssh/tools.js',
+  'src/local-terminal/tools.js',
+]);
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
 const REQUIRED_ANNOTATIONS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'];
 
@@ -239,6 +253,38 @@ export async function checkActivePlans(specDir = path.join(ROOT, 'spec'), maxAct
         message: `Version number detected in active plan filename: ${base}.`,
         fix: 'Rename the plan without version numbers (e.g. spec/implementation-plan-<topic>.md).',
       });
+    }
+  }
+  return issues;
+}
+
+/**
+ * Flags bare optional `if (ctx?.requestApproval)` / `if (deps?.requestApproval)` /
+ * `if (ctx.requestApproval)` / `if (deps.requestApproval)` guards that can fail open.
+ *
+ * @param {Array<{ file: string, content: string }>} files
+ * @param {Set<string>} [allowlist]
+ * @returns {InvariantIssue[]}
+ */
+export function checkOptionalApprovalGuards(files, allowlist = LEGACY_OPTIONAL_APPROVAL_FILES) {
+  /** @type {InvariantIssue[]} */
+  const issues = [];
+  const pattern = /\bif\s*\(\s*(?:ctx|deps)\??\.requestApproval\b/;
+  for (const { file, content } of files) {
+    if (allowlist.has(file)) continue;
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (isCommentLine(trimmed)) continue;
+      if (pattern.test(trimmed)) {
+        issues.push({
+          file,
+          line: i + 1,
+          rule: 'no-optional-approval-guard',
+          message: 'Bare optional `requestApproval` guard can fail open when approval queue is absent.',
+          fix: 'Use `requireApprovalAndRevalidate()` from `src/shared/approval-guard.js` so missing approval queues fail closed.',
+        });
+      }
     }
   }
   return issues;
@@ -895,6 +941,15 @@ export async function checkInvariants() {
       }
     }
   }
+
+  // Ratchet bare optional `if (ctx?.requestApproval)` / `if (deps.requestApproval)` guards in src/
+  const approvalGuardInputs = await Promise.all(
+    srcJsFiles.map(async (rel) => ({
+      file: rel,
+      content: await readFile(path.join(ROOT, rel), 'utf8'),
+    }))
+  );
+  issues.push(...checkOptionalApprovalGuards(approvalGuardInputs));
 
   // Ratchet raw mkdtempSync() in tests/ so new suites use createTempDir()
   for (const testRel of testFiles) {

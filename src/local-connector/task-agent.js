@@ -53,7 +53,7 @@ const READ_ONLY_ALLOWED_INNER = new Set([
  *   getReadOnly: () => boolean,
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, McpToolEntry>,
- *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ *   buildContext: (signal?: AbortSignal, callerCtx?: { scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }) => Record<string, unknown>,
  *   getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null,
  * }} deps
  * @returns {McpToolEntry[]}
@@ -165,7 +165,7 @@ export function createConnectorTaskAgentTools(deps) {
               validatedArgs = /** @type {Record<string, unknown>} */ (check.data);
             }
 
-            const baseCtx = deps.buildContext(signal);
+            const baseCtx = deps.buildContext(signal, ctx);
             const innerRequestApproval = async (
               /** @type {string} */ toolName,
               /** @type {Record<string, unknown>} */ approvalArgs,

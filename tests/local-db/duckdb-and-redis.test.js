@@ -543,7 +543,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
       authCooldown: tracker,
     });
     const redisTool = /** @type {any} */ (svc._tools.get('db_redis_command'));
-    const approveCtx = { requestApproval: async () => ({ approved: true }) };
+    const approveCtx = { isLocalhost: true, requestApproval: async () => ({ approved: true }) };
 
     // Missing ctx.scopes must fail closed on write
     await assert.rejects(
@@ -570,13 +570,21 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     shouldFailAuth = true;
     const beforeReadFail = callAttempts;
     await assert.rejects(
-      () => redisTool.handler({ connectionId: 'redis-sec', command: 'GET', args: ['k'] }, { scopes: ['db:read'] }),
+      () =>
+        redisTool.handler(
+          { connectionId: 'redis-sec', command: 'GET', args: ['k'] },
+          { isLocalhost: true, scopes: ['db:read'] }
+        ),
       /WRONGPASS/
     );
     assert.equal(callAttempts, beforeReadFail + 1);
 
     await assert.rejects(
-      () => redisTool.handler({ connectionId: 'redis-sec', command: 'GET', args: ['k'] }, { scopes: ['db:read'] }),
+      () =>
+        redisTool.handler(
+          { connectionId: 'redis-sec', command: 'GET', args: ['k'] },
+          { isLocalhost: true, scopes: ['db:read'] }
+        ),
       /paused for .* after a rejected credential/i
     );
     await assert.rejects(

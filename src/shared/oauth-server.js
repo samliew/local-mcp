@@ -5,7 +5,7 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { escapeHtml } from './audit-formatter.js';
 import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
-import { extractClientIp, isLoopbackAddress, RateLimiter } from './rate-limiter.js';
+import { extractClientIp, isLoopbackAddress, isSameMachineRequest, RateLimiter } from './rate-limiter.js';
 
 /**
  * @typedef {Object} OAuthClientRecord
@@ -809,6 +809,7 @@ export class OAuthServer {
       res.writeHead(200, {
         ...DEFAULT_SECURITY_HEADERS,
         'content-type': 'text/html; charset=utf-8',
+        'referrer-policy': 'no-referrer',
         'content-security-policy':
           "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'",
       });
@@ -827,7 +828,8 @@ export class OAuthServer {
         }
       }
       const requestId = url.searchParams.get('request_id') || '';
-      const secret = url.searchParams.get('secret') || '';
+      const headerSecret = req.headers['x-consent-secret'];
+      const secret = (typeof headerSecret === 'string' && headerSecret.trim()) || url.searchParams.get('secret') || '';
       const pending = this.pendingAuths.get(requestId);
       if (!pending || pending.expiresAt <= Date.now()) {
         this._sendJson(res, 404, { status: 'expired' });
@@ -1260,6 +1262,14 @@ export class OAuthServer {
 
     // 6. RFC 7009 Token Revocation
     if (method === 'POST' && rawPathname === '/oauth/revoke') {
+      const clientIp = extractClientIp(req);
+      if (this.rateLimiter) {
+        const lock = this.rateLimiter.check(clientIp);
+        if (!lock.allowed) {
+          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
+          return true;
+        }
+      }
       const rawBody = await readBody(req, 16 * 1024).catch(() => '');
       const params = Object.fromEntries(new URLSearchParams(rawBody));
       const token = String(params.token || '').trim();
@@ -1267,6 +1277,16 @@ export class OAuthServer {
         let changed = false;
         if (this.accessTokens.delete(token)) changed = true;
         if (this.refreshTokens.delete(token)) changed = true;
+        for (const [rotToken, rotRec] of this._recentRefreshRotations.entries()) {
+          if (
+            rotToken === token ||
+            rotRec.response?.access_token === token ||
+            rotRec.response?.refresh_token === token
+          ) {
+            this._recentRefreshRotations.delete(rotToken);
+            changed = true;
+          }
+        }
         if (changed) {
           this._revocationEpoch += 1;
           await this.persist().catch(() => {});
@@ -1276,11 +1296,9 @@ export class OAuthServer {
       return true;
     }
 
-    // 7. RFC 7662 Token Introspection (loopback or authenticated bearer only)
+    // 7. RFC 7662 Token Introspection (same-machine loopback only, rejects proxied/tunnel requests)
     if (method === 'POST' && rawPathname === '/oauth/introspect') {
-      const remoteAddr = req.socket?.remoteAddress || '';
-      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
-      if (!isLoopback) {
+      if (!isSameMachineRequest(req)) {
         this._sendJson(res, 403, {
           error: 'access_denied',
           error_description: 'Introspection requires loopback access.',
@@ -1485,8 +1503,8 @@ export class OAuthServer {
       try {
         const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined;
         const res = await fetch(
-          ${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret),
-          signal ? { signal } : undefined
+          ${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId),
+          { headers: { 'X-Consent-Secret': statusSecret }, ...(signal ? { signal } : {}) }
         );
         if (!res.ok) throw new Error('HTTP ' + res.status);
         errorCount = 0;

@@ -288,7 +288,9 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
   });
 
   it('lists, inspects, refreshes, projects, and calls federated tools', async () => {
-    const listRes = parseToolResult(await service.callTool('connector_mcp_list', {}, { scopes: ['connector:read'] }));
+    const listRes = parseToolResult(
+      await service.callTool('connector_mcp_list', {}, { scopes: ['connector:read'], isLocalhost: true })
+    );
     assert.equal(listRes.servers.length, 1);
     assert.equal(listRes.servers[0].connectionId, 'github-mcp');
 
@@ -296,7 +298,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       await service.callTool(
         'connector_mcp_inspect',
         { connectionId: 'github-mcp', refresh: true },
-        { scopes: ['connector:read'] }
+        { scopes: ['connector:read'], isLocalhost: true }
       )
     );
     assert.equal(inspectRes.tools.length, 2);
@@ -305,11 +307,15 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
 
     // Refresh populates projected tools
     const refreshRes = parseToolResult(
-      await service.callTool('connector_mcp_refresh', { connectionId: 'github-mcp' }, { scopes: ['connector:read'] })
+      await service.callTool(
+        'connector_mcp_refresh',
+        { connectionId: 'github-mcp' },
+        { scopes: ['connector:read'], isLocalhost: true }
+      )
     );
     assert.equal(refreshRes.toolCount, 2);
     service._syncProjectedMcpTools();
-    const activeNames = service.listActiveTools().map((t) => t.name);
+    const activeNames = service.listActiveTools(undefined, { isLocalhost: true }).map((t) => t.name);
     assert.ok(activeNames.includes('mcp_github-mcp_list_issues'));
     assert.ok(activeNames.includes('mcp_github-mcp_create_issue'));
 
@@ -318,13 +324,17 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       await service.callTool(
         'connector_mcp_call',
         { connectionId: 'github-mcp', toolName: 'list_issues', arguments: { repo: 'local-mcp' } },
-        { scopes: ['connector:read', 'connector:write'] }
+        { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
       )
     );
     assert.equal(callRes.tool, 'list_issues');
 
     const projectedRes = parseToolResult(
-      await service.callTool('mcp_github-mcp_list_issues', { repo: 'local-mcp' }, { scopes: ['connector:read'] })
+      await service.callTool(
+        'mcp_github-mcp_list_issues',
+        { repo: 'local-mcp' },
+        { scopes: ['connector:read'], isLocalhost: true }
+      )
     );
     assert.equal(projectedRes.tool, 'list_issues');
   });
@@ -335,7 +345,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       await service.callTool(
         'connector_mcp_call',
         { connectionId: 'github-mcp', toolName: 'list_issues', arguments: {} },
-        { scopes: ['connector:read', 'connector:write'] }
+        { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
       )
     );
     assert.equal(roRes.tool, 'list_issues');
@@ -382,7 +392,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     const scrubbed = await service.callTool(
       'connector_mcp_call',
       { connectionId: 'github-mcp', toolName: 'list_issues' },
-      { scopes: ['connector:read', 'connector:write'] }
+      { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
     );
     assert.equal(JSON.stringify(scrubbed).includes('super-secret-upstream-999'), false);
 

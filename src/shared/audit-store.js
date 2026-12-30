@@ -294,6 +294,41 @@ export class AuditStore {
 
     this._initFts();
 
+    try {
+      this._db.exec('PRAGMA mmap_size = 67108864;');
+    } catch {
+      // Ignore on restricted filesystems.
+    }
+
+    this._getRecentStmt = this._db.prepare(
+      `SELECT id, timestamp, service, client_ip AS clientIp, http_method AS httpMethod,
+              transport, path, rpc_method AS rpcMethod, tool_name AS toolName,
+              args_summary AS argsSummary, args_payload AS argsPayload,
+              status_code AS statusCode, duration_ms AS durationMs, outcome, note
+       FROM audit_entries
+       ORDER BY id DESC
+       LIMIT ?`
+    );
+    this._pruneAuditStmt = this._db.prepare('DELETE FROM audit_entries WHERE timestamp < ?');
+    this._pruneRollupStmt = this._db.prepare('DELETE FROM telemetry_rollups WHERE bucket < ?');
+    this._saveWorkflowRunStmt = this._db.prepare(
+      `INSERT OR REPLACE INTO workflow_runs (
+        run_id, workflow_id, workflow_name, trigger, status, started_at, finished_at, duration_ms, record_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    this._pruneWorkflowRunsStmt = this._db.prepare(
+      `DELETE FROM workflow_runs
+       WHERE run_id NOT IN (
+         SELECT run_id FROM workflow_runs ORDER BY started_at DESC LIMIT ?
+       )`
+    );
+    this._listWorkflowRunsAllStmt = this._db.prepare(
+      'SELECT record_json FROM workflow_runs ORDER BY started_at DESC LIMIT ?'
+    );
+    this._listWorkflowRunsByWfStmt = this._db.prepare(
+      'SELECT record_json FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?'
+    );
+
     this._insertAuditStmt = this._db.prepare(`
       INSERT INTO audit_entries (
         timestamp, service, client_ip, http_method, transport, path,
@@ -394,41 +429,6 @@ export class AuditStore {
     } catch {
       this._ftsEnabled = false;
     }
-
-    try {
-      this._db.exec('PRAGMA mmap_size = 67108864;');
-    } catch {
-      // Ignore on restricted filesystems.
-    }
-
-    this._getRecentStmt = this._db.prepare(
-      `SELECT id, timestamp, service, client_ip AS clientIp, http_method AS httpMethod,
-              transport, path, rpc_method AS rpcMethod, tool_name AS toolName,
-              args_summary AS argsSummary, args_payload AS argsPayload,
-              status_code AS statusCode, duration_ms AS durationMs, outcome, note
-       FROM audit_entries
-       ORDER BY id DESC
-       LIMIT ?`
-    );
-    this._pruneAuditStmt = this._db.prepare('DELETE FROM audit_entries WHERE timestamp < ?');
-    this._pruneRollupStmt = this._db.prepare('DELETE FROM telemetry_rollups WHERE bucket < ?');
-    this._saveWorkflowRunStmt = this._db.prepare(
-      `INSERT OR REPLACE INTO workflow_runs (
-        run_id, workflow_id, workflow_name, trigger, status, started_at, finished_at, duration_ms, record_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    this._pruneWorkflowRunsStmt = this._db.prepare(
-      `DELETE FROM workflow_runs
-       WHERE run_id NOT IN (
-         SELECT run_id FROM workflow_runs ORDER BY started_at DESC LIMIT ?
-       )`
-    );
-    this._listWorkflowRunsAllStmt = this._db.prepare(
-      'SELECT record_json FROM workflow_runs ORDER BY started_at DESC LIMIT ?'
-    );
-    this._listWorkflowRunsByWfStmt = this._db.prepare(
-      'SELECT record_json FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?'
-    );
   }
 
   /**

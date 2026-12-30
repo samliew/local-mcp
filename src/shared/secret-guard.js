@@ -35,9 +35,12 @@ const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.dist'];
  * @returns {{ blocked: boolean, reason?: string }}
  */
 export function checkSecretGuard(relPath, options = {}) {
-  const normLower = String(relPath || '')
+  const norm = String(relPath || '')
     .replace(/\\/g, '/')
-    .toLowerCase();
+    .replace(/^\/+/, '');
+  const segments = norm ? norm.split('/').filter(Boolean) : [];
+  const lowerSegments = segments.map((s) => s.replace(/[. ]+$/, '').toLowerCase());
+  const normLower = lowerSegments.join('/');
   if (/(?:^|\/)profiles\/(?:chrome|chromium|msedge|firefox|webkit)\/states\/[^/]+\.json$/.test(normLower)) {
     return {
       blocked: true,
@@ -45,13 +48,8 @@ export function checkSecretGuard(relPath, options = {}) {
     };
   }
   if (options.enabled === false) return { blocked: false };
-  const norm = String(relPath || '')
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '');
   if (!norm) return { blocked: false };
 
-  const segments = norm.split('/').filter(Boolean);
-  const lowerSegments = segments.map((s) => s.replace(/[. ]+$/, '').toLowerCase());
   const base = lowerSegments[lowerSegments.length - 1] || '';
 
   // Block writes into .git/ when shell is disabled

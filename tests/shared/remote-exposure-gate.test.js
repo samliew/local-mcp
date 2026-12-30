@@ -63,7 +63,8 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
   });
 
   it('evaluates caller context and target opt-in rules consistently', () => {
-    assert.equal(isRemoteCallerContext(undefined), false);
+    assert.equal(isRemoteCallerContext(undefined), true);
+    assert.equal(isRemoteCallerContext({}), true);
     assert.equal(isRemoteCallerContext({ isLocalhost: true }), false);
     assert.equal(isRemoteCallerContext({ isLocalhost: false }), true);
     assert.equal(isRemoteCallerContext({ isRemoteClient: true }), true);

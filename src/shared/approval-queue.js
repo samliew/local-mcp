@@ -12,7 +12,6 @@ const MAX_PREVIEW_FIELDS = 40;
 const VALID_PREVIEW_KINDS = new Set(['diff', 'sql', 'structured']);
 
 const PREVIEW_SECRET_PATTERNS = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
@@ -22,6 +21,62 @@ const PREVIEW_SECRET_PATTERNS = [
   /((?:password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|client[_-]?secret)\s*[:=]\s*["']?)([^\s"'`,;\r\n]{4,})(["']?)/gi,
 ];
 
+const PEM_BEGIN_PREFIX = '-----BEGIN ';
+const PEM_END_PREFIX = '-----END ';
+const PEM_KEY_SUFFIX = 'PRIVATE KEY-----';
+
+/**
+ * Redacts PEM private key blocks using linear-time indexOf scanning to avoid regex backtracking.
+ *
+ * @param {string} input
+ * @returns {string}
+ */
+function redactPemPrivateKeys(input) {
+  let out = '';
+  let cursor = 0;
+  while (cursor < input.length) {
+    const start = input.indexOf(PEM_BEGIN_PREFIX, cursor);
+    if (start === -1) {
+      out += input.slice(cursor);
+      break;
+    }
+    const headerEnd = input.indexOf(PEM_KEY_SUFFIX, start + PEM_BEGIN_PREFIX.length);
+    if (headerEnd === -1) {
+      out += input.slice(cursor);
+      break;
+    }
+    const label = input.slice(start + PEM_BEGIN_PREFIX.length, headerEnd);
+    if (!/^[A-Z0-9 ]*$/.test(label)) {
+      out += input.slice(cursor, start + PEM_BEGIN_PREFIX.length);
+      cursor = start + PEM_BEGIN_PREFIX.length;
+      continue;
+    }
+    const bodyStart = headerEnd + PEM_KEY_SUFFIX.length;
+    let searchFrom = bodyStart;
+    let matchEnd = -1;
+    while (searchFrom < input.length) {
+      const endStart = input.indexOf(PEM_END_PREFIX, searchFrom);
+      if (endStart === -1) break;
+      const footerEnd = input.indexOf(PEM_KEY_SUFFIX, endStart + PEM_END_PREFIX.length);
+      if (footerEnd === -1) break;
+      const endLabel = input.slice(endStart + PEM_END_PREFIX.length, footerEnd);
+      if (/^[A-Z0-9 ]*$/.test(endLabel)) {
+        matchEnd = footerEnd + PEM_KEY_SUFFIX.length;
+        break;
+      }
+      searchFrom = endStart + PEM_END_PREFIX.length;
+    }
+    if (matchEnd === -1) {
+      out += input.slice(cursor, bodyStart);
+      cursor = bodyStart;
+      continue;
+    }
+    out += input.slice(cursor, start) + '[REDACTED PRIVATE KEY]';
+    cursor = matchEnd;
+  }
+  return out;
+}
+
 /**
  * Redacts common secret tokens and credentials from approval preview text before queueing or SSE broadcast.
  *
@@ -29,12 +84,10 @@ const PREVIEW_SECRET_PATTERNS = [
  * @returns {string}
  */
 export function redactPreviewText(input) {
-  let out = String(input ?? '');
+  let out = redactPemPrivateKeys(String(input ?? ''));
   for (let i = 0; i < PREVIEW_SECRET_PATTERNS.length; i += 1) {
     const re = PREVIEW_SECRET_PATTERNS[i];
     if (i === 0) {
-      out = out.replace(re, '[REDACTED PRIVATE KEY]');
-    } else if (i === 1) {
       out = out.replace(re, '$1 [REDACTED]');
     } else if (i === PREVIEW_SECRET_PATTERNS.length - 1) {
       out = out.replace(re, '$1[REDACTED]$3');
@@ -94,7 +147,7 @@ export function sanitizeApprovalPreview(raw) {
     out.title = redactPreviewText(obj.title.trim()).slice(0, 200);
   }
   if (typeof obj.filePath === 'string' && obj.filePath.trim()) {
-    out.filePath = obj.filePath.trim().slice(0, 500);
+    out.filePath = redactPreviewText(obj.filePath.trim()).slice(0, 500);
   }
   if (typeof obj.language === 'string' && obj.language.trim()) {
     out.language = obj.language.trim().toLowerCase().slice(0, 40);
@@ -110,11 +163,15 @@ export function sanitizeApprovalPreview(raw) {
   }
 
   if (typeof obj.sql === 'string' && obj.sql.length > 0) {
-    const redacted = redactPreviewText(obj.sql);
-    const capped = truncateUtf8(redacted, Math.max(1024, budget));
-    out.sql = capped.text;
-    if (capped.truncated) truncated = true;
-    budget = Math.max(0, budget - Buffer.byteLength(capped.text, 'utf8'));
+    if (budget <= 0) {
+      truncated = true;
+    } else {
+      const redacted = redactPreviewText(obj.sql);
+      const capped = truncateUtf8(redacted, budget);
+      out.sql = capped.text;
+      if (capped.truncated) truncated = true;
+      budget = Math.max(0, budget - Buffer.byteLength(capped.text, 'utf8'));
+    }
   }
 
   if (obj.fields && typeof obj.fields === 'object') {
@@ -249,7 +306,7 @@ export class ApprovalQueue extends EventEmitter {
     super();
     this._now = now;
     /** @type {Map<string, InternalApprovalItem>} */
-    /** @type {AsyncLocalStorage<{ runId: string, stepId: string, toolName?: string }>} */
+    /** @type {AsyncLocalStorage<{ runId: string, stepId: string, toolName?: string, scopeKey?: string }>} */
     this._workflowGrantAls = new AsyncLocalStorage();
     this._pending = new Map();
     /** @type {Map<string, InternalApprovalGrant>} */
@@ -261,7 +318,7 @@ export class ApprovalQueue extends EventEmitter {
    * already-approved workflow write steps do not trigger duplicate per-step prompts.
    *
    * @template T
-   * @param {{ runId: string, stepId: string, toolName?: string }} grant
+   * @param {{ runId: string, stepId: string, toolName?: string, scopeKey?: string }} grant
    * @param {() => Promise<T>} fn
    * @returns {Promise<T>}
    */
@@ -300,7 +357,8 @@ export class ApprovalQueue extends EventEmitter {
       !request.elevated &&
       typeof wfGrant.toolName === 'string' &&
       wfGrant.toolName.length > 0 &&
-      wfGrant.toolName === request.toolName
+      wfGrant.toolName === request.toolName &&
+      (wfGrant.scopeKey === undefined || wfGrant.scopeKey === request.scopeKey)
     ) {
       return Promise.resolve({
         approved: true,
@@ -422,13 +480,14 @@ export class ApprovalQueue extends EventEmitter {
       const durationMs = hasCap
         ? Math.max(1, Math.min(ceiling, rawDuration))
         : Math.min(MAX_GRANT_DURATION_MS, Math.max(MIN_GRANT_DURATION_MS, rawDuration));
-      const maxUses =
-        grantOptions.maxUses !== undefined &&
-        grantOptions.maxUses !== null &&
-        Number.isInteger(grantOptions.maxUses) &&
-        grantOptions.maxUses >= 1
-          ? Math.min(100, grantOptions.maxUses)
-          : null;
+      /** @type {number | null} */
+      let maxUses = null;
+      if (grantOptions.maxUses !== undefined && grantOptions.maxUses !== null) {
+        if (!Number.isInteger(grantOptions.maxUses) || grantOptions.maxUses < 1) {
+          throw new RangeError('grantOptions.maxUses must be a positive integer.');
+        }
+        maxUses = Math.min(100, grantOptions.maxUses);
+      }
       const grant = this._createGrant(item.toolName, item.scopeKey, durationMs, maxUses);
       mintedGrantId = grant.id;
     }

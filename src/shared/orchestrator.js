@@ -69,6 +69,7 @@ import { launchLocalChromeForCdp, PlaywrightManager } from '../local-browser/pla
 import { AuthProxyServer } from '../local-browser/browser-proxy.js';
 import { RateLimiter } from './rate-limiter.js';
 import { validateMountPathSafety } from './path-safety.js';
+export { validateMountPathSafety } from './path-safety.js';
 import { RecipeStore } from '../local-browser/recipe-store.js';
 import {
   consumeLastBuildError,
@@ -5584,6 +5585,9 @@ export class LocalBrowserMcpOrchestrator {
     });
     await safeStop('pinnedFetchPool', () => closePinnedFetchAgent());
     await safeStop('workerPool', () => destroyWorkerPool());
+
+    await safeStop('keyringStore', () => this.keyringStore.flush());
+    await safeStop('oauthServer', () => this.oauthServer.flush());
 
     if (this._stateWriteQueue) {
       await this._stateWriteQueue.catch(() => {});

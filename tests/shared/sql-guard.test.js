@@ -134,4 +134,32 @@ describe('sql-guard', () => {
       false
     );
   });
+
+  it('blocks MySQL SLEEP/BENCHMARK and gates dollar-quoted strings to postgres/duckdb', () => {
+    assert.equal(validateReadOnlySql('SELECT SLEEP(5)', { dialect: 'mysql' }).ok, false);
+    assert.equal(validateReadOnlySql('SELECT BENCHMARK(1000000, SHA1(1))', { dialect: 'mysql' }).ok, false);
+
+    // MySQL does not support dollar-quoted string literals, so $$ must not swallow subsequent statements
+    const mysqlDollar = validateReadOnlySql('SELECT $$ ; DROP TABLE users $$', { dialect: 'mysql' });
+    assert.equal(mysqlDollar.ok, false);
+    const mysqlIdent = extractSqlIdentifiers('SELECT $$ FROM secret_table $$', { dialect: 'mysql' });
+    assert.ok(mysqlIdent.includes('secret_table'));
+
+    // SQLite likewise does not treat $$ as a quote delimiter
+    const sqliteDollar = validateReadOnlySql('SELECT $$ ; DROP TABLE users $$', { dialect: 'sqlite' });
+    assert.equal(sqliteDollar.ok, false);
+
+    // Postgres and DuckDB still treat dollar-quoted strings as literals
+    const pgDollar = lexSql('SELECT $$DROP TABLE users;$$ AS a', { dialect: 'postgres' });
+    assert.equal(pgDollar.hasMultipleStatements, false);
+    assert.ok(!pgDollar.tokens.includes('DROP'));
+
+    const duckDollar = lexSql('SELECT $tag$DELETE FROM x$tag$ AS a', { dialect: 'duckdb' });
+    assert.equal(duckDollar.hasMultipleStatements, false);
+    assert.ok(!duckDollar.tokens.includes('DELETE'));
+
+    // Ensure sticky regex handles many '$' characters linearly without error
+    const manyDollars = `SELECT '${'$'.repeat(500)}' AS s, ${'$'.repeat(200)} 1`;
+    assert.ok(lexSql(manyDollars, { dialect: 'postgres' }).tokens.includes('SELECT'));
+  });
 });

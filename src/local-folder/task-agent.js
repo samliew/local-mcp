@@ -35,7 +35,7 @@ const WRITE_LOOP_TOOL_NAMES = ['edit_file', 'apply_patch', 'write_file', 'create
  *   getReadOnly: () => boolean,
  *   getDisabledTools?: () => Set<string>,
  *   getToolsMap: () => Map<string, import('../shared/mcp-service-base.js').McpToolEntry>,
- *   buildContext: (signal?: AbortSignal) => Record<string, unknown>,
+ *   buildContext: (signal?: AbortSignal, callerCtx?: { scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }) => Record<string, unknown>,
  *   getTelemetry?: () => import('../shared/telemetry.js').TelemetryTracker | null,
  * }} deps
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
@@ -167,7 +167,7 @@ export function createFolderTaskAgentTools(deps) {
               if (WRITE_LOOP_TOOL_NAMES.includes(name)) filesModified.add(validated.path);
               else filesRead.add(validated.path);
             }
-            const run = entry.handler(validated, deps.buildContext(signal));
+            const run = entry.handler(validated, deps.buildContext(signal, ctx));
             return signal ? raceAbort(run, signal) : run;
           },
         });
@@ -213,7 +213,7 @@ export function createFolderTaskAgentTools(deps) {
           throw new Error('Git tools are disabled in Local Folder settings.');
         }
         const toolsMap = deps.getToolsMap();
-        const toolCtx = deps.buildContext(ctx?.signal);
+        const toolCtx = deps.buildContext(ctx?.signal, ctx);
 
         const statusTool = toolsMap.get('git_status');
         const diffTool = toolsMap.get('git_diff');

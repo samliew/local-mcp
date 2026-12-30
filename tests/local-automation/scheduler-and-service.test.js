@@ -115,7 +115,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
 
       const toolsListRes = await svc._dispatchRpc(
         { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
-        { method: 'token', scopes: ['automation:read', 'automation:write'] },
+        { method: 'token', scopes: ['automation:read', 'automation:write'], isLocalhost: true },
         '127.0.0.1',
         'POST',
         '/automation'
@@ -134,7 +134,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
           method: 'tools/call',
           params: { name: 'macro_quick-check', arguments: { target: './src' } },
         },
-        { method: 'token', scopes: ['automation:read', 'folder:read'] },
+        { method: 'token', scopes: ['automation:read', 'folder:read'], isLocalhost: true },
         '127.0.0.1',
         'POST',
         '/automation'

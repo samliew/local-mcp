@@ -424,4 +424,56 @@ describe('AuditStore P0 SQLite micro-batching & ROW_NUMBER telemetry', () => {
       reopened.close();
     }
   });
+
+  it('initializes core statements when disableFts: true', () => {
+    const store = new AuditStore(':memory:', { disableFts: true });
+    try {
+      assert.equal(store.ftsEnabled, false);
+      store.insert(
+        /** @type {any} */ ({
+          timestamp: '2026-12-01T00:00:00.000Z',
+          service: 'folder',
+          toolName: 'read_file',
+          durationMs: 5,
+          outcome: 'allowed',
+        })
+      );
+      assert.equal(store.getRecent(10).length, 1);
+
+      store.saveWorkflowRun(
+        /** @type {any} */ ({
+          runId: 'run-nofts-1',
+          workflowId: 'wf-1',
+          workflowName: 'Test WF',
+          trigger: 'manual',
+          status: 'succeeded',
+          startedAt: '2026-12-01T00:00:00.000Z',
+          finishedAt: '2026-12-01T00:00:01.000Z',
+          durationMs: 1000,
+        })
+      );
+      assert.equal(store.listWorkflowRuns({ limit: 10 }).length, 1);
+      assert.equal(store.listWorkflowRuns({ workflowId: 'wf-1', limit: 10 }).length, 1);
+      for (let i = 2; i <= 11; i += 1) {
+        store.saveWorkflowRun(
+          /** @type {any} */ ({
+            runId: `run-nofts-${i}`,
+            workflowId: 'wf-1',
+            workflowName: 'Test WF',
+            trigger: 'manual',
+            status: 'succeeded',
+            startedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:00.000Z`,
+            finishedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:01.000Z`,
+            durationMs: 1000,
+          }),
+          10
+        );
+      }
+      assert.equal(store.listWorkflowRuns({ limit: 20 }).length, 10);
+      store.prune(1);
+      assert.equal(store.getRecent(10).length, 0);
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -948,16 +948,35 @@ export async function pinnedFetchStream(rawUrl, options = {}) {
         }
 
         if (options.onResponseStream) {
-          const result = await options.onResponseStream(
-            {
-              finalUrl: targetUrl.toString(),
-              status,
-              contentType,
-              headers: filteredHeaders,
-              contentLength,
-            },
-            boundedStream()
-          );
+          let result;
+          /** @type {unknown} */
+          let streamErr;
+          let streamThrew = false;
+          try {
+            result = await options.onResponseStream(
+              {
+                finalUrl: targetUrl.toString(),
+                status,
+                contentType,
+                headers: filteredHeaders,
+                contentLength,
+              },
+              boundedStream()
+            );
+          } catch (err) {
+            streamThrew = true;
+            streamErr = err;
+            throw err;
+          } finally {
+            if (res.body && !res.body.destroyed) {
+              if (streamThrew) {
+                ac.abort(streamErr);
+              } else {
+                ac.abort();
+              }
+              res.body.destroy?.();
+            }
+          }
           return {
             finalUrl: targetUrl.toString(),
             status,

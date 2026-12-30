@@ -208,7 +208,15 @@ export class LocalFolderService extends McpServiceBase {
         getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
         getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
-        buildContext: (signal) => this._buildToolContext({ signal }),
+        buildContext: (signal, callerCtx) =>
+          this._buildToolContext({
+            signal,
+            ...(Array.isArray(callerCtx?.scopes) ? { scopes: callerCtx.scopes } : {}),
+            ...(typeof callerCtx?.isLocalhost === 'boolean' ? { isLocalhost: callerCtx.isLocalhost } : {}),
+            ...(typeof callerCtx?.isRemoteClient === 'boolean' ? { isRemoteClient: callerCtx.isRemoteClient } : {}),
+            ...(typeof callerCtx?.toolProfile === 'string' ? { toolProfile: callerCtx.toolProfile } : {}),
+            ...(typeof callerCtx?.clientIp === 'string' ? { clientIp: callerCtx.clientIp } : {}),
+          }),
         getTelemetry: () => this._telemetryTracker,
       }),
     ]) {
@@ -505,6 +513,7 @@ export class LocalFolderService extends McpServiceBase {
       ...(Array.isArray(/** @type {{ scopes?: string[] }} */ (runtime).scopes)
         ? { scopes: /** @type {{ scopes?: string[] }} */ (runtime).scopes }
         : {}),
+      ...(typeof runtime.clientIp === 'string' && runtime.clientIp ? { clientIp: runtime.clientIp } : {}),
       ...(runtime.signal ? { signal: runtime.signal } : {}),
       ...(runtime.progress ? { reportProgress: runtime.progress } : {}),
     };

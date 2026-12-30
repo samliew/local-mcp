@@ -492,15 +492,20 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     });
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 
+    const localCtx = { isLocalhost: true };
+
     // connector_mcp_inspect not found
-    await assert.rejects(() => byName.connector_mcp_inspect.handler({ connectionId: 'missing' }, {}), /not found/);
+    await assert.rejects(
+      () => byName.connector_mcp_inspect.handler({ connectionId: 'missing' }, localCtx),
+      /not found/
+    );
 
     // Dynamic scope checks on connector_mcp_call
     await assert.rejects(
       () =>
         byName.connector_mcp_call.handler(
           { connectionId: 'ok', toolName: 'get_item', arguments: {} },
-          { authContext: { scopes: ['folder:read'] } }
+          { isLocalhost: true, authContext: { scopes: ['folder:read'] } }
         ),
       /connector:read/
     );
@@ -508,27 +513,27 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       () =>
         byName.connector_mcp_call.handler(
           { connectionId: 'ok', toolName: 'create_item', arguments: {} },
-          { authContext: { scopes: ['connector:read'] } }
+          { isLocalhost: true, authContext: { scopes: ['connector:read'] } }
         ),
       /connector:write/
     );
 
     // Missing / disabled / blocked / rate-limited
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'nope', toolName: 'get_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'nope', toolName: 'get_item' }, localCtx),
       /not found/
     );
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'off', toolName: 'get_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'off', toolName: 'get_item' }, localCtx),
       /disabled/
     );
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'blocked_op' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'blocked_op' }, localCtx),
       /blocked/
     );
     rateAllowed = false;
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'get_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'get_item' }, localCtx),
       /Rate limit/
     );
     rateAllowed = true;
@@ -538,7 +543,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       conns.ok.enabled = false;
     };
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, localCtx),
       /disabled while awaiting approval/
     );
     conns.ok.enabled = true;
@@ -548,7 +553,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       conns.ok.blockedTools = ['create_*'];
     };
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, localCtx),
       /blocked by policy while awaiting approval/
     );
     conns.ok.blockedTools = ['blocked_*'];
@@ -558,7 +563,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       globalReadOnly = true;
     };
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, localCtx),
       /Read-Only Mode was enabled while awaiting approval/
     );
     globalReadOnly = false;

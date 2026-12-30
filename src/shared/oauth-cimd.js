@@ -76,7 +76,33 @@ export async function fetchClientMetadataDocument(clientIdUrl, options = {}) {
         redirect: 'error',
       });
       status = resp.status;
-      raw = await resp.text();
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        /** @type {Uint8Array[]} */
+        const chunks = [];
+        let totalBytes = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_CIMD_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw new Error('CIMD response exceeds 64 KiB limit.');
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        raw = Buffer.concat(chunks, totalBytes).toString('utf8');
+      } else {
+        raw = await resp.text();
+        if (Buffer.byteLength(raw, 'utf8') > MAX_CIMD_BYTES) {
+          throw new Error('CIMD response exceeds 64 KiB limit.');
+        }
+      }
     } else {
       const resp = await pinnedFetch(clientIdUrl, {
         method: 'GET',
@@ -84,6 +110,7 @@ export async function fetchClientMetadataDocument(clientIdUrl, options = {}) {
         timeoutMs: CIMD_TIMEOUT_MS,
         maxBytes: MAX_CIMD_BYTES + 1,
         maxRedirects: 0,
+        signal: controller.signal,
       });
       status = resp.status;
       raw = resp.body.toString('utf8');
@@ -116,7 +143,11 @@ export async function fetchClientMetadataDocument(clientIdUrl, options = {}) {
           const p = new URL(u);
           return (
             p.protocol === 'https:' ||
-            (p.protocol === 'http:' && (p.hostname === '127.0.0.1' || p.hostname === 'localhost'))
+            (p.protocol === 'http:' &&
+              (p.hostname === '127.0.0.1' ||
+                p.hostname === 'localhost' ||
+                p.hostname === '[::1]' ||
+                p.hostname === '::1'))
           );
         } catch {
           return false;

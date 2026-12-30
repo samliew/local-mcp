@@ -57,7 +57,7 @@ Prior completed plan archived to `spec/done/implementation-plan-quick-wins-and-m
 - Raise `MAX_ACTIVE_PLANS` in `scripts/check-invariants.mjs` (`4` → `12`) and extract `checkActivePlans()` with temp-fixture tests in `tests/shared/check-invariants.test.js`.
 - Verify `npm run ci`, commit (`00564`), push to `origin main`, and confirm green CI.
 
-### - [ ] Wave 1 — Shared Core Security & Guard Primitives (Milestone 1)
+### - [x] Wave 1 — Shared Core Security & Guard Primitives (Milestone 1)
 - `shared-core` P1: `oauth-server.js` (`isSameMachineRequest` on `/oauth/introspect`, revoke rotation eviction, rate limiting, `referrer-policy: no-referrer`, `X-Consent-Secret`), `oauth-cimd.js` (64 KiB streaming cap, `signal`, `[::1]`), `approval-queue.js` (fail-closed `maxUses`, linear PEM scan, `filePath` redaction, SQL budget), `audit-store.js` (`disableFts: true` core statements), `orchestrator.js` (await `keyring.flush()` + `oauthServer.flush()` in `_performStop()`).
 - Combined `src/shared/ssrf-guard.js:950-969`: abort/destroy unconsumed `res.body` in `pinnedFetchStream()` (`shared-core` + `connector`).
 - Combined `src/shared/sql-guard.js:52-96, 170-180`: sticky `/y` dollar-quote lexer, gate dollar-quoting to `postgres`/`duckdb` only, and block MySQL `SLEEP`/`BENCHMARK` (`shared-core` + `db`).
