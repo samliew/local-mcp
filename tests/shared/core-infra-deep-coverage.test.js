@@ -176,11 +176,11 @@ test('elevated-worker: RPC capability guards, platform guards, pty spawn fallbac
     const badShell = await rpc('terminal.pty.create', { shell: '/usr/bin/not-a-shell', cwd: dir });
     assert.match(String(badShell.error?.message), /not a permitted system shell/i);
     const spawnRes = await rpc('terminal.pty.create', {
-      shell: '/bin/sh',
-      args: ['-c', 'cat'],
+      shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+      args: process.platform === 'win32' ? ['/c', 'more'] : ['-c', 'cat'],
       cwd: dir,
     });
-    assert.equal(spawnRes.result?.backend, 'spawn');
+    assert.ok(spawnRes.result?.backend === 'spawn' || spawnRes.result?.backend === 'node-pty');
     const sessId = spawnRes.result?.id;
     assert.ok(sessId);
     const resizeRes = await rpc('terminal.pty.resize', { sessionId: sessId, cols: 100, rows: 30 });

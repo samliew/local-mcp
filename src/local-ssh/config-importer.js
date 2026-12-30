@@ -157,11 +157,15 @@ export async function parseSshConfig(content, opts = {}) {
             continue;
           }
           const resolvedPattern = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
-          const parsedRoot = path.parse(resolvedPattern).root;
-          const relPattern = path.relative(parsedRoot, resolvedPattern).replace(/\\/g, '/');
+          let globCwd = path.dirname(resolvedPattern);
+          while (/[*?]/.test(globCwd) && path.dirname(globCwd) !== globCwd) {
+            globCwd = path.dirname(globCwd);
+          }
+          const relPattern = path.relative(globCwd, resolvedPattern).replace(/\\/g, '/');
           try {
             const matched = await glob([relPattern], {
-              cwd: parsedRoot,
+              cwd: globCwd,
+              dot: true,
               onlyFiles: true,
               absolute: true,
               followSymbolicLinks: false,

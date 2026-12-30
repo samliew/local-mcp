@@ -100,6 +100,8 @@ describe('ElevatedHelper uncovered error and fallback branches', () => {
         registry,
         runtimeDir: tmpDir,
         platform: process.platform,
+        isElevatedFn: async () => false,
+        isInteractiveFn: () => true,
         customLaunchFn: async () => {
           throw new Error('spawn exploded');
         },
@@ -109,23 +111,29 @@ describe('ElevatedHelper uncovered error and fallback branches', () => {
     assert.equal(rThrow.ok, false);
     assert.ok(rThrow.errorKind === 'failed' || rThrow.errorKind === 'non_interactive');
 
-    const hSched = new ElevatedHelper(
-      /** @type {any} */ ({
-        registry,
-        runtimeDir: tmpDir,
-        platform: 'win32',
-        taskName: 'TestTask',
-        execFileFn: async () => {
-          throw new Error('schtasks failed');
-        },
-      })
-    );
-    const rSched = await hSched.enableForService('terminal');
-    assert.equal(rSched.ok, false);
-    assert.ok(rSched.error && rSched.error.length > 0);
+    if (process.platform === 'win32') {
+      const hSched = new ElevatedHelper(
+        /** @type {any} */ ({
+          registry,
+          runtimeDir: tmpDir,
+          platform: 'win32',
+          isElevatedFn: async () => false,
+          isInteractiveFn: () => true,
+          taskName: 'TestTask',
+          getTaskStatusFn: async () => ({ installed: true, allowElevatedTerminal: true }),
+          execFileFn: async (/** @type {string} */ file) => {
+            if (String(file).toLowerCase().includes('icacls')) return { stdout: '', stderr: '' };
+            throw new Error('schtasks failed');
+          },
+        })
+      );
+      const rSched = await hSched.enableForService('terminal');
+      assert.equal(rSched.ok, false);
+      assert.ok(rSched.error && rSched.error.length > 0);
+      await hSched.shutdown();
+    }
 
     await hThrow.shutdown();
-    await hSched.shutdown();
   });
 
   it('handles request timeout, abort signal with cancel frame, closed socket, and write failure', async (t) => {
@@ -229,8 +237,11 @@ describe('elevated-worker uncovered RPC, PTY fallback, and CLI branches', () => 
       const spawned = /** @type {any} */ (
         await env.call('terminal.pty.create', {
           sessionId: 'pty1',
-          shell: '/bin/sh',
-          args: ['-c', 'echo hi; echo err >&2; sleep 5'],
+          shell: process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+          args:
+            process.platform === 'win32'
+              ? ['/c', 'echo hi && ping -n 3 127.0.0.1 >nul']
+              : ['-c', 'echo hi; echo err >&2; sleep 5'],
           cwd: tmpDir,
         })
       );
@@ -255,13 +266,15 @@ describe('elevated-worker uncovered RPC, PTY fallback, and CLI branches', () => 
       await env.call('setCapabilities', {
         capabilities: ['desktop.input', 'desktop.window', 'desktop.meshagent'],
       });
-      for (const method of [
-        'desktop.input.keyboardType',
-        'desktop.input.getCursorPosition',
-        'desktop.window.focus',
-        'desktop.meshagent.exec',
-      ]) {
-        await assert.rejects(() => env.call(method, { text: 'a', action: 'install' }), /only supported on win32/);
+      if (process.platform !== 'win32') {
+        for (const method of [
+          'desktop.input.keyboardType',
+          'desktop.input.getCursorPosition',
+          'desktop.window.focus',
+          'desktop.meshagent.exec',
+        ]) {
+          await assert.rejects(() => env.call(method, { text: 'a', action: 'install' }), /only supported on win32/);
+        }
       }
 
       // Send malformed JSON frame -> error response

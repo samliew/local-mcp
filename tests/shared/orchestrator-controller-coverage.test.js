@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
@@ -14,7 +14,7 @@ import { createTempDir, getFreePort } from '../helpers/test-utils.js';
  * @param {import('node:test').TestContext} t
  */
 async function createTestOrchestrator(t) {
-  const tmpDir = await createTempDir('lmcp-orch-ctrl-', t);
+  const tmpDir = await createTempDir('lmcp-orch-ctrl-');
   const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
   const config = parseConfig(
     [
@@ -64,6 +64,7 @@ async function createTestOrchestrator(t) {
     await orch.stop().catch(() => {});
     orch.folderService?.snapshots?.close?.();
     orch.auditLog?.close?.();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
   });
   return { orch, tmpDir, ctrl: /** @type {any} */ (orch.dashboard)._controller };
 }

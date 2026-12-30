@@ -1,5 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../../src/shared/config.js';
 import { LocalBrowserMcpOrchestrator } from '../../src/shared/orchestrator.js';
@@ -12,7 +13,7 @@ import { createTempDir, getFreePort } from '../helpers/test-utils.js';
  * @param {import('node:test').TestContext} t
  */
 async function createTestOrchestrator(t) {
-  const tmpDir = await createTempDir('lmcp-orch-life-', t);
+  const tmpDir = await createTempDir('lmcp-orch-life-');
   const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
   const config = parseConfig(
     [
@@ -66,6 +67,7 @@ async function createTestOrchestrator(t) {
     await orch.stop().catch(() => {});
     orch.folderService?.snapshots?.close?.();
     orch.auditLog?.close?.();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
   });
   return { orch, tmpDir };
 }

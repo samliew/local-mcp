@@ -1,5 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
@@ -152,7 +153,7 @@ describe('DashboardServer uncovered route and error branches', () => {
 
 describe('LocalBrowserMcpOrchestrator controller & update branches', () => {
   it('exercises status, metrics, diagnostics, update checks, and applySettings error paths', async (t) => {
-    const tmpDir = await createTempDir('lmcp-orch-cov-', t);
+    const tmpDir = await createTempDir('lmcp-orch-cov-');
     const [playwrightPort, proxyPort, dashboardPort] = await Promise.all([getFreePort(), getFreePort(), getFreePort()]);
     const config = parseConfig(
       [
@@ -196,6 +197,7 @@ describe('LocalBrowserMcpOrchestrator controller & update branches', () => {
       await orch.stop().catch(() => {});
       orch.folderService?.snapshots?.close?.();
       orch.auditLog?.close?.();
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     });
 
     await orch.settingsStore.load();
