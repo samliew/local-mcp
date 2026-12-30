@@ -33,6 +33,12 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
 | MeshCentral Remote Desktop | LAN HTTPS (`LanOnly: true`) | `4430` | **NEVER** |
 | Mister Download Manager IPC | `127.0.0.1` (`MDM_REMOTE=off`) | Ephemeral (`ipc.json`) | **NEVER** |
 
+### Dashboard & Auth Trust Boundary
+- **Dashboard HTTP routes (`8933`)**: Allow same-machine loopback **and** explicitly allowlisted LAN hosts (`isTrustedLocal` / `_isTrustedLocalRequest`) when `dashboardLanEnabled` is enabled — including `browser/storage-states/{export,import}`, `desktop/remote/{devices,shares,logs,revoke,revoke-all,restart,launch,install-agent,uninstall-agent}`, and `download/{install,update-helpers,pick-folder}`. This is an intentional operator boundary; do not re-flag these routes as LAN-bypass bugs during audits.
+- **Exceptions**:
+  - `POST /oauth/introspect` requires `isSameMachineRequest(req)` (rejects proxy/tunnel forwarding headers even over loopback sockets).
+  - MCP App Inspector mutations (`browser_app_decide_approval`, `browser_app_set_read_only`) are rejected at the MCP layer and must be performed via the dashboard HTTP UI.
+
 ## 4. Runtime Data Directory (`~/.local-mcp/`)
 - `config.json`, `keys.json` / `token`, `oauth-clients.json`, `recipes.json` (`0o600`): Settings, Master Keyring, OAuth state, secret-free browser recipes.
 - `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.

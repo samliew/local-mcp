@@ -1,17 +1,41 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  checkActivePlans,
   checkInvariants,
   findUnlabeledTables,
   hasStandaloneBtnAndSmClass,
   isEdgeTestFilename,
 } from '../../scripts/check-invariants.mjs';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('check-invariants', () => {
   it('passes all repository invariants with zero issues', async () => {
     const issues = await checkInvariants();
     assert.deepEqual(issues, []);
+  });
+
+  it('checks active plan count and versioned filenames against a temp fixture', async (t) => {
+    const dir = await createTempDir('lmcp-plans-test-', t);
+    await mkdir(path.join(dir, 'done'), { recursive: true });
+    await writeFile(path.join(dir, 'implementation-plan-alpha.md'), '# alpha\n');
+    await writeFile(path.join(dir, 'implementation-plan-beta.md'), '# beta\n');
+    await writeFile(path.join(dir, 'done', 'implementation-plan-old-v1.0.md'), '# archived\n');
+
+    assert.deepEqual(await checkActivePlans(dir, 2), []);
+
+    const overCap = await checkActivePlans(dir, 1);
+    assert.equal(overCap.length, 1);
+    assert.equal(overCap[0].rule, 'active-plan-count');
+
+    await writeFile(path.join(dir, 'implementation-plan-foo-v2.md'), '# versioned\n');
+    const versioned = await checkActivePlans(dir, 5);
+    assert.equal(versioned.length, 1);
+    assert.equal(versioned[0].rule, 'no-versioned-plan-filename');
+    assert.equal(versioned[0].file, 'spec/implementation-plan-foo-v2.md');
   });
 
   it('detects standalone btn + sm classes without flagging btn-sm or btn-label-hide-sm', () => {

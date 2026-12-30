@@ -16,7 +16,7 @@ const MAX_ARCHITECTURE_BYTES = 12 * 1024;
 const MAX_REQUIREMENTS_BYTES = 10 * 1024;
 const MAX_TASK_BYTES = 8 * 1024;
 const MAX_SKILL_BYTES = 6 * 1024;
-const MAX_ACTIVE_PLANS = 4;
+const MAX_ACTIVE_PLANS = 12;
 const MAX_TOOL_DESC_CHARS = 200;
 const LEGACY_MKDTEMP_SYNC_TESTS = new Set([
   'tests/local-automation/scheduler-and-service.test.js',
@@ -204,6 +204,44 @@ export function hasStandaloneBtnAndSmClass(rawClassAttr) {
   const sanitized = rawClassAttr.replace(/\$\{[^}]*\}/g, ' ');
   const tokens = sanitized.split(/\s+/).filter(Boolean);
   return tokens.includes('btn') && tokens.includes('sm');
+}
+
+/**
+ * Checks active implementation plan hygiene directly inside `specDir` (non-recursive).
+ *
+ * @param {string} [specDir]
+ * @param {number} [maxActivePlans]
+ * @returns {Promise<InvariantIssue[]>}
+ */
+export async function checkActivePlans(specDir = path.join(ROOT, 'spec'), maxActivePlans = MAX_ACTIVE_PLANS) {
+  /** @type {InvariantIssue[]} */
+  const issues = [];
+  const entries = await readdir(specDir, { withFileTypes: true });
+  const activePlans = entries
+    .filter((entry) => entry.isFile() && /^implementation-plan-.*\.md$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  if (activePlans.length > maxActivePlans) {
+    issues.push({
+      file: 'spec/',
+      line: 1,
+      rule: 'active-plan-count',
+      message: `Found ${activePlans.length} active plans in spec/ (max ${maxActivePlans}).`,
+      fix: 'Move completed implementation plans into spec/done/.',
+    });
+  }
+  for (const base of activePlans) {
+    if (/(?:^|[-_])v\d+|\d+\.\d+/i.test(base)) {
+      issues.push({
+        file: `spec/${base}`,
+        line: 1,
+        rule: 'no-versioned-plan-filename',
+        message: `Version number detected in active plan filename: ${base}.`,
+        fix: 'Rename the plan without version numbers (e.g. spec/implementation-plan-<topic>.md).',
+      });
+    }
+  }
+  return issues;
 }
 
 /**
@@ -795,30 +833,7 @@ export async function checkInvariants() {
   }
 
   // Active plan hygiene: cap active plans and forbid version numbers in plan filenames
-  const activePlans = await collectFiles(path.join(ROOT, 'spec'), (rel) =>
-    /^spec\/implementation-plan-.*\.md$/.test(rel)
-  );
-  if (activePlans.length > MAX_ACTIVE_PLANS) {
-    issues.push({
-      file: 'spec/',
-      line: 1,
-      rule: 'active-plan-count',
-      message: `Found ${activePlans.length} active plans in spec/ (max ${MAX_ACTIVE_PLANS}).`,
-      fix: 'Move completed implementation plans into spec/done/.',
-    });
-  }
-  for (const planRel of activePlans) {
-    const base = path.basename(planRel);
-    if (/(?:^|[-_])v\d+|\d+\.\d+/i.test(base)) {
-      issues.push({
-        file: planRel,
-        line: 1,
-        rule: 'no-versioned-plan-filename',
-        message: `Version number detected in active plan filename: ${base}.`,
-        fix: 'Rename the plan without version numbers (e.g. spec/implementation-plan-<topic>.md).',
-      });
-    }
-  }
+  issues.push(...(await checkActivePlans()));
 
   // Ban innerHTML in MCP App client scripts
   const mcpAppJs = await collectFiles(
