@@ -57,11 +57,19 @@ import { isSameMachineRequest } from './rate-limiter.js';
 import { SELF_REPAIR_SERVICE_IDS } from './service-self-repair.js';
 import { VALID_TOGGLEABLE_PROVIDER_IDS } from './settings-store.js';
 import { renderSharedDashboardView } from './shared-dashboard-view.js';
+import { OS_HOSTNAME_LOWER, RUNTIME_INFO } from './runtime-info.js';
 import { getPackageVersion as getPackageVersionSync } from './version.js';
 
 const SHARED_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SHARED_DIR, '..', '..');
 const README_PATH = path.join(REPO_ROOT, 'README.md');
+const CACHED_API_DOCS_PAYLOAD = Object.freeze({
+  version: API_DOCS_VERSION,
+  categories: API_DOC_CATEGORIES,
+  endpoints: API_ENDPOINTS,
+});
+const CACHED_API_DOCS_DOWNLOAD_BODY = `${JSON.stringify(CACHED_API_DOCS_PAYLOAD, null, 2)}\n`;
+const CACHED_API_DOCS_DOWNLOAD_BYTES = String(Buffer.byteLength(CACHED_API_DOCS_DOWNLOAD_BODY));
 
 const DASHBOARD_HTML_CSP =
   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
@@ -655,8 +663,7 @@ export function isAllowedDashboardHost(hostHeader, boundPort, lanEnabled = false
       !hasAllowlist || isAllowedDashboardClientIp(hostPart, true, lanAllowlist) || isLocalHostInterfaceIp(hostPart)
     );
   }
-  const machineHost = os.hostname().trim().toLowerCase();
-  return Boolean(machineHost) && (hostPart === machineHost || hostPart === `${machineHost}.local`);
+  return Boolean(OS_HOSTNAME_LOWER) && (hostPart === OS_HOSTNAME_LOWER || hostPart === `${OS_HOSTNAME_LOWER}.local`);
 }
 
 /**
@@ -1807,10 +1814,10 @@ export class DashboardServer {
         readme,
         runtime: {
           version,
-          nodeVersion: process.version,
-          osPlatform: os.platform(),
-          osArch: os.arch(),
-          osRelease: os.release(),
+          nodeVersion: RUNTIME_INFO.nodeVersion,
+          osPlatform: RUNTIME_INFO.osPlatform,
+          osArch: RUNTIME_INFO.osArch,
+          osRelease: RUNTIME_INFO.osRelease,
           dashboardPort: this.getPort(),
           gatewayPort: typeof proxyObj?.port === 'number' ? proxyObj.port : null,
           enabledServices: services.filter((s) => s.enabled !== false).map((s) => s.id),
@@ -1847,25 +1854,19 @@ export class DashboardServer {
     );
 
     on('GET', '/api/docs', async ({ req, res, parsedUrl }) => {
-      const payload = {
-        version: API_DOCS_VERSION,
-        categories: API_DOC_CATEGORIES,
-        endpoints: API_ENDPOINTS,
-      };
       if (parsedUrl.searchParams.get('download') === '1') {
-        const body = `${JSON.stringify(payload, null, 2)}\n`;
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           'content-disposition': 'attachment; filename="local-mcp-api-docs.json"',
-          'content-length': String(Buffer.byteLength(body)),
+          'content-length': CACHED_API_DOCS_DOWNLOAD_BYTES,
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'DENY',
         });
-        res.end(body);
+        res.end(CACHED_API_DOCS_DOWNLOAD_BODY);
         return;
       }
-      await sendCompressedJson(req, res, 200, payload, { etag: true });
+      await sendCompressedJson(req, res, 200, CACHED_API_DOCS_PAYLOAD, { etag: true });
       return;
     });
 

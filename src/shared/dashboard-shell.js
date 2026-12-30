@@ -8,7 +8,7 @@ import {
 } from './dashboard-command-palette.js';
 import { ICONS } from './dashboard-icons.js';
 
-import { getPackageVersion } from './version.js';
+import { PACKAGE_VERSION } from './version.js';
 
 export { escapeHtml };
 
@@ -95,21 +95,33 @@ export function buildServiceNavItems(services, paused = false) {
 }
 
 /**
- * Renders the shared, reusable Local MCP page footer with the live package version
- * read dynamically from `package.json` via `getPackageVersion()` unless explicitly overridden.
+ * @param {string} version
+ * @returns {string}
+ */
+function buildDashboardFooterHtml(version) {
+  return `<footer class="dashboard-footer">
+      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
+        <span>Local MCP v${escapeHtml(version)}</span>
+        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
+      </a>
+    </footer>`;
+}
+
+const CACHED_DEFAULT_FOOTER_HTML = buildDashboardFooterHtml(PACKAGE_VERSION);
+
+/**
+ * Renders the shared, reusable Local MCP page footer with the startup-cached
+ * package version from `package.json` unless explicitly overridden.
  *
  * @param {{ version?: string }} [options]
  * @returns {string}
  */
 export function renderDashboardFooterHtml(options = {}) {
-  const resolvedVersion =
-    typeof options?.version === 'string' && options.version.trim() ? options.version.trim() : getPackageVersion();
-  return `<footer class="dashboard-footer">
-      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
-        <span>Local MCP v${escapeHtml(resolvedVersion)}</span>
-        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
-      </a>
-    </footer>`;
+  const customVersion = typeof options?.version === 'string' ? options.version.trim() : '';
+  if (!customVersion || customVersion === PACKAGE_VERSION) {
+    return CACHED_DEFAULT_FOOTER_HTML;
+  }
+  return buildDashboardFooterHtml(customVersion);
 }
 
 /**

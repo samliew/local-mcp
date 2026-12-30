@@ -2,6 +2,7 @@
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { OS_TOTAL_MEM_BYTES } from './runtime-info.js';
 
 /**
  * @typedef {Object} HostMetricsSnapshot
@@ -93,7 +94,7 @@ export async function collectHostMetrics(options = {}) {
     return cached;
   }
 
-  const memTotalBytes = Math.max(0, Number(os.totalmem()) || 0);
+  const memTotalBytes = OS_TOTAL_MEM_BYTES;
   const memFreeBytes = Math.max(0, Number(os.freemem()) || 0);
   const memUsedBytes = Math.max(0, memTotalBytes - memFreeBytes);
   const rawLoad = os.loadavg();
