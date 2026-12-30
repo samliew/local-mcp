@@ -3,9 +3,32 @@ import { pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
 
 const MAX_OPENAPI_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_OPENAPI_ACTIONS = 100;
+export const MAX_ACTION_SCHEMA_BYTES = 16 * 1024; // 16 KiB per action
+const MAX_REF_DEPTH = 4;
+const MAX_SCHEMA_DEPTH = 8;
 const MAX_WS_BYTES = 256 * 1024;
 const MAX_WS_TIMEOUT_MS = 60_000;
 const ALLOWED_METHODS = new Set(['get', 'head', 'options', 'post', 'put', 'patch', 'delete']);
+
+const COMPACT_SCHEMA_KEYS = [
+  'type',
+  'properties',
+  'required',
+  'items',
+  'enum',
+  'minimum',
+  'maximum',
+  'minLength',
+  'maxLength',
+  'pattern',
+  'minItems',
+  'maxItems',
+  'additionalProperties',
+  'nullable',
+  'format',
+  'default',
+  'description',
+];
 
 /**
  * Checks whether an OpenAPI object contains circular `$ref` loops.
@@ -52,11 +75,460 @@ function assertNoRecursiveRefs(doc) {
 }
 
 /**
+ * Resolves a local `#/components/...` JSON pointer inside an OpenAPI document.
+ *
+ * @param {Record<string, unknown>} doc
+ * @param {string} ref
+ * @returns {unknown}
+ */
+function resolveLocalRef(doc, ref) {
+  if (!ref.startsWith('#/')) return undefined;
+  const segments = ref
+    .slice(2)
+    .split('/')
+    .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+  /** @type {unknown} */
+  let cursor = doc;
+  for (const seg of segments) {
+    if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return undefined;
+    if (!cursor || typeof cursor !== 'object' || !Object.prototype.hasOwnProperty.call(cursor, seg)) {
+      return undefined;
+    }
+    cursor = /** @type {Record<string, unknown>} */ (cursor)[seg];
+  }
+  return cursor;
+}
+
+/**
+ * Dereferences local `#/components/schemas/...` refs up to `MAX_REF_DEPTH` and strips
+ * non-validation metadata into a compact JSON Schema subset.
+ *
+ * @param {unknown} node
+ * @param {Record<string, unknown>} doc
+ * @param {number} [refDepth=0]
+ * @param {number} [depth=0]
+ * @param {Set<string>} [seenRefs]
+ * @returns {Record<string, unknown> | undefined}
+ */
+function compactSchema(node, doc, refDepth = 0, depth = 0, seenRefs = new Set()) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return undefined;
+  if (depth > MAX_SCHEMA_DEPTH) return undefined;
+  const rec = /** @type {Record<string, unknown>} */ (node);
+
+  if (typeof rec.$ref === 'string') {
+    if (seenRefs.has(rec.$ref)) {
+      throw new Error(`Recursive OpenAPI $ref cycle detected at "${rec.$ref}".`);
+    }
+    if (refDepth >= MAX_REF_DEPTH) return undefined;
+    const target = resolveLocalRef(doc, rec.$ref);
+    if (!target || typeof target !== 'object') return undefined;
+    const nextSeen = new Set(seenRefs);
+    nextSeen.add(rec.$ref);
+    return compactSchema(target, doc, refDepth + 1, depth, nextSeen);
+  }
+
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const key of COMPACT_SCHEMA_KEYS) {
+    if (rec[key] === undefined) continue;
+    if (
+      key === 'properties' &&
+      rec.properties &&
+      typeof rec.properties === 'object' &&
+      !Array.isArray(rec.properties)
+    ) {
+      /** @type {Record<string, unknown>} */
+      const props = {};
+      for (const [pk, pv] of Object.entries(/** @type {Record<string, unknown>} */ (rec.properties))) {
+        if (pk === '__proto__' || pk === 'constructor' || pk === 'prototype') continue;
+        const compacted = compactSchema(pv, doc, refDepth, depth + 1, seenRefs);
+        if (compacted) props[pk] = compacted;
+      }
+      if (Object.keys(props).length > 0) out.properties = props;
+    } else if (key === 'items') {
+      const compacted = compactSchema(rec.items, doc, refDepth, depth + 1, seenRefs);
+      if (compacted) out.items = compacted;
+    } else if (key === 'required' && Array.isArray(rec.required)) {
+      const reqList = rec.required.filter((r) => typeof r === 'string').slice(0, 100);
+      if (reqList.length > 0) out.required = reqList;
+    } else if (key === 'enum' && Array.isArray(rec.enum)) {
+      out.enum = rec.enum.slice(0, 100);
+    } else if (key === 'additionalProperties') {
+      if (typeof rec.additionalProperties === 'boolean') {
+        out.additionalProperties = rec.additionalProperties;
+      } else if (rec.additionalProperties && typeof rec.additionalProperties === 'object') {
+        const compacted = compactSchema(rec.additionalProperties, doc, refDepth, depth + 1, seenRefs);
+        if (compacted) out.additionalProperties = compacted;
+      }
+    } else if (key === 'description' && typeof rec.description === 'string') {
+      const desc = rec.description.trim().slice(0, 200);
+      if (desc) out.description = desc;
+    } else if (key === 'pattern' && typeof rec.pattern === 'string') {
+      if (isSafeSchemaRegex(rec.pattern)) {
+        out.pattern = rec.pattern;
+      }
+    } else if (
+      typeof rec[key] === 'string' ||
+      typeof rec[key] === 'number' ||
+      typeof rec[key] === 'boolean' ||
+      (key === 'type' && Array.isArray(rec[key]))
+    ) {
+      out[key] = rec[key];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Checks whether a JSON Schema regex `pattern` is safe to evaluate (ReDoS guard).
+ * Rejects patterns > 256 chars, backreferences, lookarounds, and nested quantifiers.
+ *
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function isSafeSchemaRegex(pattern) {
+  if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > 256) {
+    return false;
+  }
+  // Reject backreferences (\1 .. \9) and lookarounds ((?=...), (?!...), (?<=...), (?<!...))
+  if (/\\[1-9]/.test(pattern) || /\(\?[=!<]/.test(pattern)) {
+    return false;
+  }
+  // Reject adjacent quantifiers (e.g. ++, *+, {2,}+)
+  if (/([+*?]|\{\d+,?\d*\})\s*([+*?]|\{\d+,?\d*\})/.test(pattern)) {
+    return false;
+  }
+  // Reject grouped quantifiers nested inside quantified groups, e.g. (a+)+, ([a-z]+)*, (a{2,})+
+  let inClass = false;
+  let escaped = false;
+  /** @type {boolean[]} */
+  const groupHasQuantifier = [];
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      groupHasQuantifier.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const hadQuant = groupHasQuantifier.pop() ?? false;
+      const next = pattern[i + 1];
+      const quantified = next === '+' || next === '*' || next === '?' || next === '{';
+      if (hadQuant && quantified) {
+        return false;
+      }
+      if ((hadQuant || quantified) && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      continue;
+    }
+    if ((ch === '+' || ch === '*' || ch === '{') && groupHasQuantifier.length > 0) {
+      groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+    }
+  }
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Deterministic recursive JSON Schema subset validator for OpenAPI pre-flight validation.
+ *
+ * @param {unknown} value
+ * @param {Record<string, unknown> | undefined} schema
+ * @param {string} [path='$']
+ * @param {number} [depth=0]
+ * @returns {{ ok: boolean, errors: string[] }}
+ */
+export function validateAgainstJsonSchema(value, schema, path = '$', depth = 0) {
+  /** @type {string[]} */
+  const errors = [];
+  if (!schema || typeof schema !== 'object' || depth > MAX_SCHEMA_DEPTH) {
+    return { ok: true, errors };
+  }
+
+  if (value === null) {
+    if (
+      schema.nullable === true ||
+      schema.type === 'null' ||
+      (Array.isArray(schema.type) && schema.type.includes('null'))
+    ) {
+      return { ok: true, errors };
+    }
+    if (schema.type !== undefined) {
+      errors.push(
+        `${path}: must not be null (expected ${Array.isArray(schema.type) ? schema.type.join('|') : schema.type}).`
+      );
+      return { ok: false, errors };
+    }
+    return { ok: true, errors };
+  }
+
+  if (value === undefined) {
+    return { ok: true, errors };
+  }
+
+  if (schema.type !== undefined) {
+    const allowedTypes = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const matchesType = allowedTypes.some((t) => {
+      if (t === 'string') return typeof value === 'string';
+      if (t === 'number') return typeof value === 'number' && Number.isFinite(value);
+      if (t === 'integer') return typeof value === 'number' && Number.isInteger(value);
+      if (t === 'boolean') return typeof value === 'boolean';
+      if (t === 'array') return Array.isArray(value);
+      if (t === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value);
+      if (t === 'null') return value === null;
+      return true;
+    });
+    if (!matchesType) {
+      errors.push(
+        `${path}: expected type ${allowedTypes.join('|')}, got ${Array.isArray(value) ? 'array' : typeof value}.`
+      );
+      return { ok: false, errors };
+    }
+  }
+
+  if (Array.isArray(schema.enum)) {
+    const found = schema.enum.some((e) => Object.is(e, value));
+    if (!found) {
+      errors.push(`${path}: value must be one of [${schema.enum.map((e) => JSON.stringify(e)).join(', ')}].`);
+    }
+  }
+
+  if (typeof value === 'string') {
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
+      errors.push(`${path}: string length ${value.length} is less than minLength ${schema.minLength}.`);
+    }
+    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
+      errors.push(`${path}: string length ${value.length} exceeds maxLength ${schema.maxLength}.`);
+    }
+    if (typeof schema.pattern === 'string') {
+      if (!isSafeSchemaRegex(schema.pattern)) {
+        errors.push(`${path}: unsafe schema regex pattern rejected.`);
+      } else {
+        const re = new RegExp(schema.pattern);
+        if (!re.test(value)) {
+          errors.push(`${path}: string does not match pattern /${schema.pattern}/.`);
+        }
+      }
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (typeof schema.minimum === 'number' && value < schema.minimum) {
+      errors.push(`${path}: value ${value} is less than minimum ${schema.minimum}.`);
+    }
+    if (typeof schema.maximum === 'number' && value > schema.maximum) {
+      errors.push(`${path}: value ${value} exceeds maximum ${schema.maximum}.`);
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
+      errors.push(`${path}: array length ${value.length} is less than minItems ${schema.minItems}.`);
+    }
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
+      errors.push(`${path}: array length ${value.length} exceeds maxItems ${schema.maxItems}.`);
+    }
+    if (schema.items && typeof schema.items === 'object' && !Array.isArray(schema.items)) {
+      for (let i = 0; i < value.length; i++) {
+        const sub = validateAgainstJsonSchema(
+          value[i],
+          /** @type {Record<string, unknown>} */ (schema.items),
+          `${path}[${i}]`,
+          depth + 1
+        );
+        if (!sub.ok) errors.push(...sub.errors);
+        if (errors.length >= 20) break;
+      }
+    }
+  }
+
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const obj = /** @type {Record<string, unknown>} */ (value);
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (
+          typeof reqKey === 'string' &&
+          (!Object.prototype.hasOwnProperty.call(obj, reqKey) || obj[reqKey] === undefined)
+        ) {
+          errors.push(`${path}.${reqKey}: required property is missing.`);
+        }
+      }
+    }
+    const props =
+      schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
+        ? /** @type {Record<string, Record<string, unknown>>} */ (schema.properties)
+        : null;
+    if (props) {
+      for (const [k, propSchema] of Object.entries(props)) {
+        if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) {
+          const sub = validateAgainstJsonSchema(obj[k], propSchema, `${path}.${k}`, depth + 1);
+          if (!sub.ok) errors.push(...sub.errors);
+          if (errors.length >= 20) break;
+        }
+      }
+    }
+    if (schema.additionalProperties === false && props) {
+      for (const k of Object.keys(obj)) {
+        if (!Object.prototype.hasOwnProperty.call(props, k)) {
+          errors.push(`${path}.${k}: additional property is not allowed.`);
+        }
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Converts an OpenAPI operationId or raw identifier into a valid `ConnectorAction` slug.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function toConnectorActionSlug(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+    .replace(/-+$/, '');
+  return cleaned || 'action';
+}
+
+/**
+ * Extracts compact parameter map (`pathParams` / `queryParams`) from OpenAPI parameters.
+ *
+ * @param {unknown[]} rawParams
+ * @param {Record<string, unknown>} doc
+ * @returns {{ pathParams?: Record<string, Record<string, unknown>>, queryParams?: Record<string, Record<string, unknown>> }}
+ */
+function extractOperationParameters(rawParams, doc) {
+  /** @type {Record<string, Record<string, unknown>>} */
+  const pathParams = {};
+  /** @type {Record<string, Record<string, unknown>>} */
+  const queryParams = {};
+
+  for (const raw of rawParams) {
+    if (!raw || typeof raw !== 'object') continue;
+    let p = /** @type {Record<string, unknown>} */ (raw);
+    if (typeof p.$ref === 'string') {
+      const resolved = resolveLocalRef(doc, p.$ref);
+      if (!resolved || typeof resolved !== 'object') continue;
+      p = /** @type {Record<string, unknown>} */ (resolved);
+    }
+    const name = typeof p.name === 'string' ? p.name.trim() : '';
+    const location = typeof p.in === 'string' ? p.in.trim().toLowerCase() : '';
+    if (!name || (location !== 'path' && location !== 'query')) continue;
+    if (name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
+
+    const schema = compactSchema(p.schema, doc) ?? {};
+    /** @type {Record<string, unknown>} */
+    const entry = {
+      ...schema,
+      ...(p.required === true || location === 'path' ? { required: true } : {}),
+    };
+    if (location === 'path') {
+      pathParams[name] = entry;
+    } else {
+      queryParams[name] = entry;
+    }
+  }
+
+  return {
+    ...(Object.keys(pathParams).length > 0 ? { pathParams } : {}),
+    ...(Object.keys(queryParams).length > 0 ? { queryParams } : {}),
+  };
+}
+
+/**
+ * Extracts compact JSON requestBody schema from an OpenAPI operation.
+ *
+ * @param {unknown} rawBody
+ * @param {Record<string, unknown>} doc
+ * @returns {Record<string, unknown> | undefined}
+ */
+function extractRequestBodySchema(rawBody, doc) {
+  if (!rawBody || typeof rawBody !== 'object') return undefined;
+  let bodyRec = /** @type {Record<string, unknown>} */ (rawBody);
+  if (typeof bodyRec.$ref === 'string') {
+    const resolved = resolveLocalRef(doc, bodyRec.$ref);
+    if (!resolved || typeof resolved !== 'object') return undefined;
+    bodyRec = /** @type {Record<string, unknown>} */ (resolved);
+  }
+  const content =
+    bodyRec.content && typeof bodyRec.content === 'object' && !Array.isArray(bodyRec.content)
+      ? /** @type {Record<string, unknown>} */ (bodyRec.content)
+      : null;
+  if (!content) return undefined;
+  const jsonMedia =
+    content['application/json'] ?? Object.entries(content).find(([ct]) => ct.toLowerCase().includes('json'))?.[1];
+  if (!jsonMedia || typeof jsonMedia !== 'object') return undefined;
+  const schema = compactSchema(/** @type {Record<string, unknown>} */ (jsonMedia).schema, doc);
+  return schema;
+}
+
+/**
+ * Enforces the `MAX_ACTION_SCHEMA_BYTES` (16 KiB) serialized schema cap per action.
+ *
+ * @param {{ pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }} schemas
+ * @returns {{ pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }}
+ */
+function enforceActionSchemaCap(schemas) {
+  const bytes = Buffer.byteLength(JSON.stringify(schemas), 'utf8');
+  if (bytes <= MAX_ACTION_SCHEMA_BYTES) return schemas;
+  // Drop requestBodySchema first if oversized, keeping compact param schemas
+  const withoutBody = {
+    ...(schemas.pathParams ? { pathParams: schemas.pathParams } : {}),
+    ...(schemas.queryParams ? { queryParams: schemas.queryParams } : {}),
+  };
+  if (Buffer.byteLength(JSON.stringify(withoutBody), 'utf8') <= MAX_ACTION_SCHEMA_BYTES) {
+    return withoutBody;
+  }
+  return {};
+}
+
+/**
  * Parses an OpenAPI 3.x JSON document (or fetches from an `https://` URL via `pinnedFetch`)
- * and extracts up to 100 safe operation action definitions.
+ * and extracts up to 100 safe operation action definitions with compact pre-flight schemas.
  *
  * @param {{ spec?: string | Record<string, unknown>, url?: string }} input
- * @returns {Promise<{ title: string, version: string, actionCount: number, truncated: boolean, actions: Array<{ id: string, method: string, path: string, summary: string }> }>}
+ * @returns {Promise<{
+ *   title: string,
+ *   version: string,
+ *   actionCount: number,
+ *   truncated: boolean,
+ *   actions: Array<{
+ *     id: string,
+ *     method: string,
+ *     path: string,
+ *     summary: string,
+ *     pathParams?: Record<string, unknown>,
+ *     queryParams?: Record<string, unknown>,
+ *     requestBodySchema?: Record<string, unknown>,
+ *   }>
+ * }>}
  */
 export async function parseOpenApiOperations(input) {
   /** @type {Record<string, unknown>} */
@@ -96,13 +568,15 @@ export async function parseOpenApiOperations(input) {
   assertNoRecursiveRefs(doc);
 
   const info = /** @type {Record<string, unknown>} */ (doc.info && typeof doc.info === 'object' ? doc.info : {});
-  /** @type {Array<{ id: string, method: string, path: string, summary: string }>} */
+  /** @type {Array<{ id: string, method: string, path: string, summary: string, pathParams?: Record<string, unknown>, queryParams?: Record<string, unknown>, requestBodySchema?: Record<string, unknown> }>} */
   const actions = [];
   let truncated = false;
 
   for (const [routePath, pathItem] of Object.entries(/** @type {Record<string, unknown>} */ (doc.paths))) {
     if (!pathItem || typeof pathItem !== 'object') continue;
-    for (const [method, op] of Object.entries(/** @type {Record<string, unknown>} */ (pathItem))) {
+    const pathRec = /** @type {Record<string, unknown>} */ (pathItem);
+    const sharedParams = Array.isArray(pathRec.parameters) ? pathRec.parameters : [];
+    for (const [method, op] of Object.entries(pathRec)) {
       const m = method.toLowerCase();
       if (!ALLOWED_METHODS.has(m) || !op || typeof op !== 'object') continue;
       if (actions.length >= MAX_OPENAPI_ACTIONS) {
@@ -114,11 +588,19 @@ export async function parseOpenApiOperations(input) {
         typeof opRec.operationId === 'string' && opRec.operationId.trim()
           ? opRec.operationId.trim()
           : `${m}_${routePath.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
+      const opParams = Array.isArray(opRec.parameters) ? opRec.parameters : [];
+      const extractedParams = extractOperationParameters([...sharedParams, ...opParams], doc);
+      const reqBodySchema = extractRequestBodySchema(opRec.requestBody, doc);
+      const cappedSchemas = enforceActionSchemaCap({
+        ...extractedParams,
+        ...(reqBodySchema ? { requestBodySchema: reqBodySchema } : {}),
+      });
       actions.push({
         id: rawId.slice(0, 80),
         method: m.toUpperCase(),
         path: routePath,
         summary: String(opRec.summary || opRec.description || '').slice(0, 200),
+        ...cappedSchemas,
       });
     }
     if (truncated) break;

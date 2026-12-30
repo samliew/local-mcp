@@ -1,9 +1,12 @@
 // @ts-check
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   maskWebhookUrl,
   validateActionPathTemplate,
+  parseServiceAccountJson,
+  validateAllowedOrigin,
   validateBaseUrl,
   validateConnectorAction,
   validateConnectorHeaders,
@@ -339,5 +342,89 @@ describe('Local Connector policy engine', () => {
     });
     assert.equal(act.id, 'list-items');
     assert.equal(act.requireApproval, 'always');
+  });
+
+  it('validates allowedOrigins, multi-origin decide(), audit redaction, and parseServiceAccountJson', () => {
+    assert.equal(validateAllowedOrigin('https://*.googleapis.com'), 'https://*.googleapis.com');
+    assert.equal(validateAllowedOrigin('https://API.Example.com:8443'), 'https://api.example.com:8443');
+    assert.throws(() => validateAllowedOrigin('http://api.example.com'), /HTTPS/i);
+    assert.throws(() => validateAllowedOrigin('https://*'), /Invalid allowedOrigin/i);
+    assert.throws(() => validateAllowedOrigin('https://*.com'), /at least two valid DNS labels/i);
+    assert.throws(() => validateAllowedOrigin('https://*.googleapis.com:8443'), /wildcard port|port/i);
+    assert.throws(() => validateAllowedOrigin('https://api.example.com/path'), /path|query|fragment/i);
+
+    const multiConn = {
+      id: 'gcp',
+      name: 'GCP',
+      kind: 'rest',
+      enabled: true,
+      readOnly: false,
+      requireApproval: 'writes',
+      baseUrl: 'https://www.googleapis.com',
+      allowedOrigins: ['https://*.googleapis.com'],
+      pathAllowlist: ['GET /storage/**'],
+    };
+    const okMulti = decide({
+      conn: /** @type {any} */ (multiConn),
+      method: 'GET',
+      path: 'https://storage.googleapis.com/storage/v1/b',
+      globalReadOnly: false,
+      serviceReadOnly: false,
+    });
+    assert.equal(okMulti.allowed, true);
+    assert.equal(okMulti.allowlisted, true);
+
+    const badMulti = decide({
+      conn: /** @type {any} */ (multiConn),
+      method: 'GET',
+      path: 'https://evil-googleapis.com/storage/v1/b',
+      globalReadOnly: false,
+      serviceReadOnly: false,
+    });
+    assert.equal(badMulti.allowed, false);
+
+    const sanitized = sanitizeConnectorArgsForAudit(
+      'connection_call',
+      {
+        privateKey: '-----BEGIN PRIVATE KEY-----abc',
+        serviceAccountJson: '{"private_key":"secret"}',
+        assertion: 'eyJ.eyJ.sig',
+      },
+      []
+    );
+    assert.equal(sanitized.privateKey, '[REDACTED]');
+    assert.equal(sanitized.serviceAccountJson, '[REDACTED]');
+    assert.equal(sanitized.assertion, '[REDACTED]');
+
+    const { privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const parsed = parseServiceAccountJson(
+      JSON.stringify({
+        type: 'service_account',
+        client_email: 'svc@demo.iam.gserviceaccount.com',
+        private_key: privateKey,
+        private_key_id: 'k1',
+      })
+    );
+    assert.equal(parsed.serviceAccountEmail, 'svc@demo.iam.gserviceaccount.com');
+    assert.equal(parsed.privateKeyId, 'k1');
+    assert.equal(parsed.tokenUrl, 'https://oauth2.googleapis.com/token');
+
+    assert.throws(() => parseServiceAccountJson('not-json'), /Invalid Service Account JSON/i);
+    assert.throws(() => parseServiceAccountJson(JSON.stringify({ type: 'authorized_user' })), /service_account/i);
+    assert.throws(
+      () =>
+        parseServiceAccountJson(
+          JSON.stringify({
+            type: 'service_account',
+            client_email: 'svc@demo.iam.gserviceaccount.com',
+            private_key: 'not-a-pem',
+          })
+        ),
+      /PEM private key/i
+    );
   });
 });

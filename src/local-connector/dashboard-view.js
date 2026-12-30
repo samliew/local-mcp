@@ -15,6 +15,7 @@ import {
   renderEmptyTableRowHtml,
   renderExtraToolsCardHtml,
   renderFormModalHtml,
+  renderModalTabsHtml,
   renderOpenApiToggleHtml,
   renderToolsetProfileControlHtml,
   renderReopenSetupButton,
@@ -35,7 +36,7 @@ import {
   mergeConnectorSettings,
   resolvePageSetupDismissed,
 } from '../shared/settings-store.js';
-import { listConnectorPresets } from './presets.js';
+import { GOOGLE_SCOPE_PRESETS, listConnectorPresets } from './presets.js';
 
 /**
  * Renders SSR rows for the Connections table.
@@ -89,7 +90,7 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
       return `<tr>
         <td class="col-name">
           <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">${escapeHtml(id)}</span></div>
-          <div class="meta mono mono-url">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}</div>
+          <div class="meta mono mono-url">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}${Array.isArray(c.allowedOrigins) && c.allowedOrigins.length > 0 ? ` <span class="pill">+${c.allowedOrigins.length} origins</span>` : ''}</div>
         </td>
         <td class="nowrap muted mono">${escapeHtml(preset)} · ${escapeHtml(kind)}</td>
         <td class="mono">${escapeHtml(authLabel)}</td>
@@ -98,14 +99,16 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
             ${enabled ? `<span class="pill ok" data-conn-status="${escapeHtml(id)}">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}">Disabled</span>`}
             ${approval && approval !== 'writes' ? `<span class="pill">${escapeHtml(approval)}</span>` : ''}
             ${actionsCount > 0 ? `<span class="pill">${actionsCount} act</span>` : ''}
+            ${/** @type {any} */ (c.circuit)?.state === 'open' ? `<span class="pill err" title="Circuit breaker open — failing fast">Circuit OPEN</span>` : /** @type {any} */ (c.circuit)?.state === 'half_open' ? `<span class="pill warn" title="Circuit breaker half-open — probing">Circuit HALF-OPEN</span>` : ''}
           </div>
         </td>
         <td class="nowrap">${healthPill}</td>
         <td class="text-right nowrap">
           <div class="row-actions">
             <button type="button" class="btn btn-icon" data-action="conn-test" data-conn-id="${escapeHtml(id)}" aria-label="Test ${escapeHtml(name)}" data-tooltip="Test connectivity">${ICONS.zap}</button>
+            ${kind === 'rest' || kind === 'graphql' ? `<button type="button" class="btn btn-sm" data-action="conn-open-playground" data-conn-id="${escapeHtml(id)}" aria-label="Playground for ${escapeHtml(name)}" data-tooltip="Open Request Playground">Playground</button>` : ''}
             ${
-              authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials'
+              authType === 'oauth2' && oauth2Cfg.grant !== 'client_credentials' && oauth2Cfg.grant !== 'jwt_bearer'
                 ? oauthConnected
                   ? `<button type="button" class="btn btn-sm warn" data-action="conn-oauth-disconnect" data-conn-id="${escapeHtml(id)}">Disconnect</button>`
                   : isSameMachine
@@ -113,6 +116,8 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
                     : `<button type="button" class="btn btn-sm" disabled aria-disabled="true" data-loopback-locked="true" data-tooltip="OAuth connection must be started from the same machine.">Connect</button>`
                 : ''
             }
+            <button type="button" class="btn btn-sm" data-action="conn-open-secrets" data-conn-id="${escapeHtml(id)}" aria-label="Secrets for ${escapeHtml(name)}" data-tooltip="Update credentials">Secrets</button>
+            <button type="button" class="btn btn-sm" data-action="conn-open-actions" data-conn-id="${escapeHtml(id)}" aria-label="Saved actions for ${escapeHtml(name)}" data-tooltip="Manage saved actions">Actions</button>
             <button type="button" class="btn btn-icon" data-action="conn-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit connection">${ICONS.pencil}</button>
             <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" data-enabled="${enabled ? 'false' : 'true'}" aria-pressed="${enabled ? 'true' : 'false'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
             <button type="button" class="btn btn-icon btn-danger-hover" data-action="conn-delete" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" aria-label="Delete ${escapeHtml(name)}" data-tooltip="Delete connection">${ICONS.trash}</button>
@@ -157,6 +162,87 @@ function renderConnectorWidgetsScript(opts) {
         }
       }
 
+      function activateEditorTab(tabId, focusTab) {
+        const root = document.querySelector('[data-lmcp-tabs-root="conn-editor"]');
+        if (!root) return;
+        const buttons = Array.from(root.querySelectorAll('[role="tab"]'));
+        const panels = Array.from(root.querySelectorAll('[role="tabpanel"]'));
+        buttons.forEach((b) => {
+          const isTarget = b.getAttribute('data-lmcp-tab') === tabId;
+          b.setAttribute('aria-selected', isTarget ? 'true' : 'false');
+          b.setAttribute('tabindex', isTarget ? '0' : '-1');
+          if (isTarget && focusTab && b instanceof HTMLElement) b.focus();
+        });
+        panels.forEach((p) => {
+          const isTarget = p.id === tabId;
+          if (isTarget) p.removeAttribute('hidden');
+          else p.setAttribute('hidden', '');
+        });
+      }
+
+      function clearEditorTabErrors() {
+        document.querySelectorAll('[data-tab-error-dot]').forEach((dot) => dot.classList.add('hidden'));
+      }
+
+      function markFieldTabError(fieldId) {
+        clearEditorTabErrors();
+        if (!fieldId) return;
+        const field = document.getElementById(fieldId);
+        const panel = field ? field.closest('[role="tabpanel"]') : null;
+        if (panel && panel.id) {
+          activateEditorTab(panel.id, false);
+          const dot = document.querySelector('[data-tab-error-dot="' + panel.id + '"]');
+          if (dot) dot.classList.remove('hidden');
+        }
+      }
+
+      function updateSecretsModalScope(connId) {
+        const id = String(connId || '').trim().toLowerCase();
+        const conn = (connState.connections || []).find((c) => c.id === id);
+        const show = (elId, visible) => {
+          const el = document.getElementById(elId);
+          if (el) el.classList.toggle('hidden', !visible);
+        };
+        if (!conn) {
+          show('conn-secret-field-token', true);
+          show('conn-secret-field-webhook', true);
+          show('conn-secret-field-basic', true);
+          show('conn-secret-field-oauth', true);
+          show('conn-secret-field-jwt', true);
+          return;
+        }
+        const kind = String(conn.kind || 'rest');
+        const authType = String((conn.auth && conn.auth.type) || 'none');
+        const grant = String((conn.auth && conn.auth.oauth2 && conn.auth.oauth2.grant) || 'authorization_code');
+        show('conn-secret-field-token', kind !== 'webhook' && (authType === 'bearer' || authType === 'apiKey'));
+        show('conn-secret-field-webhook', kind === 'webhook');
+        show('conn-secret-field-basic', kind !== 'webhook' && authType === 'basic');
+        show('conn-secret-field-oauth', kind !== 'webhook' && authType === 'oauth2' && grant !== 'jwt_bearer');
+        show('conn-secret-field-jwt', kind !== 'webhook' && authType === 'oauth2' && grant === 'jwt_bearer');
+        const hint = document.getElementById('conn-secret-hint');
+        if (hint) {
+          const hasSecret = Boolean(conn.secretsConfigured && Object.keys(conn.secretsConfigured).length > 0);
+          hint.textContent = hasSecret
+            ? 'Credentials are configured for "' + conn.id + '" (' + (kind === 'webhook' ? 'webhook' : authType) + '). Enter new values only to replace them.'
+            : 'No credentials stored yet for "' + conn.id + '" (' + (kind === 'webhook' ? 'webhook' : authType) + ').';
+        }
+      }
+
+      function populatePlaygroundModal(connId) {
+        syncConnMetaFromDom();
+        const sel = document.getElementById('conn-pg-conn-id');
+        if (sel instanceof HTMLSelectElement) {
+          const apiConns = (connState.connections || []).filter((c) => c.kind === 'rest' || c.kind === 'graphql');
+          sel.innerHTML = apiConns.length
+            ? apiConns.map((c) => '<option value="' + window.escapeHtml(c.id) + '">' + window.escapeHtml(c.name || c.id) + ' (' + window.escapeHtml(c.id) + ')</option>').join('')
+            : '<option value="">No REST/GraphQL connections</option>';
+          if (connId) sel.value = connId;
+        }
+        const out = document.getElementById('conn-playground-output');
+        if (out) out.textContent = 'Click "Dry-Run Policy" (zero network calls) or "Send Test Request" to inspect the result.';
+        setModalError('conn-playground-error', '');
+      }
+
       function setModalError(errorElId, msg) {
         if (typeof window.lmcpSetModalError === 'function') window.lmcpSetModalError(errorElId, msg);
       }
@@ -169,6 +255,7 @@ function renderConnectorWidgetsScript(opts) {
           'conn-secret-username',
           'conn-secret-password',
           'conn-secret-client-secret',
+          'conn-secret-sa-json',
         ].forEach((fid) => {
           const el = document.getElementById(fid);
           if (el && 'value' in el) el.value = '';
@@ -196,6 +283,41 @@ function renderConnectorWidgetsScript(opts) {
         setModalError('conn-actions-error', '');
       }
 
+      function updateInboundWebhookUrl(connId) {
+        const el = document.getElementById('conn-inbound-webhook-url');
+        if (!el || !('value' in el)) return;
+        const cleanId = String(connId || '').trim().toLowerCase();
+        const origin = (connState && connState.publicOrigin) || (connState && connState.dashboardBaseUrl) || window.location.origin;
+        el.value = cleanId ? 'POST ' + String(origin).replace(/\\/+$/, '') + '/connector/hook/' + encodeURIComponent(cleanId) : '';
+      }
+      function bindEditorTabs() {
+        const tablist = document.querySelector('[data-lmcp-tablist="conn-editor"]');
+        if (!tablist || connCloseBound.has(tablist)) return;
+        connCloseBound.add(tablist);
+        tablist.addEventListener('click', (ev) => {
+          const btn = ev.target instanceof Element ? ev.target.closest('[role="tab"]') : null;
+          if (!btn) return;
+          const tid = btn.getAttribute('data-lmcp-tab');
+          if (tid) activateEditorTab(tid, true);
+        });
+        tablist.addEventListener('keydown', (ev) => {
+          if (!(ev instanceof KeyboardEvent)) return;
+          const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+          if (!tabs.length) return;
+          const curIdx = tabs.indexOf(document.activeElement);
+          if (curIdx === -1) return;
+          let nextIdx = curIdx;
+          if (ev.key === 'ArrowRight') nextIdx = (curIdx + 1) % tabs.length;
+          else if (ev.key === 'ArrowLeft') nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+          else if (ev.key === 'Home') nextIdx = 0;
+          else if (ev.key === 'End') nextIdx = tabs.length - 1;
+          else return;
+          ev.preventDefault();
+          const nextTab = tabs[nextIdx];
+          const tid = nextTab && nextTab.getAttribute('data-lmcp-tab');
+          if (tid) activateEditorTab(tid, true);
+        });
+      }
       function populateConnectionForm(conn) {
         const setVal = (id, val) => {
           const el = document.getElementById(id);
@@ -219,7 +341,8 @@ function renderConnectorWidgetsScript(opts) {
           setVal('conn-base-url', '');
           setVal('conn-graphql-path', '');
           setVal('conn-webhook-format', 'generic');
-          setVal('conn-auth-type', 'bearer');
+          setVal('conn-credential-id', conn && conn.credentialId ? conn.credentialId : '');
+        setVal('conn-auth-type', 'bearer');
           setVal('conn-apikey-in', 'header');
           setVal('conn-apikey-name', 'X-API-Key');
           setVal('conn-apikey-prefix', '');
@@ -229,9 +352,22 @@ function renderConnectorWidgetsScript(opts) {
           setVal('conn-oauth-token-url', '');
           setVal('conn-oauth-scopes', '');
           setVal('conn-oauth-token-auth', 'client_secret_post');
+          setVal('conn-oauth-sa-email', '');
+          setVal('conn-oauth-subject', '');
+          setVal('conn-allowed-origins', '');
+          updateInboundWebhookUrl('');
           setVal('conn-allowlist', '');
           setVal('conn-approval', 'writes');
           setVal('conn-rate-limit', '60');
+          setChk('conn-cache-enabled', false);
+          setVal('conn-cache-ttl', '60000');
+          setVal('conn-cache-max-entries', '100');
+          setVal('conn-cache-max-bytes', '262144');
+          setChk('conn-cache-respect', true);
+          setVal('conn-cb-threshold', '5');
+          setVal('conn-cb-open-ms', '30000');
+          setChk('conn-idemp-auto', false);
+          setVal('conn-idemp-header', 'Idempotency-Key');
           setVal('conn-notes', '');
           setVal('conn-mcp-command', '');
           setVal('conn-mcp-args', '');
@@ -244,6 +380,9 @@ function renderConnectorWidgetsScript(opts) {
           setChk('conn-enabled', true);
           clearSecretFields();
           clearActionFields();
+          clearEditorTabErrors();
+          bindEditorTabs();
+          activateEditorTab('conn-tab-general', false);
           updateAuthVisibility();
           return;
         }
@@ -271,9 +410,25 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-oauth-token-url', oauth2Cfg.tokenUrl || '');
         setVal('conn-oauth-scopes', Array.isArray(oauth2Cfg.scopes) ? oauth2Cfg.scopes.join(', ') : '');
         setVal('conn-oauth-token-auth', oauth2Cfg.tokenAuthMethod || 'client_secret_post');
+        setVal('conn-oauth-sa-email', oauth2Cfg.serviceAccountEmail || '');
+        setVal('conn-oauth-subject', oauth2Cfg.subject || '');
+        setVal('conn-allowed-origins', Array.isArray(conn.allowedOrigins) ? conn.allowedOrigins.join('\\n') : '');
+        updateInboundWebhookUrl(conn.id || '');
         setVal('conn-allowlist', Array.isArray(conn.pathAllowlist) ? conn.pathAllowlist.join('\\n') : '');
         setVal('conn-approval', conn.requireApproval || 'writes');
         setVal('conn-rate-limit', String(conn.rateLimitPerMin || 60));
+        const hc = conn.httpCache || {};
+        setChk('conn-cache-enabled', Boolean(hc.enabled));
+        setVal('conn-cache-ttl', String(hc.ttlMs || 60000));
+        setVal('conn-cache-max-entries', String(hc.maxEntries || 100));
+        setVal('conn-cache-max-bytes', String(hc.maxEntryBytes || 262144));
+        setChk('conn-cache-respect', hc.respectCacheControl !== false);
+        const cb = conn.circuitBreaker || {};
+        setVal('conn-cb-threshold', String(cb.failureThreshold || 5));
+        setVal('conn-cb-open-ms', String(cb.openDurationMs || 30000));
+        const idemp = conn.idempotency || {};
+        setChk('conn-idemp-auto', Boolean(idemp.autoHeader));
+        setVal('conn-idemp-header', idemp.headerName || 'Idempotency-Key');
         setVal('conn-notes', conn.notes || '');
         setVal('conn-mcp-command', conn.command || '');
         setVal('conn-mcp-args', Array.isArray(conn.args) ? conn.args.join('\\n') : '');
@@ -295,6 +450,14 @@ function renderConnectorWidgetsScript(opts) {
             ? 'Credentials are configured for "' + conn.id + '". Enter new values only to replace them.'
             : 'No credentials stored yet for "' + conn.id + '".';
         }
+        clearEditorTabErrors();
+        activateEditorTab('conn-tab-general', false);
+        updateSecretsModalScope(conn.id || '');
+        const secretIdEl = document.getElementById('conn-secret-id');
+        if (secretIdEl) {
+          secretIdEl.oninput = () => updateSecretsModalScope(secretIdEl.value);
+        }
+        bindEditorTabs();
         updateAuthVisibility();
       }
 
@@ -311,6 +474,8 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-preset', preset.id);
         setVal('conn-kind', preset.kind || 'rest');
         setVal('conn-base-url', preset.baseUrl || '');
+        setVal('conn-allowed-origins', Array.isArray(preset.allowedOrigins) ? preset.allowedOrigins.join('\\n') : '');
+        updateInboundWebhookUrl(preset.id || '');
         setVal('conn-graphql-path', preset.graphqlPath || '');
         setVal('conn-webhook-format', preset.webhookTemplateType || 'generic');
         const defaultAuth = preset.defaultAuth || { type: (preset.authTypes && preset.authTypes[0]) || 'none' };
@@ -344,11 +509,14 @@ function renderConnectorWidgetsScript(opts) {
         const isMcp = isMcpStdio || kind === 'mcp-http';
         const isApi = kind !== 'webhook' && !isMcpStdio;
         show('conn-api-fields', isApi);
-        show('conn-mcp-fields', isMcp);
         show('conn-mcp-stdio-fields', isMcpStdio);
+        show('conn-mcp-filter-fields', isMcp);
         show('conn-webhook-fields', kind === 'webhook');
         show('conn-apikey-fields', isApi && authType === 'apiKey');
         show('conn-oauth-fields', isApi && authType === 'oauth2');
+        const grantEl = document.getElementById('conn-oauth-grant');
+        const grantVal = grantEl && 'value' in grantEl ? String(grantEl.value) : 'authorization_code';
+        show('conn-jwt-slot', isApi && authType === 'oauth2' && grantVal === 'jwt_bearer');
       }
 
       const connCloseBound = new WeakSet();
@@ -358,6 +526,8 @@ function renderConnectorWidgetsScript(opts) {
         const authEl = document.getElementById('conn-auth-type');
         if (kindEl) kindEl.onchange = updateAuthVisibility;
         if (authEl) authEl.onchange = updateAuthVisibility;
+        const grantEl = document.getElementById('conn-oauth-grant');
+        if (grantEl) grantEl.onchange = updateAuthVisibility;
         const editorModal = document.getElementById('conn-editor-modal');
         if (editorModal && !connCloseBound.has(editorModal)) {
           connCloseBound.add(editorModal);
@@ -407,6 +577,11 @@ function renderConnectorWidgetsScript(opts) {
         clearSecretFields,
         clearActionFields,
         setModalError,
+        activateEditorTab,
+        clearEditorTabErrors,
+        markFieldTabError,
+        updateSecretsModalScope,
+        populatePlaygroundModal,
       };
 
       window.addEventListener('lmcp:view-refreshed', bindFormListeners);
@@ -518,10 +693,23 @@ export function renderConnectorDashboardView(state) {
   const availableCount = tools.filter((t) => t.active !== false).length;
   const isSameMachine = state.isLoopback !== undefined ? Boolean(state.isLoopback) : state.isSameMachine !== false;
 
+  const webhookEvents = /** @type {Array<Record<string, any>>} */ (
+    Array.isArray(/** @type {any} */ (state).webhookEvents) ? /** @type {any} */ (state).webhookEvents : []
+  );
+  const credentialProfiles = /** @type {Array<Record<string, any>>} */ (
+    Array.isArray(/** @type {any} */ (state).credentialProfiles) ? /** @type {any} */ (state).credentialProfiles : []
+  );
+  const publicOrigin =
+    typeof (/** @type {any} */ (state).publicOrigin) === 'string' && /** @type {any} */ (state).publicOrigin
+      ? /** @type {any} */ (state).publicOrigin.replace(/\/+$/, '')
+      : dashboardBaseUrl;
+
   const pageMetaJson = JSON.stringify({
     connections,
     presets,
+    credentialProfiles,
     dashboardBaseUrl,
+    publicOrigin,
   }).replace(/</g, '\\u003c');
 
   const topbarActionsHtml = renderReopenSetupButton(setupDismissed, 'connector');
@@ -589,7 +777,10 @@ export function renderConnectorDashboardView(state) {
               <div class="metric">${enabledCount} / ${connections.length}</div>
               <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount} • OAuth Redirect: <span class="mono mono-url">${escapeHtml(redirectUri)}</span></div>
               <div class="controls">
-                <a class="btn" href="#sec-connector-connections">Connections</a>
+                <button type="button" class="btn primary btn-sm" data-action="conn-open-new">+ Add Connection</button>
+                <a class="btn btn-sm" href="#sec-connector-presets">Built-in Presets</a>
+                <button type="button" class="btn btn-sm" data-action="conn-open-playground">Request Playground</button>
+                <a class="btn btn-sm" href="#sec-connector-credentials">Credential Profiles</a>
               </div>
             </div>
             ${renderExtraToolsCardHtml(extraTools)}
@@ -632,11 +823,12 @@ export function renderConnectorDashboardView(state) {
           <script id="connector-page-meta" type="application/json">${pageMetaJson}</script>
           <div class="controls mb-10">
             <button type="button" class="btn primary btn-sm" data-action="conn-open-new">+ Add Connection</button>
+            <button type="button" class="btn btn-sm" data-action="conn-open-playground">Request Playground…</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="conn-secrets-modal">Update Credentials…</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="conn-actions-modal">Saved Actions…</button>
           </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Connections">
-            <table aria-label="Configured connectors">
+            <table aria-label="Configured API and webhook connections">
               <thead>
                 <tr>
                   <th scope="col" class="col-name">Connection</th>
@@ -657,204 +849,326 @@ export function renderConnectorDashboardView(state) {
             errorId: 'conn-editor-error',
             id: 'conn-editor-modal',
             title: 'Add / Edit Connection',
-            subtitle: 'Configure API base URL, authentication, approval policy, and path allowlists.',
+            subtitle: 'Configure API base URL, authentication, reliability, and access rules.',
             size: 'lg',
             bodyHtml: `<div id="conn-editor-panel">
             <div class="controls mb-8">
               <button type="button" class="btn btn-sm" data-action="conn-form-reset">Reset Form</button>
             </div>
-            <div class="row mt-10">
-              <div class="field">
-                <label for="conn-id">Connection ID (slug) *</label>
-                <input id="conn-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" data-no-autosave="true" placeholder="e.g. github-personal" />
-              </div>
-              <div class="field">
-                <label for="conn-name">Display Name *</label>
-                <input id="conn-name" type="text" required data-no-autosave="true" placeholder="e.g. GitHub" />
-              </div>
-              <div class="field">
-                <label for="conn-kind">Kind</label>
-                <select id="conn-kind" data-no-autosave="true">
-                  <option value="rest">REST API</option>
-                  <option value="graphql">GraphQL API</option>
-                  <option value="webhook">Outbound Webhook</option>
-                  <option value="mcp-stdio">External MCP Server (stdio)</option>
-                  <option value="mcp-http">External MCP Server (HTTP / SSE)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="conn-preset">Preset</label>
-                <input id="conn-preset" type="text" data-no-autosave="true" value="custom" />
-              </div>
-            </div>
-
-            <div id="conn-api-fields">
-              <div class="row mt-10">
-                <div class="field">
-                  <label for="conn-base-url">Base URL (origin-locked)</label>
-                  <input id="conn-base-url" type="text" data-no-autosave="true" placeholder="https://api.github.com" />
-                </div>
-                <div class="field">
-                  <label for="conn-graphql-path">GraphQL Path (optional)</label>
-                  <input id="conn-graphql-path" type="text" data-no-autosave="true" placeholder="/graphql" />
-                </div>
-                <div class="field">
-                  <label for="conn-auth-type">Authentication</label>
-                  <select id="conn-auth-type" data-no-autosave="true">
-                    <option value="none">None</option>
-                    <option value="bearer">Bearer Token</option>
-                    <option value="apiKey">API Key (Header or Query)</option>
-                    <option value="basic">HTTP Basic</option>
-                    <option value="oauth2">OAuth 2.0</option>
-                  </select>
-                </div>
-              </div>
-
-              <div id="conn-apikey-fields" class="row mt-10">
-                <div class="field">
-                  <label for="conn-apikey-in">API Key Location</label>
-                  <select id="conn-apikey-in" data-no-autosave="true">
-                    <option value="header">Header</option>
-                    <option value="query">Query Parameter</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="conn-apikey-name">Header / Query Name</label>
-                  <input id="conn-apikey-name" type="text" data-no-autosave="true" placeholder="X-API-Key" />
-                </div>
-                <div class="field">
-                  <label for="conn-apikey-prefix">Prefix (optional)</label>
-                  <input id="conn-apikey-prefix" type="text" data-no-autosave="true" placeholder="e.g. Token " />
-                </div>
-              </div>
-
-              <div id="conn-oauth-fields" class="mt-10">
-                <div class="field-desc">Register this exact Redirect URI in your OAuth app: <code class="mono mono-url">${escapeHtml(redirectUri)}</code></div>
-                <div class="row mt-10">
-                  <div class="field">
-                    <label for="conn-oauth-grant">Grant Type</label>
-                    <select id="conn-oauth-grant" data-no-autosave="true">
-                      <option value="authorization_code">Authorization Code + PKCE (recommended for user sign-in)</option>
-                      <option value="client_credentials">Client Credentials</option>
-                    </select>
+            ${renderModalTabsHtml({
+              groupId: 'conn-editor',
+              ariaLabel: 'Connection configuration tabs',
+              tabs: [
+                {
+                  id: 'conn-tab-general',
+                  label: 'General',
+                  active: true,
+                  bodyHtml: `<div class="row mt-10">
+                    <div class="field">
+                      <label for="conn-id">Connection ID (slug) *</label>
+                      <input id="conn-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" data-no-autosave="true" placeholder="e.g. github-personal" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-name">Display Name *</label>
+                      <input id="conn-name" type="text" required data-no-autosave="true" placeholder="e.g. GitHub" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-kind">Kind</label>
+                      <select id="conn-kind" data-no-autosave="true">
+                        <option value="rest">REST API</option>
+                        <option value="graphql">GraphQL API</option>
+                        <option value="webhook">Outbound Webhook</option>
+                        <option value="mcp-stdio">External MCP Server (stdio)</option>
+                        <option value="mcp-http">External MCP Server (HTTP / SSE)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="conn-preset">Preset</label>
+                      <input id="conn-preset" type="text" data-no-autosave="true" value="custom" />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="conn-oauth-token-auth">Token Auth Method</label>
-                    <select id="conn-oauth-token-auth" data-no-autosave="true">
-                      <option value="client_secret_post">client_secret_post</option>
-                      <option value="client_secret_basic">client_secret_basic (Notion)</option>
-                    </select>
+                  <div id="conn-api-fields" class="row mt-10">
+                    <div class="field">
+                      <label for="conn-base-url">Base URL (origin-locked)</label>
+                      <input id="conn-base-url" type="text" data-no-autosave="true" placeholder="https://api.github.com" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-graphql-path">GraphQL Path (optional)</label>
+                      <input id="conn-graphql-path" type="text" data-no-autosave="true" placeholder="/graphql" />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="conn-oauth-scopes">Scopes (comma-separated)</label>
-                    <input id="conn-oauth-scopes" type="text" data-no-autosave="true" placeholder="openid, email, profile" />
+                  <div id="conn-webhook-fields" class="row mt-10">
+                    <div class="field">
+                      <label for="conn-webhook-format">Webhook Template Format</label>
+                      <select id="conn-webhook-format" data-no-autosave="true">
+                        <option value="generic">Generic JSON</option>
+                        <option value="discord">Discord</option>
+                        <option value="ntfy">ntfy</option>
+                        <option value="telegram">Telegram</option>
+                      </select>
+                    </div>
                   </div>
-                </div>
-                <div class="row mt-10">
-                  <div class="field">
-                    <label for="conn-oauth-client-id">OAuth Client ID</label>
-                    <input id="conn-oauth-client-id" type="text" data-no-autosave="true" placeholder="Client ID" />
+                  <div id="conn-mcp-stdio-fields" class="row mt-10 hidden">
+                    <div class="field">
+                      <label for="conn-mcp-command">Command (executable name or path)</label>
+                      <input id="conn-mcp-command" type="text" data-no-autosave="true" placeholder="e.g. npx or node" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-mcp-args">Arguments (one per line)</label>
+                      <textarea id="conn-mcp-args" rows="2" data-no-autosave="true" placeholder="-y&#10;@modelcontextprotocol/server-filesystem"></textarea>
+                    </div>
+                    <div class="field">
+                      <label for="conn-mcp-cwd">Working Directory (optional)</label>
+                      <input id="conn-mcp-cwd" type="text" data-no-autosave="true" placeholder="Optional cwd path" />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="conn-oauth-auth-url">Authorization URL</label>
-                    <input id="conn-oauth-auth-url" type="text" data-no-autosave="true" placeholder="https://..." />
+                  <div class="row mt-10">
+                    <div class="field">
+                      <label for="conn-approval">Approval Policy</label>
+                      <select id="conn-approval" data-no-autosave="true">
+                        <option value="writes">Writes only (default)</option>
+                        <option value="always">Always require approval</option>
+                        <option value="off">Off (auto-allow)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="conn-notes">Notes (optional)</label>
+                      <input id="conn-notes" type="text" data-no-autosave="true" placeholder="Optional description" />
+                    </div>
                   </div>
-                  <div class="field">
-                    <label for="conn-oauth-token-url">Token URL</label>
-                    <input id="conn-oauth-token-url" type="text" data-no-autosave="true" placeholder="https://..." />
+                  <div class="row mt-10">
+                    <div class="field">
+                      <div class="toggle-list">
+                        <div class="toggle-field">
+                          <label class="toggle-row" for="conn-readonly">
+                            <span class="toggle-title">Connection Read-Only</span>
+                            <span class="switch"><input id="conn-readonly" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                          </label>
+                        </div>
+                        <div class="toggle-field">
+                          <label class="toggle-row" for="conn-enabled">
+                            <span class="toggle-title">Connection Enabled</span>
+                            <span class="switch"><input id="conn-enabled" type="checkbox" role="switch" data-no-autosave="true" checked /><span class="slider"></span></span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>`,
+                },
+                {
+                  id: 'conn-tab-auth',
+                  label: 'Auth',
+                  bodyHtml: `<div id="conn-cred-source-slot" class="row">
+                    <div class="field">
+                      <label for="conn-credential-id">Credential Source</label>
+                      <select id="conn-credential-id" data-no-autosave="true">
+                        <option value="">Inline credentials (this connection only)</option>
+                        ${credentialProfiles.map((p) => '<option value="' + escapeHtml(String(p.id || '')) + '">Shared: ' + escapeHtml(String(p.name || p.id || '')) + ' (' + escapeHtml(String(p.auth?.type || 'none')) + ')</option>').join('')}
+                      </select>
+                      <div class="field-desc">Choose a shared credential profile to reuse tokens across multiple isolated connections, or keep credentials inline.</div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            </div>
-
-            <div id="conn-webhook-fields" class="row mt-10">
-              <div class="field">
-                <label for="conn-webhook-format">Webhook Template Format</label>
-                <select id="conn-webhook-format" data-no-autosave="true">
-                  <option value="generic">Generic JSON</option>
-                  <option value="discord">Discord</option>
-                  <option value="ntfy">ntfy</option>
-                  <option value="telegram">Telegram</option>
-                </select>
-              </div>
-            </div>
-
-            <div id="conn-mcp-fields" class="mt-10 hidden">
-              <div id="conn-mcp-stdio-fields" class="row mt-10">
-                <div class="field">
-                  <label for="conn-mcp-command">Command (executable name or path)</label>
-                  <input id="conn-mcp-command" type="text" data-no-autosave="true" placeholder="e.g. npx or node" />
-                </div>
-                <div class="field">
-                  <label for="conn-mcp-args">Arguments (one per line)</label>
-                  <textarea id="conn-mcp-args" rows="2" data-no-autosave="true" placeholder="-y&#10;@modelcontextprotocol/server-filesystem"></textarea>
-                </div>
-                <div class="field">
-                  <label for="conn-mcp-cwd">Working Directory (optional)</label>
-                  <input id="conn-mcp-cwd" type="text" data-no-autosave="true" placeholder="Optional cwd path" />
-                </div>
-              </div>
-              <div class="row mt-10">
-                <div class="field">
-                  <label for="conn-mcp-allowlist">Allowed Tools (comma-separated, blank = all)</label>
-                  <input id="conn-mcp-allowlist" type="text" data-no-autosave="true" placeholder="read_*, list_*" />
-                </div>
-                <div class="field">
-                  <label for="conn-mcp-blocklist">Blocked Tools (comma-separated)</label>
-                  <input id="conn-mcp-blocklist" type="text" data-no-autosave="true" placeholder="delete_*, drop_*" />
-                </div>
-                <div class="field">
-                  <label for="conn-mcp-max-tools">Max Tools</label>
-                  <input id="conn-mcp-max-tools" type="number" min="1" max="200" data-no-autosave="true" value="50" />
-                </div>
-                <div class="field">
-                  <label for="conn-mcp-timeout">Timeout (ms)</label>
-                  <input id="conn-mcp-timeout" type="number" min="1000" max="300000" data-no-autosave="true" value="30000" />
-                </div>
-              </div>
-            </div>
-
-            <div class="row mt-10">
-              <div class="field">
-                <label for="conn-approval">Approval Policy</label>
-                <select id="conn-approval" data-no-autosave="true">
-                  <option value="writes">Writes only (default)</option>
-                  <option value="always">Always require approval</option>
-                  <option value="off">Off (auto-allow)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="conn-rate-limit">Rate Limit (req / min)</label>
-                <input id="conn-rate-limit" type="number" min="1" max="6000" data-no-autosave="true" value="60" />
-              </div>
-              <div class="field">
-                <label for="conn-notes">Notes (optional)</label>
-                <input id="conn-notes" type="text" data-no-autosave="true" placeholder="Optional description" />
-              </div>
-            </div>
-
-            <div class="row mt-10">
-              <div class="field">
-                <label for="conn-allowlist">Path Allowlist (one per line, e.g. <code>GET /repos/**</code>; blank = allow all)</label>
-                <textarea id="conn-allowlist" rows="3" data-no-autosave="true" placeholder="GET /repos/**&#10;POST /repos/*/issues"></textarea>
-              </div>
-              <div class="field">
-                <div class="toggle-list">
-                  <div class="toggle-field">
-                    <label class="toggle-row" for="conn-readonly">
-                      <span class="toggle-title">Connection Read-Only</span>
-                      <span class="switch"><input id="conn-readonly" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
-                    </label>
+                  <div class="row mt-10">
+                    <div class="field">
+                      <label for="conn-auth-type">Authentication</label>
+                      <select id="conn-auth-type" data-no-autosave="true">
+                        <option value="none">None</option>
+                        <option value="bearer">Bearer Token</option>
+                        <option value="apiKey">API Key (Header or Query)</option>
+                        <option value="basic">HTTP Basic</option>
+                        <option value="oauth2">OAuth 2.0</option>
+                      </select>
+                    </div>
                   </div>
-                  <div class="toggle-field">
-                    <label class="toggle-row" for="conn-enabled">
-                      <span class="toggle-title">Connection Enabled</span>
-                      <span class="switch"><input id="conn-enabled" type="checkbox" role="switch" data-no-autosave="true" checked /><span class="slider"></span></span>
-                    </label>
+                  <div id="conn-apikey-fields" class="row mt-10">
+                    <div class="field">
+                      <label for="conn-apikey-in">API Key Location</label>
+                      <select id="conn-apikey-in" data-no-autosave="true">
+                        <option value="header">Header</option>
+                        <option value="query">Query Parameter</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="conn-apikey-name">Header / Query Name</label>
+                      <input id="conn-apikey-name" type="text" data-no-autosave="true" placeholder="X-API-Key" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-apikey-prefix">Prefix (optional)</label>
+                      <input id="conn-apikey-prefix" type="text" data-no-autosave="true" placeholder="e.g. Token " />
+                    </div>
                   </div>
-                </div>
-              </div>
-            </div>
+                  <div id="conn-oauth-fields" class="mt-10">
+                    <div class="field-desc">Register this exact Redirect URI in your OAuth app: <code class="mono mono-url">${escapeHtml(redirectUri)}</code></div>
+                    <div class="row mt-10">
+                      <div class="field">
+                        <label for="conn-oauth-grant">Grant Type</label>
+                        <select id="conn-oauth-grant" data-no-autosave="true">
+                          <option value="authorization_code">Authorization Code + PKCE (recommended for user sign-in)</option>
+                          <option value="client_credentials">Client Credentials</option>
+                          <option value="jwt_bearer">Service Account (JWT Bearer / RFC 7523)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="conn-oauth-token-auth">Token Auth Method</label>
+                        <select id="conn-oauth-token-auth" data-no-autosave="true">
+                          <option value="client_secret_post">client_secret_post</option>
+                          <option value="client_secret_basic">client_secret_basic (Notion)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="conn-oauth-scopes">Scopes (comma-separated)</label>
+                        <input id="conn-oauth-scopes" type="text" data-no-autosave="true" placeholder="openid, email, profile" />
+                      </div>
+                    </div>
+                    <div class="row mt-10">
+                      <div class="field">
+                        <label for="conn-oauth-client-id">OAuth Client ID</label>
+                        <input id="conn-oauth-client-id" type="text" data-no-autosave="true" placeholder="Client ID" />
+                      </div>
+                      <div class="field">
+                        <label for="conn-oauth-auth-url">Authorization URL</label>
+                        <input id="conn-oauth-auth-url" type="text" data-no-autosave="true" placeholder="https://..." />
+                      </div>
+                      <div class="field">
+                        <label for="conn-oauth-token-url">Token URL</label>
+                        <input id="conn-oauth-token-url" type="text" data-no-autosave="true" placeholder="https://..." />
+                      </div>
+                    </div>
+                    <div id="conn-jwt-slot" class="mt-10 hidden">
+                      <div class="field-desc">Google Service Account (RS256 JWT Bearer): upload or paste the Service Account JSON key in the <strong>Secrets</strong> modal. IAM roles remain the hard permission boundary even with broad scopes.</div>
+                      <div class="row mt-10">
+                        <div class="field">
+                          <label for="conn-oauth-sa-email">Service Account Email</label>
+                          <input id="conn-oauth-sa-email" type="text" data-no-autosave="true" placeholder="bot@my-project.iam.gserviceaccount.com" />
+                        </div>
+                        <div class="field">
+                          <label for="conn-oauth-subject">Impersonated Subject (optional, Workspace DWD)</label>
+                          <input id="conn-oauth-subject" type="text" data-no-autosave="true" placeholder="user@yourdomain.com" />
+                        </div>
+                      </div>
+                      <div class="controls mt-8">
+                        ${GOOGLE_SCOPE_PRESETS.map(
+                          (sp) =>
+                            `<button type="button" class="btn btn-sm" data-action="conn-add-scope" data-scope="${escapeHtml(sp.scope)}" data-tooltip="${escapeHtml(sp.note)}">+ ${escapeHtml(sp.label)}</button>`
+                        ).join('\n')}
+                      </div>
+                    </div>
+                  </div>`,
+                },
+                {
+                  id: 'conn-tab-reliability',
+                  label: 'Reliability',
+                  bodyHtml: `<div class="row mt-10">
+                    <div class="field">
+                      <label for="conn-rate-limit">Rate Limit (req / min)</label>
+                      <input id="conn-rate-limit" type="number" min="1" max="6000" data-no-autosave="true" value="60" />
+                    </div>
+                  </div>
+                  <div id="conn-cache-slot" class="mt-12">
+                    <div class="row">
+                      <label class="switch-row">
+                        <label class="switch"><input id="conn-cache-enabled" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></label>
+                        <span>Enable Conditional HTTP GET Cache (ETag / Last-Modified)</span>
+                      </label>
+                    </div>
+                    <div class="row mt-8">
+                      <div class="field">
+                        <label for="conn-cache-ttl">Cache TTL (ms, 1000–3600000)</label>
+                        <input id="conn-cache-ttl" type="number" min="1000" max="3600000" data-no-autosave="true" value="60000" />
+                      </div>
+                      <div class="field">
+                        <label for="conn-cache-max-entries">Max Entries (10–500)</label>
+                        <input id="conn-cache-max-entries" type="number" min="10" max="500" data-no-autosave="true" value="100" />
+                      </div>
+                      <div class="field">
+                        <label for="conn-cache-max-bytes">Max Entry Bytes</label>
+                        <input id="conn-cache-max-bytes" type="number" min="1024" max="2097152" data-no-autosave="true" value="262144" />
+                      </div>
+                    </div>
+                    <div class="row mt-8">
+                      <label class="switch-row">
+                        <label class="switch"><input id="conn-cache-respect" type="checkbox" role="switch" checked data-no-autosave="true" /><span class="slider"></span></label>
+                        <span>Respect upstream Cache-Control headers</span>
+                      </label>
+                      <button type="button" class="btn btn-sm" data-action="conn-cache-clear">Clear Cache</button>
+                    </div>
+                  </div>
+                  <div id="conn-cb-slot" class="mt-12">
+                    <div class="row">
+                      <div class="field">
+                        <label for="conn-cb-threshold">Circuit Breaker Failure Threshold (1–100)</label>
+                        <input id="conn-cb-threshold" type="number" min="1" max="100" data-no-autosave="true" value="5" />
+                      </div>
+                      <div class="field">
+                        <label for="conn-cb-open-ms">Open Duration (ms, 5000–300000)</label>
+                        <input id="conn-cb-open-ms" type="number" min="5000" max="300000" data-no-autosave="true" value="30000" />
+                      </div>
+                    </div>
+                    <div class="row mt-8">
+                      <button type="button" class="btn btn-sm" data-action="conn-circuit-reset">Reset Circuit</button>
+                    </div>
+                  </div>
+                  <div id="conn-idempotency-slot" class="mt-12">
+                    <div class="row">
+                      <label class="switch-row">
+                        <label class="switch"><input id="conn-idemp-auto" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></label>
+                        <span>Auto-generate Idempotency-Key on POST / PATCH (enables safe retries)</span>
+                      </label>
+                    </div>
+                    <div class="row mt-8">
+                      <div class="field">
+                        <label for="conn-idemp-header">Idempotency Header Name</label>
+                        <input id="conn-idemp-header" type="text" maxlength="64" data-no-autosave="true" value="Idempotency-Key" />
+                      </div>
+                    </div>
+                  </div>`,
+                },
+                {
+                  id: 'conn-tab-access',
+                  label: 'Access & Webhooks',
+                  bodyHtml: `<div class="row mt-10">
+                    <div class="field">
+                      <label for="conn-allowlist">Path Allowlist (one per line, e.g. <code>GET /repos/**</code>; blank = allow all)</label>
+                      <textarea id="conn-allowlist" rows="3" data-no-autosave="true" placeholder="GET /repos/**&#10;POST /repos/*/issues"></textarea>
+                    </div>
+                  </div>
+                  <div id="conn-origins-slot" class="row mt-10">
+                    <div class="field">
+                      <label for="conn-allowed-origins">Allowed Origins (HTTPS, one per line, e.g. <code>https://*.googleapis.com</code>)</label>
+                      <textarea id="conn-allowed-origins" rows="2" data-no-autosave="true" placeholder="https://*.googleapis.com"></textarea>
+                    </div>
+                  </div>
+                  <div id="conn-mcp-filter-fields" class="row mt-10 hidden">
+                    <div class="field">
+                      <label for="conn-mcp-allowlist">Allowed Tools (comma-separated, blank = all)</label>
+                      <input id="conn-mcp-allowlist" type="text" data-no-autosave="true" placeholder="read_*, list_*" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-mcp-blocklist">Blocked Tools (comma-separated)</label>
+                      <input id="conn-mcp-blocklist" type="text" data-no-autosave="true" placeholder="delete_*, drop_*" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-mcp-max-tools">Max Tools</label>
+                      <input id="conn-mcp-max-tools" type="number" min="1" max="200" data-no-autosave="true" value="50" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-mcp-timeout">Timeout (ms)</label>
+                      <input id="conn-mcp-timeout" type="number" min="1000" max="300000" data-no-autosave="true" value="30000" />
+                    </div>
+                  </div>
+                  <div id="conn-inbound-webhook-slot" class="mt-12">
+                    <div class="field">
+                      <label for="conn-inbound-webhook-url">Inbound Webhook Endpoint (HMAC-SHA256)</label>
+                      <div class="controls">
+                        <input id="conn-inbound-webhook-url" type="text" readonly data-no-autosave="true" value="" placeholder="Save connection to generate endpoint URL" />
+                        <button type="button" class="btn btn-sm" data-action="conn-copy-webhook-url">Copy</button>
+                      </div>
+                      <div class="field-desc">Send signed <code>POST</code> requests with <code>X-Hub-Signature-256</code> (or <code>X-Signature-256</code>) using the connection&rsquo;s <code>webhookSecret</code>.</div>
+                    </div>
+                  </div>`,
+                },
+              ],
+            })}
           </div>`,
             footerHtml: `<button type="button" class="btn primary" data-action="conn-save">Save Connection</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
@@ -873,16 +1187,16 @@ export function renderConnectorDashboardView(state) {
                 <label for="conn-secret-id">Connection ID *</label>
                 <input id="conn-secret-id" type="text" required pattern="[a-z0-9][a-z0-9-]{0,47}" autocomplete="off" data-no-autosave="true" placeholder="e.g. github-personal" />
               </div>
-              <div class="field">
+              <div id="conn-secret-field-token" class="field">
                 <label for="conn-secret-token">Bearer Token / API Key</label>
                 <input id="conn-secret-token" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
-              <div class="field">
+              <div id="conn-secret-field-webhook" class="field">
                 <label for="conn-secret-webhook-url">Webhook URL (for webhook connections)</label>
                 <input id="conn-secret-webhook-url" type="password" autocomplete="off" data-no-autosave="true" placeholder="https://discord.com/api/webhooks/..." />
               </div>
             </div>
-            <div class="row mt-10">
+            <div id="conn-secret-field-basic" class="row mt-10">
               <div class="field">
                 <label for="conn-secret-username">Basic Auth Username</label>
                 <input id="conn-secret-username" type="text" autocomplete="off" data-no-autosave="true" placeholder="Username" />
@@ -891,9 +1205,17 @@ export function renderConnectorDashboardView(state) {
                 <label for="conn-secret-password">Basic Auth Password</label>
                 <input id="conn-secret-password" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
               </div>
+            </div>
+            <div id="conn-secret-field-oauth" class="row mt-10">
               <div class="field">
                 <label for="conn-secret-client-secret">OAuth Client Secret</label>
                 <input id="conn-secret-client-secret" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
+            </div>
+            <div id="conn-secret-field-jwt" class="row mt-10">
+              <div class="field">
+                <label for="conn-secret-sa-json">Google Service Account JSON Key (write-only)</label>
+                <textarea id="conn-secret-sa-json" rows="4" autocomplete="off" data-no-autosave="true" placeholder='Paste full Service Account JSON ({"type":"service_account",...})'></textarea>
               </div>
             </div>
           </div>`,
@@ -948,6 +1270,201 @@ export function renderConnectorDashboardView(state) {
               <button type="button" class="btn primary" data-action="conn-action-save">Save Action</button>
               <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>`,
           })}
+
+          ${renderFormModalHtml({
+            errorId: 'conn-playground-error',
+            id: 'conn-playground-modal',
+            title: 'Request Playground & Policy Dry-Run',
+            subtitle:
+              'Test policy decisions with zero network calls, or send a live scrubbed request from this machine.',
+            size: 'lg',
+            bodyHtml: `<div id="conn-playground-panel">
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-pg-conn-id">Connection *</label>
+                <select id="conn-pg-conn-id" data-no-autosave="true">
+                  ${
+                    connections.filter((c) => c.kind === 'rest' || c.kind === 'graphql').length
+                      ? connections
+                          .filter((c) => c.kind === 'rest' || c.kind === 'graphql')
+                          .map(
+                            (c) =>
+                              `<option value="${escapeHtml(String(c.id || ''))}">${escapeHtml(String(c.name || c.id || ''))} (${escapeHtml(String(c.id || ''))})</option>`
+                          )
+                          .join('')
+                      : '<option value="">No REST/GraphQL connections</option>'
+                  }
+                </select>
+              </div>
+              <div class="field">
+                <label for="conn-pg-method">HTTP Method</label>
+                <select id="conn-pg-method" data-no-autosave="true">
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                  <option value="HEAD">HEAD</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="conn-pg-path">Path *</label>
+                <input id="conn-pg-path" type="text" data-no-autosave="true" value="/" placeholder="/v1/items" />
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-pg-query">Query JSON (optional)</label>
+                <textarea id="conn-pg-query" rows="2" data-no-autosave="true" placeholder='{"per_page": 10}'></textarea>
+              </div>
+              <div class="field">
+                <label for="conn-pg-headers">Headers JSON (optional)</label>
+                <textarea id="conn-pg-headers" rows="2" data-no-autosave="true" placeholder='{"Accept": "application/json"}'></textarea>
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-pg-body">Body (JSON or text, optional)</label>
+                <textarea id="conn-pg-body" rows="3" data-no-autosave="true" placeholder='{"title": "Example"}'></textarea>
+              </div>
+            </div>
+            <div class="row mt-10">
+              <div class="field">
+                <label for="conn-pg-select">Response Field Select (comma-separated, optional)</label>
+                <input id="conn-pg-select" type="text" data-no-autosave="true" placeholder="id, name, status" />
+              </div>
+              <div class="field">
+                <div class="toggle-list">
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="conn-pg-bypass-cache">
+                      <span class="toggle-title">Bypass HTTP Cache</span>
+                      <span class="switch"><input id="conn-pg-bypass-cache" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <pre id="conn-playground-output" class="lmcp-playground-output" aria-live="polite">Click "Dry-Run Policy" (zero network calls) or "Send Test Request" to inspect the result.</pre>
+          </div>`,
+            footerHtml: `<button type="button" class="btn" data-action="conn-playground-dryrun">Dry-Run Policy</button>
+              <button type="button" class="btn primary" data-action="conn-playground-send">Send Test Request</button>
+              <button type="button" class="btn" data-action="conn-playground-save-action">Save as Action</button>
+              <button type="button" class="btn" data-lmcp-modal-close>Close</button>`,
+          })}
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-connector-credentials" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-credentials"${collapsed['sec-connector-credentials'] === false ? ' open' : ''}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Shared Credential Profiles (${credentialProfiles.length})</span>
+        </summary>
+        <div class="sec-body">
+          <div class="controls mb-10">
+            <button type="button" class="btn primary btn-sm" data-action="conn-cred-open-new">+ New Credential Profile</button>
+          </div>
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Shared Credential Profiles">
+            <table aria-label="Shared credential profiles">
+              <thead>
+                <tr>
+                  <th scope="col" class="col-name">Profile</th>
+                  <th scope="col" class="nowrap">Auth Type</th>
+                  <th scope="col" class="col-md">Allowed Origins</th>
+                  <th scope="col" class="nowrap">Connections</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="conn-credentials-tbody">
+                ${
+                  credentialProfiles.length === 0
+                    ? renderEmptyTableRowHtml(5, 'No shared credential profiles configured yet.')
+                    : credentialProfiles
+                        .map((p) => {
+                          const pid = escapeHtml(String(p.id || ''));
+                          const pname = escapeHtml(String(p.name || p.id || ''));
+                          const authType = escapeHtml(String(p.auth?.type || 'none'));
+                          const origins = Array.isArray(p.allowedTokenOrigins) ? p.allowedTokenOrigins.join(', ') : '';
+                          const deps = Array.isArray(p.dependentIds) ? p.dependentIds : [];
+                          return (
+                            '<tr><td><strong>' +
+                            pname +
+                            '</strong><div class="muted mono">' +
+                            pid +
+                            '</div></td><td class="nowrap"><span class="badge">' +
+                            authType +
+                            '</span></td><td class="mono">' +
+                            escapeHtml(origins || '—') +
+                            '</td><td class="nowrap">' +
+                            (deps.length > 0 ? escapeHtml(deps.join(', ')) : '<span class="muted">0</span>') +
+                            '</td><td class="text-right nowrap"><button type="button" class="btn btn-sm" data-action="conn-cred-edit" data-cred-id="' +
+                            pid +
+                            '">Edit</button> <button type="button" class="btn btn-sm btn-danger" data-action="conn-cred-delete" data-cred-id="' +
+                            pid +
+                            '">Delete</button></td></tr>'
+                          );
+                        })
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+          ${renderFormModalHtml({ id: 'conn-credentials-modal', title: 'Shared Credential Profile', bodyHtml: '<div class="lmcp-modal-error" id="conn-cred-error" role="alert" aria-live="assertive"></div><div class="row">  <div class="field"><label for="conn-cred-id">Profile ID (slug)</label><input id="conn-cred-id" type="text" data-no-autosave="true" placeholder="e.g. google-cloud-sa" /></div>  <div class="field"><label for="conn-cred-name">Display Name</label><input id="conn-cred-name" type="text" data-no-autosave="true" placeholder="e.g. GCP Service Account" title="Google Cloud Service Account" /></div></div><div class="row mt-10">  <div class="field"><label for="conn-cred-auth-type">Auth Type</label><select id="conn-cred-auth-type" data-no-autosave="true"><option value="bearer">Bearer Token</option><option value="apiKey">API Key</option><option value="basic">HTTP Basic</option><option value="oauth2">OAuth 2.0</option><option value="none">None</option></select></div>  <div class="field"><label for="conn-cred-secret-token">API Key / Bearer Token (write-only, optional)</label><input id="conn-cred-secret-token" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing secret" /></div></div><div class="row mt-10">  <div class="field"><label for="conn-cred-origins">Allowed Token Origins (one exact origin or https://*.domain per line)</label><textarea id="conn-cred-origins" rows="3" data-no-autosave="true" placeholder="https://*.googleapis.com"></textarea></div></div>', footerHtml: '<button type="button" class="btn primary" data-action="conn-cred-save">Save Profile</button><button type="button" class="btn" data-lmcp-modal-close>Cancel</button>' })}
+        </div>
+      </details>
+    </div>
+
+    <div id="sec-connector-webhooks" class="card section">
+      <details class="sec-details" data-section-id="sec-connector-webhooks"${collapsed['sec-connector-webhooks'] === false ? ' open' : ''}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Inbound Webhook Events (${webhookEvents.length})</span>
+        </summary>
+        <div class="sec-body">
+          <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Inbound Webhook Events">
+            <table aria-label="Inbound webhook events">
+              <thead>
+                <tr>
+                  <th scope="col" class="nowrap">Received</th>
+                  <th scope="col" class="nowrap">Connection</th>
+                  <th scope="col" class="nowrap">Event Type</th>
+                  <th scope="col" class="nowrap">Status</th>
+                  <th scope="col" class="text-right nowrap">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="conn-webhooks-tbody">
+                ${
+                  webhookEvents.length === 0
+                    ? renderEmptyTableRowHtml(5, 'No inbound webhook events received yet.')
+                    : webhookEvents
+                        .map((ev) => {
+                          const st = String(ev.status || 'pending');
+                          const stCls =
+                            st === 'dispatched' || st === 'acked'
+                              ? 'badge-ok'
+                              : st === 'failed' || st === 'dead_letter'
+                                ? 'badge-err'
+                                : 'badge-warn';
+                          const ts = ev.receivedAt ? new Date(Number(ev.receivedAt)).toLocaleTimeString() : '—';
+                          const evId = escapeHtml(String(ev.id || ''));
+                          const evType = escapeHtml(String(ev.eventType || 'generic'));
+                          const evConn = escapeHtml(String(ev.connectionId || ''));
+                          const attempts = Number(ev.attempts || 0);
+                          return `<tr>
+                            <td class="nowrap mono">${escapeHtml(ts)}</td>
+                            <td class="nowrap mono">${evConn}</td>
+                            <td class="nowrap">${evType}</td>
+                            <td class="nowrap"><span class="badge ${stCls}">${escapeHtml(st)}</span>${attempts > 0 ? ` <span class="muted">(${attempts})</span>` : ''}</td>
+                            <td class="text-right nowrap">
+                              ${st !== 'acked' ? `<button type="button" class="btn btn-sm" data-action="conn-webhook-ack" data-event-id="${evId}">Ack</button>` : ''}
+                              <button type="button" class="btn btn-sm" data-action="conn-webhook-replay" data-event-id="${evId}">Replay</button>
+                            </td>
+                          </tr>`;
+                        })
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
         </div>
       </details>
     </div>
@@ -1134,6 +1651,148 @@ export function renderConnectorDashboardView(state) {
       'sec-connector-audit',
     ],
     extraActionsJs: `
+      if (action === 'conn-open-secrets') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpConnectorHelpers) {
+          window.lmcpConnectorHelpers.clearSecretFields();
+          const el = document.getElementById('conn-secret-id');
+          if (el && 'value' in el) el.value = cid;
+          if (window.lmcpConnectorHelpers.updateSecretsModalScope) {
+            window.lmcpConnectorHelpers.updateSecretsModalScope(cid);
+          }
+        }
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-secrets-modal');
+        return;
+      }
+      if (action === 'conn-open-actions') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.clearActionFields();
+        const el = document.getElementById('conn-action-conn-id');
+        if (el && 'value' in el) el.value = cid;
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-actions-modal');
+        return;
+      }
+      if (action === 'conn-open-playground') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.populatePlaygroundModal) {
+          window.lmcpConnectorHelpers.populatePlaygroundModal(cid);
+        }
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-playground-modal');
+        return;
+      }
+      if (action === 'conn-playground-dryrun' || action === 'conn-playground-send') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const chk = (id) => {
+          const el = document.getElementById(id);
+          return Boolean(el && 'checked' in el && el.checked);
+        };
+        const setPgErr = (msg) => {
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+            window.lmcpConnectorHelpers.setModalError('conn-playground-error', msg);
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        setPgErr('');
+        const connectionId = val('conn-pg-conn-id');
+        if (!connectionId) {
+          setPgErr('Select a REST or GraphQL connection first.');
+          return;
+        }
+        let query;
+        const qRaw = val('conn-pg-query');
+        if (qRaw) {
+          try {
+            query = JSON.parse(qRaw);
+          } catch {
+            setPgErr('Query JSON is invalid.');
+            return;
+          }
+        }
+        let headers;
+        const hRaw = val('conn-pg-headers');
+        if (hRaw) {
+          try {
+            headers = JSON.parse(hRaw);
+          } catch {
+            setPgErr('Headers JSON is invalid.');
+            return;
+          }
+        }
+        let body;
+        const bRaw = val('conn-pg-body');
+        if (bRaw) {
+          try {
+            body = JSON.parse(bRaw);
+          } catch {
+            body = bRaw;
+          }
+        }
+        const selectRaw = val('conn-pg-select');
+        const select = selectRaw ? selectRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+        const payload = {
+          connectionId,
+          method: val('conn-pg-method') || 'GET',
+          path: val('conn-pg-path') || '/',
+          query,
+          headers,
+          body,
+          select,
+          bypassCache: chk('conn-pg-bypass-cache'),
+        };
+        const endpoint = action === 'conn-playground-dryrun' ? '/api/connector/policy/dry-run' : '/api/connector/playground';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          const data = await window.lmcpPostJson(endpoint, payload);
+          const out = document.getElementById('conn-playground-output');
+          if (out) out.textContent = JSON.stringify(data, null, 2);
+          if (action === 'conn-playground-dryrun') {
+            window.showToast(data.allowed ? 'Policy dry-run: ALLOWED' : 'Policy dry-run: BLOCKED', { type: data.allowed ? 'success' : 'error' });
+          } else {
+            window.showToast('Playground request completed', { type: 'success' });
+          }
+        } catch (err) {
+          const msg = err && err.message ? err.message : String(err);
+          const out = document.getElementById('conn-playground-output');
+          if (out) out.textContent = 'Error: ' + msg;
+          setPgErr(msg);
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-playground-save-action') {
+        const val = (id) => {
+          const el = document.getElementById(id);
+          return el && 'value' in el ? String(el.value).trim() : '';
+        };
+        const cid = val('conn-pg-conn-id');
+        const method = val('conn-pg-method') || 'GET';
+        const pathVal = val('conn-pg-path') || '/';
+        if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-playground-modal');
+        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.clearActionFields();
+        const setEl = (id, v) => {
+          const el = document.getElementById(id);
+          if (el && 'value' in el) el.value = v;
+        };
+        setEl('conn-action-conn-id', cid);
+        setEl('conn-action-method', method);
+        setEl('conn-action-path', pathVal);
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-actions-modal');
+        return;
+      }
+      if (action === 'conn-add-scope') {
+        const scopeVal = btn.getAttribute('data-scope') || '';
+        const el = document.getElementById('conn-oauth-scopes');
+        if (scopeVal && el && 'value' in el) {
+          const cur = String(el.value).split(',').map((s) => s.trim()).filter(Boolean);
+          if (!cur.includes(scopeVal)) cur.push(scopeVal);
+          el.value = cur.join(', ');
+        }
+        return;
+      }
       if (action === 'conn-open-new') {
         if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.resetForm();
         if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
@@ -1167,6 +1826,13 @@ export function renderConnectorDashboardView(state) {
         const setErr = (msg, focusId) => {
           if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
             window.lmcpConnectorHelpers.setModalError('conn-editor-error', msg);
+          }
+          if (window.lmcpConnectorHelpers) {
+            if (msg && focusId && window.lmcpConnectorHelpers.markFieldTabError) {
+              window.lmcpConnectorHelpers.markFieldTabError(focusId);
+            } else if (!msg && window.lmcpConnectorHelpers.clearEditorTabErrors) {
+              window.lmcpConnectorHelpers.clearEditorTabErrors();
+            }
           }
           if (focusId) {
             const fel = document.getElementById(focusId);
@@ -1222,7 +1888,7 @@ export function renderConnectorDashboardView(state) {
           const oauthGrant = val('conn-oauth-grant') || 'authorization_code';
           const authUrl = val('conn-oauth-auth-url');
           const tokenUrl = val('conn-oauth-token-url');
-          if (oauthGrant !== 'client_credentials' && (!authUrl || !isHttpUrl(authUrl))) {
+          if (oauthGrant === 'authorization_code' && (!authUrl || !isHttpUrl(authUrl))) {
             setErr('Authorization URL must be a valid http:// or https:// URL.', 'conn-oauth-auth-url');
             return;
           }
@@ -1238,8 +1904,10 @@ export function renderConnectorDashboardView(state) {
               authorizeUrl: authUrl,
               tokenUrl,
               scopes: val('conn-oauth-scopes').split(',').map((s) => s.trim()).filter(Boolean),
-              usePkce: oauthGrant !== 'client_credentials',
+              usePkce: oauthGrant === 'authorization_code',
               tokenAuthMethod: val('conn-oauth-token-auth') || 'client_secret_post',
+              ...(oauthGrant === 'jwt_bearer' && val('conn-oauth-sa-email') ? { serviceAccountEmail: val('conn-oauth-sa-email') } : {}),
+              ...(oauthGrant === 'jwt_bearer' && val('conn-oauth-subject') ? { subject: val('conn-oauth-subject') } : {}),
             },
           };
         }
@@ -1262,12 +1930,15 @@ export function renderConnectorDashboardView(state) {
           return;
         }
         const pathAllowlist = val('conn-allowlist').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+        const allowedOrigins = val('conn-allowed-origins').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
         const payload = {
           id: connId,
           name: connName,
           presetId: val('conn-preset') || 'custom',
           kind,
           baseUrl,
+          credentialId: val('conn-credential-id') || null,
+          allowedOrigins,
           graphqlPath: val('conn-graphql-path') || undefined,
           webhookTemplateType: val('conn-webhook-format') || 'generic',
           auth,
@@ -1275,6 +1946,21 @@ export function renderConnectorDashboardView(state) {
           readOnly: chk('conn-readonly'),
           requireApproval: val('conn-approval') || 'writes',
           rateLimitPerMin: rateNum,
+          httpCache: {
+            enabled: chk('conn-cache-enabled'),
+            ttlMs: Number(val('conn-cache-ttl')) || 60000,
+            maxEntries: Number(val('conn-cache-max-entries')) || 100,
+            maxEntryBytes: Number(val('conn-cache-max-bytes')) || 262144,
+            respectCacheControl: chk('conn-cache-respect'),
+          },
+          circuitBreaker: {
+            failureThreshold: Number(val('conn-cb-threshold')) || 5,
+            openDurationMs: Number(val('conn-cb-open-ms')) || 30000,
+          },
+          idempotency: {
+            autoHeader: chk('conn-idemp-auto'),
+            headerName: val('conn-idemp-header') || 'Idempotency-Key',
+          },
           enabled: chk('conn-enabled'),
           notes: val('conn-notes'),
           ...(isMcpStdio
@@ -1351,6 +2037,9 @@ export function renderConnectorDashboardView(state) {
         if (user) secrets.username = user;
         if (pass) secrets.password = pass;
         if (clientSecret) secrets.clientSecret = clientSecret;
+        const saJsonEl = document.getElementById('conn-secret-sa-json');
+        const saJson = saJsonEl && 'value' in saJsonEl ? String(saJsonEl.value).trim() : '';
+        if (saJson) secrets.serviceAccountJson = saJson;
         if (Object.keys(secrets).length === 0) {
           setErr('Enter at least one credential field to update.');
           return;
@@ -1469,6 +2158,177 @@ export function renderConnectorDashboardView(state) {
           await refreshView();
         } catch (err) {
           window.showToast('MCP disconnect failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-cache-clear') {
+        const el = document.getElementById('conn-id');
+        const connId = el && 'value' in el ? String(el.value).trim().toLowerCase() : '';
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/connector/cache/clear', connId ? { connectionId: connId } : {});
+          window.showToast(connId ? 'HTTP cache cleared for "' + connId + '"' : 'All HTTP caches cleared', { type: 'success' });
+        } catch (err) {
+          window.showToast('Clear cache failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-copy-webhook-url') {
+        const el = document.getElementById('conn-inbound-webhook-url');
+        const txt = el && 'value' in el ? String(el.value).trim() : '';
+        if (!txt) {
+          window.showToast('Enter a Connection ID first.', { type: 'error' });
+          return;
+        }
+        const urlOnly = txt.replace(/^POST\\s+/i, '');
+        await window.lmcpCopyWithToast(urlOnly, 'Inbound webhook URL copied.');
+        return;
+      }
+      if (action === 'conn-cred-open-new') {
+        const setEl = (id, v) => { const el = document.getElementById(id); if (el && 'value' in el) el.value = v; };
+        setEl('conn-cred-id', '');
+        setEl('conn-cred-name', '');
+        setEl('conn-cred-auth-type', 'bearer');
+        setEl('conn-cred-origins', '');
+        setEl('conn-cred-secret-token', '');
+        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+          window.lmcpConnectorHelpers.setModalError('conn-cred-error', '');
+        }
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-credentials-modal');
+        return;
+      }
+      if (action === 'conn-cred-edit') {
+        const cid = btn.getAttribute('data-cred-id') || '';
+        const metaEl = document.getElementById('connector-page-meta');
+        let profiles = [];
+        try {
+          const parsed = metaEl ? JSON.parse(metaEl.textContent || '{}') : {};
+          profiles = Array.isArray(parsed.credentialProfiles) ? parsed.credentialProfiles : [];
+        } catch {}
+        const prof = profiles.find((p) => p && p.id === cid);
+        const setEl = (id, v) => { const el = document.getElementById(id); if (el && 'value' in el) el.value = v; };
+        setEl('conn-cred-id', prof ? prof.id : cid);
+        setEl('conn-cred-name', prof ? (prof.name || prof.id) : '');
+        setEl('conn-cred-auth-type', prof && prof.auth ? (prof.auth.type || 'bearer') : 'bearer');
+        setEl('conn-cred-origins', prof && Array.isArray(prof.allowedTokenOrigins) ? prof.allowedTokenOrigins.join('\\n') : '');
+        setEl('conn-cred-secret-token', '');
+        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+          window.lmcpConnectorHelpers.setModalError('conn-cred-error', '');
+        }
+        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-credentials-modal');
+        return;
+      }
+      if (action === 'conn-cred-save') {
+        const val = (id) => { const el = document.getElementById(id); return el && 'value' in el ? String(el.value).trim() : ''; };
+        const setErr = (msg) => {
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
+            window.lmcpConnectorHelpers.setModalError('conn-cred-error', msg);
+          }
+          if (msg) window.showToast(msg, { type: 'error' });
+        };
+        setErr('');
+        const id = val('conn-cred-id').toLowerCase();
+        const name = val('conn-cred-name');
+        const authType = val('conn-cred-auth-type') || 'bearer';
+        const origins = val('conn-cred-origins').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+        const secretTok = val('conn-cred-secret-token');
+        if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) {
+          setErr('Profile ID must be a lowercase slug (max 48 chars).');
+          return;
+        }
+        if (!name) {
+          setErr('Display Name is required.');
+          return;
+        }
+        if (origins.length === 0) {
+          setErr('At least one Allowed Token Origin is required.');
+          return;
+        }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/connector/credentials', {
+            id,
+            name,
+            auth: { type: authType },
+            allowedTokenOrigins: origins,
+          });
+          if (secretTok) {
+            await window.lmcpPostJson('/api/connector/credentials/secrets', {
+              id,
+              secrets: { apiKey: secretTok },
+            });
+          }
+          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-credentials-modal');
+          window.showToast('Credential profile "' + name + '" saved', { type: 'success' });
+          window.location.reload();
+        } catch (err) {
+          setErr(err && err.message ? err.message : String(err));
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-cred-delete') {
+        const cid = btn.getAttribute('data-cred-id') || '';
+        if (!cid) return;
+        const ok = await window.lmcpConfirm({
+          title: 'Delete Shared Credential Profile',
+          message: 'Delete shared credential profile "' + cid + '"? This is blocked if any connection still references it.',
+          confirmLabel: 'Delete Profile',
+          danger: true,
+        });
+        if (!ok) return;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/connector/credentials/delete', { id: cid });
+          window.showToast('Credential profile "' + cid + '" deleted', { type: 'success' });
+          window.location.reload();
+        } catch (err) {
+          window.showToast(err && err.message ? err.message : String(err), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-webhook-ack' || action === 'conn-webhook-replay') {
+        const eventId = btn ? btn.getAttribute('data-event-id') || '' : '';
+        if (!eventId) return;
+        const endpoint = action === 'conn-webhook-ack' ? '/api/connector/webhooks/ack' : '/api/connector/webhooks/replay';
+        try {
+          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          const res = await window.apiFetch(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ eventId }),
+          });
+          if (!res.ok) throw new Error((res.data && res.data.error) || 'Webhook action failed.');
+          window.showToast(action === 'conn-webhook-ack' ? 'Webhook event acknowledged.' : 'Webhook event replayed.', { type: 'ok' });
+          window.location.reload();
+        } catch (err) {
+          window.showToast(err && err.message ? err.message : String(err), { type: 'error' });
+        } finally {
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        }
+        return;
+      }
+      if (action === 'conn-circuit-reset') {
+        const el = document.getElementById('conn-id');
+        const connId = el && 'value' in el ? String(el.value).trim().toLowerCase() : '';
+        if (!connId) {
+          window.showToast('Save or select a connection first to reset its circuit breaker.', { type: 'error' });
+          return;
+        }
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
+        try {
+          await window.lmcpPostJson('/api/connector/circuit/reset', { connectionId: connId });
+          window.showToast('Circuit breaker reset for "' + connId + '"', { type: 'success' });
+          await refreshView();
+        } catch (err) {
+          window.showToast('Circuit reset failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
           if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }

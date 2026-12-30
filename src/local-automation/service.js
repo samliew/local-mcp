@@ -13,6 +13,7 @@ import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-bas
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
 import { describeCronExpression } from './cron-describe.js';
+import { AutomationEventTriggerManager } from './event-trigger-manager.js';
 import { CronScheduler } from './scheduler.js';
 import { buildMacroTools, createAutomationTools } from './tools.js';
 import { handleInboundWebhook, WebhookSecretStore } from './webhook-trigger.js';
@@ -151,6 +152,21 @@ export class LocalAutomationService extends McpServiceBase {
       isReadOnly: isReadOnlyCheck,
       webhookNotifier: options.webhookNotifier ?? null,
       auditLog: this._auditLog,
+    });
+
+    this._eventTriggers = new AutomationEventTriggerManager({
+      getWorkflows: () => this._workflowStore.list(),
+      isReadOnly: () => isReadOnlyCheck('automation'),
+      runWorkflow: async (wf, opts) => {
+        const analysis = this._runner.analyzeWorkflow(wf);
+        const narrowScopes = analysis.requiredScopes.filter((s) => s !== '*');
+        return this._runner.run(wf, {
+          trigger: opts.trigger === 'connector_webhook' ? 'webhook' : 'manual',
+          inputs: opts.inputs,
+          callerScopes: narrowScopes,
+          skipApproval: opts.allowUnattendedWrite === true,
+        });
+      },
     });
 
     /** @type {Set<string>} */
@@ -322,11 +338,13 @@ export class LocalAutomationService extends McpServiceBase {
     this.syncMacroTools();
     if (this.enabled) {
       this._scheduler.start();
+      this._eventTriggers.start();
     }
   }
 
   /** @override */
   async stop() {
+    this._eventTriggers.stop();
     this._scheduler.stop();
     this._runner.cancelAll();
     await super.stop();

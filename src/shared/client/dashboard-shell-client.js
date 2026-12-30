@@ -1858,77 +1858,209 @@
     });
   })();
 
-  // Universal styled tooltip for [title] and [data-tooltip] (mouseover, focus, touch-hold)
+  // Universal styled tooltip for [title] and [data-tooltip]
+  // Aligned with puzzles' long-press-tooltip.js (zero-dep visualViewport placement + arrow,
+  // hover, focus, long-press with pointerId/contextmenu/click-suppress, and non-interactive click).
   (function initLongPressTooltips() {
-    let pressTimer = null;
-    let hoverTimer = null;
-    let hideTimer = null;
-    let activeEl = null;
-    let lastClosedAt = 0;
-    let startX = 0;
-    let startY = 0;
-    let suppressClickTarget = null;
-    let suppressClickUntil = 0;
+    const LONG_PRESS_MS = 500;
+    const LONG_PRESS_MOVE_PX = 12;
+    const LONG_PRESS_VISIBLE_MS = 2400;
+    const LONG_PRESS_CLICK_SUPPRESS_MS = 700;
     const TOOLTIP_SELECTOR = '[data-tooltip], [title]';
+    const INTERACTIVE_SELECTOR =
+      'a[href], button, input, select, textarea, summary, [role="button"], [role="tab"], [role="switch"], [data-action], [data-lmcp-modal-open], [data-lmcp-modal-close]';
+    const TEXT_ENTRY_INPUT_TYPES = new Set([
+      'text',
+      'search',
+      'email',
+      'password',
+      'url',
+      'tel',
+      'number',
+      'date',
+      'datetime-local',
+      'time',
+      'month',
+      'week',
+    ]);
+
+    let hoverTimer = null;
+    let holdTimer = null;
+    let hideTimer = null;
+    let gesture = null;
+    let lastTarget = null;
+    let lastClosedAt = 0;
+    let suppressClickUntil = 0;
+    let activeTooltipTarget = null;
+    let restoreDescribedBy = null;
+
+    function clamp(value, min, max) {
+      if (max < min) return min;
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function isLongPressPointer(ev) {
+      const type = ev && ev.pointerType;
+      if (type !== 'touch' && type !== 'pen' && type !== 'mouse') return false;
+      if (typeof ev.button === 'number' && ev.button !== 0) return false;
+      return true;
+    }
+
+    function pointerMovedPast(startX, startY, x, y, limit) {
+      const dx = x - startX;
+      const dy = y - startY;
+      return dx * dx + dy * dy > limit * limit;
+    }
+
+    function isTextEntry(node) {
+      if (!(node instanceof Element)) return false;
+      const tag = node.tagName.toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (node instanceof HTMLElement && node.isContentEditable) return true;
+      if (tag !== 'INPUT') return false;
+      const type = String(node.getAttribute('type') || 'text').toLowerCase();
+      return TEXT_ENTRY_INPUT_TYPES.has(type);
+    }
+
+    function isInteractiveTarget(el) {
+      return el instanceof Element && Boolean(el.closest(INTERACTIVE_SELECTOR));
+    }
+
+    function isWithin(node, ancestor) {
+      return Boolean(
+        node instanceof Node && ancestor instanceof Node && (node === ancestor || ancestor.contains(node))
+      );
+    }
 
     function promoteTitle(el) {
       if (!el || !(el instanceof Element)) return '';
       const explicit = el.getAttribute('data-tooltip');
       if (explicit) {
         if (el.hasAttribute('title')) el.removeAttribute('title');
-        return explicit;
+        return explicit.trim();
       }
       const titleAttr = el.getAttribute('title');
       if (titleAttr) {
-        el.setAttribute('data-tooltip', titleAttr);
+        const trimmed = titleAttr.trim();
+        if (!trimmed) return '';
+        el.setAttribute('data-tooltip', trimmed);
         el.removeAttribute('title');
         if (
           (el.tagName === 'BUTTON' || el.tagName === 'A') &&
           !el.getAttribute('aria-label') &&
           !(el.textContent || '').trim()
         ) {
-          el.setAttribute('aria-label', titleAttr);
+          el.setAttribute('aria-label', trimmed);
         }
-        return titleAttr;
+        return trimmed;
       }
       return '';
     }
 
-    function getTooltipText(el, allowFallback) {
+    function promoteAllTitles(root) {
+      const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+      scope.querySelectorAll('[title]').forEach((el) => promoteTitle(el));
+    }
+
+    function getTooltipText(el, allowAriaFallback) {
       const promoted = promoteTitle(el);
       if (promoted) return promoted;
-      if (!allowFallback || !el) return '';
-      const aria = el.getAttribute('aria-label');
-      if (aria) return aria;
-      return (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!allowAriaFallback || !el) return '';
+      const tag = el.tagName.toUpperCase();
+      const role = el.getAttribute('role');
+      if (
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        tag === 'LABEL' ||
+        tag === 'SUMMARY' ||
+        role === 'button' ||
+        role === 'switch'
+      ) {
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        if (aria) return aria;
+      }
+      return (el.textContent || '').replace(/s+/g, ' ').trim();
     }
 
-    function findTooltipTarget(target, allowBtnFallback) {
+    function findTooltipTarget(target, allowFallback, forLongPress) {
       if (!(target instanceof Element)) return null;
+      if (forLongPress && (isTextEntry(target) || target.closest('[data-no-long-press="true"]'))) return null;
       const explicit = target.closest(TOOLTIP_SELECTOR);
-      if (explicit) return explicit;
-      return allowBtnFallback ? target.closest('button, .btn') : null;
+      if (explicit) {
+        if (forLongPress && explicit.getAttribute('data-no-long-press') === 'true') return null;
+        return explicit;
+      }
+      if (!allowFallback) return null;
+      const fallback = target.closest('button, .btn, [role="button"], [role="switch"]');
+      if (fallback && forLongPress && fallback.getAttribute('data-no-long-press') === 'true') return null;
+      return fallback;
     }
 
-    let activeTooltipTarget = null;
+    function getViewport() {
+      const vv = window.visualViewport;
+      if (vv && typeof vv.width === 'number' && typeof vv.height === 'number') {
+        return { width: vv.width, height: vv.height, offsetLeft: vv.offsetLeft || 0, offsetTop: vv.offsetTop || 0 };
+      }
+      return { width: window.innerWidth || 0, height: window.innerHeight || 0, offsetLeft: 0, offsetTop: 0 };
+    }
+
+    function placeTooltip(anchor, tipSize, viewport) {
+      const gap = 12;
+      const margin = 12;
+      const offsetLeft = viewport.offsetLeft || 0;
+      const offsetTop = viewport.offsetTop || 0;
+      const spaceAbove = anchor.top - offsetTop;
+      const spaceBelow = offsetTop + viewport.height - anchor.bottom;
+      const needed = tipSize.height + gap + margin;
+      let placement = 'center';
+      let top = offsetTop + viewport.height - tipSize.height - Math.max(margin, 24);
+      if (spaceAbove >= needed || spaceBelow >= needed) {
+        if (spaceAbove >= spaceBelow) {
+          placement = 'above';
+          top = anchor.top - tipSize.height - gap;
+        } else {
+          placement = 'below';
+          top = anchor.bottom + gap;
+        }
+      }
+      top = clamp(top, offsetTop + margin, offsetTop + viewport.height - tipSize.height - margin);
+      let left =
+        placement === 'center'
+          ? offsetLeft + (viewport.width - tipSize.width) / 2
+          : anchor.left + anchor.width / 2 - tipSize.width / 2;
+      left = clamp(left, offsetLeft + margin, offsetLeft + viewport.width - tipSize.width - margin);
+      const anchorCenter = anchor.left + anchor.width / 2;
+      const arrow = clamp(anchorCenter - left, 16, Math.max(16, tipSize.width - 16));
+      return { left: Math.round(left), top: Math.round(top), placement, arrow: Math.round(arrow) };
+    }
+
+    function clearHold() {
+      if (holdTimer !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+    }
+
+    function clearHide() {
+      if (hideTimer !== null) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    }
+
     function hideTooltip() {
       clearTimeout(hoverTimer);
-      clearTimeout(hideTimer);
       hoverTimer = null;
-      if (activeTooltipTarget) {
-        const desc = activeTooltipTarget.getAttribute('aria-describedby') || '';
-        const nextDesc = desc
-          .split(/\s+/)
-          .filter((id) => id && id !== 'lmcp-longpress-tooltip')
-          .join(' ');
-        if (nextDesc) activeTooltipTarget.setAttribute('aria-describedby', nextDesc);
-        else activeTooltipTarget.removeAttribute('aria-describedby');
-        activeTooltipTarget = null;
+      clearHide();
+      if (restoreDescribedBy) {
+        restoreDescribedBy();
+        restoreDescribedBy = null;
       }
+      activeTooltipTarget = null;
       const tip = document.getElementById('lmcp-longpress-tooltip');
       if (!tip) return;
       const wasOpen = tip.classList.contains('show');
-      tip.classList.remove('show');
+      tip.classList.remove('show', 'is-above', 'is-below', 'is-center');
       if (typeof tip.hidePopover === 'function') {
         try {
           tip.hidePopover();
@@ -1937,65 +2069,85 @@
       if (wasOpen) lastClosedAt = Date.now();
     }
 
-    function showTooltipFor(el, allowFallback) {
+    function showTooltipFor(el, allowAriaFallback) {
       const tip = document.getElementById('lmcp-longpress-tooltip');
-      const text = getTooltipText(el, allowFallback);
+      const text = getTooltipText(el, allowAriaFallback);
       if (!tip || !text) return;
-      clearTimeout(hideTimer);
-      if (activeTooltipTarget && activeTooltipTarget !== el) {
-        const prevDesc = activeTooltipTarget.getAttribute('aria-describedby') || '';
-        const cleaned = prevDesc
-          .split(/\s+/)
-          .filter((id) => id && id !== 'lmcp-longpress-tooltip')
-          .join(' ');
-        if (cleaned) activeTooltipTarget.setAttribute('aria-describedby', cleaned);
-        else activeTooltipTarget.removeAttribute('aria-describedby');
+      clearHide();
+      if (restoreDescribedBy) {
+        restoreDescribedBy();
+        restoreDescribedBy = null;
       }
       activeTooltipTarget = el;
-      const curDesc = el.getAttribute('aria-describedby') || '';
-      const descIds = curDesc.split(/\s+/).filter(Boolean);
-      if (!descIds.includes('lmcp-longpress-tooltip')) {
-        descIds.push('lmcp-longpress-tooltip');
-        el.setAttribute('aria-describedby', descIds.join(' '));
+      const ariaLabel = (el.getAttribute('aria-label') || '').trim();
+      if (ariaLabel !== text) {
+        const previous = el.getAttribute('aria-describedby');
+        el.setAttribute('aria-describedby', 'lmcp-longpress-tooltip');
+        restoreDescribedBy = () => {
+          if (previous) el.setAttribute('aria-describedby', previous);
+          else el.removeAttribute('aria-describedby');
+        };
       }
       tip.textContent = text;
+      tip.classList.remove('is-above', 'is-below', 'is-center');
       if (typeof tip.showPopover === 'function') {
         try {
           tip.showPopover();
         } catch {}
       }
       tip.classList.add('show');
-      const rect = el.getBoundingClientRect();
-      const tipRect = tip.getBoundingClientRect();
-      let left = rect.left + rect.width / 2 - tipRect.width / 2;
-      left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
-      let top = rect.top - tipRect.height - 8;
-      if (top < 8) top = rect.bottom + 8;
-      tip.style.left = Math.round(left) + 'px';
-      tip.style.top = Math.round(top) + 'px';
+      const place = placeTooltip(el.getBoundingClientRect(), tip.getBoundingClientRect(), getViewport());
+      tip.style.left = place.left + 'px';
+      tip.style.top = place.top + 'px';
+      tip.style.setProperty('--lmcp-tooltip-arrow', place.arrow + 'px');
+      tip.classList.add(
+        place.placement === 'above' ? 'is-above' : place.placement === 'below' ? 'is-below' : 'is-center'
+      );
     }
 
-    function clearPress() {
-      if (pressTimer) {
-        clearTimeout(pressTimer);
-        pressTimer = null;
-      }
-      activeEl = null;
+    function revealGesture() {
+      if (!gesture || gesture.shown) return;
+      gesture.shown = true;
+      clearHold();
+      lastTarget = gesture.target;
+      showTooltipFor(gesture.target, gesture.allowFallback);
     }
 
-    // Desktop mouseover (with 220ms delay, 0ms warm-start when scrubbing toolbars)
+    function cancelGesture() {
+      const shown = Boolean(gesture && gesture.shown);
+      clearHold();
+      gesture = null;
+      if (shown) hideTooltip();
+    }
+
+    function finishGesture() {
+      const shown = Boolean(gesture && gesture.shown);
+      const target = gesture ? gesture.target : null;
+      clearHold();
+      gesture = null;
+      if (!shown || !target) return;
+      lastTarget = target;
+      suppressClickUntil = Date.now() + LONG_PRESS_CLICK_SUPPRESS_MS;
+      clearHide();
+      hideTimer = setTimeout(hideTooltip, LONG_PRESS_VISIBLE_MS);
+    }
+
+    promoteAllTitles(document);
+    window.addEventListener('lmcp:view-refreshed', () => promoteAllTitles(document));
+
+    // Desktop hover (220ms delay, 0ms warm-start when scrubbing toolbars)
     document.addEventListener('pointerover', (ev) => {
       if (ev.pointerType === 'touch') return;
       const tip = document.getElementById('lmcp-longpress-tooltip');
-      if (tip && ev.target instanceof Node && tip.contains(ev.target)) {
-        clearTimeout(hideTimer);
+      if (tip && isWithin(ev.target, tip)) {
+        clearHide();
         return;
       }
-      const target = findTooltipTarget(ev.target, false);
+      const target = findTooltipTarget(ev.target, false, false);
       if (!target) return;
       promoteTitle(target);
       clearTimeout(hoverTimer);
-      clearTimeout(hideTimer);
+      clearHide();
       const delay = Date.now() - lastClosedAt < 300 ? 0 : 220;
       hoverTimer = setTimeout(() => {
         hoverTimer = null;
@@ -2005,80 +2157,115 @@
 
     document.addEventListener('pointerout', (ev) => {
       if (ev.pointerType === 'touch') return;
-      const target = findTooltipTarget(ev.target, false);
+      const target = findTooltipTarget(ev.target, false, false);
       if (!target) return;
       const rel = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
       const tip = document.getElementById('lmcp-longpress-tooltip');
       if (rel && (target.contains(rel) || (tip && tip.contains(rel)))) return;
       clearTimeout(hoverTimer);
       hoverTimer = null;
-      clearTimeout(hideTimer);
+      clearHide();
       hideTimer = setTimeout(hideTooltip, 120);
     });
 
     // Keyboard focus
     document.addEventListener('focusin', (ev) => {
-      const target = findTooltipTarget(ev.target, false);
+      const target = findTooltipTarget(ev.target, false, false);
       if (target) showTooltipFor(target, false);
     });
     document.addEventListener('focusout', (ev) => {
-      const target = findTooltipTarget(ev.target, false);
+      const target = findTooltipTarget(ev.target, false, false);
       if (target) hideTooltip();
     });
 
-    // Mobile touch-hold (~400ms)
+    // Long-press (500ms, touch/pen/mouse) & click toggle on non-interactive titled elements
     document.addEventListener('pointerdown', (ev) => {
-      if (ev.button && ev.button !== 0) return;
-      if (ev.pointerType !== 'touch') {
-        hideTooltip();
+      if (!isLongPressPointer(ev)) return;
+      const tip = document.getElementById('lmcp-longpress-tooltip');
+      if (tip && isWithin(ev.target, tip)) return;
+      if (gesture && ev.pointerId !== gesture.id) {
+        cancelGesture();
         return;
       }
-      const target = findTooltipTarget(ev.target, true);
+      suppressClickUntil = 0;
+      const allowFallback = ev.pointerType === 'touch';
+      const target = findTooltipTarget(ev.target, allowFallback, true);
       if (!target) {
-        hideTooltip();
+        if (activeTooltipTarget) hideTooltip();
         return;
       }
-      clearPress();
-      activeEl = target;
-      startX = ev.clientX;
-      startY = ev.clientY;
-      pressTimer = setTimeout(() => {
-        pressTimer = null;
-        if (!activeEl) return;
-        suppressClickTarget = activeEl;
-        suppressClickUntil = Date.now() + 900;
-        showTooltipFor(activeEl, true);
-      }, 400);
+      promoteTitle(target);
+      if (ev.pointerType !== 'touch' && !isInteractiveTarget(target)) {
+        if (activeTooltipTarget === target) hideTooltip();
+        else showTooltipFor(target, false);
+        return;
+      }
+      if (activeTooltipTarget && activeTooltipTarget !== target) hideTooltip();
+      gesture = {
+        id: ev.pointerId,
+        target,
+        allowFallback,
+        x: ev.clientX,
+        y: ev.clientY,
+        shown: false,
+      };
+      clearHold();
+      holdTimer = setTimeout(revealGesture, LONG_PRESS_MS);
     });
 
     document.addEventListener('pointermove', (ev) => {
-      if (!pressTimer) return;
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) {
-        clearPress();
+      if (!gesture || ev.pointerId !== gesture.id) return;
+      if (pointerMovedPast(gesture.x, gesture.y, ev.clientX, ev.clientY, LONG_PRESS_MOVE_PX)) {
+        cancelGesture();
       }
     });
 
-    document.addEventListener('pointerup', () => {
-      const hadShown = Boolean(suppressClickTarget && Date.now() < suppressClickUntil);
-      clearPress();
-      if (hadShown) {
-        clearTimeout(hideTimer);
-        hideTimer = setTimeout(hideTooltip, 2500);
-      }
+    document.addEventListener('pointerup', (ev) => {
+      if (!gesture || ev.pointerId !== gesture.id) return;
+      finishGesture();
     });
 
-    document.addEventListener('pointercancel', clearPress);
+    document.addEventListener('pointercancel', (ev) => {
+      if (gesture && ev.pointerId !== null && ev.pointerId !== undefined && ev.pointerId !== gesture.id) return;
+      cancelGesture();
+    });
+
+    document.addEventListener('contextmenu', (ev) => {
+      if (!gesture || !isWithin(ev.target, gesture.target)) return;
+      ev.preventDefault();
+      revealGesture();
+    });
+
     document.addEventListener(
       'scroll',
       () => {
-        clearPress();
+        cancelGesture();
         hideTooltip();
       },
       true
     );
+
+    window.addEventListener('resize', () => {
+      if (!activeTooltipTarget) return;
+      const tip = document.getElementById('lmcp-longpress-tooltip');
+      if (!tip || !tip.classList.contains('show')) return;
+      const place = placeTooltip(
+        activeTooltipTarget.getBoundingClientRect(),
+        tip.getBoundingClientRect(),
+        getViewport()
+      );
+      tip.style.left = place.left + 'px';
+      tip.style.top = place.top + 'px';
+      tip.style.setProperty('--lmcp-tooltip-arrow', place.arrow + 'px');
+      tip.classList.remove('is-above', 'is-below', 'is-center');
+      tip.classList.add(
+        place.placement === 'above' ? 'is-above' : place.placement === 'below' ? 'is-below' : 'is-center'
+      );
+    });
+
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
-        clearPress();
+        cancelGesture();
         hideTooltip();
       }
     });
@@ -2086,19 +2273,14 @@
     document.addEventListener(
       'click',
       (ev) => {
-        if (!suppressClickTarget || Date.now() > suppressClickUntil) {
-          suppressClickTarget = null;
-          return;
-        }
-        if (
-          ev.target instanceof Node &&
-          (ev.target === suppressClickTarget || suppressClickTarget.contains(ev.target))
-        ) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          ev.stopImmediatePropagation();
-          suppressClickTarget = null;
-        }
+        if (ev.detail === 0) return;
+        const holdingShown = Boolean(gesture && gesture.shown && isWithin(ev.target, gesture.target));
+        const recent = Date.now() <= suppressClickUntil && Boolean(lastTarget) && isWithin(ev.target, lastTarget);
+        if (!holdingShown && !recent) return;
+        suppressClickUntil = 0;
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
       },
       true
     );

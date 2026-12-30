@@ -791,6 +791,254 @@ export async function pinnedFetch(rawUrl, options = {}) {
 }
 
 /**
+ * Streaming variant of {@link pinnedFetch} sharing SSRF validation, DNS pinning,
+ * blocked local ports, IMDS blocking, and cross-origin auth header stripping.
+ * Supports streaming request bodies (`Readable` / `AsyncIterable`) and incremental
+ * `maxBytes`-bounded response consumption via `onResponseStream(meta, readable)`.
+ *
+ * @template [T=any]
+ * @param {string} rawUrl
+ * @param {{
+ *   method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS',
+ *   body?: string | Buffer | import('node:stream').Readable | AsyncIterable<Uint8Array | Buffer>,
+ *   maxBytes?: number,
+ *   timeoutMs?: number,
+ *   maxRedirects?: number,
+ *   headers?: Record<string, string>,
+ *   lookupFn?: typeof lookup,
+ *   signal?: AbortSignal,
+ *   allowPrivate?: boolean,
+ *   blockedLocalPorts?: Set<number> | (() => Set<number>),
+ *   blockMetadataIps?: boolean,
+ *   stripAuthHeaders?: string[],
+ *   onResponseStream?: (
+ *     meta: {
+ *       finalUrl: string,
+ *       status: number,
+ *       contentType: string,
+ *       headers: Record<string, string>,
+ *       contentLength: number | null,
+ *     },
+ *     readable: AsyncIterable<Buffer>,
+ *   ) => Promise<T>,
+ * }} [options]
+ * @returns {Promise<{
+ *   finalUrl: string,
+ *   status: number,
+ *   contentType: string,
+ *   headers: Record<string, string>,
+ *   bytes: number,
+ *   result?: T,
+ *   body?: Buffer,
+ * }>}
+ */
+export async function pinnedFetchStream(rawUrl, options = {}) {
+  const rawMethod = options.method === undefined ? 'GET' : String(options.method).trim().toUpperCase();
+  if (!VALID_PINNED_METHODS.has(rawMethod)) {
+    throw new Error(`Unsupported HTTP method: ${rawMethod}`);
+  }
+  const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (rawMethod);
+  const isStreamingBody =
+    options.body !== undefined &&
+    typeof options.body !== 'string' &&
+    !Buffer.isBuffer(options.body) &&
+    typeof (/** @type {any} */ (options.body)?.[Symbol.asyncIterator]) === 'function';
+
+  let currentMethod = method;
+  /** @type {typeof options.body} */
+  let currentBody = options.body;
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  const isReadMethod = method === 'GET' || method === 'HEAD';
+  const maxRedirects = options.maxRedirects ?? (isReadMethod ? DEFAULT_MAX_REDIRECTS : 0);
+  let currentHeaders = { ...(options.headers ?? {}) };
+
+  let currentUrl = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (options.signal?.aborted) {
+      throw new Error('Request cancelled.');
+    }
+    const remainingBeforeDns = deadline - Date.now();
+    if (remainingBeforeDns <= 0) {
+      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    }
+    const check = await validateOutboundUrl(currentUrl, {
+      lookupFn: options.lookupFn,
+      allowPrivate: options.allowPrivate,
+      blockedLocalPorts: options.blockedLocalPorts,
+      blockMetadataIps: options.blockMetadataIps,
+    });
+    if (!check.ok) {
+      throw new Error(check.reason);
+    }
+    const targetUrl = check.url;
+
+    /** @type {Error | null} */
+    let lastIpErr = null;
+    /** @type {{ redirect: string, status: number, crossOrigin: boolean } | null} */
+    let redirectInfo = null;
+
+    for (const pinned of check.resolvedIps) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`Request timed out after ${timeoutMs}ms`);
+      }
+      const pool = getPinnedPool(targetUrl, pinned);
+      const ac = new AbortController();
+      const onAbort = () => ac.abort(new Error('Request cancelled.'));
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      const deadlineTimer = setTimeout(() => {
+        ac.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+      }, remaining);
+
+      try {
+        const res = await pool.request({
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method: currentMethod,
+          headers: currentHeaders,
+          ...(currentBody !== undefined && currentMethod !== 'GET' && currentMethod !== 'HEAD'
+            ? { body: /** @type {any} */ (currentBody) }
+            : {}),
+          headersTimeout: remaining,
+          bodyTimeout: remaining,
+          signal: ac.signal,
+        });
+
+        const status = res.statusCode ?? 0;
+        const rawLocation = res.headers.location;
+        const location = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
+        if (status >= 300 && status < 400 && location) {
+          try {
+            await res.body?.dump?.({ limit: 16_384 });
+          } catch {
+            // ignore bounded drain errors on redirects
+          }
+          const nextUrl = new URL(location, targetUrl);
+          redirectInfo = { redirect: nextUrl.toString(), status, crossOrigin: nextUrl.origin !== targetUrl.origin };
+          lastIpErr = null;
+          break;
+        }
+
+        const filteredHeaders = filterResponseHeaders(res.headers);
+        const contentType = filteredHeaders['content-type'] ?? '';
+        const contentLength = parseContentLength(filteredHeaders['content-length'] ?? null);
+        if (contentLength !== null && contentLength > maxBytes) {
+          ac.abort(new Error(`Response exceeded ${maxBytes} byte limit`));
+          try {
+            await res.body?.dump?.({ limit: 16_384 });
+          } catch {
+            // ignore
+          }
+          throw new Error(`Response exceeded ${maxBytes} byte limit`);
+        }
+
+        let totalBytes = 0;
+        /** @returns {AsyncGenerator<Buffer>} */
+        async function* boundedStream() {
+          for await (const chunk of res.body) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > maxBytes) {
+              ac.abort(new Error(`Response exceeded ${maxBytes} byte limit`));
+              throw new Error(`Response exceeded ${maxBytes} byte limit`);
+            }
+            yield buf;
+          }
+        }
+
+        if (options.onResponseStream) {
+          const result = await options.onResponseStream(
+            {
+              finalUrl: targetUrl.toString(),
+              status,
+              contentType,
+              headers: filteredHeaders,
+              contentLength,
+            },
+            boundedStream()
+          );
+          return {
+            finalUrl: targetUrl.toString(),
+            status,
+            contentType,
+            headers: filteredHeaders,
+            bytes: totalBytes,
+            result,
+          };
+        }
+
+        /** @type {Buffer[]} */
+        const chunks = [];
+        for await (const buf of boundedStream()) {
+          chunks.push(buf);
+        }
+        return {
+          finalUrl: targetUrl.toString(),
+          status,
+          contentType,
+          headers: filteredHeaders,
+          bytes: totalBytes,
+          body: Buffer.concat(chunks),
+        };
+      } catch (err) {
+        const mapped =
+          ac.signal.aborted && ac.signal.reason instanceof Error
+            ? ac.signal.reason
+            : err instanceof Error
+              ? err
+              : new Error(String(err));
+        lastIpErr = mapped;
+        const code = /** @type {{ code?: string }} */ (mapped).code;
+        const isConnectErr = typeof code === 'string' && CONNECT_ERROR_CODES.has(code);
+        if (isConnectErr) {
+          evictDnsCache(targetUrl.hostname);
+        }
+        if (!isConnectErr || isStreamingBody || options.signal?.aborted) {
+          break;
+        }
+      } finally {
+        clearTimeout(deadlineTimer);
+        options.signal?.removeEventListener('abort', onAbort);
+      }
+    }
+
+    if (lastIpErr) {
+      throw lastIpErr;
+    }
+
+    if (redirectInfo) {
+      if (hop === maxRedirects) {
+        throw new Error(`Too many redirects (>${maxRedirects})`);
+      }
+      const is307Or308 = redirectInfo.status === 307 || redirectInfo.status === 308;
+      if (isStreamingBody && is307Or308) {
+        throw new Error('Blocked 307/308 redirect for streaming request body.');
+      }
+      if (redirectInfo.crossOrigin) {
+        currentHeaders = stripCrossOriginAuthHeaders(currentHeaders, options.stripAuthHeaders);
+        if (currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+          if (is307Or308) {
+            throw new Error('Blocked cross-origin 307/308 redirect for non-GET/HEAD request.');
+          }
+          currentMethod = 'GET';
+          currentBody = undefined;
+          currentHeaders = stripBodyHeaders(currentHeaders);
+        }
+      } else if (!is307Or308 && currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+        currentMethod = 'GET';
+        currentBody = undefined;
+        currentHeaders = stripBodyHeaders(currentHeaders);
+      }
+      currentUrl = redirectInfo.redirect;
+      continue;
+    }
+  }
+
+  throw new Error(`Too many redirects (>${maxRedirects})`);
+}
+
+/**
  * Extracts a single string header value from a Node/undici header map.
  *
  * @param {Record<string, string | string[] | undefined>} headers

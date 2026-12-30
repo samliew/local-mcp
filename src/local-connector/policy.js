@@ -416,10 +416,62 @@ export function decide(input) {
     };
   }
 
-  // 2. Normalize path
+  // 2. Normalize path (supporting multi-origin https:// URLs when allowedOrigins permits)
+  const trimmedPathInput = String(path ?? '').trim();
+  let pathForNorm = trimmedPathInput;
+  if (/^https?:\/\//i.test(trimmedPathInput)) {
+    try {
+      const parsedAbs = new URL(trimmedPathInput);
+      const baseOrigin = conn.baseUrl ? new URL(conn.baseUrl).origin.toLowerCase() : '';
+      const targetOrigin = parsedAbs.origin.toLowerCase();
+      let originOk = Boolean(baseOrigin && targetOrigin === baseOrigin);
+      if (!originOk && parsedAbs.protocol === 'https:' && Array.isArray(conn.allowedOrigins)) {
+        for (const rawEntry of conn.allowedOrigins) {
+          const entry = String(rawEntry || '')
+            .trim()
+            .toLowerCase();
+          if (entry.startsWith('https://*.')) {
+            if (!parsedAbs.port) {
+              const dom = entry.slice('https://*.'.length);
+              const host = parsedAbs.hostname.toLowerCase();
+              if (dom && host.length > dom.length + 1 && host.endsWith(`.${dom}`)) {
+                originOk = true;
+                break;
+              }
+            }
+          } else if (entry === targetOrigin) {
+            originOk = true;
+            break;
+          }
+        }
+      }
+      if (!originOk) {
+        return {
+          allowed: false,
+          reason: `Request origin "${parsedAbs.origin}" is not allowed for connection "${conn.id}".`,
+          needsApproval: false,
+          isWrite: true,
+          allowlisted: false,
+          scopeKey: '',
+          normalizedPath: '/',
+        };
+      }
+      pathForNorm = `${parsedAbs.pathname}${parsedAbs.search}`;
+    } catch (err) {
+      return {
+        allowed: false,
+        reason: err instanceof Error ? err.message : String(err),
+        needsApproval: false,
+        isWrite: true,
+        allowlisted: false,
+        scopeKey: '',
+        normalizedPath: '/',
+      };
+    }
+  }
   let normalizedPath;
   try {
-    normalizedPath = normalizeRequestPath(path);
+    normalizedPath = normalizeRequestPath(pathForNorm);
   } catch (err) {
     return {
       allowed: false,
@@ -529,6 +581,9 @@ export function sanitizeConnectorArgsForAudit(_toolName, args, secrets = []) {
       lower.includes('token') ||
       lower.includes('password') ||
       lower.includes('apikey') ||
+      lower.includes('privatekey') ||
+      lower.includes('serviceaccountjson') ||
+      lower.includes('assertion') ||
       lower === 'webhookurl' ||
       lower === 'headers'
     ) {

@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -75,7 +76,11 @@ describe('Local Connector Dashboard & Secret Preservation', () => {
             return { connection: connectorService.getConnectionStore().toPublic(saved) };
           },
           connectorSetSecrets: async (/** @type {string} */ id, /** @type {any} */ secrets) => {
-            await connectorService.getConnectionStore().setSecrets(id, secrets);
+            if (typeof secrets?.serviceAccountJson === 'string' && secrets.serviceAccountJson.trim()) {
+              await connectorService.importServiceAccountJson(id, secrets.serviceAccountJson);
+            } else {
+              await connectorService.getConnectionStore().setSecrets(id, secrets);
+            }
             const updated = connectorService.getConnectionStore().get(id);
             return { connection: updated ? connectorService.getConnectionStore().toPublic(updated) : null };
           },
@@ -99,6 +104,18 @@ describe('Local Connector Dashboard & Secret Preservation', () => {
               .getConnectionStore()
               .upsertAction(connId, /** @type {any} */ (payload.action));
             return { connection: connectorService.getConnectionStore().toPublic(saved) };
+          },
+          connectorPolicyDryRun: async (/** @type {any} */ payload) => {
+            return connectorService.policyDryRun(payload);
+          },
+          connectorPlayground: async (/** @type {any} */ payload) => {
+            return connectorService.executePlaygroundRequest(payload);
+          },
+          connectorClearCache: async (/** @type {string | undefined} */ connectionId) => {
+            return connectorService.clearHttpCache(connectionId);
+          },
+          connectorResetCircuit: async (/** @type {string} */ connectionId) => {
+            return connectorService.resetCircuit(connectionId);
           },
           connectorOauthCallback: async (/** @type {any} */ params) => {
             const res = await connectorService.getOAuthManager().handleCallback(params);
@@ -396,6 +413,213 @@ describe('Local Connector Dashboard & Secret Preservation', () => {
     assert.ok(roHtml.includes('openapi.json'));
     assert.ok(roHtml.includes('connection_call_api'));
   });
+
+  it('evaluates /api/connector/policy/dry-run with zero network calls and blocks playground writes in Read-Only mode', async () => {
+    const store = connectorService.getConnectionStore();
+    await store.upsert({
+      id: 'pg-ro',
+      name: 'Playground ReadOnly',
+      kind: 'rest',
+      baseUrl: 'https://198.51.100.1',
+      auth: { type: 'none' },
+      readOnly: true,
+      pathAllowlist: ['GET /items/**'],
+    });
+
+    // Dry-run allowed GET — zero network calls (198.51.100.1 is unroutable)
+    const allowRes = await fetch(`${baseUrl}/api/connector/policy/dry-run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'pg-ro', method: 'GET', path: '/items/42', query: { expand: 'true' } }),
+    });
+    assert.equal(allowRes.status, 200);
+    const allowData = await allowRes.json();
+    assert.equal(allowData.ok, true);
+    assert.equal(allowData.allowed, true);
+    assert.equal(allowData.allowlisted, true);
+    assert.equal(allowData.resolvedUrl, 'https://198.51.100.1/items/42?expand=true');
+
+    // Dry-run disallowed path
+    const denyPathRes = await fetch(`${baseUrl}/api/connector/policy/dry-run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'pg-ro', method: 'GET', path: '/admin/secret' }),
+    });
+    assert.equal(denyPathRes.status, 200);
+    const denyPathData = await denyPathRes.json();
+    assert.equal(denyPathData.allowlisted, false);
+
+    // Playground write blocked by Read-Only mode (403)
+    const roWriteRes = await fetch(`${baseUrl}/api/connector/playground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'pg-ro', method: 'POST', path: '/items/42', body: { a: 1 } }),
+    });
+    assert.equal(roWriteRes.status, 403);
+    const roWriteData = await roWriteRes.json();
+    assert.equal(roWriteData.blocked, true);
+
+    // Unknown connection returns 404
+    const missingRes = await fetch(`${baseUrl}/api/connector/policy/dry-run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'does-not-exist', method: 'GET', path: '/' }),
+    });
+    assert.equal(missingRes.status, 404);
+  });
+  it('imports Service Account JSON via /api/connector/secrets, preserves privateKey across reload, and validates multi-origin dry-run', async () => {
+    const { privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const store = connectorService.getConnectionStore();
+    await store.upsert({
+      id: 'gcp-live',
+      name: 'GCP Live',
+      kind: 'rest',
+      baseUrl: 'https://www.googleapis.com',
+      allowedOrigins: ['https://*.googleapis.com'],
+      auth: {
+        type: 'oauth2',
+        oauth2: {
+          grant: 'jwt_bearer',
+          tokenUrl: 'https://oauth2.googleapis.com/token',
+          scopes: ['https://www.googleapis.com/auth/cloud-platform.read-only'],
+        },
+      },
+    });
+
+    const secRes = await fetch(`${baseUrl}/api/connector/secrets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({
+        id: 'gcp-live',
+        secrets: {
+          serviceAccountJson: JSON.stringify({
+            type: 'service_account',
+            client_email: 'runner@demo.iam.gserviceaccount.com',
+            private_key: privateKey,
+            private_key_id: 'kid-abc',
+          }),
+        },
+      }),
+    });
+    assert.equal(secRes.status, 200);
+
+    // Public state must never expose privateKey
+    const stateRes = await fetch(`${baseUrl}/api/connector/state`);
+    const stateText = await stateRes.text();
+    assert.ok(!stateText.includes('BEGIN PRIVATE KEY'));
+    const pub = store.getPublic('gcp-live');
+    assert.equal(pub?.secretsConfigured?.privateKey, true);
+    assert.equal(pub?.auth?.oauth2?.serviceAccountEmail, 'runner@demo.iam.gserviceaccount.com');
+    assert.deepEqual(pub?.allowedOrigins, ['https://*.googleapis.com']);
+
+    // Reload SettingsStore from disk to confirm persistence
+    const reloaded = new SettingsStore(path.join(tmpDir, 'config.json'));
+    await reloaded.load();
+    const persisted = reloaded.get().services.connector.connections.find((c) => c.id === 'gcp-live');
+    assert.equal(persisted?.auth?.oauth2?.grant, 'jwt_bearer');
+    assert.equal(persisted?.auth?.oauth2?.serviceAccountEmail, 'runner@demo.iam.gserviceaccount.com');
+    assert.equal(persisted?.secrets?.privateKey, privateKey.trim());
+    assert.deepEqual(persisted?.allowedOrigins, ['https://*.googleapis.com']);
+
+    // Multi-origin policy dry-run
+    const okDry = await fetch(`${baseUrl}/api/connector/policy/dry-run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({
+        connectionId: 'gcp-live',
+        method: 'GET',
+        path: 'https://storage.googleapis.com/storage/v1/b',
+      }),
+    });
+    assert.equal(okDry.status, 200);
+    const okDryBody = await okDry.json();
+    assert.equal(okDryBody.allowed, true);
+    assert.equal(okDryBody.resolvedUrl, 'https://storage.googleapis.com/storage/v1/b');
+
+    const badDry = await fetch(`${baseUrl}/api/connector/policy/dry-run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({
+        connectionId: 'gcp-live',
+        method: 'GET',
+        path: 'https://evil-googleapis.com/storage/v1/b',
+      }),
+    });
+    assert.equal(badDry.status, 200);
+    const badDryBody = await badDry.json();
+    assert.equal(badDryBody.allowed, false);
+  });
+
+  it('Stage 3: /api/connector/cache/clear, /api/connector/circuit/reset, and Reliability settings reload round-trip', async () => {
+    const saveRes = await fetch(`${baseUrl}/api/connector/connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'rel-conn',
+        name: 'Reliability Conn',
+        kind: 'rest',
+        baseUrl: 'https://api.example.com',
+        auth: { type: 'none' },
+        httpCache: { enabled: true, ttlMs: 15_000, maxEntries: 50, maxEntryBytes: 131_072, respectCacheControl: true },
+        circuitBreaker: { failureThreshold: 3, openDurationMs: 10_000 },
+        idempotency: { autoHeader: true, headerName: 'X-Idempotency-Key' },
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+
+    const reloaded = new SettingsStore(path.join(tmpDir, 'config.json'));
+    await reloaded.load();
+    const persisted = reloaded.get().services.connector.connections.find((c) => c.id === 'rel-conn');
+    assert.ok(persisted);
+    assert.equal(persisted.httpCache?.enabled, true);
+    assert.equal(persisted.httpCache?.ttlMs, 15_000);
+    assert.equal(persisted.circuitBreaker?.failureThreshold, 3);
+    assert.equal(persisted.idempotency?.autoHeader, true);
+    assert.equal(persisted.idempotency?.headerName, 'X-Idempotency-Key');
+
+    const clearRes = await fetch(`${baseUrl}/api/connector/cache/clear`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'rel-conn' }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearData = await clearRes.json();
+    assert.equal(clearData.ok, true);
+    assert.equal(clearData.cleared, 'rel-conn');
+
+    const resetRes = await fetch(`${baseUrl}/api/connector/circuit/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'rel-conn' }),
+    });
+    assert.equal(resetRes.status, 200);
+    const resetData = await resetRes.json();
+    assert.equal(resetData.ok, true);
+    assert.equal(resetData.circuit.state, 'closed');
+
+    const openHtml = renderConnectorDashboardView({
+      enabled: true,
+      state: 'running',
+      connections: [
+        {
+          id: 'open-cb',
+          name: 'Open CB',
+          kind: 'rest',
+          baseUrl: 'https://api.example.com',
+          auth: { type: 'none' },
+          circuit: { state: 'open', failures: 5, retryAfterMs: 12000 },
+        },
+      ],
+    });
+    assert.ok(openHtml.includes('Circuit OPEN'));
+    assert.ok(openHtml.includes('conn-cache-enabled'));
+    assert.ok(openHtml.includes('conn-cb-threshold'));
+    assert.ok(openHtml.includes('conn-idemp-auto'));
+  });
 });
 
 /**
@@ -528,5 +752,33 @@ describe('LocalConnector dashboard-view branch coverage', () => {
     assert.ok(!html.includes('function blurActiveInSection'));
     assert.ok(html.includes('class="col-badges"'));
     assert.ok(html.includes('class="row-actions"'));
+    // Stage 1: WAI-ARIA 4-tab modal & playground modal
+    assert.ok(html.includes('role="tablist"'));
+    assert.ok(html.includes('id="conn-tab-general"'));
+    assert.ok(html.includes('id="conn-tab-auth"'));
+    assert.ok(html.includes('id="conn-tab-reliability"'));
+    assert.ok(html.includes('id="conn-tab-access"'));
+    assert.ok(html.includes('id="conn-playground-modal"'));
+    assert.ok(html.includes('id="sec-connector-credentials"'));
+    assert.ok(html.includes('id="sec-connector-webhooks"'));
+  });
+
+  it('escapes XSS payloads in rendered connection names and URLs', () => {
+    const html = renderConnectorDashboardView({
+      enabled: true,
+      state: 'running',
+      connections: [
+        {
+          id: 'xss-test',
+          name: '<img src=x onerror=alert(1)>',
+          kind: 'rest',
+          baseUrl: 'https://example.com/?q=<script>alert(2)</script>',
+          auth: { type: 'none' },
+        },
+      ],
+    });
+    assert.equal(html.includes('<img src=x onerror=alert(1)>'), false);
+    assert.equal(html.includes('<script>alert(2)</script>'), false);
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
   });
 });

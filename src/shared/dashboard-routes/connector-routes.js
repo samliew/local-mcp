@@ -245,5 +245,214 @@ export async function handleConnectorRoutes(ctx) {
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/connector/policy/dry-run') {
+    if (!controller.connectorPolicyDryRun) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const result = await controller.connectorPolicyDryRun(body);
+      sendJson(res, 200, redact(req, result));
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      const code = /not found/i.test(msg) ? 404 : 400;
+      sendJson(res, code, { ok: false, error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/playground') {
+    if (!controller.connectorPlayground) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const isTrusted = ctx.isTrustedLocalRequest ? ctx.isTrustedLocalRequest(req) : ctx.isSameMachineRequest(req);
+    if (!isTrusted) {
+      sendJson(res, 403, { ok: false, error: 'Request Playground requires a trusted local dashboard request.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const result = await controller.connectorPlayground(body);
+      broadcastState(await controller.getStatusSnapshot());
+      const status = result && result.blocked ? 403 : 200;
+      sendJson(res, status, redact(req, result));
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      const code = /not found/i.test(msg) ? 404 : /blocked|loopback|metadata|read-only/i.test(msg) ? 403 : 400;
+      sendJson(res, code, { ok: false, error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/cache/clear') {
+    if (!controller.connectorClearCache) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const connId =
+        typeof body.connectionId === 'string' ? body.connectionId : typeof body.id === 'string' ? body.id : undefined;
+      const result = await controller.connectorClearCache(connId);
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/circuit/reset') {
+    if (!controller.connectorResetCircuit) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const connId =
+        typeof body.connectionId === 'string' ? body.connectionId : typeof body.id === 'string' ? body.id : '';
+      const result = await controller.connectorResetCircuit(connId);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: formatSafeErrorMessage(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/webhooks/ack') {
+    if (!controller.connectorAckWebhookEvent) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const eventId = typeof body.eventId === 'string' ? body.eventId : typeof body.id === 'string' ? body.id : '';
+      const result = await controller.connectorAckWebhookEvent(eventId);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      sendJson(res, /not found/i.test(msg) ? 404 : 400, { ok: false, error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/webhooks/replay') {
+    if (!controller.connectorReplayWebhookEvent) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const eventId = typeof body.eventId === 'string' ? body.eventId : typeof body.id === 'string' ? body.id : '';
+      const result = await controller.connectorReplayWebhookEvent(eventId);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      sendJson(res, /not found/i.test(msg) ? 404 : 400, { ok: false, error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/connector/credentials') {
+    if (!controller.connectorListCredentials) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    try {
+      const result = await controller.connectorListCredentials();
+      sendJson(res, 200, redact(req, { ok: true, ...result }));
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: formatSafeErrorMessage(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/credentials') {
+    if (!controller.connectorUpsertCredential) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const result = await controller.connectorUpsertCredential(body);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      const code = /already exists|conflict/i.test(msg) ? 409 : /blocked|loopback|metadata/i.test(msg) ? 403 : 400;
+      sendJson(res, code, { ok: false, error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/credentials/secrets') {
+    if (!controller.connectorSetCredentialSecrets) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const id = typeof body.id === 'string' ? body.id : '';
+      const secrets =
+        body.secrets && typeof body.secrets === 'object' && !Array.isArray(body.secrets)
+          ? /** @type {Record<string, unknown>} */ (body.secrets)
+          : {};
+      const result = await controller.connectorSetCredentialSecrets(id, secrets);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      const code = /not found/i.test(msg) ? 404 : 400;
+      sendJson(res, code, { ok: false, error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/credentials/delete') {
+    if (!controller.connectorDeleteCredential) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const result = await controller.connectorDeleteCredential(typeof body.id === 'string' ? body.id : '');
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const errObj = /** @type {{ statusCode?: number, code?: string, dependentIds?: string[] }} */ (err);
+      const msg = formatSafeErrorMessage(err);
+      const code =
+        errObj?.statusCode === 409 || errObj?.code === 'CREDENTIAL_IN_USE' ? 409 : /not found/i.test(msg) ? 404 : 400;
+      sendJson(res, code, {
+        ok: false,
+        error: msg,
+        ...(Array.isArray(errObj?.dependentIds) ? { dependentIds: errObj.dependentIds } : {}),
+      });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/connector/credentials/from-connection') {
+    if (!controller.connectorCreateCredentialFromConnection) {
+      sendJson(res, 501, { ok: false, error: 'Local Connector service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const result = await controller.connectorCreateCredentialFromConnection(body);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      const msg = formatSafeErrorMessage(err);
+      const code = /already exists|conflict/i.test(msg) ? 409 : /not found/i.test(msg) ? 404 : 400;
+      sendJson(res, code, { ok: false, error: msg });
+    }
+    return true;
+  }
+
   return false;
 }

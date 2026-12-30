@@ -1,11 +1,16 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CONNECTOR_PRESETS, getConnectorPreset, listConnectorPresets } from '../../src/local-connector/presets.js';
+import {
+  CONNECTOR_PRESETS,
+  GOOGLE_SCOPE_PRESETS,
+  getConnectorPreset,
+  listConnectorPresets,
+} from '../../src/local-connector/presets.js';
 
 test('CONNECTOR_PRESETS is frozen and contains unique valid preset entries', () => {
   assert.equal(Object.isFrozen(CONNECTOR_PRESETS), true);
-  assert.equal(CONNECTOR_PRESETS.length, 12);
+  assert.equal(CONNECTOR_PRESETS.length, 13);
 
   const ids = new Set();
   for (const preset of CONNECTOR_PRESETS) {
@@ -54,4 +59,20 @@ test('listConnectorPresets returns defensive clones of presets and nested fields
   assert.ok(discord?.apiKey);
   discord.apiKey.name = 'X-Mutated';
   assert.equal(getConnectorPreset('discord')?.apiKey?.name, 'Authorization');
+});
+
+test('google-cloud-sa preset and GOOGLE_SCOPE_PRESETS are frozen and defensively cloned', () => {
+  const gcp = getConnectorPreset('google-cloud-sa');
+  assert.ok(gcp);
+  assert.equal(gcp.oauth2?.grant, 'jwt_bearer');
+  assert.equal(gcp.oauth2?.usePkce, false);
+  assert.deepEqual(gcp.allowedOrigins, ['https://*.googleapis.com']);
+  assert.equal(Object.isFrozen(GOOGLE_SCOPE_PRESETS), true);
+  assert.ok(GOOGLE_SCOPE_PRESETS.some((s) => s.scope.includes('cloud-platform.read-only')));
+
+  const listed = listConnectorPresets();
+  const clonedGcp = listed.find((p) => p.id === 'google-cloud-sa');
+  assert.ok(clonedGcp?.allowedOrigins);
+  clonedGcp.allowedOrigins.push('https://evil.example');
+  assert.deepEqual(getConnectorPreset('google-cloud-sa')?.allowedOrigins, ['https://*.googleapis.com']);
 });

@@ -2,7 +2,7 @@
 
 /**
  * @typedef {Object} ConnectorPresetOAuth2
- * @property {'authorization_code' | 'client_credentials'} grant
+ * @property {'authorization_code' | 'client_credentials' | 'jwt_bearer'} grant
  * @property {string} [authorizeUrl]
  * @property {string} tokenUrl
  * @property {string} [revokeUrl]
@@ -18,6 +18,7 @@
  * @property {string} name
  * @property {'rest' | 'graphql' | 'webhook'} kind
  * @property {string} baseUrl
+ * @property {string[]} [allowedOrigins]
  * @property {boolean} baseUrlEditable
  * @property {Array<'none' | 'apiKey' | 'bearer' | 'basic' | 'oauth2'>} authTypes
  * @property {{ in: 'header' | 'query', name: string, prefix?: string }} [apiKey]
@@ -110,6 +111,24 @@ export const CONNECTOR_PRESETS = Object.freeze(
       defaultHeaders: {},
       test: { method: 'GET', path: '/oauth2/v3/userinfo' },
       docsUrl: 'https://developers.google.com/identity/protocols/oauth2',
+    }),
+    Object.freeze({
+      id: 'google-cloud-sa',
+      name: 'Google Cloud Service Account (JWT)',
+      kind: 'rest',
+      baseUrl: 'https://www.googleapis.com',
+      allowedOrigins: ['https://*.googleapis.com'],
+      baseUrlEditable: true,
+      authTypes: ['oauth2'],
+      oauth2: {
+        grant: 'jwt_bearer',
+        tokenUrl: 'https://oauth2.googleapis.com/token',
+        scopes: ['https://www.googleapis.com/auth/cloud-platform.read-only'],
+        usePkce: false,
+        tokenAuthMethod: 'client_secret_post',
+      },
+      defaultHeaders: {},
+      docsUrl: 'https://developers.google.com/identity/protocols/oauth2/service-account',
     }),
     Object.freeze({
       id: 'github',
@@ -230,6 +249,50 @@ export const CONNECTOR_PRESETS = Object.freeze(
   ])
 );
 
+/**
+ * Built-in Google OAuth / Service Account scope presets for quick selection.
+ *
+ * @type {readonly { id: string, label: string, scope: string, note: string }[]}
+ */
+export const GOOGLE_SCOPE_PRESETS = Object.freeze([
+  Object.freeze({
+    id: 'cloud-platform-readonly',
+    label: 'GCP Read-Only (Recommended)',
+    scope: 'https://www.googleapis.com/auth/cloud-platform.read-only',
+    note: 'Read-only access across Google Cloud APIs; still bounded by IAM roles.',
+  }),
+  Object.freeze({
+    id: 'cloud-platform',
+    label: 'GCP Full Umbrella (cloud-platform)',
+    scope: 'https://www.googleapis.com/auth/cloud-platform',
+    note: 'Broad OAuth umbrella scope for Google Cloud; enforce least-privilege via IAM roles.',
+  }),
+  Object.freeze({
+    id: 'drive-readonly',
+    label: 'Google Drive (Read-Only)',
+    scope: 'https://www.googleapis.com/auth/drive.readonly',
+    note: 'Read-only access to Google Drive files.',
+  }),
+  Object.freeze({
+    id: 'spreadsheets',
+    label: 'Google Sheets',
+    scope: 'https://www.googleapis.com/auth/spreadsheets',
+    note: 'Read and write Google Sheets.',
+  }),
+  Object.freeze({
+    id: 'gmail-readonly',
+    label: 'Gmail (Read-Only)',
+    scope: 'https://www.googleapis.com/auth/gmail.readonly',
+    note: 'Read-only access to Gmail messages (requires domain-wide delegation for SA).',
+  }),
+  Object.freeze({
+    id: 'calendar-readonly',
+    label: 'Google Calendar (Read-Only)',
+    scope: 'https://www.googleapis.com/auth/calendar.readonly',
+    note: 'Read-only access to Google Calendar events.',
+  }),
+]);
+
 /** @type {Map<string, ConnectorPreset>} */
 const PRESET_BY_ID = new Map(CONNECTOR_PRESETS.map((p) => [p.id, p]));
 
@@ -258,6 +321,7 @@ export function listConnectorPresets() {
   return CONNECTOR_PRESETS.map((p) => ({
     ...p,
     authTypes: [...p.authTypes],
+    ...(p.allowedOrigins ? { allowedOrigins: [...p.allowedOrigins] } : {}),
     defaultHeaders: { ...p.defaultHeaders },
     ...(p.apiKey ? { apiKey: { ...p.apiKey } } : {}),
     ...(p.oauth2 ? { oauth2: { ...p.oauth2, scopes: [...p.oauth2.scopes] } } : {}),

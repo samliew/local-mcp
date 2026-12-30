@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 
 /**
- * @typedef {'file_watch' | 'download_complete' | 'download_failed' | 'connector_webhook'} InternalEventKind
+ * @typedef {'file_watch' | 'download_complete' | 'download_failed' | 'connector_webhook' | 'connector_webhook_result'} InternalEventKind
  */
 
 /**

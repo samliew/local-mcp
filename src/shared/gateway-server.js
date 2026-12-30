@@ -283,6 +283,31 @@ export class GatewayServer {
       return;
     }
 
+    // 1c. Inbound HMAC-SHA256 connector webhook endpoint: POST /connector/hook/:connectionId
+    const connectorHookMatch = /^\/connector\/hook\/([a-z0-9][a-z0-9_-]{0,63})\/?$/i.exec(pathname);
+    if (connectorHookMatch) {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Use POST /connector/hook/:connectionId.' }, DEFAULT_SECURITY_HEADERS);
+        return;
+      }
+      const connPlugin = /** @type {any} */ (this.registry.get('connector'));
+      if (!connPlugin || typeof connPlugin.handleInboundWebhookRequest !== 'function') {
+        sendJson(
+          res,
+          404,
+          { ok: false, error: 'Connector inbound webhook handler is not available.' },
+          DEFAULT_SECURITY_HEADERS
+        );
+        return;
+      }
+      await connPlugin.handleInboundWebhookRequest(req, res, connectorHookMatch[1], {
+        isPaused: this._isPaused,
+        rateLimiter: this.rateLimiter,
+        auditLog: this._auditLog,
+      });
+      return;
+    }
+
     // 2. Unified root MCP routing: /(mcp|sse|messages)[/<token>]
     const rootEpMatch = /^\/(mcp|sse|messages)(?:\/([^/]+))?\/?$/.exec(pathname);
     if (rootEpMatch) {

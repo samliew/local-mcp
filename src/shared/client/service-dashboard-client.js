@@ -1452,6 +1452,29 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
     }
   });
 
+  if (typeof buildHooks === 'function') {
+    __hooks =
+      buildHooks({
+        SERVICE_ID,
+        SERVICE_LABEL,
+        SNIPPET_NAME,
+        SETTINGS_ENDPOINT,
+        saveSettings,
+        refreshView,
+        queueRefreshIds,
+        escHtml,
+        renderAuditTable,
+        renderConnector,
+        collectAutoSavePatch,
+        setNestedPatchValue,
+        syncToolGroupCheckboxes,
+        getAuditEntries: () => auditEntries,
+        setAuditEntries: (v) => {
+          auditEntries = v;
+        },
+      }) || null;
+  }
+
   document.addEventListener('click', async (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest('[data-action]') : null;
     if (!btn) return;
@@ -1474,28 +1497,6 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       revealToken = !revealToken;
       btn.setAttribute('aria-pressed', revealToken ? 'true' : 'false');
 
-      if (typeof buildHooks === 'function') {
-        __hooks =
-          buildHooks({
-            SERVICE_ID,
-            SERVICE_LABEL,
-            SNIPPET_NAME,
-            SETTINGS_ENDPOINT,
-            saveSettings,
-            refreshView,
-            queueRefreshIds,
-            escHtml,
-            renderAuditTable,
-            renderConnector,
-            collectAutoSavePatch,
-            setNestedPatchValue,
-            syncToolGroupCheckboxes,
-            getAuditEntries: () => auditEntries,
-            setAuditEntries: (v) => {
-              auditEntries = v;
-            },
-          }) || null;
-      }
       renderConnector();
       return;
     }

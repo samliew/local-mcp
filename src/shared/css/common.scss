@@ -3645,9 +3645,33 @@ dialog.lmcp-diff-dialog {
 }
 
 .lmcp-tooltip[popover] {
+  --lmcp-tooltip-arrow: 50%;
   inset: auto;
   margin: 0;
   overflow: visible;
+}
+
+.lmcp-tooltip.is-above::after,
+.lmcp-tooltip.is-below::after {
+  content: '';
+  position: absolute;
+  left: var(--lmcp-tooltip-arrow, 50%);
+  width: 8px;
+  height: 8px;
+  background: #0b1220;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.lmcp-tooltip.is-above::after {
+  bottom: -5px;
+  border-right: 1px solid rgba(148, 163, 184, 0.35);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.lmcp-tooltip.is-below::after {
+  top: -5px;
+  border-left: 1px solid rgba(148, 163, 184, 0.35);
+  border-top: 1px solid rgba(148, 163, 184, 0.35);
 }
 
 /* Software Update Banner, Global Version Footer & Developer Hub System Tab */
@@ -4935,6 +4959,102 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+// Modal Tabs & Request Playground
+.lmcp-modal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin: 0 0 14px;
+  padding-bottom: 6px;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 600px) {
+  .lmcp-modal-tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .lmcp-tab-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+}
+
+.lmcp-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease,
+    border-color 0.12s ease;
+
+  &:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  &[aria-selected='true'] {
+    color: #e0f2fe;
+    background: rgba(56, 189, 248, 0.18);
+    border-color: var(--accent);
+  }
+}
+
+.lmcp-tab-error-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+  flex-shrink: 0;
+}
+
+.lmcp-tab-panel {
+  min-width: 0;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.lmcp-playground-output {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 @media (pointer: coarse) {

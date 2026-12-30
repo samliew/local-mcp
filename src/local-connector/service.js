@@ -8,13 +8,16 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
+import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedRawBody, sendJson } from '../shared/http-utils.js';
 import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_CONNECTOR_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
-import { ConnectionStore } from './connection-store.js';
-import { ConnectorHttpClient } from './http-client.js';
+import { ConnectionStore, parseServiceAccountJson } from './connection-store.js';
+import { CredentialProfileStore } from './credential-store.js';
+import { ConnectorHttpClient, resolveConnectionUrl } from './http-client.js';
+import { InboundWebhookQueue, MAX_INBOUND_WEBHOOK_BYTES } from './inbound-webhook-queue.js';
 import { ConnectorOAuthManager } from './oauth.js';
-import { sanitizeConnectorArgsForAudit, TokenBucketLimiter } from './policy.js';
+import { decide, sanitizeConnectorArgsForAudit, TokenBucketLimiter } from './policy.js';
 import { createConnectorTaskAgentTools } from './task-agent.js';
 import { McpFederationManager } from './mcp-federation.js';
 import { buildProjectedMcpTools, createMcpFederationTools } from './mcp-federation-tools.js';
@@ -62,11 +65,20 @@ export class LocalConnectorService extends McpServiceBase {
    *   toolsetProfile?: 'full' | 'compact',
    *   disabledTools?: string[],
    *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   *   auditStore?: import('../shared/audit-store.js').AuditStore | null,
+   *   getAuditStore?: () => import('../shared/audit-store.js').AuditStore | null,
+   *   webhookQueue?: InboundWebhookQueue | null,
    *   approvalQueue?: import('../shared/approval-queue.js').ApprovalQueue | null,
    *   approvalTimeoutMs?: number,
    *   llmRouter?: import('../shared/llm-providers.js').LlmProviderRouter | null,
    *   settingsStore?: import('../shared/settings-store.js').SettingsStore | null,
    *   connectionStore?: ConnectionStore | null,
+   *   credentialStore?: CredentialProfileStore | null,
+   *   folderMountResolver?: {
+   *     resolvePath: (input: { mount?: string, path?: string, mustExist?: boolean }) => Promise<{ mount: { name: string, readOnly: boolean, allowRemoteMcp?: boolean }, absPath: string, relPath: string }>,
+   *     isFolderReadOnly?: () => boolean,
+   *     isSecretGuardEnabled?: () => boolean,
+   *   } | null,
    *   oauthManager?: ConnectorOAuthManager | null,
    *   httpClient?: ConnectorHttpClient | null,
    *   getConnectorSettings?: () => import('../shared/settings-store.js').ConnectorServiceSettings,
@@ -126,21 +138,53 @@ export class LocalConnectorService extends McpServiceBase {
       bytesIn: 0,
     };
 
+    this._folderMountResolver = options.folderMountResolver ?? null;
+    this._credentialStore =
+      options.credentialStore ??
+      new CredentialProfileStore({
+        settingsStore: this._settingsStore,
+        onChange: ({ profileId }) => {
+          const refs = this._connectionStore ? this._connectionStore.getReferencingConnections(profileId) : [];
+          for (const cid of refs) {
+            this._httpClient?.clearCache(cid);
+            this._httpClient?.invalidateScrubList(cid);
+          }
+          if (refs.length === 0) {
+            this._httpClient?.invalidateScrubList();
+          }
+          this.notifyToolsListChanged();
+        },
+      });
+
     this._connectionStore =
       options.connectionStore ??
       (this._settingsStore
         ? new ConnectionStore({
             settingsStore: this._settingsStore,
-            onChanged: () => this.notifyToolsListChanged(),
+            credentialStore: this._credentialStore,
+            onChanged: () => {
+              this._httpClient?.clearCache();
+              this._httpClient?.invalidateScrubList();
+              this.notifyToolsListChanged();
+            },
           })
         : new ConnectionStore({
             settingsStore: /** @type {any} */ ({
               get: () => ({ services: { connector: this._getConnectorSettings() } }),
               update: async () => {},
               setConnectorSecrets: async () => {},
+              setConnectorCredentialSecrets: async () => {},
             }),
-            onChanged: () => this.notifyToolsListChanged(),
+            credentialStore: this._credentialStore,
+            onChanged: () => {
+              this._httpClient?.clearCache();
+              this._httpClient?.invalidateScrubList();
+              this.notifyToolsListChanged();
+            },
           }));
+    if (options.connectionStore && typeof options.connectionStore.setCredentialStore === 'function') {
+      options.connectionStore.setCredentialStore(this._credentialStore);
+    }
 
     const getBlockedPortSet = () => new Set(this._getBlockedLocalPorts());
 
@@ -148,6 +192,7 @@ export class LocalConnectorService extends McpServiceBase {
       options.oauthManager ??
       new ConnectorOAuthManager({
         connectionStore: this._connectionStore,
+        credentialStore: this._credentialStore,
         getBlockedLocalPorts: getBlockedPortSet,
         fetchFn: options.fetchFn,
         onTokenRefreshed: () => {
@@ -187,9 +232,20 @@ export class LocalConnectorService extends McpServiceBase {
       },
     });
 
+    this._webhookQueue =
+      options.webhookQueue ??
+      new InboundWebhookQueue({
+        auditStore: options.auditStore ?? null,
+        getAuditStore:
+          options.getAuditStore ?? (() => options.auditStore ?? /** @type {any} */ (this._auditLog)?._store ?? null),
+      });
+
     for (const t of [
       ...createConnectorTools({
         getStore: () => this._connectionStore,
+        getCredentialStore: () => this._credentialStore,
+        getFolderMountResolver: () => this._folderMountResolver,
+        webhookQueue: this._webhookQueue,
         getHttpClient: () => this._httpClient,
         getOAuthManager: () => this._oauthManager,
         getRateLimiter: () => this._rateLimiter,
@@ -349,6 +405,134 @@ export class LocalConnectorService extends McpServiceBase {
     return this._oauthManager;
   }
 
+  /**
+   * Returns the shared `CredentialProfileStore`.
+   *
+   * @returns {CredentialProfileStore}
+   */
+  getCredentialStore() {
+    return this._credentialStore;
+  }
+
+  /**
+   * Sets the `local-folder` mount resolver adapter (injected by orchestrator).
+   *
+   * @param {{
+   *   resolvePath: (input: { mount?: string, path?: string, mustExist?: boolean }) => Promise<{ mount: { name: string, readOnly: boolean, allowRemoteMcp?: boolean }, absPath: string, relPath: string }>,
+   *   isFolderReadOnly?: () => boolean,
+   *     isSecretGuardEnabled?: () => boolean,
+   * } | null} resolver
+   */
+  setFolderMountResolver(resolver) {
+    this._folderMountResolver = resolver;
+  }
+
+  /**
+   * Lists all shared credential profiles in public (redacted) form along with referencing connection IDs.
+   */
+  listCredentialProfiles() {
+    return this._credentialStore.listPublic().map((p) => ({
+      ...p,
+      connectionIds: this._connectionStore.getReferencingConnections(p.id),
+    }));
+  }
+
+  /**
+   * Creates or updates a shared credential profile and re-validates referencing connections.
+   *
+   * @param {Record<string, unknown>} input
+   */
+  async upsertCredentialProfile(input) {
+    const updated = await this._credentialStore.upsert(input);
+    const refs = this._connectionStore.getReferencingConnections(updated.id);
+    for (const cid of refs) {
+      this._httpClient?.clearCache(cid);
+      this._httpClient?.invalidateScrubList(cid);
+    }
+    return {
+      ...updated,
+      connectionIds: refs,
+    };
+  }
+
+  /**
+   * Updates secrets on a shared credential profile and invalidates caches/scrub lists across all referencing connections.
+   *
+   * @param {string} id
+   * @param {Partial<import('../shared/settings-store.js').ConnectorSecrets>} secretPatch
+   */
+  async setCredentialProfileSecrets(id, secretPatch) {
+    const updated = await this._credentialStore.setSecrets(id, secretPatch);
+    const refs = this._connectionStore.getReferencingConnections(updated.id);
+    for (const cid of refs) {
+      this._httpClient?.clearCache(cid);
+      this._httpClient?.invalidateScrubList(cid);
+    }
+    return {
+      ...updated,
+      connectionIds: refs,
+    };
+  }
+
+  /**
+   * Deletes a shared credential profile unless still referenced by one or more connections.
+   *
+   * @param {string} id
+   */
+  async deleteCredentialProfile(id) {
+    const refs = this._connectionStore.getReferencingConnections(id);
+    return this._credentialStore.delete(id, refs);
+  }
+
+  /**
+   * Promotes a connection's inline auth & secrets into a new shared credential profile
+   * and binds the connection to it via `credentialId`.
+   *
+   * @param {string} connectionId
+   * @param {{ id?: string, name?: string, allowedTokenOrigins?: string[] }} [opts]
+   */
+  async createCredentialProfileFromConnection(connectionId, opts = {}) {
+    const conn = this._connectionStore.get(connectionId);
+    if (!conn) {
+      throw new Error(`Connection "${connectionId}" not found.`);
+    }
+    const profileId = String(opts.id || `${conn.id}-cred`)
+      .trim()
+      .toLowerCase();
+    const profileName = String(opts.name || `${conn.name} Credentials`).trim();
+    /** @type {string[]} */
+    const derivedOrigins = [];
+    if (Array.isArray(opts.allowedTokenOrigins) && opts.allowedTokenOrigins.length > 0) {
+      derivedOrigins.push(...opts.allowedTokenOrigins);
+    } else {
+      if (conn.baseUrl) {
+        try {
+          derivedOrigins.push(new URL(conn.baseUrl).origin);
+        } catch {
+          // ignore
+        }
+      }
+      if (Array.isArray(conn.allowedOrigins)) {
+        derivedOrigins.push(...conn.allowedOrigins);
+      }
+    }
+    const created = await this._credentialStore.upsert({
+      id: profileId,
+      name: profileName,
+      auth: conn.auth,
+      allowedTokenOrigins: derivedOrigins,
+      secrets: conn.secrets,
+    });
+    await this._connectionStore.upsert({ id: conn.id, credentialId: created.id }, { allowSecrets: false });
+    return {
+      profile: {
+        ...created,
+        connectionIds: this._connectionStore.getReferencingConnections(created.id),
+      },
+      connectionId: conn.id,
+    };
+  }
+
   /** @returns {ConnectorHttpClient} */
   getHttpClient() {
     return this._httpClient;
@@ -451,8 +635,157 @@ export class LocalConnectorService extends McpServiceBase {
 
   /** @override */
   async stop() {
+    this._webhookQueue?.dispose();
     await this._mcpFederation.stopAll();
     await super.stop();
+  }
+
+  /** @returns {InboundWebhookQueue} */
+  getWebhookQueue() {
+    return this._webhookQueue;
+  }
+
+  /**
+   * Lists persisted inbound webhook events.
+   *
+   * @param {{ connectionId?: string, status?: string, eventType?: string, sinceMs?: number, limit?: number }} [opts]
+   */
+  listInboundWebhookEvents(opts = {}) {
+    return this._webhookQueue.list(opts);
+  }
+
+  /**
+   * Marks an inbound webhook event as acknowledged.
+   *
+   * @param {string} id
+   */
+  ackInboundWebhookEvent(id) {
+    const updated = this._webhookQueue.ack(id);
+    if (!updated) throw new Error(`Inbound webhook event "${id}" not found.`);
+    return updated;
+  }
+
+  /**
+   * Replays a stored inbound webhook event onto the internal event bus.
+   *
+   * @param {string} id
+   */
+  replayInboundWebhookEvent(id) {
+    if (this.readOnly || this._isGlobalReadOnly()) {
+      throw new Error('Read-Only Mode is active. Replaying inbound webhook events is blocked.');
+    }
+    const updated = this._webhookQueue.replay(id);
+    if (!updated) throw new Error(`Inbound webhook event "${id}" not found.`);
+    return updated;
+  }
+
+  /**
+   * Handles an inbound `POST /connector/hook/:connectionId` webhook request from `GatewayServer`.
+   *
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {string} connectionId
+   * @param {{
+   *   isPaused: () => boolean,
+   *   rateLimiter?: import('../shared/rate-limiter.js').RateLimiter,
+   *   auditLog?: import('../shared/audit-log.js').AuditLog | null,
+   * }} deps
+   */
+  async handleInboundWebhookRequest(req, res, connectionId, deps) {
+    const startedMs = Date.now();
+    const audit = deps.auditLog ?? this._auditLog;
+    if (!this.enabled || this.state === 'stopped') {
+      sendJson(res, 404, { ok: false, error: 'Local Connector service is not running.' }, DEFAULT_SECURITY_HEADERS);
+      return;
+    }
+    if (deps.isPaused && deps.isPaused()) {
+      sendJson(res, 503, { ok: false, error: 'Local MCP is paused (Kill Switch active).' }, DEFAULT_SECURITY_HEADERS);
+      return;
+    }
+    const conn = this._connectionStore.get(connectionId);
+    if (!conn || !conn.enabled) {
+      sendJson(
+        res,
+        404,
+        { ok: false, error: `Connection "${connectionId}" not found or disabled.` },
+        DEFAULT_SECURITY_HEADERS
+      );
+      return;
+    }
+    const limitCheck = this._rateLimiter.consume(conn.id, conn.rateLimitPerMin || 60);
+    if (!limitCheck.allowed) {
+      const retrySec = Math.max(1, Math.ceil((limitCheck.retryAfterMs || 1000) / 1000));
+      sendJson(
+        res,
+        429,
+        { ok: false, error: `Rate limit exceeded for connection "${conn.id}".` },
+        { ...DEFAULT_SECURITY_HEADERS, 'Retry-After': String(retrySec) }
+      );
+      return;
+    }
+    /** @type {Buffer} */
+    let rawBody;
+    try {
+      rawBody = await readBoundedRawBody(req, MAX_INBOUND_WEBHOOK_BYTES);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        sendJson(
+          res,
+          413,
+          { ok: false, error: `Inbound webhook payload exceeds ${MAX_INBOUND_WEBHOOK_BYTES} bytes cap.` },
+          DEFAULT_SECURITY_HEADERS
+        );
+        return;
+      }
+      sendJson(res, 400, { ok: false, error: 'Failed to read request body.' }, DEFAULT_SECURITY_HEADERS);
+      return;
+    }
+
+    const secret = conn.secrets?.webhookSecret ?? '';
+    const hdrs = /** @type {Record<string, unknown>} */ (req.headers ?? {});
+    const sigRaw =
+      hdrs['x-hub-signature-256'] ?? hdrs['x-signature-256'] ?? hdrs['x-webhook-signature'] ?? hdrs['x-signature'];
+    const signatureHeader = Array.isArray(sigRaw) ? sigRaw[0] : typeof sigRaw === 'string' ? sigRaw : '';
+
+    try {
+      const evt = this._webhookQueue.ingest({
+        connectionId: conn.id,
+        rawBody,
+        secret,
+        signatureHeader,
+        headers: hdrs,
+      });
+      audit?.record({
+        clientIp: req.socket?.remoteAddress || '127.0.0.1',
+        httpMethod: 'POST',
+        transport: 'connector',
+        path: `/connector/hook/${conn.id}`,
+        rpcMethod: 'webhook',
+        toolName: 'connector_inbound_webhook',
+        argsSummary: `connectionId=${conn.id} eventId=${evt.id} eventType=${evt.eventType || 'none'}`,
+        statusCode: 202,
+        durationMs: Date.now() - startedMs,
+        outcome: 'allowed',
+        note: null,
+      });
+      sendJson(res, 202, { ok: true, eventId: evt.id }, DEFAULT_SECURITY_HEADERS);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unauthorized';
+      audit?.record({
+        clientIp: req.socket?.remoteAddress || '127.0.0.1',
+        httpMethod: 'POST',
+        transport: 'connector',
+        path: `/connector/hook/${conn.id}`,
+        rpcMethod: 'webhook',
+        toolName: 'connector_inbound_webhook',
+        argsSummary: `connectionId=${conn.id}`,
+        statusCode: 401,
+        durationMs: Date.now() - startedMs,
+        outcome: 'denied',
+        note: msg,
+      });
+      sendJson(res, 401, { ok: false, error: msg }, DEFAULT_SECURITY_HEADERS);
+    }
   }
 
   /**
@@ -462,6 +795,281 @@ export class LocalConnectorService extends McpServiceBase {
    */
   getRedactSecrets() {
     return this._connectionStore.getAllSecretValues();
+  }
+
+  /**
+   * Clears cached HTTP GET/HEAD responses for one connection or all connections.
+   *
+   * @param {string} [connectionId]
+   * @returns {{ ok: true, cleared: string }}
+   */
+  clearHttpCache(connectionId) {
+    const id = typeof connectionId === 'string' && connectionId.trim() ? connectionId.trim() : undefined;
+    this._httpClient.clearCache(id);
+    return { ok: true, cleared: id ?? 'all' };
+  }
+
+  /**
+   * Returns current circuit breaker state for a connection.
+   *
+   * @param {string} connectionId
+   * @returns {{ state: 'closed' | 'open' | 'half_open', failures: number, retryAfterMs: number }}
+   */
+  getCircuitState(connectionId) {
+    return this._httpClient.getCircuitState(connectionId);
+  }
+
+  /**
+   * Resets the circuit breaker for a connection back to `closed`.
+   *
+   * @param {string} connectionId
+   * @returns {{ ok: true, connectionId: string, circuit: { state: 'closed' | 'open' | 'half_open', failures: number, retryAfterMs: number } }}
+   */
+  resetCircuit(connectionId) {
+    const id = String(connectionId || '').trim();
+    if (!id) throw new Error('connectionId is required.');
+    this._httpClient.resetCircuit(id);
+    return { ok: true, connectionId: id, circuit: this._httpClient.getCircuitState(id) };
+  }
+
+  /**
+   * Evaluates policy and URL resolution for a hypothetical request with zero network calls
+   * and zero rate-limit consumption.
+   *
+   * @param {{
+   *   connectionId?: string,
+   *   method?: string,
+   *   path?: string,
+   *   query?: Record<string, string | number | boolean>,
+   *   headers?: Record<string, string>,
+   *   body?: unknown,
+   *   actionId?: string,
+   * }} payload
+   * @returns {Record<string, unknown>}
+   */
+
+  /**
+   * Imports a Google Service Account JSON key into a connection, updating OAuth metadata
+   * and persisting `privateKey` in connection secrets (invalidating any cached access token).
+   *
+   * @param {string} id
+   * @param {string | Record<string, unknown>} rawJson
+   * @returns {Promise<import('../shared/settings-store.js').ConnectorConnection>}
+   */
+  async importServiceAccountJson(id, rawJson) {
+    const conn = this._connectionStore.get(id);
+    if (!conn) throw new Error(`Connection "${id}" not found.`);
+    const parsed = parseServiceAccountJson(rawJson);
+    const existingOa = conn.auth?.oauth2;
+    await this._connectionStore.upsert({
+      id: conn.id,
+      name: conn.name,
+      presetId: conn.presetId,
+      kind: conn.kind,
+      baseUrl: conn.baseUrl,
+      allowedOrigins: conn.allowedOrigins,
+      auth: {
+        type: 'oauth2',
+        oauth2: {
+          grant: 'jwt_bearer',
+          tokenUrl: parsed.tokenUrl,
+          scopes: existingOa?.scopes?.length
+            ? existingOa.scopes
+            : ['https://www.googleapis.com/auth/cloud-platform.read-only'],
+          usePkce: false,
+          tokenAuthMethod: 'client_secret_post',
+          serviceAccountEmail: parsed.serviceAccountEmail,
+          ...(parsed.privateKeyId ? { privateKeyId: parsed.privateKeyId } : {}),
+          ...(existingOa?.subject ? { subject: existingOa.subject } : {}),
+        },
+      },
+    });
+    return this._connectionStore.setSecrets(conn.id, {
+      privateKey: parsed.privateKey,
+      accessToken: '',
+      expiresAt: 0,
+    });
+  }
+
+  /**
+   * Run policy evaluation and URL resolution with zero network calls.
+   * @param {Record<string, any>} payload
+   */
+  policyDryRun(payload) {
+    const connId = typeof payload?.connectionId === 'string' ? payload.connectionId.trim() : '';
+    if (!connId) throw new Error('connectionId is required.');
+    const conn = this._connectionStore.get(connId);
+    if (!conn) throw new Error(`Connection "${connId}" not found.`);
+    const actionId = typeof payload?.actionId === 'string' ? payload.actionId.trim() : '';
+    const action = actionId ? (conn.actions ?? []).find((a) => a.id === actionId) : undefined;
+    if (actionId && !action) throw new Error(`Saved action "${actionId}" not found on "${connId}".`);
+
+    const method = String(
+      payload?.method || action?.method || (conn.kind === 'graphql' ? 'POST' : 'GET')
+    ).toUpperCase();
+    const rawPath =
+      typeof payload?.path === 'string' && payload.path.trim() ? payload.path.trim() : action?.pathTemplate || '/';
+    const headers =
+      payload?.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)
+        ? /** @type {Record<string, string>} */ (payload.headers)
+        : {};
+    const contentType = Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || '';
+
+    const decision = decide({
+      conn,
+      action,
+      method,
+      path: rawPath,
+      body: payload?.body,
+      contentType,
+      serviceReadOnly: this.readOnly,
+      globalReadOnly: this._isGlobalReadOnly(),
+      forceGraphql: conn.kind === 'graphql',
+    });
+
+    /** @type {string | null} */
+    let resolvedUrl = null;
+    /** @type {string | null} */
+    let urlError = null;
+    if (conn.kind !== 'webhook' && conn.kind !== 'mcp-stdio') {
+      try {
+        const query =
+          payload?.query && typeof payload.query === 'object' && !Array.isArray(payload.query)
+            ? /** @type {Record<string, string | number | boolean>} */ (payload.query)
+            : undefined;
+        resolvedUrl = resolveConnectionUrl(conn.baseUrl, rawPath, query, {
+          allowedOrigins: conn.allowedOrigins,
+        }).toString();
+      } catch (err) {
+        urlError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    return {
+      ok: true,
+      connectionId: conn.id,
+      kind: conn.kind,
+      method,
+      path: rawPath,
+      resolvedUrl,
+      urlError,
+      allowed: decision.allowed && !urlError,
+      reason: urlError ? urlError : decision.reason,
+      needsApproval: decision.needsApproval,
+      isWrite: decision.isWrite,
+      allowlisted: decision.allowlisted,
+      scopeKey: decision.scopeKey,
+      normalizedPath: decision.normalizedPath,
+      readOnly: this.readOnly || this._isGlobalReadOnly() || Boolean(conn.readOnly),
+    };
+  }
+
+  /**
+   * Executes a live test request from the trusted local dashboard Request Playground.
+   * Enforces Read-Only mode, policy rules, origin lock, SSRF guard, secret scrubbing, and audit logging.
+   *
+   * @param {{
+   *   connectionId?: string,
+   *   method?: string,
+   *   path?: string,
+   *   query?: Record<string, string | number | boolean>,
+   *   headers?: Record<string, string>,
+   *   body?: unknown,
+   *   bypassCache?: boolean,
+   * }} payload
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async executePlaygroundRequest(payload) {
+    const dryRun = this.policyDryRun(payload);
+    const connId = String(dryRun.connectionId);
+    const conn = this._connectionStore.get(connId);
+    if (!conn) throw new Error(`Connection "${connId}" not found.`);
+    if (conn.kind === 'webhook' || conn.kind === 'mcp-stdio' || conn.kind === 'mcp-http') {
+      throw new Error(`Request Playground supports REST and GraphQL connections (not "${conn.kind}").`);
+    }
+    if (!dryRun.allowed) {
+      if (dryRun.isWrite) this._telemetry.writesBlocked += 1;
+      return {
+        ok: false,
+        blocked: true,
+        error: String(dryRun.reason || 'Request blocked by connection policy.'),
+        decision: dryRun,
+      };
+    }
+
+    const settings = this._getConnectorSettings();
+    const method = String(dryRun.method || 'GET');
+    const reqPath = String(dryRun.path || '/');
+    const query =
+      payload?.query && typeof payload.query === 'object' && !Array.isArray(payload.query)
+        ? /** @type {Record<string, string | number | boolean>} */ (payload.query)
+        : undefined;
+    const headers =
+      payload?.headers && typeof payload.headers === 'object' && !Array.isArray(payload.headers)
+        ? /** @type {Record<string, string>} */ (payload.headers)
+        : undefined;
+
+    const started = Date.now();
+    try {
+      const bodyStr =
+        payload?.body === undefined || payload?.body === null
+          ? undefined
+          : typeof payload.body === 'string'
+            ? payload.body
+            : JSON.stringify(payload.body);
+      const response = await this._httpClient.executeRequest({
+        conn,
+        method: /** @type {any} */ (method),
+        path: reqPath,
+        query,
+        headers,
+        body: bodyStr,
+        timeoutMs: settings.timeoutMs,
+        maxBytes: settings.maxResponseBytes,
+        ...(payload?.bypassCache ? { bypassCache: true } : {}),
+      });
+      this._telemetry.apiCalls += 1;
+      this._auditLog?.record({
+        clientIp: '127.0.0.1',
+        httpMethod: method,
+        transport: 'connector',
+        path: reqPath,
+        rpcMethod: 'playground',
+        toolName: 'connector_playground',
+        argsSummary: formatConnectorApprovalSummary(
+          'connector_playground',
+          this._sanitizeAuditArgs('connector_playground', { connectionId: connId, method, path: reqPath })
+        ),
+        statusCode: response.status,
+        durationMs: Date.now() - started,
+        outcome: response.ok ? 'allowed' : 'error',
+        note: null,
+      });
+      return {
+        ok: true,
+        decision: dryRun,
+        response,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this._auditLog?.record({
+        clientIp: '127.0.0.1',
+        httpMethod: method,
+        transport: 'connector',
+        path: reqPath,
+        rpcMethod: 'playground',
+        toolName: 'connector_playground',
+        argsSummary: formatConnectorApprovalSummary(
+          'connector_playground',
+          this._sanitizeAuditArgs('connector_playground', { connectionId: connId, method, path: reqPath })
+        ),
+        statusCode: 500,
+        durationMs: Date.now() - started,
+        outcome: 'error',
+        note: msg,
+      });
+      throw err;
+    }
   }
 
   /** @returns {import('../shared/service-plugin.js').ServiceHealthStatus} */

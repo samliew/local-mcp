@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { ConnectionStore } from '../../src/local-connector/connection-store.js';
-import { ConnectorOAuthManager } from '../../src/local-connector/oauth.js';
+import crypto from 'node:crypto';
+import { ConnectorOAuthManager, signJwtBearerAssertion } from '../../src/local-connector/oauth.js';
 import { DEFAULT_CONNECTOR_SETTINGS } from '../../src/shared/settings-store.js';
 
 /**
@@ -367,5 +368,119 @@ describe('Local Connector OAuth 2.0 manager', () => {
       getBlockedLocalPorts: () => new Set(),
     });
     await assert.rejects(() => oauth.getAccessToken(/** @type {any} */ (store.get('oa-http'))), /HTTPS/i);
+  });
+
+  it('signs RS256 JWT bearer assertions, exchanges without Basic auth, redacts assertion/key, and skips revoke on disconnect', async () => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+    const jwt = signJwtBearerAssertion({
+      clientEmail: 'bot@my-proj.iam.gserviceaccount.com',
+      privateKey,
+      privateKeyId: 'kid-123',
+      tokenUrl: 'https://oauth2.googleapis.com/token',
+      scopes: ['https://www.googleapis.com/auth/cloud-platform.read-only'],
+      subject: 'admin@example.com',
+      nowSec: 1_700_000_000,
+    });
+    const parts = jwt.split('.');
+    assert.equal(parts.length, 3);
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    assert.equal(header.alg, 'RS256');
+    assert.equal(header.typ, 'JWT');
+    assert.equal(header.kid, 'kid-123');
+    assert.equal(claims.iss, 'bot@my-proj.iam.gserviceaccount.com');
+    assert.equal(claims.sub, 'admin@example.com');
+    assert.equal(claims.aud, 'https://oauth2.googleapis.com/token');
+    assert.equal(claims.iat, 1_700_000_000);
+    assert.equal(claims.exp, 1_700_003_600);
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    assert.equal(verifier.verify(publicKey, Buffer.from(parts[2], 'base64url')), true);
+
+    const store = new ConnectionStore({ settingsStore: /** @type {any} */ (createSettingsStub()) });
+    await store.upsert({
+      id: 'gcp-sa',
+      name: 'GCP SA',
+      kind: 'rest',
+      baseUrl: 'https://www.googleapis.com',
+      allowedOrigins: ['https://*.googleapis.com'],
+      auth: {
+        type: 'oauth2',
+        oauth2: {
+          grant: 'jwt_bearer',
+          tokenUrl: 'https://oauth2.googleapis.com/token',
+          revokeUrl: 'https://oauth2.googleapis.com/revoke',
+          serviceAccountEmail: 'bot@my-proj.iam.gserviceaccount.com',
+          privateKeyId: 'kid-123',
+          scopes: ['https://www.googleapis.com/auth/cloud-platform.read-only'],
+          tokenAuthMethod: 'client_secret_basic',
+        },
+      },
+    });
+    await store.setSecrets('gcp-sa', { privateKey });
+
+    /** @type {any[]} */
+    const seen = [];
+    let failNext = false;
+    const oauth = new ConnectorOAuthManager({
+      connectionStore: store,
+      fetchFn: /** @type {any} */ (
+        async (/** @type {any} */ url, /** @type {any} */ opts) => {
+          seen.push({ url, opts });
+          if (failNext) {
+            return {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+              body: Buffer.from(
+                JSON.stringify({
+                  error: 'invalid_grant',
+                  error_description: `Bad assertion ${new URLSearchParams(opts.body).get('assertion')} key ${privateKey}`,
+                })
+              ),
+            };
+          }
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ access_token: 'gcp-tok-1', expires_in: 3600 })),
+          };
+        }
+      ),
+      getBlockedLocalPorts: () => new Set(),
+    });
+
+    const tok = await oauth.getAccessToken(/** @type {any} */ (store.get('gcp-sa')));
+    assert.equal(tok, 'gcp-tok-1');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].opts.headers.Authorization, undefined);
+    const form = new URLSearchParams(seen[0].opts.body);
+    assert.equal(form.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
+    assert.equal(form.get('client_id'), null);
+    assert.equal(form.get('client_secret'), null);
+    assert.ok((form.get('assertion') ?? '').split('.').length === 3);
+
+    // disconnect skips revokeUrl POST for jwt_bearer and clears cached accessToken
+    await oauth.disconnect(/** @type {any} */ (store.get('gcp-sa')));
+    assert.equal(seen.length, 1);
+    assert.equal(store.get('gcp-sa')?.secrets?.accessToken, '');
+
+    // error redacts assertion and privateKey
+    failNext = true;
+    await assert.rejects(
+      () => oauth.forceRefresh(/** @type {any} */ (store.get('gcp-sa'))),
+      (/** @type {any} */ err) => {
+        const msg = String(err?.message ?? '');
+        assert.ok(!msg.includes('BEGIN PRIVATE KEY'));
+        assert.ok(msg.includes('[REDACTED]'));
+        return true;
+      }
+    );
   });
 });
