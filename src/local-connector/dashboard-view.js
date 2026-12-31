@@ -37,6 +37,11 @@ import {
   resolvePageSetupDismissed,
 } from '../shared/settings-store.js';
 import { GOOGLE_SCOPE_PRESETS, listConnectorPresets } from './presets.js';
+import {
+  renderConnectorWizardModalHtml,
+  renderConnectorWizardScript,
+  renderCredentialsProfileModalHtml,
+} from './wizard-view.js';
 
 /**
  * Renders SSR rows for the Connections table.
@@ -117,6 +122,7 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
                 : ''
             }
             <button type="button" class="btn btn-sm" data-action="conn-open-secrets" data-conn-id="${escapeHtml(id)}" aria-label="Secrets for ${escapeHtml(name)}" data-tooltip="Update credentials">Secrets</button>
+            ${!c.credentialId && kind !== 'webhook' && kind !== 'mcp-stdio' && authType !== 'none' ? `<button type="button" class="btn btn-sm" data-action="conn-cred-copy-from" data-conn-id="${escapeHtml(id)}" aria-label="Share auth from ${escapeHtml(name)}" data-tooltip="Copy credentials to a Shared Credential Profile">Share Auth</button>` : ''}
             <button type="button" class="btn btn-sm" data-action="conn-open-actions" data-conn-id="${escapeHtml(id)}" aria-label="Saved actions for ${escapeHtml(name)}" data-tooltip="Manage saved actions">Actions</button>
             <button type="button" class="btn btn-icon" data-action="conn-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit connection">${ICONS.pencil}</button>
             <button type="button" class="btn btn-icon${enabled ? ' btn-danger-hover' : ''}" data-action="conn-toggle" data-conn-id="${escapeHtml(id)}" data-conn-name="${escapeHtml(name)}" data-enabled="${enabled ? 'false' : 'true'}" aria-pressed="${enabled ? 'true' : 'false'}" aria-label="${enabled ? 'Disable' : 'Enable'} ${escapeHtml(name)}" data-tooltip="${enabled ? 'Disable connection' : 'Enable connection'}">${ICONS.power}</button>
@@ -845,6 +851,8 @@ export function renderConnectorDashboardView(state) {
             </table>
           </div>
 
+          ${renderConnectorWizardModalHtml({ presets, redirectUri })}
+
           ${renderFormModalHtml({
             errorId: 'conn-editor-error',
             id: 'conn-editor-modal',
@@ -853,6 +861,7 @@ export function renderConnectorDashboardView(state) {
             size: 'lg',
             bodyHtml: `<div id="conn-editor-panel">
             <div class="controls mb-8">
+              <button type="button" class="btn btn-sm" data-action="conn-switch-to-wizard">Use Guided Wizard</button>
               <button type="button" class="btn btn-sm" data-action="conn-form-reset">Reset Form</button>
             </div>
             ${renderModalTabsHtml({
@@ -1409,7 +1418,7 @@ export function renderConnectorDashboardView(state) {
               </tbody>
             </table>
           </div>
-          ${renderFormModalHtml({ id: 'conn-credentials-modal', title: 'Shared Credential Profile', bodyHtml: '<div class="lmcp-modal-error" id="conn-cred-error" role="alert" aria-live="assertive"></div><div class="row">  <div class="field"><label for="conn-cred-id">Profile ID (slug)</label><input id="conn-cred-id" type="text" data-no-autosave="true" placeholder="e.g. google-cloud-sa" /></div>  <div class="field"><label for="conn-cred-name">Display Name</label><input id="conn-cred-name" type="text" data-no-autosave="true" placeholder="e.g. GCP Service Account" title="Google Cloud Service Account" /></div></div><div class="row mt-10">  <div class="field"><label for="conn-cred-auth-type">Auth Type</label><select id="conn-cred-auth-type" data-no-autosave="true"><option value="bearer">Bearer Token</option><option value="apiKey">API Key</option><option value="basic">HTTP Basic</option><option value="oauth2">OAuth 2.0</option><option value="none">None</option></select></div>  <div class="field"><label for="conn-cred-secret-token">API Key / Bearer Token (write-only, optional)</label><input id="conn-cred-secret-token" type="password" autocomplete="new-password" data-no-autosave="true" placeholder="Leave blank to keep existing secret" /></div></div><div class="row mt-10">  <div class="field"><label for="conn-cred-origins">Allowed Token Origins (one exact origin or https://*.domain per line)</label><textarea id="conn-cred-origins" rows="3" data-no-autosave="true" placeholder="https://*.googleapis.com"></textarea></div></div>', footerHtml: '<button type="button" class="btn primary" data-action="conn-cred-save">Save Profile</button><button type="button" class="btn" data-lmcp-modal-close>Cancel</button>' })}
+          ${renderCredentialsProfileModalHtml({ connections })}
         </div>
       </details>
     </div>
@@ -1794,8 +1803,12 @@ export function renderConnectorDashboardView(state) {
         return;
       }
       if (action === 'conn-open-new') {
-        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.resetForm();
-        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
+        if (window.lmcpConnectorWizard && typeof window.lmcpConnectorWizard.openNew === 'function') {
+          window.lmcpConnectorWizard.openNew();
+        } else {
+          if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.resetForm();
+          if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
+        }
         return;
       }
       if (action === 'conn-use-preset') {
@@ -2181,8 +2194,6 @@ export function renderConnectorDashboardView(state) {
         const el = document.getElementById('conn-inbound-webhook-url');
         const txt = el && 'value' in el ? String(el.value).trim() : '';
         if (!txt) {
-          const idEl = document.getElementById('conn-id');
-          if (idEl instanceof HTMLElement) idEl.focus();
           window.showToast('Enter a Connection ID first.', { type: 'error' });
           return;
         }
@@ -2191,87 +2202,21 @@ export function renderConnectorDashboardView(state) {
         return;
       }
       if (action === 'conn-cred-open-new') {
-        const setEl = (id, v) => { const el = document.getElementById(id); if (el && 'value' in el) el.value = v; };
-        setEl('conn-cred-id', '');
-        setEl('conn-cred-name', '');
-        setEl('conn-cred-auth-type', 'bearer');
-        setEl('conn-cred-origins', '');
-        setEl('conn-cred-secret-token', '');
-        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
-          window.lmcpConnectorHelpers.setModalError('conn-cred-error', '');
-        }
-        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-credentials-modal');
+        if (window.lmcpConnectorWizard) window.lmcpConnectorWizard.openCredModalNew('');
+        return;
+      }
+      if (action === 'conn-cred-copy-from') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        if (window.lmcpConnectorWizard) window.lmcpConnectorWizard.openCredModalNew(cid);
         return;
       }
       if (action === 'conn-cred-edit') {
         const cid = btn.getAttribute('data-cred-id') || '';
-        const metaEl = document.getElementById('connector-page-meta');
-        let profiles = [];
-        try {
-          const parsed = metaEl ? JSON.parse(metaEl.textContent || '{}') : {};
-          profiles = Array.isArray(parsed.credentialProfiles) ? parsed.credentialProfiles : [];
-        } catch {}
-        const prof = profiles.find((p) => p && p.id === cid);
-        const setEl = (id, v) => { const el = document.getElementById(id); if (el && 'value' in el) el.value = v; };
-        setEl('conn-cred-id', prof ? prof.id : cid);
-        setEl('conn-cred-name', prof ? (prof.name || prof.id) : '');
-        setEl('conn-cred-auth-type', prof && prof.auth ? (prof.auth.type || 'bearer') : 'bearer');
-        setEl('conn-cred-origins', prof && Array.isArray(prof.allowedTokenOrigins) ? prof.allowedTokenOrigins.join('\\n') : '');
-        setEl('conn-cred-secret-token', '');
-        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
-          window.lmcpConnectorHelpers.setModalError('conn-cred-error', '');
-        }
-        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-credentials-modal');
+        if (window.lmcpConnectorWizard) window.lmcpConnectorWizard.openCredModalEdit(cid);
         return;
       }
       if (action === 'conn-cred-save') {
-        const val = (id) => { const el = document.getElementById(id); return el && 'value' in el ? String(el.value).trim() : ''; };
-        const setErr = (msg) => {
-          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setModalError) {
-            window.lmcpConnectorHelpers.setModalError('conn-cred-error', msg);
-          }
-          if (msg) window.showToast(msg, { type: 'error' });
-        };
-        setErr('');
-        const id = val('conn-cred-id').toLowerCase();
-        const name = val('conn-cred-name');
-        const authType = val('conn-cred-auth-type') || 'bearer';
-        const origins = val('conn-cred-origins').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
-        const secretTok = val('conn-cred-secret-token');
-        if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) {
-          setErr('Profile ID must be a lowercase slug (max 48 chars).');
-          return;
-        }
-        if (!name) {
-          setErr('Display Name is required.');
-          return;
-        }
-        if (origins.length === 0) {
-          setErr('At least one Allowed Token Origin is required.');
-          return;
-        }
-        if (btn instanceof HTMLButtonElement) btn.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/connector/credentials', {
-            id,
-            name,
-            auth: { type: authType },
-            allowedTokenOrigins: origins,
-          });
-          if (secretTok) {
-            await window.lmcpPostJson('/api/connector/credentials/secrets', {
-              id,
-              secrets: { apiKey: secretTok },
-            });
-          }
-          if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-credentials-modal');
-          window.showToast('Credential profile "' + name + '" saved', { type: 'success' });
-          window.location.reload();
-        } catch (err) {
-          setErr(err && err.message ? err.message : String(err));
-        } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
-        }
+        if (window.lmcpConnectorWizard) await window.lmcpConnectorWizard.saveCredModal(btn);
         return;
       }
       if (action === 'conn-cred-delete') {
@@ -2449,7 +2394,7 @@ export function renderConnectorDashboardView(state) {
     ),
     topbarActionsHtml,
     bodyHtml,
-    scriptHtml: `${scriptHtml}\n${taskAgentScript}\n${widgetsScript}`,
+    scriptHtml: `${scriptHtml}\n${taskAgentScript}\n${widgetsScript}\n${renderConnectorWizardScript()}`,
     paused: Boolean(state.paused),
   });
 }
