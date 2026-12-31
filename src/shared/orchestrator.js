@@ -2514,6 +2514,8 @@ export class LocalBrowserMcpOrchestrator {
             allowedTokenOrigins: Array.isArray(payload?.allowedTokenOrigins)
               ? payload.allowedTokenOrigins.map(String)
               : undefined,
+            bindSourceConnection:
+              typeof payload?.bindSourceConnection === 'boolean' ? payload.bindSourceConnection : true,
           });
         },
         disconnectConnectorMcp: async (id) => {
