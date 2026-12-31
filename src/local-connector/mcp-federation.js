@@ -13,6 +13,7 @@
  * - 250 ms debounced `notifications/tools/list_changed` forwarding
  * - Secret scrubbing and 1 MiB response cap
  */
+import { PACKAGE_VERSION } from '../shared/version.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -534,7 +535,9 @@ export class McpFederationManager {
     if (timeoutMs <= 0) return;
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
-      void this.disconnect(conn.id);
+      void this.disconnect(conn.id).catch((err) => {
+        entry.lastError = err instanceof Error ? err.message : String(err);
+      });
     }, timeoutMs);
     entry.idleTimer.unref?.();
   }
@@ -727,7 +730,9 @@ export class McpFederationManager {
     const promise = (async () => {
       try {
         const onToolsListChanged = () => {
-          void this.refreshTools(connectionId).catch(() => {});
+          void this.refreshTools(connectionId).catch((err) => {
+            entry.lastError = err instanceof Error ? err.message : String(err);
+          });
         };
         const buildAuthHeaders = () => this._buildAuthHeaders(conn);
         const guardedFetch =
@@ -792,7 +797,7 @@ export class McpFederationManager {
       stderr: 'pipe',
     });
 
-    const client = new Client({ name: 'local-mcp-federation', version: '3.2.0' }, { capabilities: {} });
+    const client = new Client({ name: 'local-mcp-federation', version: PACKAGE_VERSION }, { capabilities: {} });
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       onToolsListChanged();
     });
@@ -897,7 +902,7 @@ export class McpFederationManager {
       requestInit: { headers },
       fetch: guardedFetch,
     });
-    const client = new Client({ name: 'local-mcp-federation', version: '3.2.0' }, { capabilities: {} });
+    const client = new Client({ name: 'local-mcp-federation', version: PACKAGE_VERSION }, { capabilities: {} });
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       onToolsListChanged();
     });

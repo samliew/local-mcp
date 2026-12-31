@@ -4,8 +4,9 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { escapeHtml } from './audit-formatter.js';
+import { renderDashboardFooterHtml } from './dashboard-shell.js';
 import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
-import { extractClientIp, isLoopbackAddress, RateLimiter } from './rate-limiter.js';
+import { extractClientIp, isLoopbackAddress, isSameMachineRequest, RateLimiter } from './rate-limiter.js';
 
 /**
  * @typedef {Object} OAuthClientRecord
@@ -206,6 +207,7 @@ export class OAuthServer {
     this._registerCreateLimiter = new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._authorizeLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._authorizeCreateLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
+    this._revokeLimiter = new RateLimiter({ maxFailures: 30, windowMs: 60_000, lockoutMs: 5 * 60_000 });
     this._getAvailableScopes =
       options.getAvailableScopes ??
       (() => ['browser:read', 'browser:write', 'folder:read', 'folder:write', 'folder:shell']);
@@ -809,6 +811,7 @@ export class OAuthServer {
       res.writeHead(200, {
         ...DEFAULT_SECURITY_HEADERS,
         'content-type': 'text/html; charset=utf-8',
+        'referrer-policy': 'no-referrer',
         'content-security-policy':
           "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'",
       });
@@ -827,7 +830,8 @@ export class OAuthServer {
         }
       }
       const requestId = url.searchParams.get('request_id') || '';
-      const secret = url.searchParams.get('secret') || '';
+      const headerSecret = req.headers['x-consent-secret'];
+      const secret = (typeof headerSecret === 'string' && headerSecret.trim()) || url.searchParams.get('secret') || '';
       const pending = this.pendingAuths.get(requestId);
       if (!pending || pending.expiresAt <= Date.now()) {
         this._sendJson(res, 404, { status: 'expired' });
@@ -1260,6 +1264,20 @@ export class OAuthServer {
 
     // 6. RFC 7009 Token Revocation
     if (method === 'POST' && rawPathname === '/oauth/revoke') {
+      const clientIp = extractClientIp(req);
+      if (this.rateLimiter) {
+        const lock = this.rateLimiter.check(clientIp);
+        if (!lock.allowed) {
+          this._sendJson(res, 429, { error: 'too_many_requests', retry_after: lock.retryAfterSec });
+          return true;
+        }
+      }
+      const revokeLock = this._revokeLimiter.check(clientIp);
+      if (!revokeLock.allowed) {
+        this._sendJson(res, 429, { error: 'too_many_requests', retry_after: revokeLock.retryAfterSec });
+        return true;
+      }
+      this._revokeLimiter.recordFailure(clientIp);
       const rawBody = await readBody(req, 16 * 1024).catch(() => '');
       const params = Object.fromEntries(new URLSearchParams(rawBody));
       const token = String(params.token || '').trim();
@@ -1267,6 +1285,16 @@ export class OAuthServer {
         let changed = false;
         if (this.accessTokens.delete(token)) changed = true;
         if (this.refreshTokens.delete(token)) changed = true;
+        for (const [rotToken, rotRec] of this._recentRefreshRotations.entries()) {
+          const rotAccess = typeof rotRec.response?.access_token === 'string' ? rotRec.response.access_token : '';
+          const rotRefresh = typeof rotRec.response?.refresh_token === 'string' ? rotRec.response.refresh_token : '';
+          if (rotToken === token || rotAccess === token || rotRefresh === token) {
+            this._recentRefreshRotations.delete(rotToken);
+            if (rotAccess) this.accessTokens.delete(rotAccess);
+            if (rotRefresh) this.refreshTokens.delete(rotRefresh);
+            changed = true;
+          }
+        }
         if (changed) {
           this._revocationEpoch += 1;
           await this.persist().catch(() => {});
@@ -1276,11 +1304,9 @@ export class OAuthServer {
       return true;
     }
 
-    // 7. RFC 7662 Token Introspection (loopback or authenticated bearer only)
+    // 7. RFC 7662 Token Introspection (same-machine loopback only, rejects proxied/tunnel requests)
     if (method === 'POST' && rawPathname === '/oauth/introspect') {
-      const remoteAddr = req.socket?.remoteAddress || '';
-      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
-      if (!isLoopback) {
+      if (!isSameMachineRequest(req)) {
         this._sendJson(res, 403, {
           error: 'access_denied',
           error_description: 'Introspection requires loopback access.',
@@ -1446,6 +1472,10 @@ export class OAuthServer {
   input { width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; background: #0b0e14; color: #e6ecf5; border: 1px solid #253045; border-radius: 8px; font-size: 14px; }
   button { width: 100%; padding: 10px; background: #0369a1; color: #fff; border: none; border-radius: 8px; font-size: 15px; font-weight: 500; cursor: pointer; }
   button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+  .dashboard-footer { margin-top: 18px; text-align: center; font-size: 13px; color: #93a3ba; }
+  .footer-version-link { display: inline-flex; align-items: center; gap: 6px; color: inherit; text-decoration: none; }
+  .footer-version-link:hover { color: #e6ecf5; text-decoration: underline; }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -1465,6 +1495,7 @@ export class OAuthServer {
         <button type="submit">Approve with Master Token</button>
       </form>
     </details>
+    ${renderDashboardFooterHtml()}
   </div>
   <script>
     const reqId = ${JSON.stringify(pending.requestId).replace(/</g, '\\u003c')};
@@ -1485,8 +1516,8 @@ export class OAuthServer {
       try {
         const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined;
         const res = await fetch(
-          ${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId) + '&secret=' + encodeURIComponent(statusSecret),
-          signal ? { signal } : undefined
+          ${JSON.stringify(`${oauthBasePath}/authorize/status`).replace(/</g, '\\u003c')} + '?request_id=' + encodeURIComponent(reqId),
+          { headers: { 'X-Consent-Secret': statusSecret }, ...(signal ? { signal } : {}) }
         );
         if (!res.ok) throw new Error('HTTP ' + res.status);
         errorCount = 0;

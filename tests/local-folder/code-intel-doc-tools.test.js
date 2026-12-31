@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { OfficeGenerator } from 'officeparser';
@@ -14,9 +13,10 @@ import {
   searchWithRipgrep,
 } from '../../src/local-folder/tools/code-intel.js';
 import { createDocTools } from '../../src/local-folder/tools/doc-tools.js';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { destroyWorkerPool } from '../../src/shared/worker-pool.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Builds a minimal valid 1-page PDF containing the given ASCII text.
@@ -59,7 +59,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
   });
 
   it('supports ast_search, ast_replace with snapshots, and read_document for PDFs', async () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lmcp-w2-folder-'));
+    const tmpDir = await createTempDir('lmcp-w2-folder-');
     try {
       writeFileSync(path.join(tmpDir, 'sample.js'), 'console.log("hello");\nconsole.log(123);\n', 'utf8');
       writeFileSync(path.join(tmpDir, 'note.pdf'), buildMinimalPdf('Hello Local MCP PDF'));
@@ -274,7 +274,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
     let rootDir;
 
     before(async () => {
-      const raw = await mkdtemp(path.join(os.tmpdir(), 'lmcp-code-intel-tools-'));
+      const raw = await createTempDir('lmcp-code-intel-tools-');
       rootDir = await realpath(raw);
 
       // Create 7 JS/TS/TSX/HTML/CSS files (>= AST_WORKER_MIN_FILES=6) plus JSON, Markdown, and .env
@@ -579,7 +579,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
 {
   describe('local-folder doc-tools branch coverage', () => {
     it('covers read_document Secret Guard, directory rejection, plain text reading/truncation, and aborted signal', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-doctools-')));
+      const tmpDir = await createTempDir('lmcp-doctools-');
       try {
         await writeFile(path.join(tmpDir, '.env'), 'SECRET=1\n', 'utf8');
         await mkdir(path.join(tmpDir, 'subdir'), { recursive: true });

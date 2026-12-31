@@ -994,7 +994,7 @@ export class McpServiceBase {
    * Evaluates a single JSON-RPC message and returns `{ jsonrpc, id, result|error }`, or `null` for notifications.
    *
    * @param {Record<string, unknown>} rpc
-   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, pathToken?: string }} authContext
+   * @param {{ method: 'oauth' | 'token', scopes: string[], keyId?: string, pathToken?: string, isLocalhost?: boolean, isRemoteClient?: boolean }} authContext
    * @param {string} clientIp
    * @param {string} httpMethod
    * @param {string} rawPath

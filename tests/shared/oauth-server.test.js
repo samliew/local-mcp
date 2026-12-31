@@ -2,16 +2,15 @@
 import assert from 'node:assert/strict';
 import { createTempDir } from '../helpers/test-utils.js';
 import http from 'node:http';
-import { mkdtemp, rm, realpath } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import test, { describe, it } from 'node:test';
 import { KeyringStore } from '../../src/shared/keyring-store.js';
 import { computePkceS256, OAuthServer, isValidRedirectUri } from '../../src/shared/oauth-server.js';
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 
-test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, token exchange, and refresh', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-'));
+test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, token exchange, and refresh', async (t) => {
+  const tmpDir = await createTempDir('lmcp-oauth-', t);
   /** @type {http.Server | null} */
   let server = null;
   /** @type {OAuthServer | null} */
@@ -209,8 +208,8 @@ test('OAuthServer supports RFC 8414/9728 discovery, DCR, PKCE S256 consent, toke
   }
 });
 
-test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while supporting root /oauth/*', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-multi-'));
+test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while supporting root /oauth/*', async (t) => {
+  const tmpDir = await createTempDir('lmcp-oauth-multi-', t);
   /** @type {http.Server | null} */
   let server = null;
   /** @type {OAuthServer | null} */
@@ -269,8 +268,8 @@ test('OAuthServer rejects removed /<service>/oauth/* endpoints with 404 while su
   }
 });
 
-test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and no tokens', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-prune-'));
+test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and no tokens', async (t) => {
+  const tmpDir = await createTempDir('lmcp-oauth-prune-', t);
   /** @type {OAuthServer | null} */
   let oauthToFlush = null;
   try {
@@ -319,8 +318,8 @@ test('OAuthServer load() prunes legacy unverified clients with no lastUsedAt and
   }
 });
 
-test('OAuthServer refresh_token rotation supports 30s grace window for same client and rejects after revoke', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-grace-'));
+test('OAuthServer refresh_token rotation supports 30s grace window for same client and rejects after revoke', async (t) => {
+  const tmpDir = await createTempDir('lmcp-oauth-grace-', t);
   const keysFile = path.join(tmpDir, 'keys.json');
   const oauthFile = path.join(tmpDir, 'oauth.json');
   /** @type {OAuthServer | null} */
@@ -413,8 +412,8 @@ test('OAuthServer refresh_token rotation supports 30s grace window for same clie
   }
 });
 
-test('OAuthServer POST /oauth/consent security checks, master token verification, and 302 redirect', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-cov-'));
+test('OAuthServer POST /oauth/consent security checks, master token verification, and 302 redirect', async (t) => {
+  const tempDir = await createTempDir('lmcp-oauth-cov-', t);
   const keyring = new KeyringStore(path.join(tempDir, 'keyring.json'));
   await keyring.ensure();
   const masterToken = 'valid-master-token';
@@ -576,8 +575,8 @@ describe('OAuthServer branch coverage', () => {
     assert.equal(isValidRedirectUri(`https://example.com/${'a'.repeat(2050)}`), false);
   });
 
-  it('covers GET/POST /oauth/authorize error paths, CSRF mismatch, invalid master token, and scope intersection', async () => {
-    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-br-'));
+  it('covers GET/POST /oauth/authorize error paths, CSRF mismatch, invalid master token, and scope intersection', async (t) => {
+    const rawTmp = await createTempDir('lmcp-oauth-br-', t);
     const tmpDir = await realpath(rawTmp);
     /** @type {http.Server | null} */
     let server = null;
@@ -714,8 +713,8 @@ describe('OAuthServer branch coverage', () => {
     }
   });
 
-  it('deduplicates concurrent refresh_token rotations while persist() is in flight', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-race-')));
+  it('deduplicates concurrent refresh_token rotations while persist() is in flight', async (t) => {
+    const tmpDir = await createTempDir('lmcp-oauth-race-', t);
     /** @type {http.Server | null} */
     let server = null;
     const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
@@ -782,8 +781,8 @@ describe('OAuthServer branch coverage', () => {
     }
   });
 
-  it('aborts in-flight refresh_token rotation if revokeAllSessions runs concurrently (CODE-04)', async () => {
-    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-revoke-race-')));
+  it('aborts in-flight refresh_token rotation if revokeAllSessions runs concurrently (CODE-04)', async (t) => {
+    const tmp = await createTempDir('lmcp-oauth-revoke-race-', t);
     /** @type {http.Server | null} */
     let server = null;
     const keyring = new KeyringStore(path.join(tmp, 'keys.json'));
@@ -840,8 +839,8 @@ describe('OAuthServer branch coverage', () => {
     }
   });
 
-  it('maps OAUTH_REVOKED to 400 invalid_grant for concurrent callers and rolls back maps when persist throws', async () => {
-    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-w2-')));
+  it('maps OAUTH_REVOKED to 400 invalid_grant for concurrent callers and rolls back maps when persist throws', async (t) => {
+    const tmp = await createTempDir('lmcp-oauth-w2-', t);
     /** @type {http.Server | null} */
     let server = null;
     const keyring = new KeyringStore(path.join(tmp, 'keys.json'));
@@ -1029,5 +1028,64 @@ describe('OAuthServer error, validation, and redirect URI edge cases', () => {
     // Missing code/client_id on authorize
     const badAuth = await callOAuth(oauth, 'GET', '/oauth/authorize?client_id=nope');
     assert.equal(badAuth.status, 400);
+  });
+
+  it('rate-limits POST /oauth/revoke bursts and revokes rotated token pairs when old refresh token is revoked', async (t) => {
+    const tmpDir = await createTempDir('lmcp-oauth-revoke-', t);
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    await keyring.ensure();
+    const oauth = new OAuthServer({ oauthFile: path.join(tmpDir, 'oauth.json'), keyring });
+    await oauth.load();
+
+    // Seed an active rotated pair and grace-period entry referencing an old refresh token
+    const oldRefresh = 'old-refresh-token-123';
+    const newAccess = 'new-access-token-456';
+    const newRefresh = 'new-refresh-token-789';
+    const future = Date.now() + 60_000;
+    oauth.accessTokens.set(newAccess, {
+      token: newAccess,
+      clientId: 'lmcp_client_rot',
+      scopes: ['browser:read'],
+      resource: null,
+      expiresAt: future,
+      createdAt: new Date().toISOString(),
+    });
+    oauth.refreshTokens.set(newRefresh, {
+      token: newRefresh,
+      clientId: 'lmcp_client_rot',
+      scopes: ['browser:read'],
+      resource: null,
+      expiresAt: future,
+      createdAt: new Date().toISOString(),
+    });
+    oauth._recentRefreshRotations.set(oldRefresh, {
+      clientId: 'lmcp_client_rot',
+      response: { access_token: newAccess, refresh_token: newRefresh, token_type: 'Bearer', expires_in: 60 },
+      expiresAt: future,
+    });
+
+    const revRes = await callOAuth(
+      oauth,
+      'POST',
+      '/oauth/revoke',
+      `token=${encodeURIComponent(oldRefresh)}`,
+      'application/x-www-form-urlencoded'
+    );
+    assert.equal(revRes.status, 200);
+    assert.equal(oauth._recentRefreshRotations.has(oldRefresh), false);
+    assert.equal(oauth.accessTokens.has(newAccess), false);
+    assert.equal(oauth.refreshTokens.has(newRefresh), false);
+
+    // Exhaust the 30 req/min burst limiter (1 call already made above)
+    let hit429 = false;
+    for (let i = 0; i < 31; i += 1) {
+      const r = await callOAuth(oauth, 'POST', '/oauth/revoke', 'token=noop', 'application/x-www-form-urlencoded');
+      if (r.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    assert.equal(hit429, true);
+    await oauth.flush();
   });
 });

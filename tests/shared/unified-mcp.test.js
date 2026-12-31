@@ -1,6 +1,5 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { after, before, describe, it } from 'node:test';
@@ -11,6 +10,7 @@ import { OAuthServer } from '../../src/shared/oauth-server.js';
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
 import { UnifiedMcpGateway } from '../../src/shared/unified-mcp.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Minimal in-process McpServiceBase test service.
@@ -218,7 +218,7 @@ describe('Unified /mcp Gateway', () => {
   let betaSvc;
 
   before(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lmcp-unified-'));
+    tmpDir = await createTempDir('lmcp-unified-');
     registry = new ServiceRegistry();
     alphaSvc = new MockMcpService(
       'alpha',

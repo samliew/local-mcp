@@ -1,7 +1,11 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildAriaSnapshotDelta } from '../../src/local-browser/browser-agent.js';
+import {
+  buildAriaSnapshotDelta,
+  computeFrameHashHex,
+  convertHtmlForExtract,
+} from '../../src/local-browser/browser-agent.js';
 
 describe('browser-agent buildAriaSnapshotDelta', () => {
   it('returns full snapshot when prev is empty or forceFull is true', () => {
@@ -45,5 +49,29 @@ describe('browser-agent buildAriaSnapshotDelta', () => {
     assert.equal(res.mode, 'full');
     assert.equal(res.text, next);
     assert.equal(res.savedChars, 0);
+  });
+});
+
+describe('browser-agent extract & xxhash helpers', () => {
+  it('converts HTML into reader text and GFM markdown', async () => {
+    const html = `<!doctype html><html><head><title>Demo Article</title></head>
+      <body><article><h1>Hello World</h1><p>This is a meaningful article body with enough words to pass readability extraction cleanly.</p>
+      <table><thead><tr><th>Col</th></tr></thead><tbody><tr><td>Val</td></tr></tbody></table></article></body></html>`;
+    const reader = await convertHtmlForExtract(html, 'https://example.com/post', 'reader', 5000);
+    assert.match(reader.content, /meaningful article body/i);
+    assert.equal(reader.truncated, false);
+
+    const md = await convertHtmlForExtract(html, 'https://example.com/post', 'markdown', 5000);
+    assert.match(md.content, /meaningful article body/i);
+    assert.match(md.content, /\|\s*Col\s*\|/);
+  });
+
+  it('hashes identical frame buffers identically with xxhash-wasm', async () => {
+    const a = await computeFrameHashHex(Buffer.from('frame-bytes-123'));
+    const b = await computeFrameHashHex(Buffer.from('frame-bytes-123'));
+    const c = await computeFrameHashHex(Buffer.from('frame-bytes-456'));
+    assert.ok(a && typeof a === 'string');
+    assert.equal(a, b);
+    assert.notEqual(a, c);
   });
 });

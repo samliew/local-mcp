@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { CloudflareManager } from '../../src/shared/cloudflare-manager.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Creates a mock ChildProcess EventEmitter with stdout/stderr PassThrough streams.
@@ -31,8 +31,8 @@ function createMockChild(opts = {}) {
   return child;
 }
 
-test('CloudflareManager.resolveBinary prefers binDir, then absolute path, then fallback', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cf-resolve-'));
+test('CloudflareManager.resolveBinary prefers binDir, then absolute path, then fallback', async (t) => {
+  const tempDir = await createTempDir('lmcp-cf-resolve-', t);
   try {
     const exeName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
     const binPath = path.join(tempDir, exeName);
@@ -52,8 +52,8 @@ test('CloudflareManager.resolveBinary prefers binDir, then absolute path, then f
   }
 });
 
-test('CloudflareManager.ensureBinary downloads, verifies SHA-256, and deduplicates concurrent calls', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cf-dl-'));
+test('CloudflareManager.ensureBinary downloads, verifies SHA-256, and deduplicates concurrent calls', async (t) => {
+  const tempDir = await createTempDir('lmcp-cf-dl-', t);
   try {
     const payload = Buffer.from('mock-cloudflared-binary');
     const sha256 = crypto.createHash('sha256').update(payload).digest('hex');
@@ -103,8 +103,8 @@ test('CloudflareManager.ensureBinary downloads, verifies SHA-256, and deduplicat
   }
 });
 
-test('CloudflareManager.ensureBinary rejects on SHA-256 mismatch and metadata failure', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cf-bad-'));
+test('CloudflareManager.ensureBinary rejects on SHA-256 mismatch and metadata failure', async (t) => {
+  const tempDir = await createTempDir('lmcp-cf-bad-', t);
   try {
     const assetMap = /** @type {Record<string, string>} */ ({
       'win32:x64': 'cloudflared-windows-amd64.exe',

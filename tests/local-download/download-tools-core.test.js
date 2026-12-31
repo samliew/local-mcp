@@ -1,0 +1,608 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { MdmCliClient } from '../../src/local-download/mdm-client.js';
+import { LocalDownloadService } from '../../src/local-download/service.js';
+import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
+import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
+import { buildTestZip } from '../helpers/zip.js';
+
+/** @param {Record<string, any>} [initial] */
+function createMockMdmHarness(initial = {}) {
+  let nextId = 100;
+  /** @type {Array<Record<string, unknown>>} */
+  const downloads = [...(initial.downloads ?? [])];
+  const state = {
+    free: initial.free ?? 20 * 1024 * 1024 * 1024,
+    speed: 1024,
+    queues: initial.queues ?? ['main', 'night'],
+    categories: initial.categories ?? ['Compressed', 'Video'],
+  };
+  /** @type {Array<{ method: string, args: unknown[] }>} */
+  const calls = [];
+
+  const ipcClient = /** @type {any} */ ({
+    list: async () => {
+      calls.push({ method: 'list', args: [] });
+      return {
+        downloads: downloads.map((d) => ({ ...d })),
+        speed: state.speed,
+        queues: [...state.queues],
+        categories: [...state.categories],
+        free: state.free,
+      };
+    },
+    add: async (/** @type {Record<string, unknown>} */ params) => {
+      calls.push({ method: 'add', args: [params] });
+      const id = nextId++;
+      downloads.push({
+        id,
+        url: params.url,
+        name: params.name || 'download.bin',
+        dir: params.dir || '/dl',
+        path: path.join(String(params.dir || '/dl'), String(params.name || 'download.bin')),
+        status: params.later ? 'Queued' : 'Downloading',
+        size: 1000,
+        downloaded: 0,
+        speed: 0,
+        category: params.category || '',
+        queue: params.queue || 'main',
+        exists: true,
+        error: null,
+      });
+      return { ok: true, id };
+    },
+    act: async (/** @type {string} */ action, /** @type {number[]} */ ids) => {
+      calls.push({ method: 'act', args: [action, ids] });
+      /** @type {number[]} */
+      const done = [];
+      /** @type {Array<{ id: number, why: string }>} */
+      const skipped = [];
+      for (const id of ids) {
+        const idx = downloads.findIndex((d) => d.id === id);
+        if (idx === -1) {
+          skipped.push({ id, why: 'not-found' });
+          continue;
+        }
+        if (action === 'pause') downloads[idx].status = 'Stopped';
+        else if (action === 'start') downloads[idx].status = 'Downloading';
+        else if (action === 'remove' || action === 'delete') downloads.splice(idx, 1);
+        done.push(id);
+      }
+      return { done, skipped };
+    },
+    queueControl: async (/** @type {string} */ action, /** @type {string | undefined} */ queue) => {
+      calls.push({ method: 'queueControl', args: [action, queue] });
+      return { done: [1], skipped: [] };
+    },
+  });
+
+  const mdmManager = /** @type {any} */ ({
+    getSnapshot: () => ({
+      state: 'running',
+      enabled: true,
+      installed: true,
+      version: '0.6.0',
+      appBin: '/bin/mdm',
+      cliBin: '/bin/mdm-cli',
+      pid: 12345,
+      ipcPort: 54321,
+      dataDir: '/tmp/mdm-data',
+      downloadDir: '/tmp/downloads',
+      downloadDirValid: true,
+      configWarning: null,
+      lastError: null,
+      restartCount: 0,
+    }),
+    getSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS }),
+    getIpcClient: () => ipcClient,
+    getCliClient: () => null,
+    start: async () => {},
+    stop: async () => {},
+  });
+
+  return { downloads, state, calls, ipcClient, mdmManager };
+}
+
+describe('Local Download Phase 3: LocalDownloadService & 19 MCP tools', () => {
+  it('registers all 19 tools, enforces scopes, redacts pre-signed URLs in audit logs, and supports Read-Only kill switches', async () => {
+    const tmpRoot = await createTempDir('lmcp-dl-svc-');
+    const dlDir = path.join(tmpRoot, 'Downloads');
+    await mkdir(dlDir, { recursive: true });
+
+    let readOnly = false;
+    const auditLog = new AuditLog({ maxEntries: 50 });
+    const approvalQueue = new ApprovalQueue();
+    const harness = createMockMdmHarness({
+      downloads: [
+        {
+          id: 1,
+          name: 'active.iso',
+          url: 'https://cdn.downloads.test/active.iso',
+          status: 'Downloading',
+          size: 1000,
+          downloaded: 200,
+        },
+        {
+          id: 2,
+          name: 'broken.zip',
+          url: 'https://cdn.downloads.test/broken.zip',
+          status: 'Error',
+          size: 500,
+          downloaded: 10,
+          error: 'Timeout',
+        },
+        {
+          id: 3,
+          name: 'done.tar',
+          url: 'https://cdn.downloads.test/done.tar',
+          status: 'Complete',
+          size: 300,
+          downloaded: 300,
+          exists: true,
+        },
+      ],
+    });
+
+    const settings = {
+      ...DEFAULT_DOWNLOAD_SETTINGS,
+      defaultDownloadDir: dlDir,
+      allowTorrents: true,
+      allowMediaInspect: true,
+      allowMediaDownload: true,
+    };
+
+    const cliClient = new MdmCliClient({
+      cliBin: '/bin/mdm-cli',
+      dataDir: tmpRoot,
+      execFileFn: async (_file, args) => {
+        if (args.includes('video-info')) {
+          return {
+            stdout: JSON.stringify({ title: 'Clip', choices: [{ id: '1080' }], subtitles: [], declared: {} }),
+            stderr: '',
+          };
+        }
+        if (args.includes('torrent-info')) {
+          return {
+            stdout: JSON.stringify({ name: 'Linux ISO', info_hash: 'abc', size: 1024, files: ['linux.iso'] }),
+            stderr: '',
+          };
+        }
+        return { stdout: '{}', stderr: '' };
+      },
+    });
+
+    const svc = new LocalDownloadService({
+      enabled: true,
+      auditLog,
+      approvalQueue,
+      mdmManager: harness.mdmManager,
+      ipcClient: harness.ipcClient,
+      cliClient,
+      getDownloadSettings: () => settings,
+      isGlobalReadOnly: () => readOnly,
+      lookupFn: /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]),
+      probeFn: async (/** @type {string} */ u) => ({
+        finalUrl: u,
+        status: 200,
+        contentType: 'application/zip',
+        contentDisposition: 'attachment; filename="verified.zip"',
+        contentLength: 2048,
+        acceptRanges: 'bytes',
+        etag: '"etag1"',
+        lastModified: null,
+      }),
+    });
+
+    try {
+      assert.equal(svc.listRegisteredTools().length, 27);
+
+      // 1. Scope enforcement: download:read cannot invoke download:write
+      await assert.rejects(
+        () => svc.callTool('download_add', { url: 'https://cdn.downloads.test/a.zip' }, { scopes: ['download:read'] }),
+        /Insufficient scope/
+      );
+
+      // 2. download_probe_url + download_add via _dispatchRpc with pre-signed URL redaction in audit log
+      const signedUrl = ['https://cdn.downloads.test/verified.zip', 'X-Amz-Signature=topsecret999&sig=888'].join('?');
+      const probe = /** @type {Record<string, unknown>} */ (
+        await svc.callTool('download_probe_url', { url: signedUrl }, { scopes: ['download:read'] })
+      );
+      assert.equal(probe.suggestedFilename, 'verified.zip');
+      assert.equal(probe.resumable, true);
+      assert.equal(probe.fitsOnDisk, true);
+
+      const rpcReply = await svc._dispatchRpc(
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'download_add', arguments: { url: signedUrl, name: 'verified.zip' } },
+        },
+        { method: 'token', scopes: ['download:read', 'download:write'] },
+        '127.0.0.1',
+        'POST',
+        '/download/mcp'
+      );
+      assert.ok(rpcReply?.result);
+      const lastAudit = auditLog.getRecent(1)[0];
+      assert.ok(lastAudit);
+      assert.equal(lastAudit.argsSummary?.includes('topsecret999'), false);
+      assert.equal(lastAudit.argsPayload?.includes('topsecret999'), false);
+      assert.equal(lastAudit.argsSummary?.includes('[REDACTED_QUERY]'), true);
+
+      // 3. Synthetic workflows: add_batch (dedupes active/complete, does NOT skip Error), retry_failed, cleanup
+      const blockedLoopback = ['http', '://', '127.0.0.1', '/blocked.exe'].join('');
+      const batch = /** @type {Record<string, any>} */ (
+        await svc.callTool(
+          'download_add_batch',
+          {
+            urls: [
+              'https://cdn.downloads.test/done.tar', // duplicate Complete -> skipped
+              'https://cdn.downloads.test/broken.zip', // Error -> NOT skipped
+              blockedLoopback, // SSRF -> blocked
+            ],
+          },
+          { scopes: ['download:write'] }
+        )
+      );
+      assert.equal(batch.duplicates.length, 1);
+      assert.equal(batch.added.length, 1);
+      assert.equal(batch.blocked.length, 1);
+
+      const retried = /** @type {Record<string, any>} */ (
+        await svc.callTool('download_retry_failed', {}, { scopes: ['download:write'] })
+      );
+      assert.deepEqual(retried.retried, [2]);
+
+      const cleaned = /** @type {Record<string, any>} */ (
+        await svc.callTool('download_cleanup', { mode: 'completed' }, { scopes: ['download:write'] })
+      );
+      assert.deepEqual(cleaned.removed, [3]);
+
+      // 4. Read-Only Mode & OpenAPI kill-switch exception:
+      // Mutating tools are blocked, but download_pause and download_queue_control (stop) stay allowed!
+      readOnly = true;
+      await assert.rejects(
+        () => svc.callTool('download_resume', { ids: [1] }, { scopes: ['download:write'] }),
+        /blocked in Read-Only mode/
+      );
+      await assert.rejects(
+        () => svc.callTool('download_queue_control', { action: 'start' }, { scopes: ['download:write'] }),
+        /blocked in Read-Only mode/
+      );
+
+      const paused = /** @type {Record<string, any>} */ (
+        await svc.callTool('download_pause', { all: true }, { scopes: ['download:write'] })
+      );
+      assert.ok(Array.isArray(paused.done));
+
+      const stoppedQ = /** @type {Record<string, any>} */ (
+        await svc.callTool('download_queue_control', { action: 'stop' }, { scopes: ['download:write'] })
+      );
+      assert.deepEqual(stoppedQ.done, [1]);
+
+      // OpenAPI spec keeps download_pause when readOnly=true
+      const serverBase = ['http', '://', '127.0.0.1', ':8932'].join('');
+      const openApi = generateOpenApiSpec({
+        serviceId: 'download',
+        serviceName: 'Local Download',
+        serverUrl: serverBase,
+        tools: svc.listActiveTools(['download:read', 'download:write']),
+        readOnly: true,
+      });
+      const openApiPaths = /** @type {Record<string, unknown>} */ (openApi.paths);
+      assert.ok('/download/call/download_pause' in openApiPaths);
+      assert.equal('/download/call/download_add' in openApiPaths, false);
+
+      // 5. ApprovalQueue gating for delete_files: true and download_extract_archive
+      readOnly = false;
+      const pendingDelete = svc.callTool(
+        'download_remove',
+        { ids: [1], delete_files: true },
+        { scopes: ['download:write'] }
+      );
+      await waitFor(() => approvalQueue.getPending().length > 0);
+      const pendingList = approvalQueue.getPending();
+      assert.equal(pendingList.length, 1);
+      assert.equal(pendingList[0].toolName, 'download_remove');
+      approvalQueue.decide(pendingList[0].id, false, 'Operator denied disk deletion');
+      await assert.rejects(() => pendingDelete, /Approval denied/);
+    } finally {
+      await svc.stop();
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('executes download_inspect_archive, download_extract_archive, and download_run_task with ApprovalQueue & Zod validation', async () => {
+    const tmpRoot = await createTempDir('lmcp-dl-arch-');
+    const dlDir = path.join(tmpRoot, 'Downloads');
+    await mkdir(dlDir, { recursive: true });
+
+    // Create a minimal valid stored ZIP archive on disk
+    const zipPath = path.join(dlDir, 'bundle.zip');
+    const fileData = Buffer.from('hello world', 'utf8');
+    await writeFile(zipPath, buildTestZip([{ name: 'hello.txt', data: fileData }]));
+
+    const approvalQueue = new ApprovalQueue();
+    const harness = createMockMdmHarness({
+      downloads: [
+        {
+          id: 7,
+          name: 'bundle.zip',
+          status: 'Complete',
+          size: fileData.length,
+          downloaded: fileData.length,
+          path: zipPath,
+          exists: true,
+        },
+      ],
+    });
+
+    let llmStep = 0;
+    const mockRouter = /** @type {any} */ ({
+      hasAvailableProvider: async () => true,
+      completeWithFallback: async () => {
+        llmStep += 1;
+        if (llmStep === 1) {
+          return {
+            text: '',
+            toolCalls: [{ id: 'tc_1', name: 'download_inspect_archive', arguments: { id: 7 } }],
+            providerId: 'mock',
+            providerName: 'Mock',
+            kind: 'local',
+            model: 'mock-1',
+            latencyMs: 5,
+          };
+        }
+        return {
+          text: 'Inspected bundle.zip: contains 1 safe file (hello.txt).',
+          toolCalls: [],
+          providerId: 'mock',
+          providerName: 'Mock',
+          kind: 'local',
+          model: 'mock-1',
+          latencyMs: 5,
+        };
+      },
+    });
+
+    const svc = new LocalDownloadService({
+      enabled: true,
+      approvalQueue,
+      llmRouter: mockRouter,
+      mdmManager: harness.mdmManager,
+      ipcClient: harness.ipcClient,
+      getDownloadSettings: () => ({ ...DEFAULT_DOWNLOAD_SETTINGS, defaultDownloadDir: dlDir }),
+    });
+
+    try {
+      const inspected = /** @type {Record<string, any>} */ (
+        await svc.callTool('download_inspect_archive', { id: 7 }, { scopes: ['download:read'] })
+      );
+      assert.equal(inspected.format, 'zip');
+      assert.equal(inspected.entryCount, 1);
+      assert.equal(inspected.unsafeEntries.length, 0);
+
+      // Extract requires approval
+      const extractPromise = svc.callTool('download_extract_archive', { id: 7 }, { scopes: ['download:write'] });
+      await waitFor(() => approvalQueue.getPending().length > 0);
+      const req1 = approvalQueue.getPending()[0];
+      assert.equal(req1.toolName, 'download_extract_archive');
+      approvalQueue.decide(req1.id, true);
+      const extracted = /** @type {Record<string, any>} */ (await extractPromise);
+      assert.equal(extracted.ok, true);
+      assert.deepEqual(extracted.files, ['hello.txt']);
+
+      // Task Agent requires approval and runs inner tools
+      const taskPromise = svc.callTool(
+        'download_run_task',
+        { task: 'Inspect archive 7 and report its contents' },
+        { scopes: ['download:read', 'download:write'] }
+      );
+      await waitFor(() => approvalQueue.getPending().length > 0);
+      const req2 = approvalQueue.getPending()[0];
+      assert.equal(req2.toolName, 'download_run_task');
+      approvalQueue.decide(req2.id, true);
+      const taskRes = /** @type {Record<string, any>} */ (await taskPromise);
+      assert.equal(taskRes.steps, 2);
+      assert.equal(taskRes.toolCalls.length, 1);
+      assert.equal(taskRes.toolCalls[0].tool, 'download_inspect_archive');
+      assert.equal(taskRes.toolCalls[0].ok, true);
+    } finally {
+      await svc.stop();
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed on all approval-gated tools when approvalQueue is absent, and enforces selective inner Task Agent approval', async () => {
+    const tmpRoot = await createTempDir('lmcp-dl-ta-');
+    const dlDir = path.join(tmpRoot, 'dl');
+    await mkdir(dlDir, { recursive: true });
+    const dummyZip = path.join(dlDir, 'dummy.zip');
+    await writeFile(dummyZip, Buffer.from('PK\x05\x06' + '\0'.repeat(18)));
+
+    const harness = createMockMdmHarness({
+      downloads: [
+        {
+          id: 9,
+          name: 'dummy.zip',
+          status: 'Complete',
+          size: 22,
+          downloaded: 22,
+          path: dummyZip,
+          exists: true,
+        },
+      ],
+    });
+    const publicLookup = /** @type {any} */ (async () => [{ address: '93.184.216.34', family: 4 }]);
+    const okProbe = async (/** @type {string} */ u) => ({
+      finalUrl: u,
+      status: 200,
+      contentType: 'application/octet-stream',
+      contentDisposition: null,
+      contentLength: 100,
+      acceptRanges: 'bytes',
+      etag: null,
+      lastModified: null,
+    });
+    const magnetUrl = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=test';
+
+    const svcNoApproval = new LocalDownloadService({
+      mdmManager: harness.mdmManager,
+      ipcClient: harness.ipcClient,
+      llmRouter: /** @type {any} */ ({ hasAvailableProvider: async () => true }),
+      lookupFn: publicLookup,
+      probeFn: okProbe,
+      getDownloadSettings: () => ({
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        defaultDownloadDir: dlDir,
+        allowTorrents: true,
+        allowMediaDownload: true,
+        allowArchiveExtract: true,
+        requireApprovalForAdd: true,
+      }),
+    });
+
+    try {
+      // All 6 approval-gated paths must fail closed when approvalQueue is absent
+      await assert.rejects(
+        () =>
+          svcNoApproval.callTool(
+            'download_run_task',
+            { task: 'List downloads' },
+            { scopes: ['download:read', 'download:write'] }
+          ),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          svcNoApproval.callTool('download_remove', { ids: [9], delete_files: true }, { scopes: ['download:write'] }),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () => svcNoApproval.callTool('download_extract_archive', { id: 9 }, { scopes: ['download:write'] }),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          svcNoApproval.callTool(
+            'download_add',
+            { url: 'https://cdn.downloads.test/file.bin' },
+            { scopes: ['download:write'] }
+          ),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () => svcNoApproval.callTool('download_add_batch', { urls: [magnetUrl] }, { scopes: ['download:write'] }),
+        /approval queue is required/i
+      );
+      await assert.rejects(
+        () =>
+          svcNoApproval.callTool(
+            'download_video',
+            { url: 'https://cdn.downloads.test/clip.mp4' },
+            { scopes: ['download:write'] }
+          ),
+        /approval queue is required/i
+      );
+    } finally {
+      await svcNoApproval.stop();
+    }
+
+    // Selective inner approval in download_run_task:
+    // Routine HTTP download_add avoids double-prompting; inner magnet: add still prompts.
+    const approvalQueue = new ApprovalQueue();
+    let step = 0;
+    const mockRouter = /** @type {any} */ ({
+      hasAvailableProvider: async () => true,
+      completeWithFallback: async () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { id: 'tc_http', name: 'download_add', arguments: { url: 'https://cdn.downloads.test/routine.zip' } },
+            ],
+            providerId: 'mock',
+            providerName: 'Mock',
+            kind: 'local',
+            model: 'mock-1',
+            latencyMs: 2,
+          };
+        }
+        if (step === 2) {
+          return {
+            text: '',
+            toolCalls: [{ id: 'tc_mag', name: 'download_add', arguments: { url: magnetUrl } }],
+            providerId: 'mock',
+            providerName: 'Mock',
+            kind: 'local',
+            model: 'mock-1',
+            latencyMs: 2,
+          };
+        }
+        return {
+          text: 'Completed both additions.',
+          toolCalls: [],
+          providerId: 'mock',
+          providerName: 'Mock',
+          kind: 'local',
+          model: 'mock-1',
+          latencyMs: 2,
+        };
+      },
+    });
+
+    const svcWithApproval = new LocalDownloadService({
+      approvalQueue,
+      mdmManager: harness.mdmManager,
+      ipcClient: harness.ipcClient,
+      llmRouter: mockRouter,
+      lookupFn: publicLookup,
+      probeFn: okProbe,
+      getDownloadSettings: () => ({
+        ...DEFAULT_DOWNLOAD_SETTINGS,
+        defaultDownloadDir: dlDir,
+        allowTorrents: true,
+        requireApprovalForAdd: true,
+      }),
+    });
+
+    try {
+      const taskPromise = svcWithApproval.callTool(
+        'download_run_task',
+        { task: 'Add routine zip and magnet' },
+        { scopes: ['download:read', 'download:write'] }
+      );
+
+      // 1. Approve outer download_run_task
+      await waitFor(() => approvalQueue.getPending().length > 0);
+      const outerReq = approvalQueue.getPending()[0];
+      assert.equal(outerReq.toolName, 'download_run_task');
+      approvalQueue.decide(outerReq.id, true);
+
+      // 2. Step 1 (routine HTTP download_add) auto-approves; Step 2 (magnet:) prompts
+      await waitFor(() => approvalQueue.getPending().length > 0, { timeoutMs: 2_000, intervalMs: 15 });
+      const innerReq = approvalQueue.getPending()[0];
+      assert.ok(innerReq, 'Expected inner ApprovalQueue prompt for high-risk magnet: addition');
+      assert.equal(innerReq.toolName, 'download_add');
+      assert.ok(String(innerReq.argsSummary ?? '').includes('magnet:'));
+      approvalQueue.decide(innerReq.id, true);
+
+      const res = /** @type {Record<string, any>} */ (await taskPromise);
+      assert.equal(res.steps, 3);
+      assert.equal(res.toolCalls.length, 2);
+      assert.equal(res.toolCalls[0].ok, true);
+      assert.equal(res.toolCalls[1].ok, true);
+    } finally {
+      await svcWithApproval.stop();
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

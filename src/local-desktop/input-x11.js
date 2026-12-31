@@ -83,6 +83,7 @@ export function resolveX11Keysym(key) {
 
 /**
  * @typedef {Object} X11NativeBindings
+ * @property {() => void} [dispose]
  * @property {() => { x: number, y: number, width: number, height: number }} queryPointer
  * @property {(x: number, y: number) => void} fakeMotion
  * @property {(button: number, isPress: boolean) => void} fakeButton
@@ -115,6 +116,7 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
   const XKeysymToKeycode = x11.func('uint8 XKeysymToKeycode(void*, ulong)');
   const XQueryKeymap = x11.func('int XQueryKeymap(void*, uint8*)');
   const XFlush = x11.func('int XFlush(void*)');
+  const XCloseDisplay = x11.func('int XCloseDisplay(void*)');
   const XQueryPointer = x11.func(
     'int XQueryPointer(void*, ulong, _Out_ ulong*, _Out_ ulong*, _Out_ int*, _Out_ int*, _Out_ int*, _Out_ int*, _Out_ uint*)'
   );
@@ -128,8 +130,18 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
   }
   const screen = Number(XDefaultScreen(dpy)) || 0;
   const root = XDefaultRootWindow(dpy);
+  let closed = false;
 
   return {
+    dispose: () => {
+      if (closed) return;
+      closed = true;
+      try {
+        XCloseDisplay(dpy);
+      } catch {
+        // Ignore close errors.
+      }
+    },
     isEscapeKeyDown: () => {
       try {
         const escKc = Number(XKeysymToKeycode(dpy, X11_KEYSYM_MAP.escape));
@@ -231,14 +243,26 @@ export function createX11InputBackend(opts = {}) {
       api.fakeButton(btnNum, phase === 'down');
       api.flush();
     },
-    /** @param {number} notches */
-    async mouseScroll(notches) {
+    /**
+     * @param {number} notches
+     * @param {number} [deltaX=0]
+     */
+    async mouseScroll(notches, deltaX = 0) {
       const api = await ensureBindings();
-      const count = Math.abs(Math.trunc(notches));
-      const btnNum = notches >= 0 ? 4 : 5;
-      for (let i = 0; i < count; i += 1) {
-        api.fakeButton(btnNum, true);
-        api.fakeButton(btnNum, false);
+      const countY = Math.abs(Math.trunc(notches));
+      const btnY = notches >= 0 ? 4 : 5;
+      for (let i = 0; i < countY; i += 1) {
+        api.fakeButton(btnY, true);
+        api.fakeButton(btnY, false);
+      }
+      const countX = Math.abs(Math.trunc(deltaX));
+      if (countX > 0) {
+        // X11 horizontal wheel buttons: 6 = scroll left (deltaX < 0), 7 = scroll right (deltaX > 0).
+        const btnX = deltaX < 0 ? 6 : 7;
+        for (let i = 0; i < countX; i += 1) {
+          api.fakeButton(btnX, true);
+          api.fakeButton(btnX, false);
+        }
       }
       api.flush();
     },

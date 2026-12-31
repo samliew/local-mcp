@@ -134,6 +134,7 @@ async function executeFederatedCall(opts) {
     if (
       !isTargetAllowedForCaller(freshConn, ctx, {
         enforceRemoteTargetOptIn: Boolean(isEnforceRemoteTargetOptIn?.()),
+        defaultAllow: false,
       })
     ) {
       throw new Error(`Federated MCP connection "${connectionId}" is no longer enabled for Remote MCP access.`);
@@ -175,8 +176,16 @@ async function executeFederatedCall(opts) {
  * }} deps
  */
 export function createMcpFederationTools(deps) {
-  const { getStore, getFederation, getRateLimiter, isEffectiveReadOnly, requireApproval, onApiCall, onWriteBlocked } =
-    deps;
+  const {
+    getStore,
+    getFederation,
+    getRateLimiter,
+    isEffectiveReadOnly,
+    isEnforceRemoteTargetOptIn,
+    requireApproval,
+    onApiCall,
+    onWriteBlocked,
+  } = deps;
 
   return [
     {
@@ -344,7 +353,7 @@ export function createMcpFederationTools(deps) {
         const cached = fed ? fed.getDiscoveredTools(connectionId) : [];
         const targetMeta = cached.find((t) => t.upstreamName === toolName);
         const isUpstreamReadOnly = Boolean(targetMeta?.effectiveReadOnly === true);
-        const callerScopes = /** @type {string[] | undefined} */ (ctx?.authContext?.scopes);
+        const callerScopes = /** @type {string[] | undefined} */ (ctx?.scopes ?? ctx?.authContext?.scopes);
         if (Array.isArray(callerScopes) && callerScopes.length > 0 && !callerScopes.includes('*')) {
           const hasRead = callerScopes.includes('connector:read');
           const hasWrite = callerScopes.includes('connector:write');
@@ -365,6 +374,7 @@ export function createMcpFederationTools(deps) {
           getFederation,
           getRateLimiter,
           isEffectiveReadOnly,
+          isEnforceRemoteTargetOptIn,
           requireApproval,
           onApiCall,
           onWriteBlocked,
@@ -390,8 +400,16 @@ export function createMcpFederationTools(deps) {
  * }} deps
  */
 export function buildProjectedMcpTools(deps) {
-  const { getStore, getFederation, getRateLimiter, isEffectiveReadOnly, requireApproval, onApiCall, onWriteBlocked } =
-    deps;
+  const {
+    getStore,
+    getFederation,
+    getRateLimiter,
+    isEffectiveReadOnly,
+    isEnforceRemoteTargetOptIn,
+    requireApproval,
+    onApiCall,
+    onWriteBlocked,
+  } = deps;
   const projected = getFederation().getProjectedTools();
   return projected.map(({ connection, tool }) => {
     const isReadOnly = tool.effectiveReadOnly;
@@ -431,6 +449,7 @@ export function buildProjectedMcpTools(deps) {
           getFederation,
           getRateLimiter,
           isEffectiveReadOnly,
+          isEnforceRemoteTargetOptIn,
           requireApproval,
           onApiCall,
           onWriteBlocked,

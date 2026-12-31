@@ -1,9 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import { buildPlaywrightArgs, launchLocalChromeForCdp } from '../../src/local-browser/playwright-manager.js';
 import {
   createNamedProfile,
@@ -53,69 +53,57 @@ describe('named per-engine profiles', () => {
     assert.throws(() => resolveStorageStatePath(base, 'chrome', '../../secret'), /Invalid profile name/);
   });
 
-  it('creates, lists, and deletes named profiles while refusing to delete default', async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-prof-'));
-    try {
-      const dir = await createNamedProfile(tmp, 'chrome', 'client-a');
-      assert.equal(dir, path.join(tmp, 'profiles', 'chrome', 'client-a'));
-      const list = await listNamedProfiles(tmp, 'chrome');
-      assert.ok(list.some((p) => p.name === 'default'));
-      assert.ok(list.some((p) => p.name === 'client-a' && p.exists));
-      await assert.rejects(() => deleteNamedProfile(tmp, 'chrome', 'default'), /Cannot delete the default/);
-      assert.equal(await deleteNamedProfile(tmp, 'chrome', 'client-a'), true);
-      assert.equal(await deleteNamedProfile(tmp, 'chrome', 'client-a'), false);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+  it('creates, lists, and deletes named profiles while refusing to delete default', async (t) => {
+    const tmp = await createTempDir('lmcp-prof-', t);
+    const dir = await createNamedProfile(tmp, 'chrome', 'client-a');
+    assert.equal(dir, path.join(tmp, 'profiles', 'chrome', 'client-a'));
+    const list = await listNamedProfiles(tmp, 'chrome');
+    assert.ok(list.some((p) => p.name === 'default'));
+    assert.ok(list.some((p) => p.name === 'client-a' && p.exists));
+    await assert.rejects(() => deleteNamedProfile(tmp, 'chrome', 'default'), /Cannot delete the default/);
+    assert.equal(await deleteNamedProfile(tmp, 'chrome', 'client-a'), true);
+    assert.equal(await deleteNamedProfile(tmp, 'chrome', 'client-a'), false);
   });
 });
 
 describe('storageState confinement & Secret Guard', () => {
-  it('writes 0o600 storageState JSON, reads, lists, deletes, and guards paths', async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-state-'));
-    try {
-      const filePath = await writeStorageState(tmp, 'chrome', 'auth-demo', {
-        cookies: [{ name: 'sid', value: 'redacted-test' }],
-        origins: [],
-      });
-      if (process.platform !== 'win32') {
-        const st = await stat(filePath);
-        assert.equal(st.mode & 0o777, 0o600);
-      }
-      assert.deepEqual(await listStorageStates(tmp, 'chrome'), ['auth-demo']);
-      const parsed = await readStorageState(tmp, 'chrome', 'auth-demo');
-      assert.ok(Array.isArray(parsed.cookies));
-      assert.equal(isStorageStateProtectedPath(filePath), true);
-      assert.equal(checkSecretGuard('profiles/chrome/states/auth-demo.json').blocked, true);
-      assert.equal(await deleteStorageState(tmp, 'chrome', 'auth-demo'), true);
-      assert.equal(await deleteStorageState(tmp, 'chrome', 'auth-demo'), false);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
+  it('writes 0o600 storageState JSON, reads, lists, deletes, and guards paths', async (t) => {
+    const tmp = await createTempDir('lmcp-state-', t);
+    const filePath = await writeStorageState(tmp, 'chrome', 'auth-demo', {
+      cookies: [{ name: 'sid', value: 'redacted-test' }],
+      origins: [],
+    });
+    if (process.platform !== 'win32') {
+      const st = await stat(filePath);
+      assert.equal(st.mode & 0o777, 0o600);
     }
+    assert.deepEqual(await listStorageStates(tmp, 'chrome'), ['auth-demo']);
+    const parsed = await readStorageState(tmp, 'chrome', 'auth-demo');
+    assert.ok(Array.isArray(parsed.cookies));
+    assert.equal(isStorageStateProtectedPath(filePath), true);
+    assert.equal(checkSecretGuard('profiles/chrome/states/auth-demo.json').blocked, true);
+    assert.equal(await deleteStorageState(tmp, 'chrome', 'auth-demo'), true);
+    assert.equal(await deleteStorageState(tmp, 'chrome', 'auth-demo'), false);
   });
 
-  it('rejects symbolic links in storageState read/write and profile deletion', async () => {
+  it('rejects symbolic links in storageState read/write and profile deletion', async (t) => {
     if (process.platform === 'win32') return;
-    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-sym-'));
-    try {
-      const outsideFile = path.join(tmp, 'outside.json');
-      await writeFile(outsideFile, JSON.stringify({ secret: true }), 'utf8');
-      const statePath = resolveStorageStatePath(tmp, 'chrome', 'sym-state');
-      const { mkdir } = await import('node:fs/promises');
-      await mkdir(path.dirname(statePath), { recursive: true });
-      await symlink(outsideFile, statePath);
-      await assert.rejects(() => readStorageState(tmp, 'chrome', 'sym-state'), /symbolic link/);
-      await assert.rejects(() => writeStorageState(tmp, 'chrome', 'sym-state', { cookies: [] }), /symbolic link/);
+    const tmp = await createTempDir('lmcp-sym-', t);
+    const outsideFile = path.join(tmp, 'outside.json');
+    await writeFile(outsideFile, JSON.stringify({ secret: true }), 'utf8');
+    const statePath = resolveStorageStatePath(tmp, 'chrome', 'sym-state');
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(path.dirname(statePath), { recursive: true });
+    await symlink(outsideFile, statePath);
+    await assert.rejects(() => readStorageState(tmp, 'chrome', 'sym-state'), /symbolic link/);
+    await assert.rejects(() => writeStorageState(tmp, 'chrome', 'sym-state', { cookies: [] }), /symbolic link/);
 
-      const outsideDir = path.join(tmp, 'outside-dir');
-      await mkdir(outsideDir, { recursive: true });
-      const profilePath = resolveNamedProfileDir(tmp, 'chrome', 'sym-prof');
-      await mkdir(path.dirname(profilePath), { recursive: true });
-      await symlink(outsideDir, profilePath);
-      await assert.rejects(() => deleteNamedProfile(tmp, 'chrome', 'sym-prof'), /symbolic link/);
-    } finally {
-      await rm(tmp, { recursive: true, force: true });
-    }
+    const outsideDir = path.join(tmp, 'outside-dir');
+    await mkdir(outsideDir, { recursive: true });
+    const profilePath = resolveNamedProfileDir(tmp, 'chrome', 'sym-prof');
+    await mkdir(path.dirname(profilePath), { recursive: true });
+    await symlink(outsideDir, profilePath);
+    await assert.rejects(() => deleteNamedProfile(tmp, 'chrome', 'sym-prof'), /symbolic link/);
   });
 });
 

@@ -174,6 +174,9 @@ function render(st) {
       const tbody = el('tbody');
       for (const sh of shares) {
         const sid = String(sh.shareId || '');
+        let armed = false;
+        /** @type {ReturnType<typeof setTimeout> | null} */
+        let armTimer = null;
         const revBtn = /** @type {HTMLButtonElement} */ (
           el(
             'button',
@@ -181,25 +184,45 @@ function render(st) {
               type: 'button',
               className: 'sm danger',
               disabled: !canRevoke,
-              onclick: async () => {
-                if (!callServerTool || !sid || !canRevokeShares(currentState)) return;
-                revBtn.disabled = true;
-                try {
-                  await callServerTool('remote_desktop_share_revoke', { shareId: sid });
-                  showToast(`Revoked session ${sid}`);
-                  await refreshState();
-                } catch (err) {
-                  showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
-                } finally {
-                  if (callServerTool !== null && revBtn.isConnected) {
-                    revBtn.disabled = !canRevokeShares(currentState);
-                  }
-                }
-              },
             },
             ['Revoke']
           )
         );
+        const resetArm = () => {
+          armed = false;
+          if (armTimer) {
+            clearTimeout(armTimer);
+            armTimer = null;
+          }
+          if (revBtn.isConnected) {
+            revBtn.textContent = 'Revoke';
+            revBtn.setAttribute('aria-label', `Revoke session ${sid}`);
+          }
+        };
+        revBtn.setAttribute('aria-label', `Revoke session ${sid}`);
+        revBtn.addEventListener('click', async () => {
+          if (!callServerTool || !sid || !canRevokeShares(currentState)) return;
+          if (!armed) {
+            armed = true;
+            revBtn.textContent = 'Confirm Revoke';
+            revBtn.setAttribute('aria-label', `Confirm revoking session ${sid}`);
+            armTimer = setTimeout(resetArm, 4_000);
+            return;
+          }
+          resetArm();
+          revBtn.disabled = true;
+          try {
+            await callServerTool('remote_desktop_share_revoke', { shareId: sid });
+            showToast(`Revoked session ${sid}`);
+            await refreshState();
+          } catch (err) {
+            showToast(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            if (callServerTool !== null && revBtn.isConnected) {
+              revBtn.disabled = !canRevokeShares(currentState);
+            }
+          }
+        });
         tbody.appendChild(
           el('tr', {}, [
             el('td', {}, [String(sh.name || 'Guest')]),
@@ -210,8 +233,8 @@ function render(st) {
         );
       }
       sharesWrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Active remote sessions' }, [
+          el('table', { 'aria-label': 'Active remote sessions' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Guest']),
@@ -283,7 +306,6 @@ let autoRefreshHandle = null;
 
 connectApp({
   name: 'Local Desktop & Remote Access',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {DesktopState} */ (data);

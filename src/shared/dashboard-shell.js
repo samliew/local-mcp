@@ -1,8 +1,5 @@
 // @ts-check
 import { getVersionedAssetUrl } from './static-assets.js';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { escapeHtml } from './audit-formatter.js';
 import {
   getCommandPaletteClientScript,
@@ -11,18 +8,9 @@ import {
 } from './dashboard-command-palette.js';
 import { ICONS } from './dashboard-icons.js';
 
-export { escapeHtml };
+import { PACKAGE_VERSION } from './version.js';
 
-const SHELL_PKG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
-let cachedShellPackageVersion = '0.0.0';
-try {
-  const parsedPkg = JSON.parse(readFileSync(SHELL_PKG_PATH, 'utf8'));
-  if (typeof parsedPkg?.version === 'string' && parsedPkg.version.trim()) {
-    cachedShellPackageVersion = parsedPkg.version.trim();
-  }
-} catch {
-  // Fallback to 0.0.0.
-}
+export { escapeHtml };
 
 /**
  * Shared HTML shell for the unified `local-mcp` loopback dashboard.
@@ -104,6 +92,36 @@ export function buildServiceNavItems(services, paused = false) {
       };
     }),
   ];
+}
+
+/**
+ * @param {string} version
+ * @returns {string}
+ */
+function buildDashboardFooterHtml(version) {
+  return `<footer class="dashboard-footer">
+      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
+        <span>Local MCP v${escapeHtml(version)}</span>
+        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
+      </a>
+    </footer>`;
+}
+
+const CACHED_DEFAULT_FOOTER_HTML = buildDashboardFooterHtml(PACKAGE_VERSION);
+
+/**
+ * Renders the shared, reusable Local MCP page footer with the startup-cached
+ * package version from `package.json` unless explicitly overridden.
+ *
+ * @param {{ version?: string }} [options]
+ * @returns {string}
+ */
+export function renderDashboardFooterHtml(options = {}) {
+  const customVersion = typeof options?.version === 'string' ? options.version.trim() : '';
+  if (!customVersion || customVersion === PACKAGE_VERSION) {
+    return CACHED_DEFAULT_FOOTER_HTML;
+  }
+  return buildDashboardFooterHtml(customVersion);
 }
 
 /**
@@ -224,12 +242,7 @@ export function renderDashboardShell(options) {
       ${options.bodyHtml}
       </main>
     </div>
-    <footer class="dashboard-footer">
-      <a href="/hub?tab=system" class="footer-version-link" id="shell-version-link" data-tooltip="View runtime info and software updates">
-        <span>Local MCP v${escapeHtml(options.version || cachedShellPackageVersion)}</span>
-        <span id="shell-update-dot" class="footer-update-dot hidden" role="img" aria-label="Update available"></span>
-      </a>
-    </footer>
+    ${renderDashboardFooterHtml({ version: options.version })}
   </div>
   <dialog id="lmcp-mobile-nav-dialog" class="lmcp-section-drawer" aria-modal="true" aria-labelledby="lmcp-mobile-nav-title">
     <div class="lmcp-section-drawer-header">

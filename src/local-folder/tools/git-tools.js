@@ -1,10 +1,92 @@
 // @ts-check
 import { execFile, spawn } from 'node:child_process';
+import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { processRegistry } from '../../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
+
+/**
+ * Throws if a mounted folder is configured as read-only.
+ *
+ * @param {{ name: string, readOnly?: boolean }} mount
+ * @param {string} toolName
+ */
+function assertMountWritable(mount, toolName) {
+  if (mount.readOnly) {
+    throw new Error(`Mount "${mount.name}" is read-only. ${toolName} is blocked.`);
+  }
+}
+
+/**
+ * Validates a patch header target path for traversal, drive letters, backslashes, and Secret Guard.
+ *
+ * @param {string} rawTarget
+ * @param {boolean} sgEnabled
+ * @param {boolean} [shellEnabled=false]
+ */
+function validatePatchTargetPath(rawTarget, sgEnabled, shellEnabled = false) {
+  const noTimestamp = rawTarget.split('\t', 1)[0] ?? '';
+  const target = unquoteGitPath(noTimestamp);
+  if (!target || target === '/dev/null') return;
+  if (
+    target.includes('\\') ||
+    /^[A-Za-z]:/.test(target) ||
+    target.startsWith('/') ||
+    target === '..' ||
+    target.startsWith('../') ||
+    target.includes('/../') ||
+    target.endsWith('/..')
+  ) {
+    throw new Error(`Patch target "${target}" escapes repository root.`);
+  }
+  const guard = checkSecretGuard(target, { isWrite: true, shellEnabled, enabled: sgEnabled });
+  if (guard.blocked) {
+    throw new Error(guard.reason || 'Secret Guard blocked git_diff_apply on sensitive path.');
+  }
+}
+
+/**
+ * Validates unified diff headers for symlink modes, renames/copies, traversal, and Secret Guard paths.
+ *
+ * @param {string} patch
+ * @param {boolean} sgEnabled
+ * @param {boolean} [shellEnabled=false]
+ */
+function validatePatchSafety(patch, sgEnabled, shellEnabled = false) {
+  for (const line of patch.split(/\r?\n/)) {
+    if (
+      /^(?:new file mode|old mode|new mode|deleted file mode)\s+120000\b/.test(line) ||
+      /^index\s+[0-9a-f]+\.\.[0-9a-f]+\s+120000\b/.test(line)
+    ) {
+      throw new Error('Patch containing symlink mode 120000 is blocked.');
+    }
+    const headerMatch = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
+    if (headerMatch) {
+      validatePatchTargetPath(headerMatch[1], sgEnabled, shellEnabled);
+      continue;
+    }
+    const renameCopyMatch = /^(?:rename from|rename to|copy from|copy to)\s+(.+)$/.exec(line);
+    if (renameCopyMatch) {
+      validatePatchTargetPath(renameCopyMatch[1], sgEnabled, shellEnabled);
+      continue;
+    }
+    if (line.startsWith('diff --git ')) {
+      const quoted = /^diff --git "(?:a\/)?(.+?)" "(?:b\/)?(.+?)"$/.exec(line);
+      if (quoted) {
+        validatePatchTargetPath(`"${quoted[1]}"`, sgEnabled, shellEnabled);
+        validatePatchTargetPath(`"${quoted[2]}"`, sgEnabled, shellEnabled);
+      } else {
+        const unquoted = /^diff --git a\/(.+?) b\/(.+?)$/.exec(line);
+        if (unquoted) {
+          validatePatchTargetPath(unquoted[1], sgEnabled, shellEnabled);
+          validatePatchTargetPath(unquoted[2], sgEnabled, shellEnabled);
+        }
+      }
+    }
+  }
+}
 
 /**
  * Executes a read-only `git` command in a mounted folder using `shell: false`.
@@ -555,13 +637,23 @@ export function createGitTools() {
         if (sec.readOnly) throw new Error('Read-Only Mode is active. git_stage is blocked.');
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        assertMountWritable(mount, 'git_stage');
         const safePaths = await resolveSafeGitPaths(mount.name, args.paths, ctx, sgEnabled, 'git_stage');
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('git_stage', `${mount.name}: ${safePaths.join(', ')}`, {
-            scopeKey: `git_write:${mount.name}`,
-          });
-          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_stage.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'git_stage',
+          summary: `${mount.name}: ${safePaths.join(', ')}`,
+          opts: { scopeKey: `git_write:${mount.name}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: async () => {
+            const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
+            assertMountWritable(liveMount, 'git_stage');
+            const liveSg = ctx.getSecurity().secretGuardEnabled !== false;
+            if (liveSg && safePaths.some((p) => checkSecretGuard(p).blocked)) {
+              throw new Error('Secret Guard blocked git_stage after approval.');
+            }
+          },
+        });
         await runGit(absPath, ['add', '--', ...safePaths], ctx.signal);
         return { ok: true, mount: mount.name, staged: safePaths };
       },
@@ -585,13 +677,23 @@ export function createGitTools() {
         if (sec.readOnly) throw new Error('Read-Only Mode is active. git_unstage is blocked.');
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        assertMountWritable(mount, 'git_unstage');
         const safePaths = await resolveSafeGitPaths(mount.name, args.paths, ctx, sgEnabled, 'git_unstage');
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('git_unstage', `${mount.name}: ${safePaths.join(', ')}`, {
-            scopeKey: `git_write:${mount.name}`,
-          });
-          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_unstage.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'git_unstage',
+          summary: `${mount.name}: ${safePaths.join(', ')}`,
+          opts: { scopeKey: `git_write:${mount.name}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: async () => {
+            const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
+            assertMountWritable(liveMount, 'git_unstage');
+            const liveSg = ctx.getSecurity().secretGuardEnabled !== false;
+            if (liveSg && safePaths.some((p) => checkSecretGuard(p).blocked)) {
+              throw new Error('Secret Guard blocked git_unstage after approval.');
+            }
+          },
+        });
         await runGit(absPath, ['restore', '--staged', '--', ...safePaths], ctx.signal);
         return { ok: true, mount: mount.name, unstaged: safePaths };
       },
@@ -614,15 +716,21 @@ export function createGitTools() {
         const sec = ctx.getSecurity();
         if (sec.readOnly) throw new Error('Read-Only Mode is active. git_commit is blocked.');
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        assertMountWritable(mount, 'git_commit');
         const message = String(args.message || '').trim();
         if (!message) throw new Error('Commit message must be non-empty.');
         if (message.length > 4096) throw new Error('Commit message exceeds 4096 characters.');
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('git_commit', `${mount.name}: ${message.slice(0, 120)}`, {
-            scopeKey: `git_write:${mount.name}`,
-          });
-          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_commit.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'git_commit',
+          summary: `${mount.name}: ${message.slice(0, 120)}`,
+          opts: { scopeKey: `git_write:${mount.name}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: async () => {
+            const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
+            assertMountWritable(liveMount, 'git_commit');
+          },
+        });
         const output = await runGit(absPath, ['commit', '-m', message], ctx.signal);
         const sha = (await runGit(absPath, ['rev-parse', '--short', 'HEAD'], ctx.signal)).trim();
         return { ok: true, mount: mount.name, sha, output: output.trim() };
@@ -647,19 +755,23 @@ export function createGitTools() {
         const sec = ctx.getSecurity();
         if (sec.readOnly) throw new Error('Read-Only Mode is active. git_checkout is blocked.');
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        assertMountWritable(mount, 'git_checkout');
         const ref = String(args.ref || '').trim();
         if (!ref || ref.startsWith('-') || ref.includes('..') || ref.includes(':') || !SAFE_BRANCH_NAME_RE.test(ref)) {
           throw new Error(`Invalid git ref "${ref}".`);
         }
         const createBranch = Boolean(args.createBranch);
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval(
-            'git_checkout',
-            `${mount.name}: ${createBranch ? '-b ' : ''}${ref}`,
-            { scopeKey: `git_write:${mount.name}` }
-          );
-          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_checkout.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'git_checkout',
+          summary: `${mount.name}: ${createBranch ? '-b ' : ''}${ref}`,
+          opts: { scopeKey: `git_write:${mount.name}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: async () => {
+            const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
+            assertMountWritable(liveMount, 'git_checkout');
+          },
+        });
         const gitArgs = createBranch ? ['checkout', '-b', ref] : ['checkout', ref, '--'];
         const output = await runGit(absPath, gitArgs, ctx.signal);
         return { ok: true, mount: mount.name, ref, createBranch, output: output.trim() };
@@ -695,12 +807,18 @@ export function createGitTools() {
           const output = await runGit(absPath, ['stash', 'list'], ctx.signal);
           return { ok: true, mount: mount.name, action, output: output.trim() };
         }
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('git_stash', `${mount.name}: stash ${action}`, {
-            scopeKey: `git_write:${mount.name}`,
-          });
-          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_stash.');
-        }
+        assertMountWritable(mount, 'git_stash');
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'git_stash',
+          summary: `${mount.name}: stash ${action}`,
+          opts: { scopeKey: `git_write:${mount.name}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: async () => {
+            const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
+            assertMountWritable(liveMount, 'git_stash');
+          },
+        });
         /** @type {string[]} */
         const gitArgs = ['stash', action];
         if (action === 'push' && typeof args.message === 'string' && args.message.trim()) {
@@ -739,29 +857,29 @@ export function createGitTools() {
         }
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
+        if (!checkOnly) {
+          assertMountWritable(mount, 'git_diff_apply');
+        }
         const patch = String(args.patch || '');
         if (!patch.trim()) throw new Error('Patch content must be non-empty.');
         if (Buffer.byteLength(patch, 'utf8') > MAX_PATCH_BYTES) {
           throw new Error(`Patch exceeds ${MAX_PATCH_BYTES} bytes limit.`);
         }
-        // Inspect patch headers for traversal or Secret Guard targets.
-        for (const line of patch.split(/\r?\n/)) {
-          const m = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
-          if (!m) continue;
-          const target = unquoteGitPath(m[1]);
-          if (target === '/dev/null') continue;
-          if (target.startsWith('/') || target.startsWith('../') || target.includes('/../')) {
-            throw new Error(`Patch target "${target}" escapes repository root.`);
-          }
-          if (sgEnabled && checkSecretGuard(target).blocked) {
-            throw new Error('Secret Guard blocked git_diff_apply on sensitive path.');
-          }
-        }
-        if (!checkOnly && ctx.requestApproval) {
-          const decision = await ctx.requestApproval('git_diff_apply', `${mount.name} (${patch.length} chars)`, {
-            scopeKey: `git_write:${mount.name}`,
+        validatePatchSafety(patch, sgEnabled, Boolean(sec.shellEnabled));
+        if (!checkOnly) {
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'git_diff_apply',
+            summary: `${mount.name} (${patch.length} chars)`,
+            opts: { scopeKey: `git_write:${mount.name}` },
+            getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+            revalidate: async () => {
+              const { mount: liveMount } = await ctx.mounts.resolvePath({ mount: mount.name, path: '' });
+              assertMountWritable(liveMount, 'git_diff_apply');
+              const liveSec = ctx.getSecurity();
+              validatePatchSafety(patch, liveSec.secretGuardEnabled !== false, Boolean(liveSec.shellEnabled));
+            },
           });
-          if (!decision.approved) throw new Error(decision.reason || 'Operator denied git_diff_apply.');
         }
         const gitArgs = checkOnly ? ['apply', '--check', '-'] : ['apply', '-'];
         const output = await runGitWithStdin(absPath, gitArgs, patch, ctx.signal);

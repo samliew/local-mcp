@@ -1,19 +1,19 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
-import os from 'node:os';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { MountWatcherManager } from '../../src/local-folder/mount-watcher.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { IGNORED_DIRS } from '../../src/local-folder/tools/fs-tools.js';
 import { buildResourceUri } from '../../src/local-folder/resources.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * @param {string} prefix
  */
-function makeTempDir(prefix) {
-  return realpathSync.native(mkdtempSync(path.join(os.tmpdir(), prefix)));
+async function makeTempDir(prefix) {
+  return createTempDir(prefix);
 }
 
 /**
@@ -64,8 +64,8 @@ function createMockWatcher() {
 }
 
 test('MountWatcherManager unit: syncMounts subscribes with IGNORED_DIRS and unsubscribes removed mounts', async () => {
-  const dirA = makeTempDir('lmcp-mw-a-');
-  const dirB = makeTempDir('lmcp-mw-b-');
+  const dirA = await makeTempDir('lmcp-mw-a-');
+  const dirB = await makeTempDir('lmcp-mw-b-');
   try {
     let mounts = [{ name: 'a', rootPath: dirA, readOnly: false, addedAt: new Date().toISOString() }];
     const mock = createMockWatcher();
@@ -104,7 +104,7 @@ test('MountWatcherManager unit: syncMounts subscribes with IGNORED_DIRS and unsu
 });
 
 test('MountWatcherManager unit: incremental index updates, Secret Guard, .gitignore reload, overflow, and debounce', async () => {
-  const dir = makeTempDir('lmcp-mw-idx-');
+  const dir = await makeTempDir('lmcp-mw-idx-');
   try {
     writeFileSync(path.join(dir, 'index.js'), 'export const x = 1;\n');
     writeFileSync(path.join(dir, '.gitignore'), '*.log\n');
@@ -191,7 +191,7 @@ test('MountWatcherManager unit: incremental index updates, Secret Guard, .gitign
 });
 
 test('MountWatcherManager unit: falls back cleanly when watcher module is unavailable', async () => {
-  const dir = makeTempDir('lmcp-mw-fb-');
+  const dir = await makeTempDir('lmcp-mw-fb-');
   try {
     const mgr = new MountWatcherManager({
       getMounts: () => [{ name: 'proj', rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
@@ -211,7 +211,7 @@ test('MountWatcherManager unit: falls back cleanly when watcher module is unavai
 });
 
 test('MountWatcherManager real @parcel/watcher: atomic save rename triggers resources/updated and new file triggers list_changed + find_files', async () => {
-  const dir = makeTempDir('lmcp-mw-real-');
+  const dir = await makeTempDir('lmcp-mw-real-');
   const mountName = path.basename(dir);
   const aPath = path.join(dir, 'a.js');
   writeFileSync(aPath, 'export const v = 1;\n');
@@ -294,7 +294,7 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
 });
 
 test('MountWatcherManager unit: concurrent getIndexedFiles decouples caller AbortSignal from shared build', async () => {
-  const dir = makeTempDir('lmcp-mw-abort-');
+  const dir = await makeTempDir('lmcp-mw-abort-');
   try {
     writeFileSync(path.join(dir, 'one.js'), '1');
     writeFileSync(path.join(dir, 'two.js'), '2');
@@ -329,7 +329,7 @@ test('MountWatcherManager unit: concurrent getIndexedFiles decouples caller Abor
 });
 
 test('MountWatcherManager unit: in-flight index invalidation, moved-in directory create, and top-level list_changed', async () => {
-  const dir = makeTempDir('lmcp-mw-race-');
+  const dir = await makeTempDir('lmcp-mw-race-');
   try {
     writeFileSync(path.join(dir, 'root.js'), 'root');
     mkdirSync(path.join(dir, 'nested'), { recursive: true });
@@ -392,7 +392,7 @@ test('MountWatcherManager unit: in-flight index invalidation, moved-in directory
 });
 
 test('MountWatcherManager unit: stopAll prevents queued syncMounts from reopening watchers until restart', async () => {
-  const dir = makeTempDir('lmcp-mw-stop-');
+  const dir = await makeTempDir('lmcp-mw-stop-');
   try {
     const mock = createMockWatcher();
     const mgr = new MountWatcherManager({
@@ -436,7 +436,7 @@ test('MountWatcherManager unit: stopAll prevents queued syncMounts from reopenin
 });
 
 test('LocalFolderService find_files indexed fast path throws Request cancelled on aborted signal', async () => {
-  const dir = makeTempDir('lmcp-mw-find-abort-');
+  const dir = await makeTempDir('lmcp-mw-find-abort-');
   const mountName = path.basename(dir);
   writeFileSync(path.join(dir, 'alpha.js'), 'export const a = 1;\n');
   const mock = createMockWatcher();
@@ -472,7 +472,7 @@ test('LocalFolderService find_files indexed fast path throws Request cancelled o
 });
 
 test('LocalFolderService find_files emits strictly monotonic progress on cold index', async () => {
-  const dir = makeTempDir('lmcp-mw-find-progress-');
+  const dir = await makeTempDir('lmcp-mw-find-progress-');
   const mountName = path.basename(dir);
   for (let i = 0; i < 1100; i += 1) {
     writeFileSync(path.join(dir, `f${i}.txt`), 'x');

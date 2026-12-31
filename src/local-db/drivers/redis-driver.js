@@ -498,6 +498,9 @@ export async function scanRedisKeys(conn, opts = {}) {
   const blockedPrefixes = Array.isArray(conn.blockedKeyPrefixes) ? conn.blockedKeyPrefixes : [];
 
   let cursor = typeof opts.cursor === 'string' && opts.cursor.trim() ? opts.cursor.trim() : '0';
+  if (!/^\d+$/.test(cursor)) {
+    throw new Error(`Invalid Redis SCAN cursor "${cursor}". Expected a non-negative integer string.`);
+  }
   /** @type {string[]} */
   const keys = [];
   const seen = new Set();

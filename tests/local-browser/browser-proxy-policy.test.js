@@ -1,0 +1,481 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { after, before, describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
+import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
+import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
+import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
+import { AuthProxyServer, selectResponseEncoding } from '../../src/local-browser/browser-proxy.js';
+import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
+import { createProxyTestFixture, rawRequest } from './_proxy-test-helper.js';
+
+describe('AuthProxyServer (policy & agent)', () => {
+  /** @type {Awaited<ReturnType<typeof createProxyTestFixture>>} */
+  let fx;
+  /** @type {number} */
+  let upstreamPort;
+  /** @type {number} */
+  let proxyPort;
+  /** @type {import('../../src/shared/rate-limiter.js').RateLimiter} */
+  let rateLimiter;
+  /** @type {import('../../src/shared/audit-log.js').AuditLog} */
+  let auditLog;
+  /** @type {import('../../src/shared/approval-queue.js').ApprovalQueue} */
+  let approvalQueue;
+  /** @type {import('../../src/shared/telemetry.js').TelemetryTracker} */
+  let telemetry;
+  /** @type {import('../../src/local-browser/mcp-transform.js').ScreenshotGallery} */
+  let gallery;
+  /** @type {import('../../src/local-browser/policy-engine.js').ToolPolicyConfig} */
+  let activePolicy;
+  let activeToken = '';
+
+  before(async () => {
+    fx = await createProxyTestFixture();
+    upstreamPort = fx.upstreamPort;
+    proxyPort = fx.proxyPort;
+    rateLimiter = fx.rateLimiter;
+    auditLog = fx.auditLog;
+    approvalQueue = fx.approvalQueue;
+    telemetry = fx.telemetry;
+    gallery = fx.gallery;
+    activePolicy = fx.activePolicy;
+    activeToken = fx.getActiveToken();
+  });
+
+  after(async () => {
+    await fx.close();
+  });
+
+  it('enforces Read-Only Mode, SSRF blocking, interactive approvals, and Brotli/Gzip compression', async () => {
+    // 1. SSRF block on browser_navigate to 127.0.0.1
+    const ssrfRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 101,
+        method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8933/' } },
+      })
+    );
+    assert.equal(ssrfRes.statusCode, 403);
+    assert.equal(JSON.parse(ssrfRes.body).error.code, -32001);
+
+    // 2. Read-Only mode blocks browser_click
+    activePolicy.readOnlyMode = true;
+    const roRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 102,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { ref: 'e1' } },
+      })
+    );
+    assert.equal(roRes.statusCode, 403);
+    assert.match(JSON.parse(roRes.body).error.message, /Read-Only/);
+    activePolicy.readOnlyMode = false;
+
+    // 3. Interactive approval queue holds browser_evaluate until approved
+    activePolicy.approvalEnabled = true;
+    /** @type {string} */
+    let approvalId = '';
+    approvalQueue.once('requested', (item) => {
+      approvalId = item.id;
+      setTimeout(() => approvalQueue.decide(approvalId, true), 25);
+    });
+    const appRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 103,
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { fn: '1+1' } },
+      })
+    );
+    assert.equal(appRes.statusCode, 200);
+    assert.ok(approvalId);
+    activePolicy.approvalEnabled = false;
+
+    // 4. Brotli compression on large JSON responses
+    const compRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?large=1`,
+      { 'content-type': 'application/json', 'accept-encoding': 'gzip, br' },
+      '{}'
+    );
+    assert.equal(compRes.statusCode, 200);
+    assert.equal(compRes.headers['content-encoding'], 'br');
+    const inflated = zlib.brotliDecompressSync(compRes.rawBody).toString('utf8');
+    assert.equal(JSON.parse(inflated).result.tree.length, 4000);
+
+    // 5. Accept-Encoding q=0 respected and 204 No Content never compressed
+    assert.equal(selectResponseEncoding('br;q=0, gzip;q=1'), 'gzip');
+    assert.equal(selectResponseEncoding('br;q=0, gzip;q=0'), null);
+    const noContentRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}?nocontent=1`,
+      { 'content-type': 'application/json', 'accept-encoding': 'br, gzip' },
+      '{}'
+    );
+    assert.equal(noContentRes.statusCode, 204);
+    assert.equal(noContentRes.headers['content-encoding'], undefined);
+    assert.equal(noContentRes.rawBody.length, 0);
+
+    // 6. Batched JSON-RPC SSRF at index 1 blocked with 403
+    const batchSsrf = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify([
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'browser_navigate', arguments: { url: 'http://[::ffff:127.0.0.1]:8933/' } },
+        },
+      ])
+    );
+    assert.equal(batchSsrf.statusCode, 403);
+
+    // 7. Read-Only tools/list filters mutating tools end-to-end
+    activePolicy.readOnlyMode = true;
+    const listRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 201, method: 'tools/list' })
+    );
+    assert.equal(listRes.statusCode, 200);
+    const listParsed = JSON.parse(listRes.body);
+    assert.deepEqual(
+      listParsed.result.tools.map((/** @type {{ name: string }} */ t) => t.name),
+      [
+        'browser_snapshot',
+        'browser_open_monitor',
+        'browser_app_get_state',
+        'browser_app_get_screenshot',
+        'browser_screenshot_diff',
+        'browser_profile_list',
+        'browser_state_list',
+        'browser_state_export',
+        'browser_recipe_list',
+      ]
+    );
+    activePolicy.readOnlyMode = false;
+
+    // 8. Transparent stale-session auto-recovery on 404 "Session not found"
+    await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json' },
+      JSON.stringify({ jsonrpc: '2.0', id: 300, method: 'initialize', params: { protocolVersion: '2025-03-26' } })
+    );
+    const recoveredRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json', 'mcp-session-id': 'stale-session-id' },
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 301,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      })
+    );
+    assert.equal(recoveredRes.statusCode, 200);
+    assert.equal(recoveredRes.headers['mcp-session-id'], 'stale-session-id');
+    assert.equal(telemetry.getSnapshot().sessionsRecovered, 1);
+  });
+
+  it('dynamically exposes browser_run_task in tools/list and streams SSE progress on execution', async (t) => {
+    const tmpDir = await createTempDir('lbm-proxy-agent-', t);
+    let runnerOnline = false;
+    let agentSettings = mergeUserSettings({ agentMaxSteps: 5 }, DEFAULT_USER_SETTINGS);
+    let llmStep = 0;
+
+    const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
+    await secretsStore.load();
+
+    const router = new LlmProviderRouter({
+      getSettings: () => agentSettings,
+      secretsStore,
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:1234/api/v0/models') {
+          if (!runnerOnline) throw new Error('ECONNREFUSED');
+          return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+          llmStep += 1;
+          const toolCalls =
+            llmStep === 1
+              ? [
+                  {
+                    id: 'tc1',
+                    type: 'function',
+                    function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e4' }) },
+                  },
+                ]
+              : [
+                  {
+                    id: 'tc2',
+                    type: 'function',
+                    function: {
+                      name: 'agent_complete',
+                      arguments: JSON.stringify({ summary: 'Clicked button via proxy' }),
+                    },
+                  },
+                ];
+          return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        throw new Error(`ECONNREFUSED ${url}`);
+      },
+    });
+
+    /** @type {import('../../src/local-browser/browser-proxy.js').AuthProxyServer} */
+    // eslint-disable-next-line prefer-const
+    let agentProxy;
+
+    const browserAgent = new BrowserTaskAgent({
+      llmRouter: router,
+      getSettings: () => agentSettings,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5000,
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      approvalQueue,
+      auditLog,
+      screenshotGallery: gallery,
+      telemetry,
+      isPaused: () => agentProxy.isPaused(),
+    });
+
+    agentProxy = new AuthProxyServer({
+      host: '127.0.0.1',
+      listenPort: 0,
+      upstreamPort,
+      getActiveToken: () => activeToken,
+      rateLimiter,
+      auditLog,
+      approvalQueue,
+      screenshotGallery: gallery,
+      telemetry,
+      llmRouter: router,
+      browserAgent,
+      isAgentEnabled: () => agentSettings.agentEnabled,
+      getPolicy: () => activePolicy,
+      getApprovalTimeoutMs: () => 5000,
+    });
+
+    try {
+      const agentProxyPort = await agentProxy.start();
+
+      // 1. Runner offline -> browser_run_task hidden, while zero-LLM browser_batch_steps is available
+      const listOffline = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 500, method: 'tools/list' })
+      );
+      assert.equal(listOffline.statusCode, 200);
+      const offlineToolNames = JSON.parse(listOffline.body).result.tools.map(
+        (/** @type {{ name: string }} */ t) => t.name
+      );
+      assert.equal(offlineToolNames.includes('browser_run_task'), false);
+      assert.equal(offlineToolNames.includes('browser_batch_steps'), true);
+
+      // Zero-LLM browser_batch_steps works even with all LLMs offline
+      const batchCall = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 5001,
+          method: 'tools/call',
+          params: {
+            name: 'browser_batch_steps',
+            arguments: {
+              steps: [
+                { tool: 'browser_snapshot', arguments: {}, parallel: true },
+                { tool: 'browser_click', arguments: { ref: 'e4' }, parallel: true },
+              ],
+            },
+          },
+        })
+      );
+      assert.equal(batchCall.statusCode, 200);
+      assert.equal(JSON.parse(JSON.parse(batchCall.body).result.content[0].text).status, 'completed');
+
+      // 2. Runner online -> browser_run_task dynamically exposed
+      runnerOnline = true;
+      router.invalidateCache();
+      const listOnline = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 501, method: 'tools/list' })
+      );
+      assert.equal(listOnline.statusCode, 200);
+      assert.equal(
+        JSON.parse(listOnline.body).result.tools.some(
+          (/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'
+        ),
+        true
+      );
+
+      // 3. Call browser_run_task with Accept: text/event-stream -> streams progress + final result
+      const runSse = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-session-id': 'client-sess-9',
+        },
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 502,
+          method: 'tools/call',
+          params: {
+            name: 'browser_run_task',
+            arguments: { task: 'Click the submit button' },
+            _meta: { progressToken: 'prog-1' },
+          },
+        })
+      );
+      assert.equal(runSse.statusCode, 200);
+      assert.match(String(runSse.headers['content-type']), /text\/event-stream/);
+      assert.match(runSse.body, /notifications\/progress/);
+      assert.match(runSse.body, /Clicked button via proxy/);
+
+      // 4. Disable lmstudio via per-provider toggle -> browser_run_task hidden again
+      agentSettings = mergeUserSettings({ agentDisabledProviders: ['lmstudio'] }, agentSettings);
+      router.invalidateCache();
+      const listDisabled = await rawRequest(
+        agentProxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json' },
+        JSON.stringify({ jsonrpc: '2.0', id: 503, method: 'tools/list' })
+      );
+      assert.equal(
+        JSON.parse(listDisabled.body).result.tools.some(
+          (/** @type {{ name: string }} */ t) => t.name === 'browser_run_task'
+        ),
+        false
+      );
+
+      // 5. Kill-Switch aborts in-flight browser_run_task upstream Playwright call
+      agentSettings = mergeUserSettings({ agentDisabledProviders: [] }, agentSettings);
+      router.invalidateCache();
+      llmStep = 0;
+
+      // Custom slow upstream just for this check
+      const slowServer = http.createServer((req, res) => {
+        req.resume();
+        if (req.url === '/mcp') {
+          const t = setTimeout(() => {
+            if (!res.writableEnded) res.end('{}');
+          }, 5000);
+          res.on('close', () => clearTimeout(t));
+        }
+      });
+      await new Promise((r) => slowServer.listen(0, '127.0.0.1', () => r(undefined)));
+      const slowAddr = slowServer.address();
+      assert.ok(slowAddr && typeof slowAddr === 'object');
+      /** @type {import('../../src/local-browser/browser-proxy.js').AuthProxyServer} */
+      const slowProxy = new AuthProxyServer({
+        host: '127.0.0.1',
+        listenPort: 0,
+        upstreamPort: slowAddr.port,
+        getActiveToken: () => activeToken,
+        rateLimiter,
+        auditLog,
+        llmRouter: router,
+        browserAgent: new BrowserTaskAgent({
+          llmRouter: router,
+          getSettings: () => agentSettings,
+          getPolicy: () => activePolicy,
+          getApprovalTimeoutMs: () => 5000,
+          getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+          approvalQueue: null,
+          auditLog,
+          screenshotGallery: null,
+          telemetry: null,
+          isPaused: () => slowProxy.isPaused(),
+        }),
+        isAgentEnabled: () => true,
+        getPolicy: () => activePolicy,
+      });
+      try {
+        const spPort = await slowProxy.start();
+        const callPromise = rawRequest(
+          spPort,
+          'POST',
+          `/mcp/${activeToken}`,
+          { 'content-type': 'application/json' },
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 504,
+            method: 'tools/call',
+            params: { name: 'browser_run_task', arguments: { task: 'Check slow page' } },
+          })
+        );
+        await new Promise((r) => setTimeout(r, 40));
+        slowProxy.setPaused(true);
+        const abortedRes = await callPromise;
+        assert.equal(abortedRes.statusCode, 200);
+        const abortedRpc = JSON.parse(abortedRes.body);
+        assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
+
+        // Verify getSyntheticToolsStatus reports all 19 synthetic tools accurately
+        const statusAll = slowProxy.getSyntheticToolsStatus(true);
+        assert.equal(statusAll.length, 19);
+        assert.equal(
+          statusAll.every((t) => t.injected === true),
+          true
+        );
+        const statusNoLlm = slowProxy.getSyntheticToolsStatus(false);
+        const runTaskNoLlm = statusNoLlm.find((t) => t.name === 'browser_run_task');
+        assert.equal(runTaskNoLlm?.injected, false);
+        assert.equal(runTaskNoLlm?.reason, 'No enabled LLM runner or key');
+      } finally {
+        await slowProxy.stop();
+        await new Promise((r) => slowServer.close(() => r(undefined)));
+      }
+    } finally {
+      await agentProxy.stop();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

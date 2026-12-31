@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
@@ -20,6 +19,7 @@ import { runLlmToolLoop } from '../../src/shared/task-agent-runner.js';
 import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
 import { parseResourceUri } from '../../src/local-folder/resources.js';
 import { expandDashboardClientBundles } from '../helpers/dom-harness.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Code Review Hardening Regressions', () => {
   it('blocks non-canonical IPv6 private/loopback/embedded addresses in isPrivateIpv6', () => {
@@ -66,8 +66,8 @@ describe('Code Review Hardening Regressions', () => {
     assert.match(dnsRes ?? '', /timeout/i);
   });
 
-  it('enforces readOnlyMode inside BrowserTaskAgent.runWithReadOnly even when global policy is writable', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-agent-ro-'));
+  it('enforces readOnlyMode inside BrowserTaskAgent.runWithReadOnly even when global policy is writable', async (t) => {
+    const tmpDir = await createTempDir('lmcp-agent-ro-', t);
     try {
       const auditLog = new AuditLog({ logDir: tmpDir });
       const agent = new BrowserTaskAgent(
@@ -110,8 +110,8 @@ describe('Code Review Hardening Regressions', () => {
     }
   });
 
-  it('enforces shellEnabled, readOnly mounts, edit_file line validation, and ReDoS guard in LocalFolderService', async () => {
-    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-folder-hardening-'));
+  it('enforces shellEnabled, readOnly mounts, edit_file line validation, and ReDoS guard in LocalFolderService', async (t) => {
+    const tmpRoot = await createTempDir('lmcp-folder-hardening-', t);
     try {
       const roDir = path.join(tmpRoot, 'ro-mount');
       const rwDir = path.join(tmpRoot, 'rw-mount');
@@ -188,7 +188,7 @@ describe('Code Review Hardening Regressions', () => {
     assert.match(expandDashboardClientBundles(sharedHtml), /res\.result\?\.secret/);
   });
 
-  it('validates {{secret}} startUrl in policy-engine, binary snapshot safety, move_file guards, and overlapping lineEdits', async () => {
+  it('validates {{secret}} startUrl in policy-engine, binary snapshot safety, move_file guards, and overlapping lineEdits', async (t) => {
     const policy = {
       readOnlyMode: false,
       blockInternalUrls: true,
@@ -227,7 +227,7 @@ describe('Code Review Hardening Regressions', () => {
     });
     assert.equal(evaluateToolCallPolicy(ssrfReq, policy).action, 'block');
 
-    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-folder-reg2-'));
+    const tmpRoot = await createTempDir('lmcp-folder-reg2-', t);
     try {
       const rwDir = path.join(tmpRoot, 'rw-mount');
       await mkdir(path.join(rwDir, 'subdir'), { recursive: true });
@@ -320,7 +320,7 @@ describe('Code Review Hardening Regressions', () => {
     }
   });
 
-  it('scrubs password/database/cloud env vars in buildScrubbedEnv and ignores X-Forwarded-Host when tunnel is inactive', async () => {
+  it('scrubs password/database/cloud env vars in buildScrubbedEnv and ignores X-Forwarded-Host when tunnel is inactive', async (t) => {
     const prevPg = process.env.PGPASSWORD;
     const prevDb = process.env.DATABASE_URL;
     process.env.PGPASSWORD = 'secret-pg';
@@ -336,7 +336,7 @@ describe('Code Review Hardening Regressions', () => {
       else process.env.DATABASE_URL = prevDb;
     }
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-origin-'));
+    const tmpDir = await createTempDir('lmcp-oauth-origin-', t);
     try {
       const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
       await keyring.ensure();
@@ -420,10 +420,10 @@ describe('Code Review Hardening Regressions', () => {
     assert.equal(toolMsg.toolCallId, 'tc_1');
   });
 
-  it('rejects empty grantedScopes, blocks custom_cloud SSRF, serializes tool_calls, and handles malformed resource URIs', async () => {
+  it('rejects empty grantedScopes, blocks custom_cloud SSRF, serializes tool_calls, and handles malformed resource URIs', async (t) => {
     assert.throws(() => parseResourceUri('lmcp-folder:///mount/%ZZ'), /Invalid resource URI/);
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-r2-'));
+    const tmpDir = await createTempDir('lmcp-r2-', t);
     try {
       const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
       await keyring.ensure();
@@ -562,9 +562,9 @@ describe('Code Review Hardening Regressions', () => {
     );
   });
 
-  it('OAuthServer.revokeClient purges pendingAuths and authCodes and rejects revoked client approval', async () => {
+  it('OAuthServer.revokeClient purges pendingAuths and authCodes and rejects revoked client approval', async (t) => {
     const { OAuthServer } = await import('../../src/shared/oauth-server.js');
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-oauth-rev-'));
+    const tmpDir = await createTempDir('lmcp-oauth-rev-', t);
     try {
       const oauth = new OAuthServer({
         oauthFile: path.join(tmpDir, 'oauth.json'),
@@ -614,9 +614,9 @@ describe('Code Review Hardening Regressions', () => {
     }
   });
 
-  it('RecipeStore rejects inline credentials in urlOrDomain/steps and URL-encoded secrets', async () => {
+  it('RecipeStore rejects inline credentials in urlOrDomain/steps and URL-encoded secrets', async (t) => {
     const { RecipeStore } = await import('../../src/local-browser/recipe-store.js');
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-recipe-sec-'));
+    const tmpDir = await createTempDir('lmcp-recipe-sec-', t);
     try {
       const store = new RecipeStore(path.join(tmpDir, 'recipes.json'));
       const savedUrlCred = await store.saveRecipe('https://alice:s3cr3t@example.com/app', 'open dashboard', [

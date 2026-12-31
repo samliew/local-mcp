@@ -135,6 +135,16 @@ describe('handleSshRoutes (/api/ssh/*)', () => {
     assert.equal(await handleSshRoutes(batchCase.ctx), true);
     assert.equal(batchCase.getSent()?.status, 200);
     assert.equal(batchCase.getSent()?.payload?.succeeded, 1);
+
+    const tooManyBatch = makeCtx(
+      'POST',
+      '/api/ssh/exec-batch',
+      { hosts: Array.from({ length: 11 }, (_, i) => `h${i}`), command: 'uptime' },
+      { sshExecBatch: async (/** @type {string[]} */ hosts) => ({ total: hosts.length, succeeded: hosts.length }) }
+    );
+    assert.equal(await handleSshRoutes(tooManyBatch.ctx), true);
+    assert.equal(tooManyBatch.getSent()?.status, 400);
+    assert.match(String(tooManyBatch.getSent()?.payload?.error ?? ''), /max 10/i);
   });
 
   it('returns 400/503 with safe error messages when controller handlers throw', async () => {

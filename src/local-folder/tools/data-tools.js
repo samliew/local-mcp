@@ -265,7 +265,7 @@ export function createDataTools() {
         }
 
         let totalBytes = 0;
-        /** @type {Array<{ name: string, filePath: string, mountRoot: string, maxBytes: number, format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet', sheet?: string, delimiter?: string }>} */
+        /** @type {Array<{ name: string, filePath: string, mountRoot: string, maxBytes: number, sizeBytes?: number, format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet', sheet?: string, delimiter?: string }>} */
         const workerTables = [];
 
         for (const spec of specs) {
@@ -279,6 +279,7 @@ export function createDataTools() {
             filePath: loaded.absPath,
             mountRoot: loaded.mountRoot,
             maxBytes: MAX_DATA_FILE_BYTES,
+            sizeBytes: loaded.size,
             format: loaded.format,
             sheet: spec.sheet,
             delimiter: spec.delimiter,

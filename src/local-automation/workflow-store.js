@@ -78,7 +78,16 @@ export class WorkflowStore {
     this._workflows = new Map();
     /** @type {import('./schema.js').WorkflowRunRecord[]} */
     this._memoryRuns = [];
+    /** @type {Array<{ file: string, error: string }>} */
+    this.loadErrors = [];
+    this.storageDegraded = false;
     this._loaded = false;
+    this._version = 0;
+  }
+
+  /** @returns {number} */
+  get version() {
+    return this._version;
   }
 
   /** @returns {string} */
@@ -103,6 +112,7 @@ export class WorkflowStore {
    */
   load() {
     this._workflows.clear();
+    this.loadErrors = [];
     if (!fs.existsSync(this._workflowsDir)) {
       this._loaded = true;
       return [];
@@ -116,11 +126,14 @@ export class WorkflowStore {
         const raw = fs.readFileSync(fullPath, 'utf8');
         const wf = parseWorkflowDocument(raw);
         this._workflows.set(wf.id, wf);
-      } catch {
-        // Skip corrupt or partial files without crashing startup
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.loadErrors.push({ file: entry.name, error: msg });
+        console.warn(`[local-automation] Failed to load workflow "${entry.name}": ${msg}`);
       }
     }
     this._loaded = true;
+    this._version += 1;
     return this.list();
   }
 
@@ -185,6 +198,7 @@ export class WorkflowStore {
     }
 
     this._workflows.set(saved.id, saved);
+    this._version += 1;
     return saved;
   }
 
@@ -210,6 +224,7 @@ export class WorkflowStore {
       }
     }
     if (existed) {
+      this._version += 1;
       try {
         this._onDelete?.(cleanId);
       } catch {
@@ -259,9 +274,13 @@ export class WorkflowStore {
     if (store && typeof store.saveWorkflowRun === 'function') {
       try {
         store.saveWorkflowRun(safeRecord, MAX_WORKFLOW_RUN_HISTORY);
+        this.storageDegraded = false;
         return;
-      } catch {
-        // Fallback to in-memory ring buffer if SQLite is unavailable
+      } catch (err) {
+        this.storageDegraded = true;
+        console.warn(
+          `[local-automation] Failed to persist workflow run "${safeRecord.runId}": ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
     const idx = this._memoryRuns.findIndex((r) => r.runId === safeRecord.runId);
@@ -287,8 +306,11 @@ export class WorkflowStore {
     if (store && typeof store.listWorkflowRuns === 'function') {
       try {
         return store.listWorkflowRuns({ workflowId: opts.workflowId, limit });
-      } catch {
-        // fallback below
+      } catch (err) {
+        this.storageDegraded = true;
+        console.warn(
+          `[local-automation] Failed to list workflow runs from AuditStore: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
     let rows = this._memoryRuns;

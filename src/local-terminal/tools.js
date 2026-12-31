@@ -1,10 +1,122 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
+import { fuzzySearchItems } from '../shared/fuzzy-search.js';
 import { runWithConcurrency } from '../shared/mcp-service-base.js';
+import { validateMountPathSafety } from '../shared/path-safety.js';
 import { resolvePresetArgs, runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
+
+const REGEX_SEARCH_WORKER_CODE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { pattern, lines, maxMatches, lineCap } = workerData;
+const re = new RegExp(pattern, 'i');
+const indices = [];
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i].length > lineCap ? lines[i].slice(0, lineCap) : lines[i];
+  if (re.test(line)) {
+    indices.push(i);
+    if (indices.length >= maxMatches) break;
+  }
+}
+parentPort.postMessage(indices);
+`;
+
+/**
+ * Runs a regex search over scrollback lines inside a short-lived Worker thread with a hard timeout
+ * so pathological backtracking patterns cannot freeze the main event loop.
+ *
+ * @param {string} pattern
+ * @param {string[]} lines
+ * @param {number} maxMatches
+ * @param {{ timeoutMs?: number, lineCap?: number }} [opts]
+ * @returns {Promise<number[]>}
+ */
+function runRegexSearchInWorker(pattern, lines, maxMatches, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? 1_000;
+  const lineCap = opts.lineCap ?? 4_096;
+  // Validate syntax up front for clear error messages.
+  new RegExp(pattern, 'i');
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(REGEX_SEARCH_WORKER_CODE, {
+      eval: true,
+      workerData: { pattern, lines, maxMatches, lineCap },
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate();
+      reject(new Error(`Regex search timed out after ${timeoutMs}ms (pattern may be catastrophically backtracking).`));
+    }, timeoutMs);
+    worker.once('message', (indices) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      resolve(Array.isArray(indices) ? indices : []);
+    });
+    worker.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      reject(err);
+    });
+    worker.once('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        reject(new Error(`Regex search worker exited with code ${code}.`));
+      } else {
+        resolve([]);
+      }
+    });
+  });
+}
+
+/**
+ * Truncates a string to at most `maxBytes` UTF-8 bytes without splitting a multi-byte character.
+ *
+ * @param {string} text
+ * @param {number} maxBytes
+ * @returns {string}
+ */
+function truncateUtf8(text, maxBytes) {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+/**
+ * Validates a caller-supplied working directory using NUL-byte, shared path-safety, and directory checks.
+ *
+ * @param {string} cwd
+ * @returns {Promise<string>}
+ */
+async function validatePresetCwd(cwd) {
+  if (!cwd || cwd.includes('\0')) {
+    throw new Error('Invalid working directory.');
+  }
+  const safety = validateMountPathSafety(cwd);
+  if (!safety.safe) {
+    throw new Error(`Working directory rejected: ${safety.reason}`);
+  }
+  const st = await stat(safety.resolvedPath);
+  if (!st.isDirectory()) {
+    throw new Error(`Working directory "${safety.resolvedPath}" is not a directory.`);
+  }
+  return safety.resolvedPath;
+}
 
 /**
  * @typedef {Object} TerminalPreset
@@ -12,6 +124,7 @@ import { zodToToolInputSchema } from '../shared/schemas.js';
  * @property {string} name
  * @property {string} command
  * @property {string[]} args
+ * @property {boolean} [autoApprove]
  */
 
 const terminalListSchema = z.object({});
@@ -41,6 +154,19 @@ const terminalResizeSchema = z.object({
 });
 const terminalKillSchema = z.object({
   sessionId: z.string().min(1),
+});
+const ALLOWED_TERMINAL_SIGNALS = /** @type {const} */ ([
+  'SIGINT',
+  'EOF',
+  'SIGTERM',
+  'SIGKILL',
+  'SIGHUP',
+  'SIGTSTP',
+  'SIGCONT',
+]);
+const terminalSignalSchema = z.object({
+  sessionId: z.string().min(1),
+  signal: z.enum(ALLOWED_TERMINAL_SIGNALS),
 });
 const terminalExecSchema = z.object({
   command: z.string().min(1),
@@ -93,6 +219,7 @@ const terminalExecBatchSchema = z.object({
   stopOnError: z.boolean().optional(),
   stripAnsi: z.boolean().optional(),
   elevated: z.boolean().optional(),
+  maxTotalChars: z.number().int().min(2_000).max(200_000).optional(),
 });
 const terminalRunChecksSchema = z.object({
   cwd: z.string().optional(),
@@ -104,6 +231,7 @@ const terminalRunChecksSchema = z.object({
         cwd: z.string().optional(),
         command: z.string().optional(),
         args: z.array(z.string()).optional(),
+        params: z.record(z.string(), z.string()).optional(),
       })
     )
     .min(1)
@@ -261,6 +389,47 @@ export function createTerminalTools(options = {}) {
       },
     },
     {
+      name: 'terminal_signal',
+      category: 'write',
+      requiredScope: 'terminal:write',
+      readOnlyAllowed: false,
+      description:
+        'Send a signal (SIGINT, EOF, SIGTERM, SIGKILL, SIGHUP, SIGTSTP, or SIGCONT) to an active terminal session.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: terminalSignalSchema,
+      inputSchema: zodToToolInputSchema(terminalSignalSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          signal: { type: 'string' },
+          signaled: { type: 'boolean' },
+        },
+        required: ['ok', 'sessionId', 'signal', 'signaled'],
+      },
+      handler: async (args, ctx) => {
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
+        }
+        await ctx.requireApproval('terminal_signal', args);
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
+        }
+        const sessionId = String(args.sessionId || '');
+        const signal = /** @type {'SIGINT' | 'EOF' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} */ (
+          args.signal
+        );
+        const res = await ctx.pty.signalSession(sessionId, signal);
+        return {
+          ok: true,
+          sessionId,
+          signal,
+          signaled: Boolean(res?.signaled ?? res),
+        };
+      },
+    },
+    {
       name: 'terminal_exec',
       category: 'write',
       requiredScope: 'terminal:write',
@@ -313,7 +482,18 @@ export function createTerminalTools(options = {}) {
         if (!preset) {
           throw new Error(`Unknown command preset "${presetId}".`);
         }
-        const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const cwdRaw = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        let cwd = await validatePresetCwd(cwdRaw);
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_run_preset is blocked.');
+        }
+        if (!preset.autoApprove) {
+          await ctx.requireApproval('terminal_run_preset', { ...args, cwd, preset: preset.name });
+          if (ctx?.getSecurity?.().readOnly) {
+            throw new Error('Read-Only Mode is active. terminal_run_preset aborted after approval.');
+          }
+          cwd = await validatePresetCwd(cwdRaw);
+        }
         const presetParams =
           args.params && typeof args.params === 'object' && !Array.isArray(args.params)
             ? /** @type {Record<string, unknown>} */ (args.params)
@@ -398,7 +578,8 @@ export function createTerminalTools(options = {}) {
         const checks = Array.isArray(args.checks) ? args.checks : [];
         if (checks.length === 0) throw new Error('checks must be a non-empty array.');
         if (checks.length > 12) throw new Error('terminal_run_checks supports at most 12 checks per call.');
-        const defaultCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const defaultCwdRaw = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const defaultCwd = await validatePresetCwd(defaultCwdRaw);
         const concurrency = Math.min(8, Math.max(1, Number(args.concurrency) || 4));
         const timeoutMs = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 60_000));
         const outputMode = args.outputMode === 'full' ? 'full' : 'compact';
@@ -406,14 +587,16 @@ export function createTerminalTools(options = {}) {
 
         /** @type {Array<{ name: string, bin: string, args: string[], cwd: string }>} */
         const planned = [];
-        let hasRawCommand = false;
+        let needsApproval = false;
         for (const raw of checks) {
           const item = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {});
-          const cwd = typeof item.cwd === 'string' && item.cwd.trim() ? item.cwd.trim() : defaultCwd;
+          const cwd =
+            typeof item.cwd === 'string' && item.cwd.trim() ? await validatePresetCwd(item.cwd.trim()) : defaultCwd;
           if (typeof item.presetId === 'string' && item.presetId.trim()) {
             const presetId = item.presetId.trim();
             const preset = presets.find((p) => p.id === presetId || p.name === presetId);
             if (!preset) throw new Error(`Unknown command preset "${presetId}".`);
+            if (!preset.autoApprove) needsApproval = true;
             const rawItemParams =
               item.params && typeof item.params === 'object' && !Array.isArray(item.params)
                 ? /** @type {Record<string, unknown>} */ (item.params)
@@ -426,7 +609,7 @@ export function createTerminalTools(options = {}) {
               cwd,
             });
           } else {
-            hasRawCommand = true;
+            needsApproval = true;
             const command = String(item.command || '').trim();
             if (!command) throw new Error('Each check requires either presetId or command.');
             const cmdArgs = Array.isArray(item.args) ? item.args.map((a) => String(a)) : [];
@@ -439,8 +622,24 @@ export function createTerminalTools(options = {}) {
           }
         }
 
-        if (hasRawCommand) {
+        if (needsApproval) {
+          if (ctx?.getSecurity?.().readOnly) {
+            throw new Error('Read-Only Mode is active. terminal_run_checks is blocked.');
+          }
           await ctx.requireApproval('terminal_run_checks', args);
+          if (ctx?.getSecurity?.().readOnly) {
+            throw new Error('Read-Only Mode is active. terminal_run_checks aborted after approval.');
+          }
+          const revalidatedDefaultCwd = await validatePresetCwd(defaultCwdRaw);
+          for (let i = 0; i < checks.length; i += 1) {
+            const item = /** @type {Record<string, unknown>} */ (
+              checks[i] && typeof checks[i] === 'object' ? checks[i] : {}
+            );
+            planned[i].cwd =
+              typeof item.cwd === 'string' && item.cwd.trim()
+                ? await validatePresetCwd(item.cwd.trim())
+                : revalidatedDefaultCwd;
+          }
         }
 
         return runChecksBatch(planned, { concurrency, timeoutMs, outputMode, signal: ctx.signal });
@@ -663,9 +862,14 @@ export function createTerminalTools(options = {}) {
       handler: async (args, ctx) => {
         const presetId = String(args.presetId || '').trim();
         if (!presetId) throw new Error('presetId is required.');
-        if (ctx.requestApproval) {
-          const dec = await ctx.requestApproval('terminal_delete_preset', `Delete preset "${presetId}"`);
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied terminal_delete_preset.');
+        if (typeof ctx?.requireApproval === 'function') {
+          await ctx.requireApproval('terminal_delete_preset', { presetId });
+        } else {
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'terminal_delete_preset',
+            summary: `Delete preset "${presetId}"`,
+          });
         }
         const deleted = options.deletePreset ? Boolean(await options.deletePreset(presetId)) : false;
         return { ok: true, presetId, deleted };
@@ -683,6 +887,7 @@ export function createTerminalTools(options = {}) {
           sessionId: z.string().min(1),
           query: z.string().min(1).max(256),
           isRegex: z.boolean().optional(),
+          mode: z.enum(['substring', 'regex', 'fuzzy']).optional(),
           maxMatches: z.number().int().min(1).max(200).optional(),
           contextLines: z.number().int().min(0).max(5).optional(),
         })
@@ -693,6 +898,11 @@ export function createTerminalTools(options = {}) {
           sessionId: { type: 'string' },
           query: { type: 'string' },
           isRegex: { type: 'boolean' },
+          mode: {
+            type: 'string',
+            enum: ['substring', 'regex', 'fuzzy'],
+            description: 'Search mode: substring (default), regex, or fuzzy (linear-time typo-tolerant via uFuzzy).',
+          },
           maxMatches: { type: 'number', description: 'Max matching lines to return (1-200, default: 50).' },
           contextLines: { type: 'number', description: 'Context lines around each match (0-5, default: 0).' },
         },
@@ -708,26 +918,41 @@ export function createTerminalTools(options = {}) {
         const query = String(args.query || '');
         if (!sessionId || !query) throw new Error('sessionId and query are required.');
         if (query.length > 256) throw new Error('Search query exceeds 256 characters.');
-        const isRegex = Boolean(args.isRegex);
+        const explicitMode =
+          args.mode === 'fuzzy' || args.mode === 'regex' || args.mode === 'substring' ? args.mode : undefined;
+        const mode = explicitMode ?? (args.isRegex ? 'regex' : 'substring');
+        const isRegex = mode === 'regex';
         const maxMatches = Math.min(200, Math.max(1, Math.floor(Number(args.maxMatches) || 50)));
         const contextLines = Math.min(5, Math.max(0, Math.floor(Number(args.contextLines) || 0)));
-        /** @type {RegExp | null} */
-        let regex = null;
-        if (isRegex) {
-          if (/(\([^)]*[+*][^)]*\)[+*]|\\[1-9])/.test(query)) {
-            throw new Error('Potentially unsafe regex pattern rejected.');
-          }
-          regex = new RegExp(query, 'i');
-        }
-        const readRes = ctx.pty.readSession(sessionId, { offset: 0, maxChars: 256_000, stripAnsi: true });
+        const readRes = ctx.pty.readSession(sessionId, {
+          offset: 0,
+          maxChars: 256_000,
+          strip: true,
+          allowLargeRead: true,
+        });
         const lines = String(readRes.output ?? '').split(/\r?\n/);
         /** @type {Array<{ lineNumber: number, text: string, before?: string[], after?: string[] }>} */
         const matches = [];
-        const needle = query.toLowerCase();
-        for (let i = 0; i < lines.length; i++) {
+        /** @type {number[]} */
+        let hitIndices;
+        if (mode === 'regex') {
+          hitIndices = await runRegexSearchInWorker(query, lines, maxMatches);
+        } else if (mode === 'fuzzy') {
+          const indexed = lines.map((text, idx) => ({ idx, text }));
+          const fuzzyHits = fuzzySearchItems(query, indexed, (item) => item.text, { limit: maxMatches });
+          hitIndices = fuzzyHits.map((h) => h.item.idx);
+        } else {
+          hitIndices = [];
+          const needle = query.toLowerCase();
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].toLowerCase().includes(needle)) {
+              hitIndices.push(i);
+              if (hitIndices.length >= maxMatches) break;
+            }
+          }
+        }
+        for (const i of hitIndices) {
           const line = lines[i];
-          const hit = regex ? regex.test(line) : line.toLowerCase().includes(needle);
-          if (!hit) continue;
           const redacted = redactInlineCredentials(line);
           /** @type {{ lineNumber: number, text: string, before?: string[], after?: string[] }} */
           const item = { lineNumber: i + 1, text: redacted };
@@ -736,11 +961,11 @@ export function createTerminalTools(options = {}) {
             item.after = lines.slice(i + 1, i + 1 + contextLines).map((l) => redactInlineCredentials(l));
           }
           matches.push(item);
-          if (matches.length >= maxMatches) break;
         }
         return {
           sessionId,
           query,
+          mode,
           isRegex,
           matchCount: matches.length,
           truncated: matches.length >= maxMatches,
@@ -786,8 +1011,13 @@ export function createTerminalTools(options = {}) {
         if (!sessionId) throw new Error('sessionId is required.');
         const format = args.format === 'asciicast' ? 'asciicast' : 'text';
         const maxBytes = Math.min(262_144, Math.max(1024, Math.floor(Number(args.maxBytes) || 131_072)));
-        const readRes = ctx.pty.readSession(sessionId, { offset: 0, maxChars: maxBytes, stripAnsi: format === 'text' });
-        const clean = redactInlineCredentials(String(readRes.output ?? '')).slice(0, maxBytes);
+        const readRes = ctx.pty.readSession(sessionId, {
+          offset: 0,
+          maxChars: maxBytes,
+          strip: format === 'text',
+          allowLargeRead: true,
+        });
+        const clean = truncateUtf8(redactInlineCredentials(String(readRes.output ?? '')), maxBytes);
         if (format === 'asciicast') {
           const info = ctx.pty.listSessions().find((/** @type {{ id: string }} */ s) => s.id === sessionId);
           const header = JSON.stringify({

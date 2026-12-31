@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { DbConnectionStore, validateDbConnectionInput } from '../../src/local-db/connection-store.js';
@@ -34,10 +33,11 @@ import { LocalDbService } from '../../src/local-db/service.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuthCooldownTracker } from '../../src/shared/auth-cooldown.js';
 import { DEFAULT_DB_SETTINGS, SettingsStore } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /** @param {string} prefix */
 async function makeTmpDir(prefix) {
-  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
+  return createTempDir(prefix);
 }
 
 /**
@@ -543,7 +543,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
       authCooldown: tracker,
     });
     const redisTool = /** @type {any} */ (svc._tools.get('db_redis_command'));
-    const approveCtx = { requestApproval: async () => ({ approved: true }) };
+    const approveCtx = { isLocalhost: true, requestApproval: async () => ({ approved: true }) };
 
     // Missing ctx.scopes must fail closed on write
     await assert.rejects(
@@ -570,13 +570,21 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     shouldFailAuth = true;
     const beforeReadFail = callAttempts;
     await assert.rejects(
-      () => redisTool.handler({ connectionId: 'redis-sec', command: 'GET', args: ['k'] }, { scopes: ['db:read'] }),
+      () =>
+        redisTool.handler(
+          { connectionId: 'redis-sec', command: 'GET', args: ['k'] },
+          { isLocalhost: true, scopes: ['db:read'] }
+        ),
       /WRONGPASS/
     );
     assert.equal(callAttempts, beforeReadFail + 1);
 
     await assert.rejects(
-      () => redisTool.handler({ connectionId: 'redis-sec', command: 'GET', args: ['k'] }, { scopes: ['db:read'] }),
+      () =>
+        redisTool.handler(
+          { connectionId: 'redis-sec', command: 'GET', args: ['k'] },
+          { isLocalhost: true, scopes: ['db:read'] }
+        ),
       /paused for .* after a rejected credential/i
     );
     await assert.rejects(

@@ -436,11 +436,13 @@ export class ConnectorOAuthManager {
    * @returns {Promise<{ ok: true, revokedRemotely: boolean, note?: string }>}
    */
   async disconnect(conn) {
-    const preset = getConnectorPreset(conn.presetId);
+    const target = this._resolveOAuthTarget(conn);
+    const effective = target.effectiveConn;
+    const preset = getConnectorPreset(effective.presetId);
     const revokeUrl = preset?.oauth2?.revokeUrl;
-    const tokenToRevoke = conn.secrets?.refreshToken || conn.secrets?.accessToken;
+    const tokenToRevoke = effective.secrets?.refreshToken || effective.secrets?.accessToken;
     let revokedRemotely = false;
-    if (revokeUrl && tokenToRevoke && conn.auth?.oauth2?.grant !== 'jwt_bearer') {
+    if (revokeUrl && tokenToRevoke && effective.auth?.oauth2?.grant !== 'jwt_bearer') {
       try {
         const parsedRevoke = new URL(revokeUrl);
         const isLoopbackRevoke =
@@ -470,11 +472,16 @@ export class ConnectorOAuthManager {
         revokedRemotely = false;
       }
     }
-    await this._store.setSecrets(conn.id, {
+    const cleared = {
       accessToken: '',
       refreshToken: '',
       expiresAt: 0,
-    });
+    };
+    if (target.profileId && this._credentialStore) {
+      await this._credentialStore.setSecrets(target.profileId, cleared);
+    } else {
+      await this._store.setSecrets(effective.id, cleared);
+    }
     return {
       ok: true,
       revokedRemotely,

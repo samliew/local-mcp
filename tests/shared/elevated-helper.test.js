@@ -4,7 +4,7 @@ import { createTempDir } from '../helpers/test-utils.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ import {
 import { ProcessRegistry } from '../../src/shared/process-registry.js';
 
 describe('ElevatedHelper & elevated-worker IPC', () => {
-  it('validates pipe names, bootstrap payloads, and UTF-8 chunk splitting', async () => {
+  it('validates pipe names, bootstrap payloads, and UTF-8 chunk splitting', async (t) => {
     assert.equal(isValidWorkerPipeName(`\\\\.\\pipe\\local-mcp-elevated-${'a'.repeat(32)}`, 'win32'), true);
     assert.equal(isValidWorkerPipeName('\\\\.\\pipe\\other-pipe', 'win32'), false);
     assert.equal(isValidWorkerPipeName('', 'win32'), false);
@@ -38,7 +38,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.equal(defaultIsParentAlive(process.pid), true);
     assert.equal(defaultIsParentAlive(999_999_999), false);
 
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-bs-')));
+    const tmpDir = await createTempDir('lmcp-bs-', t);
     try {
       const emptyPath = path.join(tmpDir, 'empty.json');
       await writeFile(emptyPath, '  ', 'utf8');
@@ -226,8 +226,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.match(noHandle.reason ?? '', /Named Pipe handle/);
   });
 
-  it('performs full pipe handshake, rejects rogue clients, reuses worker, runs RPCs, and shuts down cleanly', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-ipc-')));
+  it('performs full pipe handshake, rejects rogue clients, reuses worker, runs RPCs, and shuts down cleanly', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-ipc-', t);
     const registry = new ProcessRegistry({ killFn: async () => {} });
     let launchCount = 0;
     /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
@@ -340,7 +340,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     }
   });
 
-  it('supports direct bypass when already elevated and handles error paths cleanly', async () => {
+  it('supports direct bypass when already elevated and handles error paths cleanly', async (t) => {
     const directHelper = new ElevatedHelper({
       isElevatedFn: async () => true,
     });
@@ -377,7 +377,7 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.equal(autoSt.active, false);
 
     // UAC cancelled error propagates cleanly
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-uac-cancel-')));
+    const tmpDir = await createTempDir('lmcp-uac-cancel-', t);
     try {
       const cancelHelper = new ElevatedHelper({
         runtimeDir: tmpDir,
@@ -410,8 +410,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     }
   });
 
-  it('enforces Scheduled Task worker-policy.json capability ceiling and parent-PID watchdog exit', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-sched-worker-')));
+  it('enforces Scheduled Task worker-policy.json capability ceiling and parent-PID watchdog exit', async (t) => {
+    const tmpDir = await createTempDir('lmcp-sched-worker-', t);
     const policyPath = path.join(tmpDir, 'worker-policy.json');
     await writeFile(
       policyPath,
@@ -582,8 +582,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.equal(st2.taskAllowElevatedTerminal, false);
   });
 
-  it('enforces capability gates and binary allowlist on desktop.window and desktop.meshagent RPCs', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-win-mesh-')));
+  it('enforces capability gates and binary allowlist on desktop.window and desktop.meshagent RPCs', async (t) => {
+    const tmpDir = await createTempDir('lmcp-win-mesh-', t);
     /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
     let workerRuntime = null;
     const helper = new ElevatedHelper({
@@ -644,8 +644,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     }
   });
 
-  it('fails closed when Windows icacls ACL hardening fails and destroys socket on post-auth frame overflow', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-acl-'));
+  it('fails closed when Windows icacls ACL hardening fails and destroys socket on post-auth frame overflow', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-acl-', t);
     try {
       const prevUser = process.env.USERNAME;
       process.env.USERNAME = 'testuser';
@@ -727,8 +727,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     assert.ok(ops.includes('CloseHandle'));
   });
 
-  it('elevated worker supports node-pty sessions and terminal.pty.resize RPC', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-pty-')));
+  it('elevated worker supports node-pty sessions and terminal.pty.resize RPC', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-pty-', t);
     try {
       const sockPath =
         process.platform === 'win32'
@@ -840,8 +840,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     }
   });
 
-  it('rejects a racing pipe squatter during mutual HMAC challenge-response without leaking secret', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-squat-')));
+  it('rejects a racing pipe squatter during mutual HMAC challenge-response without leaking secret', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-squat-', t);
     try {
       const sockPath =
         process.platform === 'win32'
@@ -923,8 +923,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     }
   });
 
-  it('emits pty.exit once when setCapabilities revokes terminal.pty and supports keyboardType abort cancellation', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-cancel-')));
+  it('emits pty.exit once when setCapabilities revokes terminal.pty and supports keyboardType abort cancellation', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-cancel-', t);
     /** @type {Awaited<ReturnType<typeof createElevatedWorkerRuntime>> | null} */
     let workerRuntime = null;
     /** @type {Array<(ev: { exitCode?: number }) => void>} */
@@ -1031,8 +1031,8 @@ describe('ElevatedHelper & elevated-worker IPC', () => {
     }
   });
 
-  it('decodes split multi-byte UTF-8 JSON-RPC frames without corruption on ElevatedHelper', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-utf8-'));
+  it('decodes split multi-byte UTF-8 JSON-RPC frames without corruption on ElevatedHelper', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-utf8-', t);
     try {
       const helper = new ElevatedHelper({ platform: 'linux', runtimeDir: tmpDir });
       /** @type {Array<{ method: string, params: Record<string, unknown> }>} */

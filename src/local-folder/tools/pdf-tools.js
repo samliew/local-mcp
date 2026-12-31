@@ -1,6 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { access, mkdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { access, lstat, mkdir, open, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { runCpuTask } from '../../shared/worker-pool.js';
@@ -8,12 +9,13 @@ import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MiB
 const WORKER_TIMEOUT_MS = 15_000;
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 
 /**
  * Runs a PDF worker task with a 15 s timeout and caller `AbortSignal` forwarding.
  *
  * @template T
- * @param {'pdfInspectForm' | 'pdfFillForm' | 'pdfMerge' | 'pdfStamp'} task
+ * @param {'pdfInspectForm' | 'pdfFillForm' | 'pdfMerge' | 'pdfStamp' | 'pdfSplit'} task
  * @param {unknown} payload
  * @param {Array<ArrayBuffer>} transferList
  * @param {AbortSignal} [signal]
@@ -38,7 +40,7 @@ async function runPdfWorker(task, payload, transferList, signal) {
   signal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
-    return await runCpuTask(task, payload, { signal: taskAc.signal, transferList });
+    return await runCpuTask(/** @type {any} */ (task), payload, { signal: taskAc.signal, transferList });
   } catch (err) {
     if (cancelled || signal?.aborted) {
       throw new Error('Request cancelled.');
@@ -517,6 +519,118 @@ export function createPdfTools() {
           sizeBytes: result.buffer.byteLength,
           stampedPages: result.stampedPages,
           totalPages: result.totalPages,
+        };
+      },
+    },
+    {
+      name: 'pdf_split',
+      category: 'write',
+      requiredScope: 'folder:write',
+      readOnlyAllowed: false,
+      description:
+        'Split a page range (e.g. pages: "1-3" or "1,3,5-7", or startPage/endPage) from a local PDF into a new PDF written atomically to outputPath inside a mounted root.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
+          path: { type: 'string', description: 'Relative path to the source PDF.' },
+          outputPath: { type: 'string', description: 'Relative destination path for the split PDF.' },
+          pages: {
+            type: 'string',
+            description: 'Optional 1-based page selection string (e.g. "1-3" or "1,3,5-7").',
+          },
+          startPage: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive start page.' },
+          endPage: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive end page.' },
+        },
+        required: ['path', 'outputPath'],
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        path: z.string().min(1),
+        outputPath: z.string().min(1),
+        pages: z.string().min(1).optional(),
+        startPage: z.number().int().min(1).optional(),
+        endPage: z.number().int().min(1).optional(),
+      }),
+      handler: async (args, ctx) => {
+        const mountArg = typeof args.mount === 'string' ? args.mount : undefined;
+        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.outputPath) });
+        const loaded = await loadValidatedPdf(ctx, { mount: mountArg, path: String(args.path) });
+        const pagesArg = typeof args.pages === 'string' ? args.pages.trim() : undefined;
+        const startPageArg = typeof args.startPage === 'number' ? args.startPage : undefined;
+        const endPageArg = typeof args.endPage === 'number' ? args.endPage : undefined;
+        if (!pagesArg && startPageArg === undefined && endPageArg === undefined) {
+          throw new Error('Provide either pages (e.g. "1-3") or startPage/endPage.');
+        }
+
+        const rangeSummary =
+          pagesArg ||
+          `${startPageArg !== undefined ? startPageArg : 1}-${endPageArg !== undefined ? endPageArg : 'end'}`;
+
+        await maybeApprovePdfWrite(
+          ctx,
+          dest.sec,
+          'pdf_split',
+          dest.mount.name,
+          dest.relPath,
+          `${dest.existedBefore ? 'Overwrite' : 'Create'} split PDF ${dest.relPath}`,
+          {
+            Source: `${loaded.mountName}/${loaded.relPath}`,
+            Destination: `${dest.mount.name}/${dest.relPath}`,
+            Pages: rangeSummary,
+          }
+        );
+
+        if (loaded.mountRoot) {
+          const rawCandidate = path.resolve(loaded.mountRoot, String(args.path));
+          const rawLst = await lstat(rawCandidate).catch(() => null);
+          if (rawLst?.isSymbolicLink()) {
+            throw new Error(`Source PDF must not be a symlink: ${loaded.relPath}`);
+          }
+        }
+        const fh = await open(loaded.absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
+        let srcBytes;
+        try {
+          const st = await fh.stat();
+          if (!st.isFile()) {
+            throw new Error(`Path is not a regular file: ${loaded.relPath}`);
+          }
+          if (st.size > MAX_PDF_BYTES) {
+            throw new Error(`PDF exceeds ${MAX_PDF_BYTES} byte limit (${st.size} bytes).`);
+          }
+          srcBytes = await fh.readFile();
+        } finally {
+          await fh.close();
+        }
+
+        const srcCopy = new Uint8Array(srcBytes.byteLength);
+        srcCopy.set(srcBytes);
+        const splitRes =
+          /** @type {{ buffer: Uint8Array, sourcePages: number, pageCount: number, pages: number[] }} */ (
+            await runPdfWorker(
+              'pdfSplit',
+              {
+                buffer: srcCopy.buffer,
+                pages: pagesArg,
+                startPage: startPageArg,
+                endPage: endPageArg,
+              },
+              [srcCopy.buffer],
+              ctx?.signal
+            )
+          );
+        const outBytes = splitRes.buffer instanceof Uint8Array ? splitRes.buffer : new Uint8Array(splitRes.buffer);
+        await writeBytesAtomically(dest.absPath, outBytes);
+
+        return {
+          ok: true,
+          mount: dest.mount.name,
+          path: dest.relPath,
+          sizeBytes: outBytes.byteLength,
+          sourcePages: splitRes.sourcePages,
+          pageCount: splitRes.pageCount,
+          pages: splitRes.pages,
         };
       },
     },

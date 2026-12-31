@@ -2,12 +2,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
 import test from 'node:test';
 import { CloudflareManager } from '../../src/shared/cloudflare-manager.js';
 import { TunnelManager } from '../../src/shared/tunnel-manager.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 test('CloudflareManager parses trycloudflare URL and TunnelManager switches providers cleanly', async () => {
   const fakeSpawn = () => {
@@ -94,8 +93,8 @@ test('CloudflareManager parses trycloudflare URL and TunnelManager switches prov
   await cfNamed.stop();
 });
 
-test('CloudflareManager.ensureBinary downloads cloudflared into binDir when missing', async () => {
-  const tmpBin = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cf-bin-'));
+test('CloudflareManager.ensureBinary downloads cloudflared into binDir when missing', async (t) => {
+  const tmpBin = await createTempDir('lmcp-cf-bin-', t);
   /** @type {string[]} */
   const fetchedUrls = [];
   try {

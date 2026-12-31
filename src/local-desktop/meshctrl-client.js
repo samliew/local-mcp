@@ -157,6 +157,9 @@ export function isLocalHostDevice(deviceName, deviceHost, localHostname) {
     .toLowerCase();
   const shortName = nameLower.split('.')[0];
   const shortHost = devHostLower.split('.')[0];
+  if (hostLower.includes('.') && (nameLower.includes('.') || devHostLower.includes('.'))) {
+    return nameLower === hostLower || devHostLower === hostLower;
+  }
   return (
     nameLower === hostLower ||
     devHostLower === hostLower ||
@@ -918,18 +921,24 @@ export class MeshCtrlClient {
   async revokeAllShares(opts = {}) {
     const { nodeId, shares } = await this.listShares(opts);
     let revoked = 0;
+    /** @type {string[]} */
+    const failed = [];
     const concurrency = Math.min(3, Math.max(1, shares.length));
     let cursor = 0;
     const worker = async () => {
       while (cursor < shares.length) {
         if (opts.signal?.aborted) break;
         const share = shares[cursor++];
-        await this.run('DeviceSharing', ['--id', nodeId, '--remove', share.shareId], { signal: opts.signal });
-        revoked += 1;
+        try {
+          await this.run('DeviceSharing', ['--id', nodeId, '--remove', share.shareId], { signal: opts.signal });
+          revoked += 1;
+        } catch {
+          failed.push(share.shareId);
+        }
       }
     };
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    return { ok: true, nodeId, revoked };
+    return { ok: failed.length === 0, nodeId, revoked, ...(failed.length > 0 ? { failed } : {}) };
   }
 
   /**
@@ -1204,8 +1213,8 @@ export class MeshCtrlClient {
     const groupId = options.groupId
       ? normalizeGroupMeshId(options.groupId)
       : (await this.ensureLocalMcpGroup({ signal: options.signal })).groupId;
-    if (groupId.length !== 64) {
-      throw new Error('Invalid MeshCentral device group ID (expected 64 characters).');
+    if (!/^[0-9a-f]{64}$/i.test(groupId)) {
+      throw new Error('Invalid MeshCentral device group ID (expected 64 hex characters).');
     }
     const agentType = options.agentType ?? resolveOsAgentType();
     const installersDir = this._paths.installersDir;

@@ -28,7 +28,7 @@
 
     <div id="readonly-notice" class="notice hidden" role="status"></div>
 
-    <nav class="tabs" role="tablist" aria-label="Local DB sections">
+    <div class="tabs" role="tablist" aria-label="Local DB sections">
       <button
         id="tab-btn-connections"
         class="tab-btn active"
@@ -50,21 +50,23 @@
       >
         Safety &amp; Limits
       </button>
-    </nav>
+    </div>
 
-    <section id="panel-connections" role="tabpanel" aria-labelledby="tab-btn-connections">
-      <div class="card">
-        <div id="connections-wrap" class="empty">Loading connections…</div>
-      </div>
-    </section>
+    <main>
+      <section id="panel-connections" role="tabpanel" aria-labelledby="tab-btn-connections">
+        <div class="card">
+          <div id="connections-wrap" class="empty">Loading connections…</div>
+        </div>
+      </section>
 
-    <section id="panel-safety" class="hidden" role="tabpanel" aria-labelledby="tab-btn-safety">
-      <div id="safety-kpi" class="kv-grid"></div>
-      <div class="card">
-        <h2>Query Guardrails</h2>
-        <div id="safety-rows" class="empty">Loading settings…</div>
-      </div>
-    </section>
+      <section id="panel-safety" class="hidden" role="tabpanel" aria-labelledby="tab-btn-safety">
+        <div id="safety-kpi" class="kv-grid"></div>
+        <div class="card">
+          <h2>Query Guardrails</h2>
+          <div id="safety-rows" class="empty">Loading settings…</div>
+        </div>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { homedir } from 'node:os';
+import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_DIFF_PREVIEW_CHARS = 16 * 1024;
@@ -135,9 +136,24 @@ export function createSnapshotTools() {
         const rec = ctx.snapshots.get(id);
         if (!rec) throw new Error(`Snapshot "${id}" not found.`);
         const sgEnabled = sec.secretGuardEnabled !== false;
-        if (sgEnabled && checkSecretGuard(rec.relPath).blocked) {
+        const shellEnabled = Boolean(sec.shellEnabled);
+        const checkMovedFromGuard = (/** @type {boolean} */ enabled, /** @type {boolean} */ liveShell) => {
+          if (!rec.movedFromAbs) return;
+          const fromMount = ctx.mounts.listMounts().find((m) => m.name === (rec.movedFromMountName || rec.mountName));
+          const fromRel = fromMount
+            ? path.relative(path.resolve(fromMount.rootPath), path.resolve(rec.movedFromAbs)).replace(/\\/g, '/')
+            : rec.movedFromAbs;
+          const fromGuard = checkSecretGuard(fromRel, { isWrite: true, shellEnabled: liveShell, enabled });
+          if (fromGuard.blocked) {
+            throw new Error(
+              `Secret Guard blocked snapshot_revert on original source path.${fromGuard.reason ? ` (${fromGuard.reason})` : ''}`
+            );
+          }
+        };
+        if (checkSecretGuard(rec.relPath, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked) {
           throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
         }
+        checkMovedFromGuard(sgEnabled, shellEnabled);
         if (isInsideLocalMcpDataDir(rec.absPath)) {
           throw new Error('Blocked snapshot_revert inside local-mcp data directory.');
         }
@@ -157,14 +173,22 @@ export function createSnapshotTools() {
           };
         }
 
-        if (ctx.requestApproval) {
-          const decision = await ctx.requestApproval('snapshot_revert', `${rec.mountName}:${rec.relPath} (${rec.id})`, {
-            scopeKey: `snapshot_revert:${rec.mountName}`,
-          });
-          if (!decision.approved) {
-            throw new Error(decision.reason || 'Operator denied snapshot_revert.');
-          }
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'snapshot_revert',
+          summary: `${rec.mountName}:${rec.relPath} (${rec.id})`,
+          opts: { scopeKey: `snapshot_revert:${rec.mountName}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: () => {
+            const liveSec = ctx.getSecurity();
+            const liveSg = liveSec.secretGuardEnabled !== false;
+            const liveShell = Boolean(liveSec.shellEnabled);
+            if (checkSecretGuard(rec.relPath, { isWrite: true, shellEnabled: liveShell, enabled: liveSg }).blocked) {
+              throw new Error('Secret Guard blocked snapshot_revert after approval.');
+            }
+            checkMovedFromGuard(liveSg, liveShell);
+          },
+        });
 
         const result = await ctx.snapshots.revert(id, {
           force: Boolean(args.force),
@@ -179,6 +203,19 @@ export function createSnapshotTools() {
             const rel = path.relative(path.resolve(mount.rootPath), path.resolve(absPath));
             if (rel.startsWith('..') || path.isAbsolute(rel)) {
               throw new Error('Snapshot target is outside its mounted root.');
+            }
+            if (typeof ctx.mounts.verifyWithinMount === 'function') {
+              await ctx.mounts.verifyWithinMount(absPath, mountName);
+            }
+            const liveSec = ctx.getSecurity();
+            if (
+              checkSecretGuard(rel.replace(/\\/g, '/'), {
+                isWrite: true,
+                shellEnabled: Boolean(liveSec.shellEnabled),
+                enabled: liveSec.secretGuardEnabled !== false,
+              }).blocked
+            ) {
+              throw new Error('Secret Guard blocked snapshot_revert on sensitive path.');
             }
           },
         });

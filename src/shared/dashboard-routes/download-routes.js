@@ -114,9 +114,9 @@ export async function handleDownloadRoutes(ctx) {
     }
     try {
       const body = await readJsonBody(req);
-      const isLoopback = isTrustedLocal(req);
+      const trustedLocal = isTrustedLocal(req);
       const version = typeof body.version === 'string' ? body.version : undefined;
-      const result = await controller.installMdmSidecar({ isLoopback, version });
+      const result = await controller.installMdmSidecar({ isLoopback: trustedLocal, version });
       const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
       const payload = { ...result };
       delete payload.statusCode;
@@ -159,8 +159,8 @@ export async function handleDownloadRoutes(ctx) {
     }
     try {
       await readJsonBody(req);
-      const isLoopback = isTrustedLocal(req);
-      const result = await controller.updateMdmHelpers({ isLoopback });
+      const trustedLocal = isTrustedLocal(req);
+      const result = await controller.updateMdmHelpers({ isLoopback: trustedLocal });
       const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
       const payload = { ...result };
       delete payload.statusCode;
@@ -198,10 +198,11 @@ export async function handleDownloadRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/download/pick-folder') {
-    if (!isSameMachineRequest(req)) {
+    const trustedLocal = isTrustedLocal(req);
+    if (!trustedLocal) {
       sendJson(res, 403, {
         ok: false,
-        error: 'Forbidden: folder picker is restricted to same-machine loopback access.',
+        error: 'Forbidden: folder picker requires loopback or allowlisted LAN.',
       });
       return true;
     }
@@ -211,8 +212,7 @@ export async function handleDownloadRoutes(ctx) {
     }
     try {
       await readJsonBody(req);
-      const isLoopback = isSameMachineRequest(req);
-      const result = await controller.pickDownloadFolder({ isLoopback });
+      const result = await controller.pickDownloadFolder({ isLoopback: trustedLocal });
       const statusCode = typeof result.statusCode === 'number' ? result.statusCode : result.ok === false ? 400 : 200;
       const payload = { ...result };
       delete payload.statusCode;

@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,7 @@ import {
   writeLastBuildError,
 } from '../../src/shared/self-repair.js';
 import { AuditStore, buildFtsMatchQuery, inferService } from '../../src/shared/audit-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('self-repair helpers', () => {
   it('runBoundedStep() succeeds on first try without diagnostic', async () => {
@@ -217,8 +218,8 @@ describe('self-repair helpers', () => {
     assert.match(res.diagnostic?.message ?? '', /network unreachable/);
   });
 
-  it('writeLastBuildError / consumeLastBuildError / clearLastBuildError manage build warning markers', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-self-repair-'));
+  it('writeLastBuildError / consumeLastBuildError / clearLastBuildError manage build warning markers', async (t) => {
+    const tmpDir = await createTempDir('lmcp-self-repair-', t);
     try {
       await writeLastBuildError(tmpDir, { exitCode: 2, message: 'sass compile error' });
       const markerPath = path.join(tmpDir, LAST_BUILD_ERROR_FILENAME);
@@ -1164,8 +1165,8 @@ describe('self-repair helpers', () => {
       assert.equal(rCfNamed.ok, false);
     });
 
-    it('covers writeLastBuildError, clearLastBuildError, and consumeLastBuildError', async () => {
-      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-sr-'));
+    it('covers writeLastBuildError, clearLastBuildError, and consumeLastBuildError', async (t) => {
+      const tmpDir = await createTempDir('lmcp-sr-', t);
       try {
         assert.equal(await consumeLastBuildError(tmpDir), null);
         await writeLastBuildError(tmpDir, { exitCode: 2, message: 'sass error' });

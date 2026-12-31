@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -10,6 +10,7 @@ import { redactMeshCentralLog } from '../../src/local-desktop/meshcentral-manage
 import { isAllowedRequestHostname, MeshCtrlClient } from '../../src/local-desktop/meshctrl-client.js';
 import { createRemoteDesktopTools } from '../../src/local-desktop/remote-desktop-tools.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Creates a minimal fake MeshCentralManager for unit tests.
@@ -150,7 +151,7 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
   });
 
   it('skips symlinks and sorts candidates deterministically in findLocalMeshAgentBinary', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'mc-agent-find-'));
+    const tmpDir = await createTempDir('mc-agent-find-');
     try {
       const target = path.join(tmpDir, 'real-target');
       await writeFile(target, 'ok', 'utf8');

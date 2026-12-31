@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { renderFolderDashboardView } from '../../src/local-folder/dashboard-view.js';
@@ -19,10 +18,11 @@ import { LocalFolderService } from '../../src/local-folder/service.js';
 import { createSemanticSearchTools } from '../../src/local-folder/tools/search-tools.js';
 import { LlmProviderRouter, rankEmbeddingModels } from '../../src/shared/llm-providers.js';
 import { DEFAULT_USER_SETTINGS } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /** @param {string} prefix */
 async function makeTmpDir(prefix) {
-  return fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  return createTempDir(prefix);
 }
 
 /**
@@ -130,10 +130,10 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
       assert.equal(jsOnly.results.length, 1);
       assert.equal(jsOnly.results[0].path, 'src/billing.js');
 
-      // Persisted JSON exists and reloads cleanly
+      // Persisted gzipped JSON exists and reloads cleanly
       const canonicalRepoDir = mounts.listMounts()[0]?.rootPath ?? repoDir;
       const hash = computeMountHash(canonicalRepoDir);
-      const jsonStat = await fs.stat(path.join(cacheDir, `${hash}.json`));
+      const jsonStat = await fs.stat(path.join(cacheDir, `${hash}.json.gz`));
       assert.ok(jsonStat.size > 0);
 
       const idx2 = new MountSemanticIndex({
@@ -147,7 +147,7 @@ describe('Local Folder Hybrid Keyword + Semantic Search', () => {
 
       // Unmount cleanup deletes persisted snapshot
       await idx2.dropMount('repo', canonicalRepoDir);
-      await assert.rejects(() => fs.stat(path.join(cacheDir, `${hash}.json`)));
+      await assert.rejects(() => fs.stat(path.join(cacheDir, `${hash}.json.gz`)));
     } finally {
       idx.stop();
       await fs.rm(tmp, { recursive: true, force: true });

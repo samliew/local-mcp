@@ -1,14 +1,14 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { LocalSshService } from '../../src/local-ssh/service.js';
 import { ManagedSshClient } from '../../src/local-ssh/ssh-client.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { SettingsStore } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 /**
  * Creates a fake ssh2 Client that supports exec, sftp, and forwardOut (ProxyJump).
@@ -79,7 +79,7 @@ function makeFakeSshClient(behavior = {}) {
 
 describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safety', () => {
   it('omits sshSecrets from SettingsStore.getPublic() while persisting them in get()', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-sec-'));
+    const tmpDir = await createTempDir('lmcp-ssh-sec-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const svc = new LocalSshService({ enabled: true, settingsStore: store });
@@ -105,7 +105,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('enforces operator approval via _buildToolContext on ssh_exec and blocks when denied', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-appr-'));
+    const tmpDir = await createTempDir('lmcp-ssh-appr-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       await store.update({
@@ -157,7 +157,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('filters remote callers out of Local-only hosts in ssh_panel_state', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-rem-'));
+    const tmpDir = await createTempDir('lmcp-ssh-rem-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const svc = new LocalSshService({
@@ -194,7 +194,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('preserves binary bytes intact during ssh_download_file via sftpReadBytes', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-bin-'));
+    const tmpDir = await createTempDir('lmcp-ssh-bin-');
     try {
       const mountDir = path.join(tmpDir, 'work');
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
@@ -247,8 +247,8 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
     }
   });
 
-  it('keeps ProxyJump connection alive until target exec finishes, then closes both', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-jump-'));
+  it('pools ProxyJump bastion connection across execs, keeps it alive during exec, and closes it on closeAll()', async () => {
+    const tmpDir = await createTempDir('lmcp-ssh-jump-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const svc = new LocalSshService({ enabled: true, settingsStore: store });
@@ -264,7 +264,8 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
 
       let jumpEndedDuringTargetExec = false;
       let jumpEnded = false;
-      let targetEnded = false;
+      let targetEndedCount = 0;
+      let jumpCreatedCount = 0;
       let callCount = 0;
 
       const client = new ManagedSshClient({
@@ -272,6 +273,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
         clientFactory: () => {
           callCount += 1;
           if (callCount === 1) {
+            jumpCreatedCount += 1;
             return makeFakeSshClient({ onEnd: () => (jumpEnded = true) });
           }
           return makeFakeSshClient({
@@ -280,24 +282,120 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
               stream.emit('data', Buffer.from('from-private'));
               stream.emit('close', 0);
             },
-            onEnd: () => (targetEnded = true),
+            onEnd: () => (targetEndedCount += 1),
           });
         },
       });
 
-      const out = await client.execCommand(target, 'whoami');
-      assert.equal(out.exitCode, 0);
-      assert.equal(out.stdout, 'from-private');
+      const out1 = await client.execCommand(target, 'whoami');
+      assert.equal(out1.exitCode, 0);
+      assert.equal(out1.stdout, 'from-private');
       assert.equal(jumpEndedDuringTargetExec, false, 'jump connection must remain open while target exec runs');
-      assert.equal(jumpEnded, true, 'jump connection must close after target exec finishes');
-      assert.equal(targetEnded, true, 'target connection must close after exec finishes');
+      assert.equal(jumpEnded, false, 'pooled bastion connection must remain open for reuse after target exec finishes');
+      assert.equal(targetEndedCount, 0, 'target connection must stay pooled after exec finishes');
+      assert.equal(client.getPooledConnectionCount(), 2);
+
+      const out2 = await client.execCommand(target, 'id');
+      assert.equal(out2.exitCode, 0);
+      assert.equal(jumpCreatedCount, 1, 'second exec must reuse pooled bastion connection');
+      assert.equal(targetEndedCount, 0, 'second exec must reuse pooled target connection');
+
+      client.closeAll();
+      assert.equal(jumpEnded, true, 'pooled bastion connection must close on closeAll()');
+      assert.equal(targetEndedCount, 1, 'pooled target connection must close on closeAll()');
+      assert.equal(client.getPooledConnectionCount(), 0);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
   });
 
+  it('evicts pooled ProxyJump bastion on error/close and exposes keepalive, Win32 agent pipe, and tunnel/pool telemetry', async (t) => {
+    const tmpDir = await createTempDir('lmcp-ssh-pool-');
+    t.after(() => rm(tmpDir, { recursive: true, force: true }));
+    const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+    /** @type {Array<Record<string, unknown>>} */
+    const capturedConfigs = [];
+    /** @type {any} */
+    let lastJumpConn = null;
+
+    const svc = new LocalSshService({ enabled: true, settingsStore: store });
+    const jump = await svc.hostStore.upsertHost({ name: 'bastion2', hostname: '10.0.1.1', username: 'sam' });
+    const target = await svc.hostStore.upsertHost({
+      name: 'private2',
+      hostname: '10.0.1.2',
+      username: 'sam',
+      proxyJump: 'bastion2',
+    });
+    await svc.hostStore.pinHostKey(jump.hostname, jump.port, 'SHA256:j2');
+    await svc.hostStore.pinHostKey(target.hostname, target.port, 'SHA256:t2');
+
+    const prevSock = process.env.SSH_AUTH_SOCK;
+    delete process.env.SSH_AUTH_SOCK;
+    try {
+      const client = new ManagedSshClient({
+        hostStore: svc.hostStore,
+        platform: 'win32',
+        pipeExists: (p) => p === '\\\\.\\pipe\\openssh-ssh-agent',
+        clientFactory: () => {
+          const ee = /** @type {any} */ (makeFakeSshClient());
+          const origConnect = ee.connect;
+          ee.connect = (/** @type {any} */ cfg) => {
+            capturedConfigs.push(cfg);
+            if (!cfg.sock) lastJumpConn = ee;
+            origConnect(cfg);
+          };
+          return ee;
+        },
+      });
+
+      const withPipe = await client._buildConnectConfig(jump);
+      assert.equal(withPipe.config.agent, '\\\\.\\pipe\\openssh-ssh-agent');
+      assert.equal(withPipe.config.keepaliveInterval, 15_000);
+      assert.equal(withPipe.config.keepaliveCountMax, 3);
+
+      const withoutPipeClient = new ManagedSshClient({
+        hostStore: svc.hostStore,
+        platform: 'win32',
+        pipeExists: () => false,
+      });
+      const withoutPipe = await withoutPipeClient._buildConnectConfig(jump);
+      assert.equal(withoutPipe.config.agent, undefined);
+      assert.notEqual(withPipe.credFingerprint, withoutPipe.credFingerprint);
+
+      // Concurrent target calls share pooled bastion + target connections.
+      await Promise.all([client.execCommand(target, 'echo 1'), client.execCommand(target, 'echo 2')]);
+      assert.equal(client.getPooledConnectionCount(), 2);
+      assert.ok(capturedConfigs.every((c) => c.keepaliveInterval === 15_000 && c.keepaliveCountMax === 3));
+
+      // Dropping bastion evicts both the bastion and dependent target connection from the pool.
+      assert.ok(lastJumpConn);
+      lastJumpConn.emit('close');
+      assert.equal(client.getPooledConnectionCount(), 0);
+    } finally {
+      if (prevSock === undefined) delete process.env.SSH_AUTH_SOCK;
+      else process.env.SSH_AUTH_SOCK = prevSock;
+    }
+
+    // Verify telemetry fields in buildPanelState, getHealth, and getStatus.
+    const health = svc.getHealth();
+    const status = svc.getStatus();
+    assert.equal(health.details?.activeTunnelCount, 0);
+    assert.deepEqual(health.details?.activeTunnels, []);
+    assert.equal(health.details?.pooledConnectionCount, 0);
+    assert.equal(status.details?.activeTunnelCount, 0);
+    assert.deepEqual(status.details?.activeTunnels, []);
+    assert.equal(status.details?.pooledConnectionCount, 0);
+
+    const panelTool = /** @type {any} */ (svc)._tools.get('ssh_panel_state');
+    assert.ok(panelTool);
+    const panelState = /** @type {any} */ (await panelTool.handler({}, svc._buildToolContext({})));
+    assert.equal(panelState.activeTunnelCount, 0);
+    assert.deepEqual(panelState.activeTunnels, []);
+    assert.equal(panelState.pooledConnectionCount, 0);
+  });
+
   it('re-checks host authorisation after approval on ssh_exec (CODE-07)', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-toctou-'));
+    const tmpDir = await createTempDir('lmcp-ssh-toctou-');
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       await store.update({ services: /** @type {any} */ ({ ssh: { allowAiCommands: true } }) });
@@ -337,7 +435,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
   });
 
   it('rejects oversized ssh_upload_file before reading file contents (CODE-03)', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-ssh-size-'));
+    const tmpDir = await createTempDir('lmcp-ssh-size-');
     try {
       const { mkdir, truncate, writeFile } = await import('node:fs/promises');
       const mountDir = path.join(tmpDir, 'mount');

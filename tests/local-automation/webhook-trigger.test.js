@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createTempDir, waitFor } from '../helpers/test-utils.js';
@@ -12,7 +11,7 @@ import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { AuditStore } from '../../src/shared/audit-store.js';
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-webhook-test-'));
+const tmpDir = await createTempDir('lmcp-webhook-test-');
 after(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

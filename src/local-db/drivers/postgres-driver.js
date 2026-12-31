@@ -90,33 +90,56 @@ function buildPgConfig(conn) {
   return cfg;
 }
 
+/** @type {Map<string, Promise<any>>} */
+const pgPoolInflight = new Map();
+
 /**
  * Returns a cached `pg.Pool` keyed by connection config, closing stale pools on config change.
+ * Deduplicates concurrent cold pool creation per connection ID.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
 async function getOrCreatePgPool(conn) {
-  const pg = await loadPg();
   const cfg = buildPgConfig(conn);
   const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
-  const existing = pgPools.get(conn.id);
-  if (existing && existing.key === key) {
-    return existing.pool;
+  const inflightKey = `${conn.id}:${key}`;
+  const existingReady = pgPools.get(conn.id);
+  if (existingReady && existingReady.key === key) {
+    return existingReady.pool;
   }
-  if (existing) {
-    await existing.pool.end().catch(() => {});
+  const inflight = pgPoolInflight.get(inflightKey);
+  if (inflight) {
+    return inflight;
   }
-  const pool = new pg.Pool(cfg);
-  if (typeof pool.on === 'function') {
-    pool.on('error', () => {
-      if (pgPools.get(conn.id)?.pool === pool) {
-        pgPools.delete(conn.id);
-        void pool.end?.().catch(() => {});
-      }
-    });
+  const promise = (async () => {
+    const pg = await loadPg();
+    const existing = pgPools.get(conn.id);
+    if (existing && existing.key === key) {
+      return existing.pool;
+    }
+    if (existing) {
+      await existing.pool.end().catch(() => {});
+    }
+    const pool = new pg.Pool(cfg);
+    if (typeof pool.on === 'function') {
+      pool.on('error', () => {
+        if (pgPools.get(conn.id)?.pool === pool) {
+          pgPools.delete(conn.id);
+          void pool.end?.().catch(() => {});
+        }
+      });
+    }
+    pgPools.set(conn.id, { key, pool });
+    return pool;
+  })();
+  pgPoolInflight.set(inflightKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (pgPoolInflight.get(inflightKey) === promise) {
+      pgPoolInflight.delete(inflightKey);
+    }
   }
-  pgPools.set(conn.id, { key, pool });
-  return pool;
 }
 
 /**
@@ -306,6 +329,54 @@ export async function executePostgresWrite(conn, sql, params) {
       const res = await client.query(sql, Array.isArray(params) ? params : []);
       await client.query('COMMIT');
       return { changes: Number(res.rowCount ?? 0), lastInsertRowid: null };
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        dirty = true;
+      }
+      throw err;
+    }
+  } finally {
+    client.release(dirty);
+  }
+}
+
+/**
+ * Executes a multi-statement transaction on a single pinned PostgreSQL client.
+ * Always rolls back on `dryRun: true` or error.
+ *
+ * @param {import('../../shared/settings-store.js').DbConnection} conn
+ * @param {Array<{ sql: string, params?: unknown[], isRead?: boolean }>} statements
+ * @param {{ dryRun?: boolean }} [opts]
+ * @returns {Promise<{ committed: boolean, dryRun: boolean, statementCount: number, results: Array<{ index: number, changes?: number, rows?: number }> }>}
+ */
+export async function executePostgresTransaction(conn, statements, opts = {}) {
+  const dryRun = Boolean(opts.dryRun);
+  const pool = await getOrCreatePgPool(conn);
+  const client = await pool.connect();
+  let dirty = false;
+  /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
+  const results = [];
+  try {
+    await client.query('BEGIN');
+    try {
+      for (let i = 0; i < statements.length; i++) {
+        const st = statements[i];
+        const params = Array.isArray(st.params) ? st.params : [];
+        const res = await client.query(st.sql, params);
+        if (st.isRead) {
+          results.push({ index: i, rows: Array.isArray(res.rows) ? res.rows.length : 0 });
+        } else {
+          results.push({ index: i, changes: Number(res.rowCount ?? 0) });
+        }
+      }
+      if (dryRun) {
+        await client.query('ROLLBACK');
+      } else {
+        await client.query('COMMIT');
+      }
+      return { committed: !dryRun, dryRun, statementCount: statements.length, results };
     } catch (err) {
       try {
         await client.query('ROLLBACK');

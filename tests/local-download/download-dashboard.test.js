@@ -1,8 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { MeshCentralManager } from '../../src/local-desktop/meshcentral-manager.js';
@@ -18,6 +17,7 @@ import { DEFAULT_DOWNLOAD_SETTINGS } from '../../src/shared/settings-store.js';
 import { renderSharedDashboardView } from '../../src/shared/shared-dashboard-view.js';
 import { TailscaleManager } from '../../src/shared/tailscale-manager.js';
 import { renderOverviewView } from '../../src/shared/tui/views/overview.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const LOCAL_HOST = '127.0.0.1';
 
@@ -169,7 +169,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
   });
 
   it('enforces loopback-only /install, /update-helpers, /pick-folder and Read-Only kill switches on /api/download/*', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-dash-'));
+    const tmpDir = await createTempDir('lmcp-dl-dash-');
     const auditLog = new AuditLog({ maxEntries: 20 });
     let readOnly = false;
     let installCount = 0;
@@ -359,7 +359,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
   });
 
   it('enforces minFreeDiskBytes floor in Orchestrator addDownloadFromDashboard()', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-disk-'));
+    const tmpDir = await createTempDir('lmcp-dl-disk-');
     const dlDir = path.join(tmpDir, 'Downloads');
     const config = parseConfig(['--data-dir', tmpDir, '--no-funnel'], {});
     const mockMdm = /** @type {any} */ ({
@@ -502,7 +502,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
         readOnly: false,
         mdm: notInstalledMdm.getSnapshot(),
       });
-      assert.match(dlHtml, /<h2>Service Status<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
+      assert.match(dlHtml, /<h2>Service Status<\/h2>\s*<div class="metric"[^>]*>NOT INSTALLED<\/div>/);
       assert.match(dlHtml, /<h2>Downloader Plugin<\/h2>\s*<div class="metric">NOT INSTALLED<\/div>/);
 
       // TUI Overview: service row shows NOT INSTALLED (not RUNNING)

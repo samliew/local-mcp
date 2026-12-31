@@ -110,7 +110,7 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
       settings: {},
     })
   );
-  assert.match(desktopHtml, /<h2>Service Status<\/h2>\s*<div class="metric">DISABLED<\/div>/);
+  assert.match(desktopHtml, /<h2>Service Status<\/h2>\s*<div class="metric"[^>]*>DISABLED<\/div>/);
   assert.match(desktopHtml, /data-nav-badge="desktop"[^>]*>[\s\S]*?DISABLED<\/span>/);
 
   const terminalHtml = renderTerminalDashboardView(
@@ -133,7 +133,7 @@ test('Shared, Desktop, and Terminal views show DISABLED when enabled is false an
       settings: {},
     })
   );
-  assert.match(terminalHtml, /<h2>Service Status<\/h2>\s*<div class="metric">RUNNING<\/div>/);
+  assert.match(terminalHtml, /<h2>Service Status<\/h2>\s*<div class="metric"[^>]*>RUNNING<\/div>/);
   assert.match(terminalHtml, /data-nav-badge="terminal"[^>]*data-tooltip="Local Terminal: RUNNING"/);
 });
 

@@ -208,6 +208,21 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
     },
     required: ['ok', 'mount', 'outputPath', 'fileCount'],
   },
+  archive_list: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      mount: { type: 'string' },
+      archivePath: { type: 'string' },
+      format: { type: 'string' },
+      entryCount: { type: 'integer' },
+      totalUncompressedBytes: { type: 'integer' },
+      truncated: { type: 'boolean' },
+      unsafeEntries: { type: 'array' },
+      entries: { type: 'array' },
+    },
+    required: ['ok', 'mount', 'archivePath', 'format', 'entryCount', 'entries'],
+  },
   archive_extract: {
     type: 'object',
     properties: {

@@ -1,9 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   buildClientConfigPayload,
   getDefaultClientConfigPath,
@@ -106,8 +107,8 @@ describe('MCP Client Config Generator', () => {
     assert.throws(() => parseStrictJsonPreserveSafety('[]', 'array.json'), /top-level JSON object/);
   });
 
-  it('merges atomically with .bak backup and enforces workspace secret-leak guard', async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-cc-'));
+  it('merges atomically with .bak backup and enforces workspace secret-leak guard', async (t) => {
+    const tmp = await createTempDir('lmcp-cc-', t);
     try {
       const target = path.join(tmp, 'claude_desktop_config.json');
       await writeFile(target, JSON.stringify({ mcpServers: { other: { url: 'http://other' } } }, null, 2), 'utf8');
@@ -217,8 +218,8 @@ describe('MCP Client Config Generator', () => {
     assert.equal(cancelled.exitCode, 1);
   });
 
-  it('preserves JSONC comments and trailing commas when writing client configs', async () => {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-jsonc-'));
+  it('preserves JSONC comments and trailing commas when writing client configs', async (t) => {
+    const tmp = await createTempDir('lmcp-jsonc-', t);
     try {
       const target = path.join(tmp, 'mcp.json');
       const original = [
@@ -259,7 +260,7 @@ describe('MCP Client Config Generator', () => {
     }
   });
 
-  it('supports ssh service, normalizes relative workspace paths, passes -- to git check-ignore, and chmods .bak to 0o600', async () => {
+  it('supports ssh service, normalizes relative workspace paths, passes -- to git check-ignore, and chmods .bak to 0o600', async (t) => {
     const sshCfg = buildClientConfigPayload({
       client: 'cursor',
       service: 'ssh',
@@ -289,7 +290,7 @@ describe('MCP Client Config Generator', () => {
     assert.deepEqual(gitArgCalls[0], ['check-ignore', '-q', '--', '-leading-dash.json']);
 
     if (process.platform !== 'win32') {
-      const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-bak-mode-'));
+      const tmp = await createTempDir('lmcp-bak-mode-', t);
       try {
         const target = path.join(tmp, 'config.json');
         await writeFile(target, '{"mcpServers":{}}\n', { encoding: 'utf8', mode: 0o644 });

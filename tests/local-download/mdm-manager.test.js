@@ -1,11 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { createFakeChildProcess } from '../helpers/test-utils.js';
+import { createFakeChildProcess, createTempDir } from '../helpers/test-utils.js';
 import { MdmCliClient, MdmIpcClient } from '../../src/local-download/mdm-client.js';
 import {
   DEFAULT_MDM_VERSION,
@@ -113,7 +112,7 @@ describe('redactMdmLog', () => {
 
 describe('MdmManager', () => {
   it('transitions cleanly to not_installed without throwing when MDM binary is absent', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-missing-'));
+    const tmpDir = await createTempDir('lmcp-mdm-missing-');
     try {
       /** @type {string[]} */
       const states = [];
@@ -142,7 +141,7 @@ describe('MdmManager', () => {
   });
 
   it('starts headless with MDM_REMOTE=off/MDM_ARIA2=off, tolerates transient ipc.json errors, enables api, and stops gracefully', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-life-')));
+    const tmpDir = await createTempDir('lmcp-mdm-life-');
     const dataDir = path.join(tmpDir, 'data');
     const dlDir = path.join(tmpDir, 'Downloads');
     const token = 'fresh-mdm-token-abcdef123456';
@@ -266,7 +265,7 @@ describe('MdmManager', () => {
   });
 
   it('clears orphaned MDM instance before spawning and falls back to tree-kill if exit is ignored', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-orphan-'));
+    const tmpDir = await createTempDir('lmcp-mdm-orphan-');
     const dataDir = path.join(tmpDir, 'data');
     await import('node:fs/promises').then((fs) => fs.mkdir(dataDir, { recursive: true }));
 
@@ -347,7 +346,7 @@ describe('MdmManager', () => {
   });
 
   it('halts crash auto-restart after 5 crashes within 5 minutes', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-crash-'));
+    const tmpDir = await createTempDir('lmcp-mdm-crash-');
     const dataDir = path.join(tmpDir, 'data');
     const token = 'crash-token-33333333';
     const srv = await startFakeMdmServer(token);
@@ -417,7 +416,7 @@ describe('MdmManager', () => {
   });
 
   it('mdm-installer and mdm-manager helpers handle binDir, asset resolution, checksums, and spawn config', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-cov-'));
+    const tmpDir = await createTempDir('lmcp-mdm-cov-');
     try {
       const dir = resolveDefaultMdmBinDir({ LOCALAPPDATA: tmpDir });
       assert.ok(dir.includes('mdm'));

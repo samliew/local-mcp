@@ -1,8 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { LocalFolderService } from '../../src/local-folder/service.js';
@@ -18,6 +17,7 @@ import {
 } from '../../src/local-folder/tools/preset-shell-tools.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('local-folder batch tools, git_inspect, create_preset, and run_checks', () => {
   it('defines TOOL_OUTPUT_SCHEMAS entries for all 8 new tools', () => {
@@ -36,7 +36,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
   });
 
   it('batch_search, read_slices, batch_stat, and list_directories handle valid, secret, binary, and budget cases', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-batch-read-'));
+    const tmpDir = await createTempDir('lmcp-batch-read-');
     const svc = new LocalFolderService({
       initialMounts: [{ name: 'ws', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }],
       secretGuardEnabled: true,
@@ -153,7 +153,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
   });
 
   it('batch_file_ops supports sequential mkdir/move/delete, Undo snapshots, continueOnError, and Read-Only/Secret Guard blocks', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-batch-ops-'));
+    const tmpDir = await createTempDir('lmcp-batch-ops-');
     const svc = new LocalFolderService({
       initialMounts: [{ name: 'ws', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }],
       secretGuardEnabled: true,
@@ -231,7 +231,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
   });
 
   it('git_inspect combines status, diff (stat vs patch), log, branches, and enforces Secret Guard / ref validation', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-git-inspect-'));
+    const tmpDir = await createTempDir('lmcp-git-inspect-');
     try {
       execFileSync('git', ['init'], { cwd: tmpDir });
       execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir });
@@ -286,7 +286,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
   });
 
   it('create_preset and run_checks enforce tiered gating, duplicate rejection, persistence, and compact/full output', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-preset-checks-'));
+    const tmpDir = await createTempDir('lmcp-preset-checks-');
     /** @type {Array<any>} */
     const presets = [];
     const { tools } = createPresetAndShellTools({
@@ -456,7 +456,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
   });
 
   it('read_document and git tools cover truncation, binary/dir/secret guards, non-git errors, and ref/pathspec validation', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-doc-git-'));
+    const tmpDir = await createTempDir('lmcp-doc-git-');
     try {
       await writeFile(path.join(tmpDir, 'notes.txt'), 'hello '.repeat(100), 'utf8');
       await writeFile(path.join(tmpDir, 'notes.md'), '# Heading\nSome text\n', 'utf8');
@@ -558,7 +558,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       delete process.env.LOCAL_MCP_SECRET;
     }
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-presets-jobs-'));
+    const tmpDir = await createTempDir('lmcp-presets-jobs-');
     const { tools, stopAllJobs, listJobsPublic } = createPresetAndShellTools({
       getPresets: () => [
         { id: 'p-node', name: 'node-ok', command: process.execPath, args: ['-e', 'console.log("hi")'], mount: 'repo' },
@@ -827,7 +827,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
 
   describe('local-folder batch-tools branch coverage', () => {
     it('covers batch_edit validation, stop-on-error, continueOnError, and abort', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-bt-edit-')));
+      const tmpDir = await createTempDir('lmcp-bt-edit-');
       const { byName, ctx, mount, snapshots } = makeBatchHarness(tmpDir);
       try {
         await writeFile(path.join(tmpDir, 'a.txt'), 'foo bar\n', 'utf8');
@@ -887,7 +887,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
     });
 
     it('covers batch_search validation, glob/text/regex/unsupported types, budget truncation, and abort', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-bt-srch-')));
+      const tmpDir = await createTempDir('lmcp-bt-srch-');
       const { byName, ctx, mount, snapshots } = makeBatchHarness(tmpDir);
       try {
         await writeFile(path.join(tmpDir, 'alpha.js'), 'export function greet() { return "hello"; }\n', 'utf8');
@@ -935,7 +935,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
     });
 
     it('covers read_slices outlines, slices, lineRanges, symbols, secret/binary/dir errors, batch_stat, list_directories, and batch_file_ops', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-bt-all-')));
+      const tmpDir = await createTempDir('lmcp-bt-all-');
       const { byName, ctx, mount, snapshots, setReadOnly } = makeBatchHarness(tmpDir);
       try {
         await mkdir(path.join(tmpDir, 'sub'), { recursive: true });

@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
@@ -10,6 +9,7 @@ import { createPdfTools } from '../../src/local-folder/tools/pdf-tools.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { destroyWorkerPool } from '../../src/shared/worker-pool.js';
 import { createDataTools } from '../../src/local-folder/tools/data-tools.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
   /** @type {string} */
@@ -20,7 +20,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
   let tools;
 
   before(async () => {
-    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-pdf-tools-')));
+    tmpDir = await createTempDir('lmcp-pdf-tools-');
     mounts = new MountManager([{ name: 'work', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }]);
     tools = new Map(createPdfTools().map((t) => [t.name, t]));
 
@@ -231,7 +231,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
     let dataTools;
 
     before(async () => {
-      tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-pdf-data-br-')));
+      tmpDir = await createTempDir('lmcp-pdf-data-br-');
       mounts = new MountManager([
         { name: 'work', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() },
         { name: 'ro', rootPath: tmpDir, readOnly: true, addedAt: new Date().toISOString() },

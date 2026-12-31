@@ -9,6 +9,25 @@ const MAX_SAMPLE_ROWS = 50;
 const DEFAULT_QUERY_ROWS = 200;
 const MAX_QUERY_ROWS = 1_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
+export const DUCKDB_FAST_PATH_BYTES = 5 * 1024 * 1024; // 5 MiB
+
+/** @type {Promise<any> | null} */
+let _duckdbPromise = null;
+
+/**
+ * Lazy-loads `@duckdb/node-api` on first use. Clears the cached promise on failure so later calls can retry.
+ *
+ * @returns {Promise<any>}
+ */
+async function loadDuckDb() {
+  if (!_duckdbPromise) {
+    _duckdbPromise = import('@duckdb/node-api').catch((err) => {
+      _duckdbPromise = null;
+      throw err;
+    });
+  }
+  return _duckdbPromise;
+}
 
 /**
  * Converts a `Uint8Array` or `ArrayBuffer` into an exact-length `Uint8Array`.
@@ -439,8 +458,211 @@ export async function dataInspect(payload) {
 }
 
 /**
- * Executes a validated read-only SQL query over one or more tabular buffers loaded into
- * an ephemeral in-memory `node:sqlite` database.
+ * Escapes a string literal for DuckDB single-quoted SQL paths and options.
+ *
+ * @param {string} val
+ * @returns {string}
+ */
+function escapeDuckDbLiteral(val) {
+  return `'${String(val).replace(/\\/g, '/').replace(/'/g, "''")}'`;
+}
+
+/**
+ * Verifies a file path inside the worker without reading the entire file into memory.
+ *
+ * @param {string} filePath
+ * @param {string} mountRoot
+ * @param {number} [maxBytes=26214400]
+ * @returns {Promise<{ realFile: string, size: number }>}
+ */
+async function verifyFilePathInWorker(filePath, mountRoot, maxBytes = 25 * 1024 * 1024) {
+  const [realRoot, realFile] = await Promise.all([realpath(mountRoot), realpath(filePath)]);
+  const rel = path.relative(realRoot, realFile);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('File path escaped mounted root during worker verification.');
+  }
+  const info = await stat(realFile);
+  if (!info.isFile()) {
+    throw new Error('Target path is not a regular file.');
+  }
+  if (info.size > maxBytes) {
+    throw new Error(`File exceeds ${maxBytes} byte limit (${info.size} bytes).`);
+  }
+  return { realFile, size: info.size };
+}
+
+/**
+ * Converts a DuckDB result cell into a JSON-safe scalar value.
+ *
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function normaliseDuckDbValue(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'bigint') {
+    const asNum = Number(val);
+    return Number.isSafeInteger(asNum) ? asNum : val.toString();
+  }
+  if (typeof val === 'boolean' || typeof val === 'number' || typeof val === 'string') {
+    return val;
+  }
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  if (typeof val === 'object') {
+    if (typeof (/** @type {any} */ (val).toString) === 'function' && val.constructor?.name?.startsWith('DuckDB')) {
+      return String(val);
+    }
+    try {
+      return JSON.parse(
+        JSON.stringify(val, (_k, v) =>
+          typeof v === 'bigint' ? (Number.isSafeInteger(Number(v)) ? Number(v) : v.toString()) : v
+        )
+      );
+    } catch {
+      return String(val);
+    }
+  }
+  return String(val);
+}
+
+/**
+ * Determines whether a `dataQuery` call should auto-route through DuckDB.
+ *
+ * @param {Array<{ format: string, filePath?: string, mountRoot?: string, sizeBytes?: number }>} tables
+ * @returns {boolean}
+ */
+export function shouldUseDuckDbFastPath(tables) {
+  if (!Array.isArray(tables) || tables.length === 0) return false;
+  const allSupported = tables.every(
+    (t) =>
+      Boolean(t.filePath && t.mountRoot) &&
+      (t.format === 'csv' || t.format === 'tsv' || t.format === 'jsonl' || t.format === 'parquet')
+  );
+  if (!allSupported) return false;
+  return tables.some(
+    (t) => t.format === 'parquet' || (Number.isFinite(t.sizeBytes) && Number(t.sizeBytes) > DUCKDB_FAST_PATH_BYTES)
+  );
+}
+
+/**
+ * Executes a validated read-only SQL query over mounted files using an ephemeral in-memory DuckDB instance.
+ *
+ * @param {{
+ *   tables: Array<{
+ *     name: string,
+ *     filePath?: string,
+ *     mountRoot?: string,
+ *     maxBytes?: number,
+ *     sizeBytes?: number,
+ *     format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet',
+ *     sheet?: string,
+ *     delimiter?: string,
+ *   }>,
+ * }} payload
+ * @param {string} sql
+ * @param {number} maxRows
+ * @param {number} maxOutputBytes
+ * @param {number} start
+ */
+async function runDuckDbQuery(payload, sql, maxRows, maxOutputBytes, start) {
+  const duckdb = await loadDuckDb();
+  const instance = await duckdb.DuckDBInstance.create(':memory:');
+  const conn = await instance.connect();
+  try {
+    /** @type {Array<{ name: string, format: string, rowCount: number, columns: string[] }>} */
+    const boundTables = [];
+    for (const tbl of payload.tables) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(tbl.name)) {
+        throw new Error(`Invalid SQL table name "${tbl.name}". Use letters, digits, and underscores only.`);
+      }
+      if (!tbl.filePath || !tbl.mountRoot) {
+        throw new Error('DuckDB fast path requires filePath and mountRoot.');
+      }
+      const { realFile } = await verifyFilePathInWorker(tbl.filePath, tbl.mountRoot, tbl.maxBytes);
+      const quotedPath = escapeDuckDbLiteral(realFile);
+      const ident = quoteSqliteIdent(tbl.name);
+
+      if (tbl.format === 'parquet') {
+        await conn.run(`CREATE TABLE ${ident} AS SELECT * FROM read_parquet(${quotedPath})`);
+      } else if (tbl.format === 'jsonl') {
+        await conn.run(`CREATE TABLE ${ident} AS SELECT * FROM read_json_auto(${quotedPath})`);
+      } else if (tbl.format === 'csv' || tbl.format === 'tsv') {
+        const delim = tbl.delimiter ?? (tbl.format === 'tsv' ? '\t' : '');
+        const opts = delim
+          ? `read_csv_auto(${quotedPath}, header=true, delim=${escapeDuckDbLiteral(delim)})`
+          : `read_csv_auto(${quotedPath}, header=true)`;
+        await conn.run(`CREATE TABLE ${ident} AS SELECT * FROM ${opts}`);
+      } else {
+        throw new Error(`Unsupported DuckDB fast-path format: ${tbl.format}`);
+      }
+
+      const descReader = await conn.runAndReadAll(`DESCRIBE ${ident}`);
+      const cols = descReader.getRowObjects().map((/** @type {Record<string, unknown>} */ r) => String(r.column_name));
+      const countReader = await conn.runAndReadAll(`SELECT COUNT(*) AS _c FROM ${ident}`);
+      const countRows = countReader.getRowObjects();
+      const rowCount = countRows[0]?._c !== undefined ? Number(countRows[0]._c) : 0;
+
+      boundTables.push({
+        name: tbl.name,
+        format: tbl.format,
+        rowCount: Number.isFinite(rowCount) ? rowCount : 0,
+        columns: cols,
+      });
+    }
+
+    // Lock down external access after binding validated views so DuckDB replacement scans
+    // (e.g. SELECT * FROM '/etc/passwd') cannot read arbitrary host files.
+    await conn.run('SET enable_external_access = false');
+
+    const wrappedSql = `SELECT * FROM (${sql}) AS _lmcp_q LIMIT ${maxRows + 1}`;
+    const reader = await conn.runAndReadAll(wrappedSql);
+    const columns = reader.columnNames();
+    const rawRows = reader.getRowObjects();
+
+    /** @type {Array<Record<string, unknown>>} */
+    const outRows = [];
+    let truncated = false;
+    let usedBytes = 2; // []
+
+    for (const rawRow of rawRows) {
+      if (outRows.length >= maxRows) {
+        truncated = true;
+        break;
+      }
+      /** @type {Record<string, unknown>} */
+      const plain = {};
+      for (const [k, v] of Object.entries(rawRow)) {
+        plain[k] = normaliseDuckDbValue(v);
+      }
+      const encodedLen = Buffer.byteLength(JSON.stringify(plain), 'utf8') + 1;
+      if (outRows.length > 0 && usedBytes + encodedLen > maxOutputBytes) {
+        truncated = true;
+        break;
+      }
+      usedBytes += encodedLen;
+      outRows.push(plain);
+    }
+
+    return {
+      engine: /** @type {'duckdb-memory'} */ ('duckdb-memory'),
+      tables: boundTables,
+      columns,
+      rows: outRows,
+      rowCount: outRows.length,
+      truncated,
+      elapsedMs: Date.now() - start,
+    };
+  } finally {
+    conn.closeSync?.();
+    instance.closeSync?.();
+  }
+}
+
+/**
+ * Executes a validated read-only SQL query over one or more tabular buffers.
+ * Automatically routes Parquet and large (> 5 MiB) CSV/JSONL files through lazy-loaded
+ * `@duckdb/node-api`, falling back transparently to in-memory `node:sqlite` if unavailable or failing.
  *
  * @param {{
  *   tables: Array<{
@@ -449,6 +671,7 @@ export async function dataInspect(payload) {
  *     filePath?: string,
  *     mountRoot?: string,
  *     maxBytes?: number,
+ *     sizeBytes?: number,
  *     format: 'csv' | 'tsv' | 'jsonl' | 'xlsx' | 'parquet',
  *     sheet?: string,
  *     delimiter?: string,
@@ -456,9 +679,10 @@ export async function dataInspect(payload) {
  *   sql: string,
  *   maxRows?: number,
  *   maxOutputBytes?: number,
+ *   engine?: 'auto' | 'sqlite' | 'duckdb',
  * }} payload
  * @returns {Promise<{
- *   engine: 'sqlite-memory',
+ *   engine: 'sqlite-memory' | 'duckdb-memory',
  *   tables: Array<{ name: string, format: string, rowCount: number, columns: string[] }>,
  *   columns: string[],
  *   rows: Array<Record<string, unknown>>,
@@ -475,6 +699,18 @@ export async function dataQuery(payload) {
   }
   const maxRows = Math.min(MAX_QUERY_ROWS, Math.max(1, Number(payload.maxRows ?? DEFAULT_QUERY_ROWS)));
   const maxOutputBytes = Math.min(MAX_OUTPUT_BYTES, Math.max(1024, Number(payload.maxOutputBytes ?? MAX_OUTPUT_BYTES)));
+
+  const requestedEngine = payload.engine ?? 'auto';
+  const tryDuckDb =
+    requestedEngine === 'duckdb' || (requestedEngine === 'auto' && shouldUseDuckDbFastPath(payload.tables));
+
+  if (tryDuckDb) {
+    try {
+      return await runDuckDbQuery(payload, check.sql, maxRows, maxOutputBytes, start);
+    } catch {
+      // Transparently fall back to node:sqlite when DuckDB is unavailable or fails on a query.
+    }
+  }
 
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(':memory:');

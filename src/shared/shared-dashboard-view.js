@@ -97,7 +97,7 @@ export function renderSharedDashboardView(state) {
   const webhookTargetsHtml =
     webhookTargets.length === 0
       ? '<p class="muted mt-6 mb-0">No webhook targets configured yet.</p>'
-      : `<div class="table-wrap mt-8" tabindex="0" role="region" aria-label="Webhook targets"><table aria-label="Remote connections">
+      : `<div class="table-wrap mt-8" tabindex="0" role="region" aria-label="Remote connections"><table aria-label="Remote connections">
           <thead><tr><th scope="col">Type</th><th scope="col">Endpoint / Chat</th><th scope="col">Secret</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${webhookTargets

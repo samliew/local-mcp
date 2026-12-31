@@ -97,6 +97,7 @@ export class LocalAutomationService extends McpServiceBase {
     });
     this._webhookNotifier = options.webhookNotifier ?? null;
     this._webhookInFlight = { count: 0 };
+    this._lastSyncedWorkflowVersion = -1;
 
     this._workflowStore =
       options.workflowStore ??
@@ -159,9 +160,28 @@ export class LocalAutomationService extends McpServiceBase {
       isReadOnly: () => isReadOnlyCheck('automation'),
       runWorkflow: async (wf, opts) => {
         const analysis = this._runner.analyzeWorkflow(wf);
+        if (analysis.writeSteps.length > 0 && opts.allowUnattendedWrite !== true) {
+          this._auditLog?.record({
+            clientIp: '127.0.0.1',
+            httpMethod: 'POST',
+            transport: 'automation',
+            path: '/automation',
+            rpcMethod: `event/${opts.trigger}`,
+            toolName: `automation_event:${wf.id}`,
+            argsSummary: null,
+            outcome: 'policy_blocked',
+            statusCode: 403,
+            durationMs: 0,
+            note: `Blocked unattended ${opts.trigger} run for "${wf.id}": workflow has write steps and allowUnattendedWrite is false.`,
+          });
+          return {
+            status: 'skipped',
+            error: `Blocked unattended ${opts.trigger} run for "${wf.id}": workflow has write steps and allowUnattendedWrite is false.`,
+          };
+        }
         const narrowScopes = analysis.requiredScopes.filter((s) => s !== '*');
         return this._runner.run(wf, {
-          trigger: opts.trigger === 'connector_webhook' ? 'webhook' : 'manual',
+          trigger: opts.trigger,
           inputs: opts.inputs,
           callerScopes: narrowScopes,
           skipApproval: opts.allowUnattendedWrite === true,
@@ -298,6 +318,7 @@ export class LocalAutomationService extends McpServiceBase {
       );
       this._projectedMacroNames.add(tool.name);
     }
+    this._lastSyncedWorkflowVersion = this._workflowStore.version;
   }
 
   /**
@@ -327,7 +348,9 @@ export class LocalAutomationService extends McpServiceBase {
 
   /** @override */
   async _beforeListTools() {
-    this.syncMacroTools();
+    if (this._lastSyncedWorkflowVersion !== this._workflowStore.version) {
+      this.syncMacroTools();
+    }
     await super._beforeListTools();
   }
 
@@ -347,6 +370,7 @@ export class LocalAutomationService extends McpServiceBase {
     this._eventTriggers.stop();
     this._scheduler.stop();
     this._runner.cancelAll();
+    await this._scheduler.flushState();
     await super.stop();
   }
 

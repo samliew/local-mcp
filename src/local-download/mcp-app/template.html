@@ -35,7 +35,7 @@
 
     <div id="readonly-notice" class="notice hidden" role="status"></div>
 
-    <nav class="tabs" role="tablist" aria-label="Download Queue sections">
+    <div class="tabs" role="tablist" aria-label="Download Queue sections">
       <button
         id="tab-btn-queue"
         class="tab-btn active"
@@ -57,31 +57,33 @@
       >
         Downloader Plugin
       </button>
-    </nav>
+    </div>
 
-    <section id="panel-queue" role="tabpanel" aria-labelledby="tab-btn-queue">
-      <div class="card">
-        <div class="add-bar">
-          <input
-            id="input-dl-url"
-            type="text"
-            aria-label="Download URL"
-            placeholder="https://example.com/file.zip"
-            disabled
-          />
-          <button id="btn-add-dl" class="primary" type="button" disabled>Add</button>
+    <main>
+      <section id="panel-queue" role="tabpanel" aria-labelledby="tab-btn-queue">
+        <div class="card">
+          <div class="add-bar">
+            <input
+              id="input-dl-url"
+              type="text"
+              aria-label="Download URL"
+              placeholder="https://example.com/file.zip"
+              disabled
+            />
+            <button id="btn-add-dl" class="primary" type="button" disabled>Add</button>
+          </div>
+          <div id="queue-wrap" class="empty">Loading downloads…</div>
         </div>
-        <div id="queue-wrap" class="empty">Loading downloads…</div>
-      </div>
-    </section>
+      </section>
 
-    <section id="panel-plugin" class="hidden" role="tabpanel" aria-labelledby="tab-btn-plugin">
-      <div id="plugin-kpi" class="kv-grid"></div>
-      <div class="card">
-        <h2>Safety Settings</h2>
-        <div id="plugin-safety" class="empty">Loading settings…</div>
-      </div>
-    </section>
+      <section id="panel-plugin" class="hidden" role="tabpanel" aria-labelledby="tab-btn-plugin">
+        <div id="plugin-kpi" class="kv-grid"></div>
+        <div class="card">
+          <h2>Safety Settings</h2>
+          <div id="plugin-safety" class="empty">Loading settings…</div>
+        </div>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

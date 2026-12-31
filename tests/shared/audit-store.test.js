@@ -1,13 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import os from 'node:os';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { createTempDir } from '../helpers/test-utils.js';
 import { AuditStore, buildFtsMatchQuery, inferService } from '../../src/shared/audit-store.js';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 
 describe('Wave 1: SQLite AuditStore & AuditLog.query()', () => {
   it('persists entries, supports faceted queries, and rolls up hourly telemetry', () => {
@@ -75,8 +74,8 @@ describe('Wave 1: SQLite AuditStore & AuditLog.query()', () => {
     store.close();
   });
 
-  it('integrates AuditStore with AuditLog lifecycle on disk', async () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lmcp-audit-'));
+  it('integrates AuditStore with AuditLog lifecycle on disk', async (t) => {
+    const tmpDir = await createTempDir('lmcp-audit-', t);
     try {
       const log = new AuditLog({ logDir: tmpDir, maxEntries: 50, sqlite: true });
       await log.init();
@@ -105,7 +104,7 @@ describe('Wave 1: SQLite AuditStore & AuditLog.query()', () => {
     }
   });
 
-  it('supports SQLite FTS5 full-text search, safe query quoting, prune/clear sync, legacy backfill, and LIKE fallback parity', () => {
+  it('supports SQLite FTS5 full-text search, safe query quoting, prune/clear sync, legacy backfill, and LIKE fallback parity', async (t) => {
     // buildFtsMatchQuery unit checks
     assert.equal(buildFtsMatchQuery(''), null);
     assert.equal(buildFtsMatchQuery('a'), null);
@@ -182,7 +181,7 @@ describe('Wave 1: SQLite AuditStore & AuditLog.query()', () => {
     likeStore.close();
 
     // Legacy DB without FTS5 table gets backfilled automatically on open
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'lmcp-audit-fts-'));
+    const tmpDir = await createTempDir('lmcp-audit-fts-', t);
     const dbPath = path.join(tmpDir, 'audit.db');
     try {
       const legacy = new AuditStore(dbPath, { disableFts: true });
@@ -201,7 +200,7 @@ describe('Wave 1: SQLite AuditStore & AuditLog.query()', () => {
 });
 
 describe('AuditStore branch coverage', () => {
-  it('covers inferService, buildFtsMatchQuery, faceted queries, LIKE fallback, and telemetry service filter', async () => {
+  it('covers inferService, buildFtsMatchQuery, faceted queries, LIKE fallback, and telemetry service filter', async (t) => {
     assert.equal(inferService('browser_click', ''), 'browser');
     assert.equal(inferService('folder_read', ''), 'folder');
     assert.equal(inferService('terminal_exec', ''), 'terminal');
@@ -222,7 +221,7 @@ describe('AuditStore branch coverage', () => {
     assert.equal(buildFtsMatchQuery('!!!'), null);
     assert.ok(buildFtsMatchQuery('read_file foo'));
 
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-auditbr-')));
+    const tmpDir = await createTempDir('lmcp-auditbr-', t);
     const store = new AuditStore(path.join(tmpDir, 'audit.sqlite'));
     try {
       const t1 = '2026-06-01T10:00:00.000Z';
@@ -422,6 +421,58 @@ describe('AuditStore P0 SQLite micro-batching & ROW_NUMBER telemetry', () => {
       assert.equal(reopened.query({ service: 'folder', limit: 50 }).total, 26);
     } finally {
       reopened.close();
+    }
+  });
+
+  it('initializes core statements when disableFts: true', () => {
+    const store = new AuditStore(':memory:', { disableFts: true });
+    try {
+      assert.equal(store.ftsEnabled, false);
+      store.insert(
+        /** @type {any} */ ({
+          timestamp: '2026-12-01T00:00:00.000Z',
+          service: 'folder',
+          toolName: 'read_file',
+          durationMs: 5,
+          outcome: 'allowed',
+        })
+      );
+      assert.equal(store.getRecent(10).length, 1);
+
+      store.saveWorkflowRun(
+        /** @type {any} */ ({
+          runId: 'run-nofts-1',
+          workflowId: 'wf-1',
+          workflowName: 'Test WF',
+          trigger: 'manual',
+          status: 'succeeded',
+          startedAt: '2026-12-01T00:00:00.000Z',
+          finishedAt: '2026-12-01T00:00:01.000Z',
+          durationMs: 1000,
+        })
+      );
+      assert.equal(store.listWorkflowRuns({ limit: 10 }).length, 1);
+      assert.equal(store.listWorkflowRuns({ workflowId: 'wf-1', limit: 10 }).length, 1);
+      for (let i = 2; i <= 11; i += 1) {
+        store.saveWorkflowRun(
+          /** @type {any} */ ({
+            runId: `run-nofts-${i}`,
+            workflowId: 'wf-1',
+            workflowName: 'Test WF',
+            trigger: 'manual',
+            status: 'succeeded',
+            startedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:00.000Z`,
+            finishedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:01.000Z`,
+            durationMs: 1000,
+          }),
+          10
+        );
+      }
+      assert.equal(store.listWorkflowRuns({ limit: 20 }).length, 10);
+      store.prune(1);
+      assert.equal(store.getRecent(10).length, 0);
+    } finally {
+      store.close();
     }
   });
 });

@@ -1,7 +1,7 @@
 // @ts-check
+import { createTempDir } from '../helpers/test-utils.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
@@ -23,7 +23,7 @@ describe('local-db SQLite driver & driver-manager', () => {
   let conn;
 
   before(async () => {
-    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-db-sqlite-')));
+    tmpDir = await createTempDir('lmcp-db-sqlite-');
     dbPath = path.join(tmpDir, 'app.db');
     const seed = new DatabaseSync(dbPath);
     seed.exec(`

@@ -286,8 +286,8 @@ export class DbConnectionStore {
     for (const c of this.getSettings().connections ?? []) {
       const pw = c.secrets?.password;
       const dsn = c.secrets?.connectionString;
-      if (typeof pw === 'string' && pw.length >= 4) out.add(pw);
-      if (typeof dsn === 'string' && dsn.length >= 4) out.add(dsn);
+      if (typeof pw === 'string' && pw.trim().length > 0) out.add(pw);
+      if (typeof dsn === 'string' && dsn.trim().length > 0) out.add(dsn);
     }
     return [...out];
   }

@@ -2,8 +2,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
-import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { chmod, readFile, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,7 +124,7 @@ export class PtySupervisorClient extends EventEmitter {
     await hardenPrivateDir(this.runDir);
     const spawnSocketPath =
       process.platform === 'win32' ? getSupervisorPaths(this.dataDir).socketPath : this.socketPath;
-    if (process.platform !== 'win32' && fs.existsSync(spawnSocketPath)) {
+    if (process.platform !== 'win32') {
       await unlink(spawnSocketPath).catch(() => {});
     }
 
@@ -135,6 +134,9 @@ export class PtySupervisorClient extends EventEmitter {
       JSON.stringify({ pid: null, socketPath: spawnSocketPath, token, startedAt: new Date().toISOString() }),
       { mode: 0o600 }
     );
+    if (process.platform !== 'win32') {
+      await chmod(this.metaPath, 0o600).catch(() => {});
+    }
 
     /** @type {Record<string, string>} */
     const workerEnv = {};
@@ -352,7 +354,7 @@ export class PtySupervisorClient extends EventEmitter {
   /**
    * Spawns a new session inside the supervisor.
    *
-   * @param {{ id?: string, shell?: string, cwd?: string, cols?: number, rows?: number, env?: Record<string, string>, elevated?: boolean }} params
+   * @param {{ id?: string, shell?: string, args?: string[], cwd?: string, cols?: number, rows?: number, env?: Record<string, string>, elevated?: boolean }} params
    */
   async createSession(params) {
     const res = await this.request('create', params);

@@ -11,6 +11,13 @@
         gap: 6px;
         margin-top: 8px;
       }
+      .cmd-bar-flush {
+        margin-top: 0;
+        margin-bottom: 8px;
+      }
+      .mb-8 {
+        margin-bottom: 8px;
+      }
       .cmd-bar input[type='text'] {
         flex: 1;
         min-width: 0;
@@ -34,7 +41,7 @@
 
     <div id="readonly-notice" class="notice hidden" role="status"></div>
 
-    <nav class="tabs" role="tablist" aria-label="Local Terminal sections">
+    <div class="tabs" role="tablist" aria-label="Local Terminal sections">
       <button
         id="tab-btn-sessions"
         class="tab-btn active"
@@ -67,55 +74,86 @@
       >
         Quick Run
       </button>
-    </nav>
+    </div>
 
-    <section id="panel-sessions" role="tabpanel" aria-labelledby="tab-btn-sessions">
-      <div id="kpi-grid" class="kv-grid"></div>
-      <div class="card">
-        <h2>Terminal Sessions</h2>
-        <div id="sessions-wrap" class="empty">No active terminal sessions.</div>
-      </div>
-    </section>
+    <main>
+      <section id="panel-sessions" role="tabpanel" aria-labelledby="tab-btn-sessions">
+        <div id="kpi-grid" class="kv-grid"></div>
+        <div class="card">
+          <h2>Terminal Sessions</h2>
+          <div id="sessions-wrap" class="empty">No active terminal sessions.</div>
+        </div>
+      </section>
 
-    <section id="panel-output" class="hidden" role="tabpanel" aria-labelledby="tab-btn-output">
-      <div class="card">
-        <div class="row-between" style="margin-bottom: 8px">
-          <div class="row">
-            <label for="session-select">Session:</label>
-            <select id="session-select"></select>
+      <section id="panel-output" class="hidden" role="tabpanel" aria-labelledby="tab-btn-output">
+        <div class="card">
+          <div class="row-between mb-8">
+            <div class="row">
+              <label for="session-select">Session:</label>
+              <select id="session-select"></select>
+            </div>
+            <div class="actions">
+              <button id="btn-ctrl-c" class="sm" type="button" title="Send Ctrl+C (SIGINT)" disabled>Ctrl+C</button>
+              <button id="btn-clear-output" class="sm" type="button" title="Clear output view" disabled>Clear</button>
+              <button id="btn-read-output" class="sm" type="button" disabled>Reload</button>
+            </div>
           </div>
-          <button id="btn-read-output" type="button" disabled>Reload Output</button>
+          <div class="cmd-bar cmd-bar-flush">
+            <input
+              id="input-search-scrollback"
+              type="search"
+              aria-label="Search session scrollback"
+              placeholder="Search scrollback…"
+              disabled
+            />
+            <select id="search-mode" aria-label="Scrollback search mode" disabled>
+              <option value="substring">Substring</option>
+              <option value="fuzzy">Fuzzy</option>
+              <option value="regex">Regex</option>
+            </select>
+            <button id="btn-search-scrollback" class="sm" type="button" disabled>Filter</button>
+            <button id="btn-clear-search" class="sm" type="button" disabled>Reset</button>
+          </div>
+          <div
+            id="terminal-output"
+            class="log-box"
+            role="log"
+            aria-live="polite"
+            tabindex="0"
+            aria-label="Terminal session output"
+          >
+            Select a session to view output.
+          </div>
+          <div class="cmd-bar">
+            <input
+              id="input-write"
+              type="text"
+              aria-label="Command to send to terminal session"
+              placeholder="Send command to session…"
+              disabled
+            />
+            <button id="btn-send-write" class="primary" type="button" disabled>Send</button>
+          </div>
         </div>
-        <div id="terminal-output" class="log-box" role="log" aria-live="polite">Select a session to view output.</div>
-        <div class="cmd-bar">
-          <input
-            id="input-write"
-            type="text"
-            aria-label="Command to send to terminal session"
-            placeholder="Send command to session…"
-            disabled
-          />
-          <button id="btn-send-write" class="primary" type="button" disabled>Send</button>
-        </div>
-      </div>
-    </section>
+      </section>
 
-    <section id="panel-exec" class="hidden" role="tabpanel" aria-labelledby="tab-btn-exec">
-      <div class="card">
-        <h2>Run One-Shot Command</h2>
-        <div class="cmd-bar" style="margin-top: 0; margin-bottom: 8px">
-          <input
-            id="input-exec"
-            type="text"
-            aria-label="One-shot command to execute"
-            placeholder="e.g. git status"
-            disabled
-          />
-          <button id="btn-run-exec" class="primary" type="button" disabled>Run</button>
+      <section id="panel-exec" class="hidden" role="tabpanel" aria-labelledby="tab-btn-exec">
+        <div class="card">
+          <h2>Run One-Shot Command</h2>
+          <div class="cmd-bar cmd-bar-flush">
+            <input
+              id="input-exec"
+              type="text"
+              aria-label="One-shot command to execute"
+              placeholder="e.g. git status"
+              disabled
+            />
+            <button id="btn-run-exec" class="primary" type="button" disabled>Run</button>
+          </div>
+          <div id="exec-output" class="log-box" role="log" aria-live="polite">Command output will appear here.</div>
         </div>
-        <div id="exec-output" class="log-box" role="log" aria-live="polite">Command output will appear here.</div>
-      </div>
-    </section>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

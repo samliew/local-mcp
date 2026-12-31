@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,7 @@ import {
   rewriteShareUrl,
 } from '../../src/local-desktop/meshctrl-client.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
-import { createFakeChildProcess, mkUrl } from '../helpers/test-utils.js';
+import { createFakeChildProcess, createTempDir, mkUrl, waitFor } from '../helpers/test-utils.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import { parseConfig } from '../../src/shared/config.js';
@@ -114,7 +114,7 @@ function createFakeChild(pid = 54321) {
 
 describe('MeshCentral Phase 5: End-to-End Integration, Security & Lifecycle Verification', () => {
   it('1. Bootstrap & Isolation: creates hardened config, 0600 login key, preserves SessionKey, and never writes to repo root', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-p5-boot-'));
+    const tmpDir = await createTempDir('lmcp-p5-boot-');
     const repoRoot = process.cwd();
     const hadRootData = existsSync(path.join(repoRoot, 'meshcentral-data'));
     const hadRootFiles = existsSync(path.join(repoRoot, 'meshcentral-files'));
@@ -189,7 +189,7 @@ describe('MeshCentral Phase 5: End-to-End Integration, Security & Lifecycle Veri
   });
 
   it('2. Lifecycle: non-blocking Orchestrator.start() on MC failure, bounded revoke-on-stop timeout, and Global Quick vs Full Restart', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-p5-life-'));
+    const tmpDir = await createTempDir('lmcp-p5-life-');
     try {
       // Part A: Bounded revoke-on-stop timeout must never hang stop()
       let childA = /** @type {ReturnType<typeof createFakeChild> | null} */ (null);
@@ -397,7 +397,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
   });
 
   it('3. LAN Loopback Enforcement, LAN URL Rewriting, Global Read-Only & /desktop SSR over DashboardServer', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-p5-lan-'));
+    const tmpDir = await createTempDir('lmcp-p5-lan-');
     try {
       const localHost = os.hostname();
       const shareToken = 'bearerTokenLanTest987';
@@ -605,7 +605,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
   });
 
   it('4. OpenAPI / REST Gateway end-to-end: ApprovalQueue gating, schema lockout, Read-Only kill-switch revoke, and audit redaction', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-p5-openapi-'));
+    const tmpDir = await createTempDir('lmcp-p5-openapi-');
     try {
       const localHost = 'OPENAPI-HOST';
       const shareSecret = 'openApiSecretToken321';
@@ -727,11 +727,13 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
           body: JSON.stringify({}),
         });
         let pending = approvalQueue.getPending();
-        const deadline = Date.now() + 400;
-        while (pending.length === 0 && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 10));
-          pending = approvalQueue.getPending();
-        }
+        await waitFor(
+          () => {
+            pending = approvalQueue.getPending();
+            return pending.length > 0;
+          },
+          { timeoutMs: 400, intervalMs: 10, message: 'Timed out waiting for pending approval' }
+        );
         assert.equal(pending.length, 1);
         assert.equal(pending[0].toolName, 'remote_desktop_share_create');
         approvalQueue.decide(pending[0].id, true);
@@ -816,7 +818,8 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       assert.equal(extractHostnameFromHeader('localhost'), 'localhost');
 
       assert.equal(isLocalHostDevice('mybox', '', ''), false);
-      assert.equal(isLocalHostDevice('mybox.local', '', 'mybox.lan'), true);
+      assert.equal(isLocalHostDevice('mybox.local', '', 'mybox.lan'), false);
+      assert.equal(isLocalHostDevice('mybox.lan', '', 'mybox.lan'), true);
       assert.equal(isLocalHostDevice('other', 'mybox', 'mybox.lan'), true);
 
       assert.equal(buildLanBaseUrl('fd00::1', 4430), 'https://[fd00::1]:4430');
@@ -905,7 +908,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
     });
 
     it('covers MeshCtrlClient getDeviceInfo, listEvents, sendMessage, openUrl, sendPowerAction, groups, and downloadAgent', async () => {
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-mctrl-br-')));
+      const tmpDir = await createTempDir('lmcp-mctrl-br-');
       try {
         const groupId64 = 'a'.repeat(64);
         let groupExists = false;
@@ -1021,7 +1024,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
         assert.equal(existingGrp.created, false);
 
         // downloadAgent: bad groupId, failed output, unexpected filename, symlink, success
-        await assert.rejects(() => client.downloadAgent({ groupId: 'short' }), /expected 64 characters/i);
+        await assert.rejects(() => client.downloadAgent({ groupId: 'short' }), /expected 64 hex characters/i);
         agentDownloadStdout = 'Error: failed';
         await assert.rejects(() => client.downloadAgent({ groupId: groupId64 }), /AgentDownload failed/i);
         agentDownloadStdout = 'Downloaded 10 byte(s) to "notanagent.exe"';

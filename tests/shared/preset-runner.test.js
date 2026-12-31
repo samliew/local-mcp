@@ -1,9 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test, { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   buildScrubbedEnv,
   killChildProcessTree,
@@ -107,9 +107,9 @@ test('runChecksBatch preserves full stderr on failed checks in full outputMode',
   assert.match(String(failed.stderr || ''), /err-detail|exited with code 3/);
 });
 
-test('resolvePresetExecSpec and runPresetProcess support paths with spaces', async () => {
+test('resolvePresetExecSpec and runPresetProcess support paths with spaces', async (t) => {
   if (process.platform === 'win32') {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'preset dir '));
+    const dir = await createTempDir('preset dir ', t);
     const batPath = path.join(dir, 'hello world.bat');
     try {
       await writeFile(batPath, '@echo off\r\necho spaced-bat-ok\r\n', 'utf8');

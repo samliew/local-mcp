@@ -141,7 +141,7 @@ export function resolveStorageStatePath(dataDir, engine, name) {
  */
 export function isStorageStateProtectedPath(filePath) {
   if (typeof filePath !== 'string' || !filePath) return false;
-  const normalised = filePath.replace(/\\/g, '/').toLowerCase();
+  const normalised = path.posix.normalize(filePath.replace(/\\/g, '/')).toLowerCase();
   return /(?:^|\/)profiles\/(?:chrome|chromium|msedge|firefox|webkit)\/states\/[^/]+\.json$/.test(normalised);
 }
 
@@ -255,10 +255,15 @@ export async function writeStorageState(dataDir, engine, name, stateObj) {
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   await assertNotSymlink(filePath, 'storageState write');
   await writeFile(tmpPath, JSON.stringify(stateObj, null, 2), { encoding: 'utf8', mode: 0o600 });
-  if (process.platform !== 'win32') {
-    await chmod(tmpPath, 0o600);
+  try {
+    if (process.platform !== 'win32') {
+      await chmod(tmpPath, 0o600);
+    }
+    await rename(tmpPath, filePath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
   }
-  await rename(tmpPath, filePath);
   return filePath;
 }
 

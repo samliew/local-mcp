@@ -571,6 +571,15 @@ function renderDownloadWidgetsScript(opts) {
         }
       });
 
+      document.addEventListener('submit', (ev) => {
+        const form = ev.target;
+        if (form instanceof HTMLFormElement && form.id === 'dl-add-form') {
+          ev.preventDefault();
+          const btn = form.querySelector('[data-action="add-download"]');
+          if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click();
+        }
+      });
+
       startStatusPolling();
       void loadDownloadStatus(true);
     })();
@@ -783,7 +792,7 @@ export function renderDownloadDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Downloads &amp; Queue</span>
         </summary>
         <div class="sec-body">
-          <div class="dl-add-bar">
+          <form class="dl-add-bar" id="dl-add-form" novalidate>
             <input id="dl-add-url" type="text" placeholder="https://example.com/archive.zip or magnet:?xt=..." aria-label="Download URL" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
             <input id="dl-add-name" type="text" placeholder="Optional filename" aria-label="Optional filename" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
             <label class="inline-toggle">
@@ -791,7 +800,7 @@ export function renderDownloadDashboardView(state) {
               <span>Queue Later</span>
             </label>
             <button type="button" class="btn primary" data-action="add-download"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Check link and add to the Downloader Plugin.">Add</button>
-          </div>
+          </form>
 
           <div class="svc-subpanel-header mt-10">
             <div class="svc-subpanel-title-wrap">
@@ -1233,6 +1242,7 @@ export function renderDownloadDashboardView(state) {
         const name = nameEl instanceof HTMLInputElement ? nameEl.value.trim() : '';
         const later = laterEl instanceof HTMLInputElement ? Boolean(laterEl.checked) : false;
         if (!url) {
+          if (urlEl instanceof HTMLElement) urlEl.focus();
           if (typeof window.showToast === 'function') {
             window.showToast('Enter a download URL first.', { type: 'error' });
           }

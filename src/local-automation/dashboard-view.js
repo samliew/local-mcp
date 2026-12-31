@@ -226,9 +226,10 @@ function renderScheduleRowsHtml(schedules) {
     .map((s) => {
       const id = String(s.workflowId || '');
       const name = String(s.workflowName || id);
-      const active = Boolean(s.active);
+      const active = s.active !== undefined ? Boolean(s.active) : Boolean(s.enabled && s.workflowEnabled !== false);
       const allowWrite = Boolean(s.allowUnattendedWrite);
-      const nextRunTs = renderLocalTimestampAttrs(s.nextRun ? String(s.nextRun) : '', {
+      const nextRunRaw = s.nextRunAt ?? s.nextRun;
+      const nextRunTs = renderLocalTimestampAttrs(nextRunRaw ? String(nextRunRaw) : '', {
         mode: 'datetime',
         emptyText: '—',
       });
@@ -420,7 +421,7 @@ export function renderAutomationDashboardView(data) {
             })}
             <div class="card overview-card">
               <h2>Workflows &amp; Schedules</h2>
-              <div class="metric">${workflows.length} / ${schedules.filter((s) => s.active).length} active</div>
+              <div class="metric">${workflows.length} / ${schedules.filter((s) => (s.active !== undefined ? Boolean(s.active) : Boolean(s.enabled && s.workflowEnabled !== false))).length} active</div>
               <div class="meta">Active Runs: ${activeRuns.length} • Recent Runs: ${recentRuns.length}</div>
               <div class="controls">
                 <a class="btn" href="#sec-automation-workflows">Manage Workflows</a>

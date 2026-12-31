@@ -1128,6 +1128,7 @@ export class MeshCentralManager extends EventEmitter {
         [this._meshctrlEntry, 'ListDevices', '--json', ...authArgs],
         {
           cwd: this._paths.baseDir,
+          env: buildMinimalSubprocessEnv(),
           timeout: 8_000,
           windowsHide: true,
           maxBuffer: 2 * 1024 * 1024,

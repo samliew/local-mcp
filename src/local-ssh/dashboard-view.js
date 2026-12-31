@@ -379,13 +379,15 @@ export function renderSshDashboardHtml(state) {
                     .join('\n                  ')
             }
           </div>
-          <div class="field">
-            <input type="text" id="ssh-batch-cmd" aria-label="Batch SSH command" placeholder="Command (e.g. uptime)" />
-          </div>
-          <div class="controls mt-8">
-            <button type="button" class="btn primary" data-action="ssh-batch-run">Run Batch</button>
-            <button type="button" class="btn hidden" id="btn-ssh-retry-failed" data-action="ssh-batch-retry" data-idiomorph-ignore>Retry Failed</button>
-          </div>
+          <form id="ssh-batch-form" novalidate>
+            <div class="field">
+              <input type="text" id="ssh-batch-cmd" aria-label="Batch SSH command" placeholder="Command (e.g. uptime)" />
+            </div>
+            <div class="controls mt-8">
+              <button type="button" class="btn primary" data-action="ssh-batch-run">Run Batch</button>
+              <button type="button" class="btn hidden" id="btn-ssh-retry-failed" data-action="ssh-batch-retry" data-idiomorph-ignore>Retry Failed</button>
+            </div>
+          </form>
           <pre id="ssh-batch-output" class="mono mt-8 hidden" tabindex="0" role="region" aria-label="Batch Command Output" data-idiomorph-ignore></pre>
         </div>
       </details>
@@ -593,6 +595,15 @@ export function renderSshDashboardHtml(state) {
         syncSshBatchToggleAll();
         bindSshModalListeners();
       });
+      document.addEventListener('submit', (ev) => {
+        const form = ev.target;
+        if (form instanceof HTMLFormElement && form.id === 'ssh-batch-form') {
+          ev.preventDefault();
+          const btn = form.querySelector('[data-action="ssh-batch-run"]');
+          if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click();
+        }
+      });
+
       syncSshBatchToggleAll();
       bindSshModalListeners();
 

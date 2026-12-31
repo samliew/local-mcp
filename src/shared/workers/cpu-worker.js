@@ -1,5 +1,6 @@
 // @ts-check
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 /** @type {Promise<typeof import('sharp')> | null} */
 let _sharpPromise = null;
 /** @type {Promise<typeof import('diff')> | null} */
@@ -103,7 +104,8 @@ function pickOfficeMetadata(rawMeta) {
 }
 
 /**
- * Extracts text and metadata from a PDF (`unpdf`) or Office document (`officeparser`) in a worker thread.
+ * Extracts text or Markdown and metadata from a PDF (`unpdf`, with optional `tesseract.js` OCR fallback)
+ * or Office document (`officeparser`) in a worker thread.
  *
  * @param {{
  *   kind: 'pdf' | 'office',
@@ -111,6 +113,8 @@ function pickOfficeMetadata(rawMeta) {
  *   pageStart?: number,
  *   pageEnd?: number,
  *   maxChars: number,
+ *   format?: 'text' | 'markdown',
+ *   ocr?: boolean,
  * }} payload
  * @returns {Promise<{
  *   totalPages: number,
@@ -118,10 +122,15 @@ function pickOfficeMetadata(rawMeta) {
  *   metadata: Record<string, unknown>,
  *   truncated: boolean,
  *   text: string,
+ *   outputFormat: 'text' | 'markdown',
+ *   ocrAttempted?: boolean,
+ *   ocrUsed?: boolean,
+ *   ocrError?: string,
  * }>}
  */
 async function extractDocument(payload) {
   const maxChars = Number.isFinite(payload.maxChars) ? Math.max(200, Number(payload.maxChars)) : 30_000;
+  const outputFormat = payload.format === 'markdown' ? 'markdown' : 'text';
   const u8 =
     payload.buffer instanceof ArrayBuffer
       ? new Uint8Array(payload.buffer)
@@ -131,8 +140,22 @@ async function extractDocument(payload) {
     const { parseOffice } = await import('officeparser');
     const buf = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
     const ast = await parseOffice(buf);
-    const rendered = await ast.to('text');
-    const rawExtracted = String(rendered?.value ?? '')
+    /** @type {'text' | 'markdown'} */
+    let usedFormat = 'text';
+    /** @type {any} */
+    let rendered;
+    if (outputFormat === 'markdown' && typeof ast?.to === 'function') {
+      try {
+        rendered = await ast.to('markdown');
+        usedFormat = 'markdown';
+      } catch {
+        rendered = await ast.to('text');
+        usedFormat = 'text';
+      }
+    } else {
+      rendered = await ast.to('text');
+    }
+    const rawExtracted = String(rendered?.value ?? rendered ?? '')
       .replace(/\r\n/g, '\n')
       .trimEnd();
     const truncated = rawExtracted.length > maxChars;
@@ -140,33 +163,120 @@ async function extractDocument(payload) {
       totalPages: 1,
       metadata: pickOfficeMetadata(ast?.metadata),
       truncated,
+      outputFormat: usedFormat,
       text: rawExtracted.slice(0, maxChars),
     };
   }
 
-  const { extractText, getMeta } = await import('unpdf');
-  const [{ totalPages, text: pages }, metaRes] = await Promise.all([
-    extractText(u8, { mergePages: false }),
-    getMeta(u8).catch(() => ({ info: {}, metadata: null })),
-  ]);
-
-  const pageList = Array.isArray(pages) ? pages : [String(pages || '')];
+  const unpdf = await import('unpdf');
+  const pdf = await unpdf.getDocumentProxy(u8);
+  const totalPages = pdf.numPages || 0;
   const pStart = Math.max(1, Number(payload.pageStart ?? 1));
-  const pEnd = Math.min(totalPages || pageList.length, Number(payload.pageEnd ?? pageList.length));
-  if (payload.pageStart !== undefined && payload.pageEnd !== undefined && pStart > pEnd) {
-    throw new Error(`Invalid page range: pageStart (${pStart}) > pageEnd (${pEnd}).`);
+  const pEnd = Math.min(totalPages || 1, Number(payload.pageEnd ?? totalPages));
+  /** @type {Record<string, unknown>} */
+  let metadata;
+  /** @type {string[]} */
+  const pageTexts = [];
+
+  try {
+    if (payload.pageStart !== undefined && payload.pageEnd !== undefined && pStart > pEnd) {
+      throw new Error(`Invalid page range: pageStart (${pStart}) > pageEnd (${pEnd}).`);
+    }
+    const metaRes = await pdf.getMetadata().catch(() => ({ info: {} }));
+    metadata = /** @type {Record<string, unknown>} */ (metaRes?.info ?? {});
+
+    for (let pageNum = pStart; pageNum <= pEnd; pageNum += 1) {
+      const page = await pdf.getPage(pageNum);
+      try {
+        const content = await page.getTextContent();
+        const items = Array.isArray(content?.items) ? content.items : [];
+        const parts = [];
+        for (const item of items) {
+          if (item && typeof item === 'object' && 'str' in item) {
+            parts.push(String(item.str));
+            if ('hasEOL' in item && item.hasEOL) {
+              parts.push('\n');
+            } else {
+              parts.push(' ');
+            }
+          }
+        }
+        pageTexts.push(
+          parts
+            .join('')
+            .replace(/[ \t]+\n/g, '\n')
+            .trim()
+        );
+      } finally {
+        page.cleanup?.();
+      }
+    }
+  } finally {
+    await /** @type {any} */ (pdf).destroy?.().catch(() => {});
   }
-  const selected = pageList.slice(pStart - 1, Math.max(pStart - 1, pEnd));
-  const joined = selected
-    .map((pageText, idx) => `--- Page ${pStart + idx} ---\n${String(pageText || '').trim()}`)
+
+  let rawBodyLen = pageTexts.reduce((sum, s) => sum + s.trim().length, 0);
+  let ocrAttempted = false;
+  let ocrUsed = false;
+  /** @type {string | undefined} */
+  let ocrError;
+
+  if (payload.ocr === true && rawBodyLen < 20 && totalPages > 0) {
+    ocrAttempted = true;
+    /** @type {any} */
+    let worker = null;
+    try {
+      const tesseract = await import('tesseract.js');
+      const createWorker = tesseract.createWorker ?? tesseract.default?.createWorker;
+      if (typeof createWorker !== 'function') {
+        throw new Error('tesseract.js createWorker is unavailable.');
+      }
+      let canvasMod;
+      try {
+        canvasMod = await import('@napi-rs/canvas');
+      } catch {
+        throw new Error(
+          'Optional dependency "@napi-rs/canvas" is not installed; PDF page rasterization for OCR requires it.'
+        );
+      }
+      worker = await createWorker('eng', 1, { cachePath: tmpdir() });
+      for (let i = 0; i < pageTexts.length; i += 1) {
+        const pageNum = pStart + i;
+        const imgBuf = await unpdf.renderPageAsImage(u8, pageNum, {
+          canvasImport: async () => canvasMod,
+          scale: 2,
+        });
+        const rec = await worker.recognize(Buffer.from(imgBuf));
+        const ocrText = String(rec?.data?.text ?? '').trim();
+        if (ocrText) {
+          pageTexts[i] = ocrText;
+          ocrUsed = true;
+        }
+      }
+      rawBodyLen = pageTexts.reduce((sum, s) => sum + s.trim().length, 0);
+    } catch (err) {
+      ocrError = err instanceof Error ? err.message : String(err);
+    } finally {
+      await worker?.terminate?.().catch(() => {});
+    }
+  }
+
+  const joined = pageTexts
+    .map((pageText, idx) => {
+      const header = outputFormat === 'markdown' ? `## Page ${pStart + idx}` : `--- Page ${pStart + idx} ---`;
+      return `${header}\n${String(pageText || '').trim()}`;
+    })
     .join('\n\n');
   const truncated = joined.length > maxChars;
 
   return {
-    totalPages: totalPages || pageList.length,
+    totalPages,
     pageRange: [pStart, pEnd],
-    metadata: /** @type {Record<string, unknown>} */ (metaRes?.info ?? {}),
+    metadata,
     truncated,
+    outputFormat,
+    ...(ocrAttempted ? { ocrAttempted, ocrUsed } : {}),
+    ...(ocrError ? { ocrError } : {}),
     text: joined.slice(0, maxChars),
   };
 }
@@ -335,6 +445,8 @@ export default async function runWorkerTask(input) {
       return await (await loadPdfTasks()).pdfMerge(/** @type {any} */ (input.payload));
     case 'pdfStamp':
       return await (await loadPdfTasks()).pdfStamp(/** @type {any} */ (input.payload));
+    case 'pdfSplit':
+      return await (await loadPdfTasks()).pdfSplit(/** @type {any} */ (input.payload));
     default:
       throw new Error(`Unknown CPU worker task: ${String(input.task)}`);
   }

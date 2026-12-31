@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, mkdir, readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import dns from 'node:dns/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { redactInlineCredentials } from '../shared/audit-log.js';
 import { redactToken } from '../shared/keyring-store.js';
 import { processRegistry } from '../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
+import { startEgressProxy } from './egress-proxy.js';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -38,6 +40,10 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {import('../shared/config.js').BrowserEngine} [browserEngine]
  * @property {string | null} [cdpEndpoint]
  * @property {boolean} [allowRemoteCdp]
+ * @property {boolean} [skipCdpPreflight]
+ * @property {typeof preflightCdpEndpoint} [cdpPreflightFn]
+ * @property {boolean} [blockInternalUrls]
+ * @property {() => { blockedDomains?: string[], allowedDomains?: string[] } | null | undefined} [getPolicy]
  * @property {'standard' | 'reduced-fingerprint'} [stealthPreset]
  * @property {string | null} [storageStatePath]
  * @property {string} profileDir
@@ -331,6 +337,121 @@ export function validateCdpEndpoint(rawUrl, options = {}) {
 }
 
 /**
+ * Checks whether a resolved IP literal is strictly loopback (`127.0.0.0/8`, `::1`, or `::ffff:127.x.x.x`).
+ * @param {string} addr
+ * @returns {boolean}
+ */
+function isLoopbackIpAddress(addr) {
+  const clean = String(addr || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (clean === '::1') return true;
+  if (clean.startsWith('::ffff:')) {
+    const v4 = clean.slice('::ffff:'.length);
+    return /^127\./.test(v4);
+  }
+  return net.isIPv4(clean) && /^127\./.test(clean);
+}
+
+/**
+ * Async CDP endpoint validator that verifies `'localhost'` via DNS resolves exclusively to loopback IPs
+ * (preventing `/etc/hosts` or DNS-hijack redirects when `allowRemoteCdp` is false).
+ *
+ * @param {string} rawUrl
+ * @param {{ allowRemoteCdp?: boolean }} [options]
+ * @param {(hostname: string, opts: { all: true }) => Promise<Array<{ address: string, family: number }>>} [lookupFn]
+ * @returns {Promise<string>}
+ */
+export async function validateCdpEndpointAsync(rawUrl, options = {}, lookupFn = dns.lookup) {
+  const validated = validateCdpEndpoint(rawUrl, options);
+  const parsed = new URL(validated);
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' && !options.allowRemoteCdp) {
+    let records;
+    try {
+      records = await lookupFn(host, { all: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`CDP endpoint host "localhost" failed DNS verification: ${msg}`);
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error('CDP endpoint host "localhost" returned no DNS records.');
+    }
+    for (const rec of records) {
+      if (!isLoopbackIpAddress(rec.address)) {
+        throw new Error(
+          `CDP endpoint host "localhost" resolved to non-loopback IP "${rec.address}" while allowRemoteCdp is disabled.`
+        );
+      }
+    }
+  }
+  return validated;
+}
+
+/**
+ * Redacts userinfo and query-string tokens from a CDP URL or `webSocketDebuggerUrl`.
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+function sanitizeCdpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    return parsed.toString();
+  } catch {
+    return redactInlineCredentials(String(rawUrl || ''));
+  }
+}
+
+/**
+ * Preflights a CDP endpoint via `/json/version` with a short timeout (default 2,500 ms),
+ * returning redacted debugger metadata or throwing actionable diagnostics on failure.
+ *
+ * @param {string} rawUrl
+ * @param {{ allowRemoteCdp?: boolean, timeoutMs?: number, fetchFn?: typeof fetch, lookupFn?: (hostname: string, opts: { all: true }) => Promise<Array<{ address: string, family: number }>> }} [options]
+ * @returns {Promise<{ ok: true, browser: string | null, protocolVersion: string | null, webSocketDebuggerUrl: string | null }>}
+ */
+export async function preflightCdpEndpoint(rawUrl, options = {}) {
+  const validated = await validateCdpEndpointAsync(
+    rawUrl,
+    { allowRemoteCdp: options.allowRemoteCdp },
+    options.lookupFn
+  );
+  const parsed = new URL(validated);
+  const scheme = parsed.protocol === 'wss:' || parsed.protocol === 'https:' ? 'https:' : 'http:';
+  const versionUrl = `${scheme}//${parsed.host}/json/version`;
+  const timeoutMs = options.timeoutMs ?? 2_500;
+  const doFetch = options.fetchFn ?? fetch;
+
+  let res;
+  try {
+    res = await doFetch(versionUrl, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (err) {
+    const msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
+    throw new Error(
+      `CDP preflight failed for ${sanitizeCdpUrl(versionUrl)} (timeout ${timeoutMs}ms): ${msg}. Ensure Chrome is running with --remote-debugging-port.`
+    );
+  }
+  if (!res.ok) {
+    throw new Error(
+      `CDP preflight returned HTTP ${res.status} for ${sanitizeCdpUrl(versionUrl)}. Ensure Chrome remote debugging is enabled on that port.`
+    );
+  }
+  /** @type {Record<string, unknown>} */
+  const data = /** @type {Record<string, unknown>} */ (await res.json().catch(() => ({})));
+  return {
+    ok: true,
+    browser: typeof data.Browser === 'string' ? data.Browser : null,
+    protocolVersion: typeof data['Protocol-Version'] === 'string' ? data['Protocol-Version'] : null,
+    webSocketDebuggerUrl:
+      typeof data.webSocketDebuggerUrl === 'string' ? sanitizeCdpUrl(data.webSocketDebuggerUrl) : null,
+  };
+}
+
+/**
  * Returns a copyable Chrome 136+ launch command configured for safe CDP debugging.
  *
  * @param {string} [dataDir]
@@ -538,19 +659,40 @@ export function buildPlaywrightArgs(options) {
     }
   }
 
+  const BLOCKED_EXTRA_FLAGS = new Set([
+    '--host',
+    '--port',
+    '--cdp-endpoint',
+    '--user-data-dir',
+    '--storage-state',
+    '--output-dir',
+    '--executable-path',
+    '--browser',
+    '--init-script',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--proxy-server',
+    '--allowed-origins',
+  ]);
   for (let i = 0; i < options.playwrightExtraArgs.length; i++) {
     const token = options.playwrightExtraArgs[i];
     if (/[\r\n\0]/.test(token)) {
       throw new Error('Extra Playwright arguments must not contain newline or NUL characters.');
     }
-    if (token === '--host' || token.startsWith('--host=')) {
-      throw new Error('Overriding --host in extra Playwright args is forbidden; loopback 127.0.0.1 is mandatory.');
-    }
-    if (token === '--port' || token.startsWith('--port=')) {
-      throw new Error('Overriding --port in extra Playwright args is forbidden; managed port is mandatory.');
-    }
-    if (token === '--cdp-endpoint' || token.startsWith('--cdp-endpoint=')) {
-      throw new Error('Overriding --cdp-endpoint in extra Playwright args is forbidden; use the managed CDP setting.');
+    const flagName = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
+    if (BLOCKED_EXTRA_FLAGS.has(flagName)) {
+      if (flagName === '--host') {
+        throw new Error('Overriding --host in extra Playwright args is forbidden; loopback 127.0.0.1 is mandatory.');
+      }
+      if (flagName === '--port') {
+        throw new Error('Overriding --port in extra Playwright args is forbidden; managed port is mandatory.');
+      }
+      if (flagName === '--cdp-endpoint') {
+        throw new Error(
+          'Overriding --cdp-endpoint in extra Playwright args is forbidden; use the managed CDP setting.'
+        );
+      }
+      throw new Error(`Passing ${flagName} in extra Playwright args is forbidden for security confinement.`);
     }
     if (token === '--allowed-hosts') {
       const nextVal = options.playwrightExtraArgs[i + 1];
@@ -705,6 +847,10 @@ export class PlaywrightManager extends EventEmitter {
     this._runningEngine = options.browserEngine ?? 'chrome';
     /** @type {import('../shared/config.js').BrowserMode} */
     this._runningMode = options.browserMode;
+    /** @type {import('../shared/config.js').BrowserMode} */
+    this._requestedMode = options.browserMode;
+    /** @type {{ url: string, port: number, close: () => Promise<void> } | null} */
+    this._egressProxy = null;
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
     /** @type {PlaywrightStatus} */
@@ -768,7 +914,7 @@ export class PlaywrightManager extends EventEmitter {
       if (extToken) {
         cleaned = redactToken(cleaned, extToken);
       }
-      cleaned = cleaned.trimEnd();
+      cleaned = redactInlineCredentials(cleaned).trimEnd();
       if (!cleaned) continue;
       /** @type {PlaywrightLogLine} */
       const entry = {
@@ -863,7 +1009,7 @@ export class PlaywrightManager extends EventEmitter {
     }
     const requestedEngine = this.options.browserEngine ?? 'chrome';
     const engineOrModeChanged =
-      this._runningEngine !== requestedEngine || this._runningMode !== this.options.browserMode;
+      this._runningEngine !== requestedEngine || this._requestedMode !== this.options.browserMode;
     if (this._child && (this._status === 'running' || this._status === 'starting') && !engineOrModeChanged) {
       return;
     }
@@ -894,15 +1040,44 @@ export class PlaywrightManager extends EventEmitter {
         );
       }
     }
+    this._requestedMode = this.options.browserMode;
     this._effectiveBrowserMode = effectiveBrowserMode;
     this._runningEngine = requestedEngine;
     this._runningMode = effectiveBrowserMode;
+
+    if (effectiveBrowserMode === 'cdp' && this.options.cdpEndpoint && !this.options.skipCdpPreflight) {
+      const preflightFn = this.options.cdpPreflightFn ?? preflightCdpEndpoint;
+      const info = await preflightFn(this.options.cdpEndpoint, {
+        allowRemoteCdp: Boolean(this.options.allowRemoteCdp),
+      });
+      if (this._startAbortRequested) {
+        throw new Error('Playwright startup aborted due to stop request.');
+      }
+      this._appendLog(
+        'system',
+        `CDP preflight OK (${info.browser || 'unknown browser'}, protocol ${info.protocolVersion || 'unknown'}).`
+      );
+    }
 
     const pwArgs = buildPlaywrightArgs({
       ...this.options,
       browserMode: effectiveBrowserMode,
       browserEngine: requestedEngine,
     });
+
+    if (this.options.blockInternalUrls && effectiveBrowserMode !== 'cdp' && effectiveBrowserMode !== 'extension') {
+      if (this._egressProxy) {
+        await this._egressProxy.close().catch(() => {});
+        this._egressProxy = null;
+      }
+      this._egressProxy = await startEgressProxy({
+        getPolicy: this.options.getPolicy,
+      });
+      pwArgs.push(`--proxy-server=${this._egressProxy.url}`);
+    } else if (this._egressProxy) {
+      await this._egressProxy.close().catch(() => {});
+      this._egressProxy = null;
+    }
 
     // Wait briefly if a just-stopped local process is releasing the loopback socket on Windows.
     let portBusy = await isLoopbackPortOpen(this.options.port);
@@ -1220,6 +1395,11 @@ export class PlaywrightManager extends EventEmitter {
         this._setStatus(intentionalStop ? 'stopped' : 'crashed', preserveError);
       }
     } finally {
+      if (this._egressProxy) {
+        const ep = this._egressProxy;
+        this._egressProxy = null;
+        await ep.close().catch(() => {});
+      }
       this._cleaningUpStartFailure = prevCleaningUp;
       if (!intentionalStop && !this._startAbortRequested) {
         this._stopping = prevStopping;
@@ -1332,13 +1512,25 @@ export class PlaywrightManager extends EventEmitter {
    */
   getSnapshot() {
     const browserEngine = this._runningEngine ?? this.options.browserEngine ?? 'chrome';
+    let safeCdpEndpoint = this.options.cdpEndpoint ?? null;
+    if (safeCdpEndpoint) {
+      try {
+        const parsed = new URL(safeCdpEndpoint);
+        parsed.username = '';
+        parsed.password = '';
+        parsed.search = '';
+        safeCdpEndpoint = parsed.toString();
+      } catch {
+        safeCdpEndpoint = redactInlineCredentials(safeCdpEndpoint);
+      }
+    }
     return {
       status: this._status,
       pid: this._child?.pid ?? null,
       port: this.options.port,
       browserMode: this._effectiveBrowserMode,
       browserEngine,
-      cdpEndpoint: this.options.cdpEndpoint ?? null,
+      cdpEndpoint: safeCdpEndpoint,
       capabilities: getBrowserCapabilities(browserEngine, this._effectiveBrowserMode),
       autoRestart: this.autoRestart,
       restartCount: this._restartCount,

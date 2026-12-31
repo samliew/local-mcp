@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import { createTempDir } from '../helpers/test-utils.js';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
@@ -139,8 +138,8 @@ describe('AuditLog and MCP JSON-RPC parser', () => {
     assert.equal(recent[0].path, '/browser/mcp/[REDACTED]');
   });
 
-  it('persists daily JSONL logs, reloads on init, prunes expired files, and exports CSV/JSONL', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-audit-'));
+  it('persists daily JSONL logs, reloads on init, prunes expired files, and exports CSV/JSONL', async (t) => {
+    const tmpDir = await createTempDir('lbm-audit-', t);
     try {
       // Seed an expired log file from 2020
       const oldFile = path.join(tmpDir, 'audit-2020-01-01.jsonl');

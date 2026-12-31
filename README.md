@@ -62,7 +62,8 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Core (Playwright MCP) | `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_take_screenshot`, `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`, `browser_tabs`, `browser_wait_for`, `browser_console_messages`, `browser_network_requests`, `browser_evaluate`, `browser_resize`, `browser_pdf_save`, `browser_close` |
-| Batch & extraction | `browser_batch_steps`, `browser_inspect_page`, `browser_extract`, `browser_scroll_capture` |
+| Batch, visual diff & extraction | `browser_batch_steps`, `browser_inspect_page`, `browser_extract`, `browser_scroll_capture`, `browser_screenshot_diff` |
+| Profiles, storage states & recipes | `browser_profile_list`, `browser_state_list`, `browser_state_save`, `browser_state_load`, `browser_state_export`, `browser_recipe_list`, `browser_recipe_run`, `browser_recipe_delete` |
 | MCP App Panel | `browser_open_monitor`, `browser_app_get_state`, `browser_app_get_screenshot` |
 | 🤖 Task agent | `browser_run_task` |
 
@@ -71,8 +72,8 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Mounts & overview | `list_mounts`, `project_summary`, `list_directory`, `list_directories`, `get_file_info`, `batch_stat` |
-| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office), `find_files`, `search_files`, `batch_search`, `semantic_search`, `index_status`, `index_rebuild` |
-| Structured data & PDF | `data_inspect`, `data_query` (SQL over CSV/TSV/JSONL/XLSX/Parquet), `pdf_inspect_form`, `pdf_fill_form`, `pdf_merge`, `pdf_stamp` |
+| Read & search | `read_file`, `read_files`, `read_slices`, `read_document` (PDF/Office/Markdown/OCR), `find_files`, `search_files`, `batch_search`, `semantic_search`, `index_status`, `index_rebuild` |
+| Structured data, archives & PDF | `data_inspect`, `data_query` (DuckDB/SQL over CSV/TSV/JSONL/XLSX/Parquet), `archive_list`, `pdf_inspect_form`, `pdf_fill_form`, `pdf_merge`, `pdf_split`, `pdf_stamp` |
 | Code intelligence | `file_outline`, `read_symbol`, `ast_search`, `ast_replace` |
 | Write & edit | `write_file`, `write_files`, `edit_file`, `apply_patch`, `batch_edit`, `batch_file_ops`, `create_directory`, `move_file`, `delete_file` |
 | Git (read-only) | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`, `git_inspect` |
@@ -85,8 +86,8 @@ Cross-cutting:
 
 | Group | Tools |
 | --- | --- |
-| Sessions & batch | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_read_batch`, `terminal_write`, `terminal_resize`, `terminal_kill`, `terminal_exec`, `terminal_exec_batch` |
-| Command Presets | `terminal_run_preset`, `terminal_create_preset`, `terminal_run_checks` |
+| Sessions & batch | `terminal_create`, `terminal_list`, `terminal_read`, `terminal_read_batch`, `terminal_write`, `terminal_resize`, `terminal_signal`, `terminal_kill`, `terminal_exec`, `terminal_exec_batch` |
+| Command Presets | `terminal_list_presets`, `terminal_run_preset`, `terminal_create_preset`, `terminal_delete_preset`, `terminal_run_checks` |
 | MCP App Panel | `terminal_open_panel`, `terminal_app_get_state` |
 | 🤖 Task agent | `terminal_run_task`, `terminal_watch_until`, `terminal_diagnose_failure` |
 
@@ -105,7 +106,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | Core MDM | `download_status`, `download_list`, `download_add`, `download_pause` (allowed in Read-Only mode), `download_resume`, `download_remove` (`ApprovalQueue` on `delete_files: true`), `download_queue_control` (`stop` allowed in Read-Only mode), `download_inspect_video`, `download_inspect_torrent` |
-| Synthetic & batch workflows | `download_probe_url`, `download_probe_batch`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_control_batch` (`ApprovalQueue` on `delete_files: true`), `download_retry_failed`, `download_cleanup`, `download_video`, `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
+| Synthetic & batch workflows | `download_probe_url`, `download_probe_batch`, `download_wait_for`, `download_add_batch`, `download_and_wait`, `download_control_batch` (`ApprovalQueue` on `delete_files: true`), `download_retry_failed`, `download_cleanup`, `download_video`, `download_verify_checksum`, `download_schedule_set`, `download_throttle_set` (`UNSUPPORTED`), `download_transcribe` (`ApprovalQueue` gated), `download_inspect_archive`, `download_extract_archive` (`ApprovalQueue` gated) |
 | MCP App Panel | `download_open_panel`, `download_app_get_state` |
 | 🤖 Task agent | `download_run_task` (`ApprovalQueue` gated) |
 

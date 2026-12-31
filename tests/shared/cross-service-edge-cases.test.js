@@ -60,6 +60,7 @@ import {
 import { runClientConfigCommand } from '../../src/shared/client-config-generator.js';
 import { buildInitSettingsPatch, runInitWizard } from '../../src/shared/init-wizard.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Federation & Init Wizard', () => {
   it('renders Local Automation dashboard across all workflow, schedule, run, and read-only states', () => {
@@ -195,8 +196,8 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.equal(draft.workflow.name, 'Saved Audit Macro');
   });
 
-  it('exercises WorkflowRunner conditional skip, retry, onError continue, and cron skipApproval grant', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wf-br-'));
+  it('exercises WorkflowRunner conditional skip, retry, onError continue, and cron skipApproval grant', async (t) => {
+    const tmpDir = await createTempDir('lmcp-wf-br-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       const approvalQueue = new ApprovalQueue();
@@ -492,15 +493,20 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     });
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 
+    const localCtx = { isLocalhost: true };
+
     // connector_mcp_inspect not found
-    await assert.rejects(() => byName.connector_mcp_inspect.handler({ connectionId: 'missing' }, {}), /not found/);
+    await assert.rejects(
+      () => byName.connector_mcp_inspect.handler({ connectionId: 'missing' }, localCtx),
+      /not found/
+    );
 
     // Dynamic scope checks on connector_mcp_call
     await assert.rejects(
       () =>
         byName.connector_mcp_call.handler(
           { connectionId: 'ok', toolName: 'get_item', arguments: {} },
-          { authContext: { scopes: ['folder:read'] } }
+          { isLocalhost: true, authContext: { scopes: ['folder:read'] } }
         ),
       /connector:read/
     );
@@ -508,27 +514,27 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       () =>
         byName.connector_mcp_call.handler(
           { connectionId: 'ok', toolName: 'create_item', arguments: {} },
-          { authContext: { scopes: ['connector:read'] } }
+          { isLocalhost: true, authContext: { scopes: ['connector:read'] } }
         ),
       /connector:write/
     );
 
     // Missing / disabled / blocked / rate-limited
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'nope', toolName: 'get_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'nope', toolName: 'get_item' }, localCtx),
       /not found/
     );
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'off', toolName: 'get_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'off', toolName: 'get_item' }, localCtx),
       /disabled/
     );
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'blocked_op' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'blocked_op' }, localCtx),
       /blocked/
     );
     rateAllowed = false;
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'get_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'get_item' }, localCtx),
       /Rate limit/
     );
     rateAllowed = true;
@@ -538,7 +544,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       conns.ok.enabled = false;
     };
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, localCtx),
       /disabled while awaiting approval/
     );
     conns.ok.enabled = true;
@@ -548,7 +554,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       conns.ok.blockedTools = ['create_*'];
     };
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, localCtx),
       /blocked by policy while awaiting approval/
     );
     conns.ok.blockedTools = ['blocked_*'];
@@ -558,7 +564,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
       globalReadOnly = true;
     };
     await assert.rejects(
-      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, {}),
+      () => byName.connector_mcp_call.handler({ connectionId: 'ok', toolName: 'create_item' }, localCtx),
       /Read-Only Mode was enabled while awaiting approval/
     );
     globalReadOnly = false;
@@ -731,7 +737,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.equal(done.ok, true);
   });
 
-  it('exercises WorkflowRunner helpers, WorkflowStore edge cases, and CronScheduler branches', async () => {
+  it('exercises WorkflowRunner helpers, WorkflowStore edge cases, and CronScheduler branches', async (t) => {
     // unwrapToolOutput branches
     assert.equal(unwrapToolOutput(null), null);
     assert.equal(unwrapToolOutput(42), 42);
@@ -744,7 +750,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.equal(verifyWorkflowApprovalGrant(null, 'r1', 's1'), false);
     assert.equal(verifyWorkflowApprovalGrant({}, 'r1', 's1'), false);
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-sched-br-'));
+    const tmpDir = await createTempDir('lmcp-sched-br-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       assert.equal(store.get('missing'), null);
@@ -817,7 +823,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     }
   });
 
-  it('exercises Automation dashboard empty/active/stopped states and WorkflowRunner cancellation branches', async () => {
+  it('exercises Automation dashboard empty/active/stopped states and WorkflowRunner cancellation branches', async (t) => {
     // Empty / default fallbacks in renderAutomationDashboardView
     const emptyHtml = renderAutomationDashboardView(/** @type {any} */ ({}));
     assert.ok(emptyHtml.includes('Local Automation'));
@@ -876,7 +882,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.ok(draft.workflow.steps.length >= 1);
 
     // WorkflowRunner read-only target, pre-aborted signal, listActiveRuns, cancelRun, cancelAll
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wr-can-'));
+    const tmpDir = await createTempDir('lmcp-wr-can-', t);
     try {
       const store = new WorkflowStore({ dataDir: tmpDir });
       const wfWrite = store.upsert({
@@ -941,8 +947,8 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     }
   });
 
-  it('exercises WorkflowStore fallbacks, WorkflowRunner audit/TOCTOU, and DuckDB path/SQL guards', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-wfs-ddb-'));
+  it('exercises WorkflowStore fallbacks, WorkflowRunner audit/TOCTOU, and DuckDB path/SQL guards', async (t) => {
+    const tmpDir = await createTempDir('lmcp-wfs-ddb-', t);
     try {
       // WorkflowStore updateSchedule + failing auditStore fallback
       const throwingAudit = /** @type {any} */ ({
@@ -1199,7 +1205,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.equal(body2.headers['X-Trace'], '1');
   });
 
-  it('exercises semantic-index vector sidecar and CronScheduler guard/notify branches', async () => {
+  it('exercises semantic-index vector sidecar and CronScheduler guard/notify branches', async (t) => {
     // cosineSimilarity edge cases
     assert.equal(cosineSimilarity([], [1, 2]), 0);
     assert.equal(cosineSimilarity([0, 0], [1, 2]), 0);
@@ -1237,7 +1243,7 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     assert.equal(parseVectorSidecar(Buffer.concat([magic, badJsonLen, badJson]), meta), null);
 
     // CronScheduler corrupt state, invalid cron, guard skips, and webhook alert paths
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v17-sched-'));
+    const tmpDir = await createTempDir('v17-sched-', t);
     try {
       const statePath = path.join(tmpDir, 'sched-state.json');
       fs.writeFileSync(statePath, '{corrupt', 'utf8');
@@ -1341,8 +1347,8 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     }
   });
 
-  it('exercises runClientConfigCommand and McpFederationManager ensureConnected/raw-response branches', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v17-ccg-'));
+  it('exercises runClientConfigCommand and McpFederationManager ensureConnected/raw-response branches', async (t) => {
+    const tmpDir = await createTempDir('v17-ccg-', t);
     try {
       /** @type {string[]} */
       const out = [];
@@ -1476,8 +1482,8 @@ describe('v1.7 branch coverage — Automation Dashboard, WorkflowRunner, MCP Fed
     }
   });
 
-  it('exercises MountSemanticIndex watcher/flush/drop and McpFederationManager refresh/call missing branches', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v17-semidx-'));
+  it('exercises MountSemanticIndex watcher/flush/drop and McpFederationManager refresh/call missing branches', async (t) => {
+    const tmpDir = await createTempDir('v17-semidx-', t);
     const dataDir = path.join(tmpDir, 'data');
     const mountRoot = path.join(tmpDir, 'mount');
     fs.mkdirSync(dataDir, { recursive: true });

@@ -4,8 +4,11 @@
  * for `LocalDownloadService`.
  */
 import { execFile } from 'node:child_process';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { sharedEventBus } from '../shared/internal-event-bus.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 
@@ -40,6 +43,7 @@ import {
   validateDownloadUrl,
   validateMagnetUrl,
 } from './policy.js';
+import { validateDownloadSchedule } from './scheduler.js';
 
 const TERMINAL_DOWNLOAD_STATUSES = new Set(['Complete', 'Error', 'Stopped']);
 const ACTIVE_DEDUPE_STATUSES = new Set(['Queued', 'Downloading', 'Stopped', 'Complete']);
@@ -74,6 +78,9 @@ const VIDEO_QUALITIES = /** @type {const} */ ([
  * @property {() => import('./archive.js').ArchiveExecFileFn | undefined} [getArchiveExecFileFn]
  * @property {() => NodeJS.Platform} [getPlatform]
  * @property {() => string | undefined} [getHomeDir]
+ * @property {() => ReturnType<import('./scheduler.js').DownloadScheduler['getStatus']> | null} [getSchedule]
+ * @property {(cfg: import('./scheduler.js').DownloadScheduleConfig) => Promise<ReturnType<import('./scheduler.js').DownloadScheduler['getStatus']> & { ok: true }>} [setSchedule]
+ * @property {(bytesPerSec: number) => void} [recordThroughputSample]
  */
 
 /**
@@ -351,6 +358,8 @@ export function createDownloadTools(deps) {
     const deadline = Date.now() + opts.timeoutMs;
     /** @type {Map<number, Record<string, unknown>>} */
     const latestRecords = new Map();
+    /** @type {Set<number>} */
+    const emittedIds = new Set();
     const basePollMs = Math.max(10, Math.min(250, opts.pollIntervalMs));
     const maxPollMs = Math.min(2_000, Math.max(opts.pollIntervalMs, basePollMs * 8));
     let currentPollMs = basePollMs;
@@ -377,8 +386,19 @@ export function createDownloadTools(deps) {
         latestRecords.set(id, formatted);
         totalDownloaded += Number(formatted.downloaded ?? 0);
         totalSize += Number(formatted.size ?? 0);
-        if (TERMINAL_DOWNLOAD_STATUSES.has(String(formatted.status))) {
+        const statusStr = String(formatted.status);
+        if (TERMINAL_DOWNLOAD_STATUSES.has(statusStr)) {
           completedCount += 1;
+          if (!emittedIds.has(id) && (statusStr === 'Complete' || statusStr === 'Error')) {
+            emittedIds.add(id);
+            emitDownloadEvent(statusStr === 'Complete' ? 'download_complete' : 'download_failed', {
+              id: String(id),
+              ...(typeof formatted.url === 'string' ? { url: formatted.url } : {}),
+              ...(typeof formatted.path === 'string' ? { outputPath: formatted.path } : {}),
+              ...(typeof formatted.size === 'number' ? { bytes: formatted.size } : {}),
+              ...(typeof formatted.error === 'string' ? { error: formatted.error } : {}),
+            });
+          }
         }
       }
 
@@ -440,6 +460,7 @@ export function createDownloadTools(deps) {
         properties: {
           sidecarState: { type: 'string' },
           installed: { type: 'boolean' },
+          cliAvailable: { type: 'boolean' },
           version: { type: ['string', 'null'] },
           defaultDownloadDir: { type: 'string' },
           counts: { type: 'object' },
@@ -479,6 +500,7 @@ export function createDownloadTools(deps) {
               else if (st === 'error') counts.error += 1;
             }
             speedBytesPerSec = listRes.speed;
+            deps.recordThroughputSample?.(speedBytesPerSec);
             freeDiskBytes = listRes.free;
             queues = listRes.queues;
             categories = listRes.categories;
@@ -490,6 +512,7 @@ export function createDownloadTools(deps) {
         return {
           sidecarState: snap?.state ?? 'running',
           installed: snap?.installed ?? true,
+          cliAvailable: Boolean(snap?.cliBin),
           version: snap?.version ?? null,
           defaultDownloadDir,
           counts,
@@ -1016,11 +1039,25 @@ export function createDownloadTools(deps) {
       category: 'write',
       requiredScope: 'download:write',
       description:
-        'Adds up to 50 URLs in one call with shared defaults (dir, category, queue, later, skip_existing). Validates SSRF/protocol rules and free disk space on every URL and skips active/completed duplicates.',
+        'Adds up to 50 URLs (string or { url, name?, checksum? }) with shared defaults, SSRF/disk/dedupe checks, and post-batch ID resolution.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          urls: z.array(z.string().min(1).max(8192)).min(1).max(50),
+          urls: z
+            .array(
+              z.union([
+                z.string().min(1).max(8192),
+                z
+                  .object({
+                    url: z.string().min(1).max(8192),
+                    name: z.string().min(1).max(200).optional(),
+                    checksum: z.string().min(1).max(256).optional(),
+                  })
+                  .strict(),
+              ])
+            )
+            .min(1)
+            .max(50),
           dir: z.string().min(1).max(1024).optional(),
           category: z.string().min(1).max(100).optional(),
           queue: z.string().min(1).max(100).optional(),
@@ -1031,7 +1068,26 @@ export function createDownloadTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 50 },
+          urls: {
+            type: 'array',
+            items: {
+              oneOf: [
+                { type: 'string' },
+                {
+                  type: 'object',
+                  properties: {
+                    url: { type: 'string' },
+                    name: { type: 'string' },
+                    checksum: { type: 'string' },
+                  },
+                  required: ['url'],
+                  additionalProperties: false,
+                },
+              ],
+            },
+            minItems: 1,
+            maxItems: 50,
+          },
           dir: { type: 'string' },
           category: { type: 'string' },
           queue: { type: 'string' },
@@ -1057,11 +1113,17 @@ export function createDownloadTools(deps) {
         }
 
         const listBefore = await ipc.list();
+        deps.recordThroughputSample?.(listBefore.speed);
         const diskCheck = checkMinFreeDisk(listBefore.free, settings);
         if (!diskCheck.ok) {
           throw new Error(diskCheck.reason);
         }
 
+        const existingIds = new Set(
+          listBefore.downloads
+            .map((d) => (typeof d.id === 'number' && Number.isInteger(d.id) ? d.id : null))
+            .filter((id) => id !== null)
+        );
         const existingNorms = new Set(
           listBefore.downloads
             .filter((d) => ACTIVE_DEDUPE_STATUSES.has(String(d.status ?? '')))
@@ -1069,25 +1131,38 @@ export function createDownloadTools(deps) {
             .filter(Boolean)
         );
 
-        const rawUrls = /** @type {string[]} */ (args.urls);
-        /** @type {Array<{ rawUrl: string, validatedUrl: string, isMagnet: boolean }>} */
+        const rawEntries = /** @type {Array<string | { url: string, name?: string, checksum?: string }>} */ (args.urls);
+        /** @type {Array<{ rawUrl: string, validatedUrl: string, isMagnet: boolean, name?: string, checksum?: string }>} */
         const validItems = [];
         /** @type {Array<{ url: string, reason: string }>} */
         const blocked = [];
 
-        const validationConcurrency = Math.min(6, Math.max(1, rawUrls.length));
-        /** @type {Array<{ rawUrl: string, check: Awaited<ReturnType<typeof validateDownloadUrl>> }>} */
-        const validationResults = new Array(rawUrls.length);
+        const validationConcurrency = Math.min(6, Math.max(1, rawEntries.length));
+        /** @type {Array<{ rawUrl: string, name?: string, checksum?: string, nameError?: string, check?: Awaited<ReturnType<typeof validateDownloadUrl>> }>} */
+        const validationResults = new Array(rawEntries.length);
         let nextValIdx = 0;
         await Promise.all(
           Array.from({ length: validationConcurrency }, async () => {
-            while (nextValIdx < rawUrls.length) {
+            while (nextValIdx < rawEntries.length) {
               if (ctx?.signal?.aborted) {
                 throw new Error('Request cancelled.');
               }
               const idx = nextValIdx;
               nextValIdx += 1;
-              const rawUrl = rawUrls[idx];
+              const entry = rawEntries[idx];
+              const rawUrl = typeof entry === 'string' ? entry : entry.url;
+              const rawName = typeof entry === 'object' && entry.name ? entry.name : undefined;
+              const rawChecksum =
+                typeof entry === 'object' && typeof entry.checksum === 'string' && entry.checksum.trim()
+                  ? entry.checksum.trim()
+                  : undefined;
+              if (rawName !== undefined) {
+                const nameCheck = validateDownloadFilename(rawName);
+                if (!nameCheck.ok) {
+                  validationResults[idx] = { rawUrl, nameError: nameCheck.reason };
+                  continue;
+                }
+              }
               const check = await validateDownloadUrl(
                 rawUrl,
                 settings,
@@ -1096,22 +1171,34 @@ export function createDownloadTools(deps) {
               if (!check.ok && /cancelled/i.test(check.reason) && ctx?.signal?.aborted) {
                 throw new Error(check.reason);
               }
-              validationResults[idx] = { rawUrl, check };
+              validationResults[idx] = {
+                rawUrl,
+                ...(rawName !== undefined ? { name: rawName } : {}),
+                ...(rawChecksum !== undefined ? { checksum: rawChecksum } : {}),
+                check,
+              };
             }
           })
         );
         for (const entry of validationResults) {
           if (!entry) continue;
-          if (!entry.check.ok) {
+          if (entry.nameError) {
             blocked.push({
               url: redact ? sanitizeUrlForAudit(entry.rawUrl) : entry.rawUrl,
-              reason: entry.check.reason,
+              reason: entry.nameError,
+            });
+          } else if (!entry.check || !entry.check.ok) {
+            blocked.push({
+              url: redact ? sanitizeUrlForAudit(entry.rawUrl) : entry.rawUrl,
+              reason: entry.check ? entry.check.reason : 'Validation failed.',
             });
           } else {
             validItems.push({
               rawUrl: entry.rawUrl,
               validatedUrl: entry.check.url,
               isMagnet: entry.check.isMagnet,
+              ...(entry.name !== undefined ? { name: entry.name } : {}),
+              ...(entry.checksum !== undefined ? { checksum: entry.checksum } : {}),
             });
           }
         }
@@ -1134,9 +1221,21 @@ export function createDownloadTools(deps) {
               'download_add_batch blocked: Local Download entered Read-Only mode while awaiting approval.'
             );
           }
+          const liveSettings = deps.getSettings();
+          if (hasMagnet && !liveSettings.allowTorrents) {
+            throw new Error(
+              'download_add_batch blocked: torrent/magnet downloads were disabled while awaiting approval.'
+            );
+          }
+          const postDisk = await statfs(dirRes.dir);
+          const postFreeBytes = Number(postDisk.bavail) * Number(postDisk.bsize);
+          const postDiskCheck = checkMinFreeDisk(postFreeBytes, liveSettings);
+          if (!postDiskCheck.ok) {
+            throw new Error(postDiskCheck.reason);
+          }
         }
 
-        /** @type {Array<{ url: string, id: number | null }>} */
+        /** @type {Array<{ url: string, id: number | null, _norm?: string }>} */
         const added = [];
         /** @type {Array<{ url: string }>} */
         const duplicates = [];
@@ -1154,6 +1253,8 @@ export function createDownloadTools(deps) {
             const res = await ipc.add({
               url: item.validatedUrl,
               dir: dirRes.dir,
+              ...(item.name !== undefined ? { name: item.name } : {}),
+              ...(item.checksum !== undefined ? { checksum: item.checksum } : {}),
               ...(typeof args.category === 'string' && args.category ? { category: args.category } : {}),
               ...(typeof args.queue === 'string' && args.queue ? { queue: args.queue } : {}),
               ...(typeof args.later === 'boolean' ? { later: args.later } : {}),
@@ -1163,15 +1264,39 @@ export function createDownloadTools(deps) {
             added.push({
               url: displayUrl,
               id: typeof res.id === 'number' && Number.isInteger(res.id) ? res.id : null,
+              _norm: norm,
             });
           } catch (err) {
             errors.push({ url: displayUrl, error: err instanceof Error ? err.message : String(err) });
           }
         }
 
+        if (added.some((a) => a.id === null)) {
+          try {
+            const listAfter = await ipc.list();
+            deps.recordThroughputSample?.(listAfter.speed);
+            /** @type {Map<string, number>} */
+            const newIdByNorm = new Map();
+            for (const d of listAfter.downloads) {
+              if (typeof d.id !== 'number' || !Number.isInteger(d.id) || existingIds.has(d.id)) continue;
+              const norm = normalizeUrlForDedupe(d.url || '');
+              if (norm && !newIdByNorm.has(norm)) {
+                newIdByNorm.set(norm, d.id);
+              }
+            }
+            for (const a of added) {
+              if (a.id === null && a._norm && newIdByNorm.has(a._norm)) {
+                a.id = /** @type {number} */ (newIdByNorm.get(a._norm));
+              }
+            }
+          } catch {
+            // Keep null IDs if post-batch list diff fails transiently.
+          }
+        }
+
         return {
           dir: dirRes.dir,
-          added,
+          added: added.map(({ url, id }) => ({ url, id })),
           duplicates,
           blocked,
           errors,
@@ -1530,9 +1655,22 @@ export function createDownloadTools(deps) {
           }
         );
 
+        const displayUrl = settings.redactUrlsInAudit !== false ? sanitizeUrlForAudit(urlCheck.url) : urlCheck.url;
+        emitDownloadEvent('download_complete', {
+          id:
+            typeof result?.id === 'string' || typeof result?.id === 'number'
+              ? String(result.id)
+              : `video:${Date.now()}`,
+          url: displayUrl,
+          ...(typeof result?.outputPath === 'string'
+            ? { outputPath: result.outputPath }
+            : typeof result?.filePath === 'string'
+              ? { outputPath: result.filePath }
+              : {}),
+        });
         return {
           ok: true,
-          url: settings.redactUrlsInAudit !== false ? sanitizeUrlForAudit(urlCheck.url) : urlCheck.url,
+          url: displayUrl,
           dir: dirRes.dir,
           ...result,
         };
@@ -1917,56 +2055,89 @@ export function createDownloadTools(deps) {
       name: 'download_schedule_set',
       category: 'write',
       requiredScope: 'download:write',
-      description: 'Configure active download time-window scheduling (start/end hour and timezone).',
+      description:
+        'Configure active download time-window scheduling enforced via croner calling queueControl(start_queue | stop_queue).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
           enabled: { type: 'boolean' },
-          startHour: { type: 'number', description: 'Window start hour (0-23).' },
-          endHour: { type: 'number', description: 'Window end hour (0-23).' },
-          timezone: { type: 'string', description: 'Optional IANA timezone (default: local).' },
+          startHour: { type: 'integer', minimum: 0, maximum: 23 },
+          endHour: { type: 'integer', minimum: 0, maximum: 23 },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['enabled'],
       },
+      zodSchema: z
+        .object({
+          enabled: z.boolean(),
+          startHour: z.number().int().min(0).max(23).optional(),
+          endHour: z.number().int().min(0).max(23).optional(),
+          timezone: z.string().max(64).optional(),
+        })
+        .strict(),
       handler: async (args, ctx) => {
-        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_schedule_set is blocked.');
-        const enabled = Boolean(args.enabled);
-        const startHour = Math.min(23, Math.max(0, Math.floor(Number(args.startHour ?? 0))));
-        const endHour = Math.min(23, Math.max(0, Math.floor(Number(args.endHour ?? 23))));
-        const timezone =
-          typeof args.timezone === 'string' && args.timezone.trim() ? args.timezone.trim().slice(0, 64) : 'local';
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval(
-            'download_schedule_set',
-            `Schedule enabled=${enabled} (${startHour}:00-${endHour}:00 ${timezone})`
-          );
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied download_schedule_set.');
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error('Read-Only Mode is active. download_schedule_set is blocked.');
         }
-        const schedule = { enabled, startHour, endHour, timezone, updatedAt: new Date().toISOString() };
-        return { ok: true, schedule };
+        const cfg = validateDownloadSchedule({
+          enabled: Boolean(args.enabled),
+          ...(args.startHour !== undefined ? { startHour: Number(args.startHour) } : {}),
+          ...(args.endHour !== undefined ? { endHour: Number(args.endHour) } : {}),
+          ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
+        });
+        if (!deps.setSchedule) {
+          throw new Error('Download scheduler is not wired for this service instance.');
+        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'download_schedule_set',
+          summary: {
+            enabled: cfg.enabled,
+            startHour: cfg.startHour,
+            endHour: cfg.endHour,
+            timezone: cfg.timezone,
+          },
+          getReadOnly: () => Boolean(ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly),
+        });
+        return deps.setSchedule({
+          enabled: cfg.enabled,
+          ...(cfg.startHour !== null ? { startHour: cfg.startHour } : {}),
+          ...(cfg.endHour !== null ? { endHour: cfg.endHour } : {}),
+          timezone: cfg.timezone,
+        });
       },
     },
     {
       name: 'download_throttle_set',
       category: 'write',
       requiredScope: 'download:write',
-      description: 'Set dynamic download bandwidth throttle in bytes per second (0 = unlimited).',
+      description:
+        'Set dynamic download bandwidth throttle in bytes per second (currently UNSUPPORTED by the MDM sidecar IPC).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
-          maxBytesPerSec: { type: 'number', description: 'Bandwidth limit in bytes/sec (0 = unlimited).' },
+          maxBytesPerSec: { type: 'integer', minimum: 0 },
         },
         required: ['maxBytesPerSec'],
       },
-      handler: async (args, ctx) => {
-        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_throttle_set is blocked.');
-        const maxBytesPerSec = Math.floor(Number(args.maxBytesPerSec));
-        if (!Number.isFinite(maxBytesPerSec) || maxBytesPerSec < 0) {
-          throw new Error('maxBytesPerSec must be a non-negative integer (0 = unlimited).');
+      zodSchema: z
+        .object({
+          maxBytesPerSec: z.number().int().min(0),
+        })
+        .strict(),
+      handler: async (_args, ctx) => {
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error('Read-Only Mode is active. download_throttle_set is blocked.');
         }
-        return { ok: true, maxBytesPerSec, unlimited: maxBytesPerSec === 0 };
+        const err = new Error(
+          'UNSUPPORTED: download_throttle_set is not supported because the Mister Download Manager sidecar does not expose a bandwidth throttle IPC endpoint.'
+        );
+        /** @type {Error & { code?: string }} */ (err).code = 'UNSUPPORTED';
+        throw err;
       },
     },
     {
@@ -1978,32 +2149,44 @@ export function createDownloadTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
+        additionalProperties: false,
         properties: {
-          filePath: { type: 'string', description: 'Path to a downloaded media file inside allowed download roots.' },
-          format: {
-            type: 'string',
-            enum: ['txt', 'srt', 'vtt'],
-            description: 'Transcript output format (default: txt).',
-          },
-          binary: { type: 'string', description: 'Optional local whisper binary name (whisper or whisper-cli).' },
+          filePath: { type: 'string', minLength: 1 },
+          format: { type: 'string', enum: ['txt', 'srt', 'vtt'] },
+          binary: { type: 'string', enum: ['whisper', 'whisper-cli'] },
         },
         required: ['filePath'],
       },
+      zodSchema: z
+        .object({
+          filePath: z.string().min(1),
+          format: z.enum(['txt', 'srt', 'vtt']).optional(),
+          binary: z.enum(['whisper', 'whisper-cli']).optional(),
+        })
+        .strict(),
       handler: async (args, ctx) => {
-        if (ctx.isReadOnly?.()) throw new Error('Read-Only Mode is active. download_transcribe is blocked.');
-        const resolved = await resolveAllowedDownloadFile(String(args.filePath || ''), ctx.getSettings?.() ?? {});
+        if (ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly) {
+          throw new Error('Read-Only Mode is active. download_transcribe is blocked.');
+        }
+        const settings = deps.getSettings();
+        const resolved = resolveAllowedDownloadFile(String(args.filePath || ''), settings, pathOpts());
         if (!resolved.ok) throw new Error(resolved.reason);
         const resolvedFile = resolved.filePath;
         const format = args.format === 'srt' || args.format === 'vtt' ? args.format : 'txt';
         const binary = args.binary === 'whisper-cli' ? 'whisper-cli' : 'whisper';
 
-        if (ctx?.requestApproval) {
-          const dec = await ctx.requestApproval(
-            'download_transcribe',
-            `${binary} (${format}) on ${path.basename(resolvedFile)}`
-          );
-          if (!dec.approved) throw new Error(dec.reason || 'Operator denied download_transcribe.');
-        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'download_transcribe',
+          summary: { filePath: resolvedFile, binary, format },
+          getReadOnly: () => Boolean(ctx?.getSecurity?.().readOnly || deps.getSettings().readOnly),
+          revalidate: () => {
+            const rechecked = resolveAllowedDownloadFile(resolvedFile, deps.getSettings(), pathOpts());
+            if (!rechecked.ok) {
+              throw new Error(`download_transcribe blocked after approval: ${rechecked.reason}`);
+            }
+          },
+        });
 
         try {
           const { stdout } = await execFileAsync(
@@ -2015,6 +2198,7 @@ export function createDownloadTools(deps) {
               env: buildMinimalSubprocessEnv(),
               timeout: 120_000,
               maxBuffer: 2 * 1024 * 1024,
+              signal: ctx?.signal,
             }
           );
           return { ok: true, filePath: resolvedFile, format, binary, output: String(stdout || '').slice(0, 16 * 1024) };
@@ -2026,6 +2210,76 @@ export function createDownloadTools(deps) {
           }
           throw err;
         }
+      },
+    },
+
+    // download_verify_checksum
+    {
+      name: 'download_verify_checksum',
+      category: 'read',
+      requiredScope: 'download:read',
+      readOnlyAllowed: true,
+      description:
+        'Stream a file inside the allowed download directory, compute its sha256, sha512, or md5 hash, and compare it timing-safely against an expected checksum.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: z
+        .object({
+          filePath: z.string().min(1),
+          expected: z.string().min(1),
+          algorithm: z.enum(['sha256', 'sha512', 'md5']).optional(),
+        })
+        .strict(),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filePath: { type: 'string', description: 'Path to the file inside the allowed download directory.' },
+          expected: { type: 'string', description: 'Expected hex digest to verify against.' },
+          algorithm: {
+            type: 'string',
+            enum: ['sha256', 'sha512', 'md5'],
+            default: 'sha256',
+            description: 'Hash algorithm (default: sha256).',
+          },
+        },
+        required: ['filePath', 'expected'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const settings = deps.getSettings();
+        const resolved = resolveAllowedDownloadFile(String(args.filePath || ''), settings, pathOpts());
+        if (!resolved.ok) throw new Error(resolved.reason);
+
+        const algorithm = args.algorithm === 'sha512' || args.algorithm === 'md5' ? args.algorithm : 'sha256';
+        const expected = String(args.expected || '')
+          .trim()
+          .toLowerCase();
+        const hash = createHash(algorithm);
+        let bytes = 0;
+
+        await new Promise((resolve, reject) => {
+          const stream = createReadStream(resolved.filePath);
+          stream.on('data', (chunk) => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            bytes += buf.length;
+            hash.update(buf);
+          });
+          stream.on('end', () => resolve(undefined));
+          stream.on('error', reject);
+        });
+
+        const actual = hash.digest('hex').toLowerCase();
+        const actualBuf = Buffer.from(actual, 'utf8');
+        const expectedBuf = Buffer.from(expected, 'utf8');
+        const match = actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+
+        return {
+          match,
+          algorithm,
+          actual,
+          expected,
+          filePath: resolved.filePath,
+          bytes,
+        };
       },
     },
   ];

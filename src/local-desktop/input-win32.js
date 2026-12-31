@@ -17,6 +17,7 @@ const MOUSEEVENTF_RIGHTUP = 0x0010;
 const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
 const MOUSEEVENTF_MIDDLEUP = 0x0040;
 const MOUSEEVENTF_WHEEL = 0x0800;
+const MOUSEEVENTF_HWHEEL = 0x1000;
 const MOUSEEVENTF_VIRTUALDESK = 0x4000;
 const MOUSEEVENTF_ABSOLUTE = 0x8000;
 
@@ -358,15 +359,28 @@ export function createWin32InputBackend(opts = {}) {
         },
       ]);
     },
-    /** @param {number} notches */
-    async mouseScroll(notches) {
-      const delta = Math.trunc(notches) * WHEEL_DELTA;
-      await dispatchInputs([
-        {
+    /**
+     * @param {number} notches
+     * @param {number} [deltaX=0]
+     */
+    async mouseScroll(notches, deltaX = 0) {
+      /** @type {Array<{ type: number, mi: { dx: number, dy: number, mouseData: number, dwFlags: number, time: number, dwExtraInfo: number } }>} */
+      const events = [];
+      const deltaY = Math.trunc(notches) * WHEEL_DELTA;
+      if (deltaY !== 0 || Math.trunc(deltaX) === 0) {
+        events.push({
           type: INPUT_MOUSE,
-          mi: { dx: 0, dy: 0, mouseData: delta >>> 0, dwFlags: MOUSEEVENTF_WHEEL, time: 0, dwExtraInfo: 0 },
-        },
-      ]);
+          mi: { dx: 0, dy: 0, mouseData: deltaY >>> 0, dwFlags: MOUSEEVENTF_WHEEL, time: 0, dwExtraInfo: 0 },
+        });
+      }
+      const hDelta = Math.trunc(deltaX) * WHEEL_DELTA;
+      if (hDelta !== 0) {
+        events.push({
+          type: INPUT_MOUSE,
+          mi: { dx: 0, dy: 0, mouseData: hDelta >>> 0, dwFlags: MOUSEEVENTF_HWHEEL, time: 0, dwExtraInfo: 0 },
+        });
+      }
+      await dispatchInputs(events);
     },
     /**
      * @param {string} key

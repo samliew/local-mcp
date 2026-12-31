@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createTwoFilesPatch } from 'diff';
@@ -9,6 +8,7 @@ import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { SnapshotStore } from '../../src/local-folder/snapshot-store.js';
 import { createFsTools } from '../../src/local-folder/tools/fs-tools.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Local Folder write approval diff previews', () => {
   /** @type {string} */
@@ -21,7 +21,7 @@ describe('Local Folder write approval diff previews', () => {
   let tools;
 
   beforeEach(async () => {
-    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-diff-approval-')));
+    tmpDir = await createTempDir('lmcp-diff-approval-');
     mounts = new MountManager([{ name: 'ws', rootPath: tmpDir, readOnly: false, addedAt: new Date().toISOString() }]);
     snapshots = new SnapshotStore({ dbPath: null });
     tools = new Map(createFsTools().map((t) => [t.name, t]));

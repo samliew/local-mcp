@@ -413,6 +413,12 @@ async function resolveReleaseVersion(requestedVersion, fetchFn, signal) {
     throw new Error(`GitHub releases lookup failed with HTTP ${res.status} ${res.statusText}.`);
   }
   const finalUrl = res.url || res.headers.get('location') || '';
+  const expectedPrefix = `https://github.com/${MDM_REPO}/releases`;
+  if (!finalUrl.startsWith(expectedPrefix)) {
+    throw new Error(
+      `Refused unexpected redirect origin while resolving latest MDM version: "${finalUrl || latestUrl}".`
+    );
+  }
   const match = /\/releases\/tag\/v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)/i.exec(finalUrl);
   if (!match) {
     throw new Error(`Unable to determine latest Mister Download Manager version from "${finalUrl || latestUrl}".`);
@@ -536,9 +542,39 @@ export async function installMdmPortable(options) {
   if (sumsRes.url && !sumsRes.url.startsWith('https://')) {
     throw new Error(`Refused insecure redirect while fetching MDM checksum list: ${sumsRes.url}`);
   }
-  const sumsText = await sumsRes.text();
-  if (Buffer.byteLength(sumsText, 'utf8') > 512 * 1024) {
+  const MAX_SUMS_BYTES = 512 * 1024;
+  const contentLength = Number(sumsRes.headers?.get?.('content-length') ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_SUMS_BYTES) {
     throw new Error(`SHA256SUMS.txt exceeds maximum allowed size (512 KiB) from ${sumsUrl}.`);
+  }
+  /** @type {string} */
+  let sumsText;
+  if (sumsRes.body && typeof sumsRes.body.getReader === 'function') {
+    const reader = sumsRes.body.getReader();
+    /** @type {Uint8Array[]} */
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_SUMS_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`SHA256SUMS.txt exceeds maximum allowed size (512 KiB) from ${sumsUrl}.`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    sumsText = Buffer.concat(chunks).toString('utf8');
+  } else {
+    sumsText = await sumsRes.text();
+    if (Buffer.byteLength(sumsText, 'utf8') > MAX_SUMS_BYTES) {
+      throw new Error(`SHA256SUMS.txt exceeds maximum allowed size (512 KiB) from ${sumsUrl}.`);
+    }
   }
   const expectedSha256 = parseSha256Sums(sumsText, asset);
   if (!expectedSha256) {

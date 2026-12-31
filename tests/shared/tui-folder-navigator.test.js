@@ -1,12 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import stripAnsi from 'strip-ansi';
 import { MountManager, validateMountPathSafety } from '../../src/local-folder/mount-manager.js';
 import { FolderNavigatorState } from '../../src/shared/tui/views/folder-navigator.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 test('validateMountPathSafety: blocks Windows roots, system dirs, UNC, .local-mcp, and raw home', () => {
   const winOpts = { platform: /** @type {const} */ ('win32'), homeDir: 'C:\\Users\\alice', skipRealpath: true };
@@ -38,7 +38,7 @@ test('validateMountPathSafety: blocks POSIX roots, system dirs, .local-mcp, and 
 });
 
 test('validateMountPathSafety: blocks symlink pointing to ~/.local-mcp', async (t) => {
-  const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-nav-sym-')));
+  const tmpDir = await createTempDir('lmcp-nav-sym-', t);
   try {
     const fakeHome = path.join(tmpDir, 'fake-home');
     const lmcpDir = path.join(fakeHome, '.local-mcp');
@@ -57,8 +57,8 @@ test('validateMountPathSafety: blocks symlink pointing to ~/.local-mcp', async (
   }
 });
 
-test('FolderNavigatorState & MountManager.replaceMounts: navigate, toggle, and reject unsafe mounts', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fnav-'));
+test('FolderNavigatorState & MountManager.replaceMounts: navigate, toggle, and reject unsafe mounts', async (t) => {
+  const tmpDir = await createTempDir('lmcp-fnav-', t);
   try {
     const subA = path.join(tmpDir, 'repo-a');
     const subB = path.join(tmpDir, 'repo-b');
@@ -88,8 +88,8 @@ test('FolderNavigatorState & MountManager.replaceMounts: navigate, toggle, and r
   }
 });
 
-test('FolderNavigatorState: render, moveUp/moveDown clamping, openSelected, goParent, and warning', async () => {
-  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fnav-cov-'));
+test('FolderNavigatorState: render, moveUp/moveDown clamping, openSelected, goParent, and warning', async (t) => {
+  const tmpRoot = await createTempDir('lmcp-fnav-cov-', t);
   const subA = path.join(tmpRoot, 'alpha');
   const subB = path.join(tmpRoot, 'beta');
   await mkdir(subA);
@@ -128,8 +128,8 @@ test('FolderNavigatorState: render, moveUp/moveDown clamping, openSelected, goPa
   }
 });
 
-test('FolderNavigatorState: toggleSelectedMount adds and removes mounts', async () => {
-  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-fnav2-'));
+test('FolderNavigatorState: toggleSelectedMount adds and removes mounts', async (t) => {
+  const tmpRoot = await createTempDir('lmcp-fnav2-', t);
   const sub = path.join(tmpRoot, 'proj');
   await mkdir(sub);
   try {

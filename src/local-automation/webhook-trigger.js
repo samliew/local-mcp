@@ -159,18 +159,29 @@ export class WebhookSecretStore {
       return !recorded;
     }
 
-    for (const [k, exp] of this._seenDeliveries.entries()) {
-      if (exp <= now) this._seenDeliveries.delete(k);
+    if (!this._warnedNoReplayStore) {
+      this._warnedNoReplayStore = true;
+      console.warn(
+        '[local-automation] AuditStore replay persistence unavailable; falling back to in-memory webhook replay cache.'
+      );
     }
-    if (this._seenDeliveries.has(key)) {
-      return true;
+
+    const existingExp = this._seenDeliveries.get(key);
+    if (existingExp !== undefined) {
+      if (existingExp > now) return true;
+      this._seenDeliveries.delete(key);
+    }
+    if (this._seenDeliveries.size >= REPLAY_CACHE_MAX_ENTRIES) {
+      for (const [k, exp] of this._seenDeliveries.entries()) {
+        if (exp <= now) this._seenDeliveries.delete(k);
+      }
+      while (this._seenDeliveries.size >= REPLAY_CACHE_MAX_ENTRIES) {
+        const oldest = this._seenDeliveries.keys().next().value;
+        if (oldest === undefined) break;
+        this._seenDeliveries.delete(oldest);
+      }
     }
     this._seenDeliveries.set(key, expiresAtMs);
-    while (this._seenDeliveries.size > REPLAY_CACHE_MAX_ENTRIES) {
-      const oldest = this._seenDeliveries.keys().next().value;
-      if (oldest === undefined) break;
-      this._seenDeliveries.delete(oldest);
-    }
     return false;
   }
 
@@ -321,6 +332,11 @@ export async function handleInboundWebhook(req, res, workflowId, deps) {
   const isNativeLmcpSig = Boolean(req.headers['x-lmcp-signature']);
   const requireTimestamp =
     typeof webhookCfg.requireTimestamp === 'boolean' ? webhookCfg.requireTimestamp : isNativeLmcpSig;
+  if (!isNativeLmcpSig && !tsHeader && !deliveryId && !requireTimestamp) {
+    console.warn(
+      `[local-automation] Webhook "${wf.id}" accepted X-Hub-Signature-256 without X-LMCP-Timestamp or delivery ID; replay protection is reduced.`
+    );
+  }
   const verify = deps.secretStore.verifySignature(wf.id, rawBodyBuf, sigHeader, tsHeader, {
     maxSkewSeconds: webhookCfg.maxSkewSeconds,
     requireTimestamp,

@@ -65,9 +65,14 @@ export function createSemanticSearchTools(deps) {
        */
       handler: async (args, ctx) => {
         const index = getSemanticIndex();
+        const allowedMounts =
+          typeof ctx?.mounts?.listMounts === 'function'
+            ? ctx.mounts.listMounts().map((/** @type {{ name: string }} */ m) => m.name)
+            : undefined;
         const res = await index.search({
           query: String(args.query || ''),
           mount: typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined,
+          allowedMounts,
           mode: args.mode === 'keyword' || args.mode === 'vector' || args.mode === 'hybrid' ? args.mode : 'hybrid',
           glob: typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : undefined,
           ext: typeof args.ext === 'string' && args.ext.trim() ? args.ext.trim() : undefined,
@@ -100,8 +105,16 @@ export function createSemanticSearchTools(deps) {
         type: 'object',
         properties: {},
       },
-      handler: async () => {
-        const status = getSemanticIndex().getStatus();
+      /**
+       * @param {Record<string, unknown>} _args
+       * @param {any} ctx
+       */
+      handler: async (_args, ctx) => {
+        const allowedMounts =
+          typeof ctx?.mounts?.listMounts === 'function'
+            ? ctx.mounts.listMounts().map((/** @type {{ name: string }} */ m) => m.name)
+            : undefined;
+        const status = getSemanticIndex().getStatus(allowedMounts ? { allowedMounts } : undefined);
         return {
           structuredContent: status,
           content: [{ type: 'text', text: JSON.stringify(status, null, 2) }],
@@ -138,7 +151,11 @@ export function createSemanticSearchTools(deps) {
       handler: async (args, ctx) => {
         const index = getSemanticIndex();
         const mount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
-        const status = await index.rebuildAll({ mount, signal: ctx?.signal });
+        const allowedMounts =
+          typeof ctx?.mounts?.listMounts === 'function'
+            ? ctx.mounts.listMounts().map((/** @type {{ name: string }} */ m) => m.name)
+            : undefined;
+        const status = await index.rebuildAll({ mount, allowedMounts, signal: ctx?.signal });
         const payload = { rebuilt: mount || 'all', status };
         return {
           structuredContent: payload,

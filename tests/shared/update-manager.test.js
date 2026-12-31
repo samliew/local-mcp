@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { createTempDir } from '../helpers/test-utils.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import zlib from 'node:zlib';
@@ -109,7 +108,7 @@ describe('update-manager — semver, cache, preflight, safe tar.gz, lockfile, an
   let tmpRoot = '';
 
   before(async () => {
-    tmpRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-update-test-')));
+    tmpRoot = await createTempDir('lmcp-update-test-');
   });
 
   after(async () => {

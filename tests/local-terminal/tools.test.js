@@ -47,6 +47,10 @@ function makeMockContext() {
         calls.push({ method: 'killSession', args: [id] });
         return { id, killed: true };
       },
+      signalSession: async (/** @type {string} */ id, /** @type {string} */ signal) => {
+        calls.push({ method: 'signalSession', args: [id, signal] });
+        return { signaled: true, pid: 12345, signal };
+      },
       execOneShot: async (/** @type {string} */ command, /** @type {unknown} */ opts) => {
         calls.push({ method: 'execOneShot', args: [command, opts] });
         return { command, exitCode: 0, timedOut: false, output: 'done' };
@@ -70,6 +74,7 @@ test('createTerminalTools returns expected tools with valid schemas', () => {
     'terminal_write',
     'terminal_resize',
     'terminal_kill',
+    'terminal_signal',
     'terminal_exec',
     'terminal_run_preset',
     'terminal_create_preset',

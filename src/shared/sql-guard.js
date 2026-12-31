@@ -90,10 +90,14 @@ export const FORBIDDEN_READ_FUNCTIONS = new Set([
   'PG_SLEEP',
   'PG_SLEEP_FOR',
   'PG_SLEEP_UNTIL',
+  'SLEEP',
+  'BENCHMARK',
   'PG_TERMINATE_BACKEND',
   'PG_CANCEL_BACKEND',
   'SET_CONFIG',
 ]);
+
+const DOLLAR_TAG_RE = /\$([A-Za-z_][A-Za-z0-9_]*)?\$/y;
 
 /**
  * @typedef {{
@@ -115,6 +119,7 @@ export const FORBIDDEN_READ_FUNCTIONS = new Set([
 export function lexSql(sql, options = {}) {
   const src = String(sql ?? '');
   const isMysql = options.dialect === 'mysql';
+  const supportsDollarQuotes = !options.dialect || options.dialect === 'postgres' || options.dialect === 'duckdb';
   /** @type {string[]} */
   const tokens = [];
   let i = 0;
@@ -166,10 +171,10 @@ export function lexSql(sql, options = {}) {
       continue;
     }
 
-    // PostgreSQL dollar-quoted string literal: $$...$$ or $tag$...$tag$
-    if (ch === '$') {
-      const rest = src.slice(i);
-      const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(rest);
+    // PostgreSQL / DuckDB dollar-quoted string literal: $$...$$ or $tag$...$tag$
+    if (supportsDollarQuotes && ch === '$') {
+      DOLLAR_TAG_RE.lastIndex = i;
+      const tagMatch = DOLLAR_TAG_RE.exec(src);
       if (tagMatch) {
         const tag = tagMatch[0];
         const endIdx = src.indexOf(tag, i + tag.length);
@@ -394,6 +399,7 @@ export function quoteSqliteIdent(ident) {
 export function extractSqlIdentifiers(sql, options = {}) {
   const src = String(sql ?? '');
   const isMysql = options.dialect === 'mysql';
+  const supportsDollarQuotes = !options.dialect || options.dialect === 'postgres' || options.dialect === 'duckdb';
   /** @type {string[]} */
   const idents = [];
   let i = 0;
@@ -432,8 +438,9 @@ export function extractSqlIdentifiers(sql, options = {}) {
       i = Math.min(src.length, i + 2);
       continue;
     }
-    if (ch === '$') {
-      const tagMatch = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i));
+    if (supportsDollarQuotes && ch === '$') {
+      DOLLAR_TAG_RE.lastIndex = i;
+      const tagMatch = DOLLAR_TAG_RE.exec(src);
       if (tagMatch) {
         const tag = tagMatch[0];
         const endIdx = src.indexOf(tag, i + tag.length);

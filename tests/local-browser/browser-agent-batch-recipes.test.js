@@ -1,0 +1,543 @@
+// @ts-check
+import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
+import { AuditLog } from '../../src/shared/audit-log.js';
+import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
+import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
+import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
+import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
+import { RecipeStore } from '../../src/local-browser/recipe-store.js';
+import { DEFAULT_USER_SETTINGS, mergeUserSettings } from '../../src/shared/settings-store.js';
+
+describe('BrowserTaskAgent (batch & recipes)', () => {
+  it('executes browser_batch_steps with zero LLM calls, parallel groups, secret substitution, and policy enforcement', async (t) => {
+    const tmpDir = await createTempDir('lbm-batch-', t);
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
+      const router = new LlmProviderRouter({
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        secretsStore,
+        fetchFn: async () => {
+          throw new Error('LLM should never be called by browser_batch_steps');
+        },
+      });
+      const auditLog = new AuditLog(50);
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog,
+        screenshotGallery: null,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      let activeConcurrent = 0;
+      let maxConcurrent = 0;
+      /** @type {Array<{ name: string, args: Record<string, unknown> }>} */
+      const calls = [];
+
+      const batchRes = await agent.runBatchSteps({
+        args: {
+          secrets: { pw: 'TopSecret999!' },
+          steps: [
+            { tool: 'browser_type', arguments: { ref: 'e2', text: '{{pw}}' } },
+            { tool: 'browser_snapshot', arguments: {}, parallel: true },
+            { tool: 'browser_console_messages', arguments: {}, parallel: true },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          const p = /** @type {Record<string, unknown>} */ (rpc.params);
+          const name = String(p.name);
+          calls.push({ name, args: /** @type {Record<string, unknown>} */ (p.arguments ?? {}) });
+          activeConcurrent += 1;
+          maxConcurrent = Math.max(maxConcurrent, activeConcurrent);
+          await new Promise((r) => setTimeout(r, 25));
+          activeConcurrent -= 1;
+          return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: `ok:${name}` }] } };
+        },
+      });
+
+      assert.equal(batchRes.isError, false);
+      assert.equal(batchRes.content[0].type, 'text');
+      const parsed = JSON.parse(/** @type {{ text: string }} */ (batchRes.content[0]).text);
+      assert.equal(parsed.status, 'completed');
+      assert.equal(parsed.stepsExecuted, 3);
+      assert.equal(maxConcurrent, 2, 'Consecutive parallel:true steps should run concurrently via Promise.all');
+      assert.equal(calls[0].args.text, 'TopSecret999!');
+      assert.equal(JSON.stringify(auditLog.getRecent(10)).includes('TopSecret999!'), false);
+
+      // SSRF block stops batch when stopOnError is true
+      const blockedRes = await agent.runBatchSteps({
+        args: {
+          steps: [
+            { tool: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8933/' } },
+            { tool: 'browser_snapshot', arguments: {} },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async () => {
+          throw new Error('Should not reach upstream');
+        },
+      });
+      assert.equal(blockedRes.isError, true);
+      assert.equal(JSON.parse(/** @type {{ text: string }} */ (blockedRes.content[0]).text).stepsExecuted, 1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('resolves dynamic semantic matches, skips optional steps, polls waitMs, and escalates via fallbackToAgent', async (t) => {
+    const tmpDir = await createTempDir('lbm-batch-sem-', t);
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
+      let llmCalled = 0;
+
+      const router = new LlmProviderRouter({
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        secretsStore,
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:1234/api/v0/models') {
+            return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+            llmCalled += 1;
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: '',
+                      tool_calls: [
+                        {
+                          id: 'c1',
+                          type: 'function',
+                          function: {
+                            name: 'agent_complete',
+                            arguments: JSON.stringify({ summary: 'Recovered via LLM' }),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: false,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: null,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      let pollCount = 0;
+      /** @type {Array<{ name: string, ref?: unknown, text?: unknown }>} */
+      const dispatched = [];
+
+      const res = await agent.runBatchSteps({
+        args: {
+          secrets: { user: 'ABC' },
+          steps: [
+            { tool: 'browser_navigate', arguments: { url: 'https://portal.example.com/login' } },
+            { tool: 'browser_click', match: { role: 'button', text: 'Accept cookies' }, optional: true },
+            {
+              tool: 'browser_type',
+              match: { role: 'textbox', text: 'username|email' },
+              arguments: { text: '{{user}}' },
+              waitMs: 800,
+            },
+          ],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          const p = /** @type {Record<string, unknown>} */ (rpc.params);
+          const name = String(p.name);
+          const a = /** @type {Record<string, unknown>} */ (p.arguments ?? {});
+          dispatched.push({ name, ref: a.ref, text: a.text });
+          if (name === 'browser_navigate') {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { content: [{ type: 'text', text: '### Page state\n- heading "Loading..."' }] },
+            };
+          }
+          if (name === 'browser_snapshot') {
+            pollCount += 1;
+            const snap = pollCount >= 2 ? '- textbox "Username" [ref=e42]' : '- heading "Still loading..."';
+            return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: snap }] } };
+          }
+          return { jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'OK' }] } };
+        },
+      });
+
+      assert.equal(res.isError, false);
+      const out = JSON.parse(/** @type {{ text: string }} */ (res.content[0]).text);
+      assert.equal(out.status, 'completed');
+      assert.equal(out.llmCalls, 0);
+      assert.equal(out.results[1].outcome, 'skipped');
+      assert.equal(out.results[2].matchedRef, 'e42');
+      assert.equal(dispatched.find((d) => d.name === 'browser_type')?.text, 'ABC');
+      assert.equal(llmCalled, 0);
+
+      // fallbackToAgent escalates cleanly when a required match is missing
+      const escalated = await agent.runBatchSteps({
+        args: {
+          fallbackToAgent: true,
+          taskDescription: 'Click renamed submit button',
+          steps: [{ tool: 'browser_click', match: { role: 'button', text: 'Nonexistent Button' } }],
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          if (rpc.method === 'tools/list') return { jsonrpc: '2.0', id: rpc.id, result: { tools: [] } };
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { content: [{ type: 'text', text: '- button "Continue" [ref=e1]' }] },
+          };
+        },
+      });
+      assert.equal(escalated.isError, false);
+      assert.equal(llmCalled, 1);
+      assert.match(/** @type {{ text: string }} */ (escalated.content[0]).text, /Recovered via LLM/);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('runs browser_run_task via zero-LLM fast-path and self-healing semantic recipe cache', async (t) => {
+    const tmpDir = await createTempDir('lbm-fast-recipe-', t);
+    try {
+      const secretsStore = new LlmSecretsStore(path.join(tmpDir, 'config.json'), {});
+      const recipeStore = new RecipeStore(path.join(tmpDir, 'recipes.json'));
+      await recipeStore.load();
+
+      const settings = mergeUserSettings({ humanizeMode: 'off' }, DEFAULT_USER_SETTINGS);
+      let llmCalls = 0;
+      const router = new LlmProviderRouter({
+        getSettings: () => settings,
+        secretsStore,
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url === 'http://127.0.0.1:1234/api/v0/models') {
+            return new Response(JSON.stringify({ data: [{ id: 'qwen2.5-7b', type: 'llm', state: 'loaded' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (url === 'http://127.0.0.1:1234/v1/chat/completions') {
+            llmCalls += 1;
+            const toolCalls =
+              llmCalls % 2 === 1
+                ? [
+                    {
+                      id: 'c1',
+                      type: 'function',
+                      function: { name: 'browser_click', arguments: JSON.stringify({ ref: 'e88' }) },
+                    },
+                  ]
+                : [
+                    {
+                      id: 'c2',
+                      type: 'function',
+                      function: { name: 'agent_complete', arguments: JSON.stringify({ summary: 'Exported report' }) },
+                    },
+                  ];
+            return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: toolCalls } }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          throw new Error(`ECONNREFUSED ${url}`);
+        },
+      });
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => settings,
+        getPolicy: () => ({
+          readOnlyMode: false,
+          blockInternalUrls: false,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: null,
+        telemetry: null,
+        recipeStore,
+        isPaused: () => false,
+      });
+
+      // 1. Plain-language login + invoice download completes via deterministic fast-path with 0 LLM calls!
+      const fastRes = await agent.runTask({
+        args: {
+          startUrl: 'https://billing.example.com/login',
+          task: 'Login with username {{username}} and password {{password}}, then download the latest invoice from the payments page',
+          secrets: { username: 'ABC', password: '123' },
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: async (rpc) => {
+          const name = String(/** @type {Record<string, unknown>} */ (rpc.params).name);
+          if (name === 'browser_navigate') {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: '### Page state\n- textbox "Username" [ref=e1]\n- textbox "Password" [ref=e2]\n- button "Sign in" [ref=e3]',
+                  },
+                ],
+              },
+            };
+          }
+          if (name === 'browser_click') {
+            return {
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: '### Page state\n- link "Payments" [ref=e4]\n- link "Download Latest Invoice" [ref=e5]',
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: '### Page state\n- textbox "Username" [ref=e1]\n- textbox "Password" [ref=e2]\n- button "Sign in" [ref=e3]\n- link "Payments" [ref=e4]',
+                },
+              ],
+            },
+          };
+        },
+      });
+      const fastOut = JSON.parse(fastRes.content[0].text);
+      assert.equal(fastOut.status, 'completed');
+      assert.equal(fastOut.executionMode, 'deterministic_fast_path');
+      assert.equal(fastOut.llmCalls, 0);
+      assert.equal(llmCalls, 0);
+
+      // 2. Complex task uses LLM on run 1 and records a semantic recipe; run 2 replays with 0 LLM calls!
+      let buttonLabel = 'Export CSV';
+      const upstreamComplex = async (/** @type {Record<string, unknown>} */ rpc) => {
+        if (rpc.method === 'tools/list') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { tools: [{ name: 'browser_click', inputSchema: { type: 'object', properties: {} } }] },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { content: [{ type: 'text', text: `### Page state\n- button "${buttonLabel}" [ref=e88]` }] },
+        };
+      };
+
+      const run1 = await agent.runTask({
+        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: upstreamComplex,
+      });
+      assert.equal(JSON.parse(run1.content[0].text).status, 'completed');
+      assert.equal(llmCalls, 2);
+
+      // Run 2 hits recipe cache -> 0 additional LLM calls!
+      const run2 = await agent.runTask({
+        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: upstreamComplex,
+      });
+      const run2Out = JSON.parse(run2.content[0].text);
+      assert.equal(run2Out.status, 'completed');
+      assert.equal(run2Out.executionMode, 'recipe_cache');
+      assert.equal(run2Out.llmCalls, 0);
+      assert.equal(llmCalls, 2);
+
+      // Run 3: UI button renamed -> recipe fails match and self-heals via LLM!
+      buttonLabel = 'Download CSV Report';
+      const run3 = await agent.runTask({
+        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall: upstreamComplex,
+      });
+      const run3Out = JSON.parse(run3.content[0].text);
+      assert.equal(run3Out.status, 'completed');
+      assert.equal(run3Out.executionMode, 'llm_after_recipe_cache');
+      assert.equal(llmCalls, 4);
+      // Verify healed recipe now stores the new label
+      assert.equal(
+        recipeStore.find('https://reports.example.com', 'Analyze Q4 metrics and export csv')?.steps[1]?.match?.text,
+        'Download CSV Report'
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('executes browser_inspect_page, browser_extract, browser_scroll_capture, and batch final screenshot/extractJs', async (t) => {
+    const tmpDir = await createTempDir('lbm-combo-tools-', t);
+    try {
+      const secrets = new LlmSecretsStore(path.join(tmpDir, 'config.json'));
+      await secrets.load();
+      const settings = mergeUserSettings({}, DEFAULT_USER_SETTINGS);
+      const router = new LlmProviderRouter({ getSettings: () => settings, secretsStore: secrets });
+      const gallery = new ScreenshotGallery(5);
+
+      const agent = new BrowserTaskAgent({
+        llmRouter: router,
+        getSettings: () => settings,
+        getPolicy: () => ({
+          readOnlyMode: true,
+          blockInternalUrls: true,
+          blockedDomains: [],
+          allowedDomains: [],
+          approvalEnabled: false,
+          approvalTools: [],
+        }),
+        getApprovalTimeoutMs: () => 5000,
+        getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+        approvalQueue: null,
+        auditLog: new AuditLog(50),
+        screenshotGallery: gallery,
+        telemetry: null,
+        isPaused: () => false,
+      });
+
+      const fakePngBase64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');
+      /** @type {string[]} */
+      const calledTools = [];
+      /** @param {Record<string, unknown>} rpc */
+      const upstreamCall = async (rpc) => {
+        const name = String(/** @type {Record<string, unknown>} */ (rpc.params).name);
+        calledTools.push(name);
+        if (name === 'browser_take_screenshot') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { content: [{ type: 'image', data: fakePngBase64, mimeType: 'image/png' }] },
+          };
+        }
+        if (name === 'browser_evaluate') {
+          return {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify({ url: 'https://example.com', title: 'Example' }) }],
+            },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { content: [{ type: 'text', text: `OK:${name}` }] },
+        };
+      };
+
+      const inspectRes = await agent.runInspectPage({
+        args: { url: 'https://example.com' },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(inspectRes.isError, false);
+      assert.equal(inspectRes.content.length, 2);
+      assert.equal(inspectRes.content[1].type, 'image');
+      assert.ok(calledTools.includes('browser_snapshot'));
+      assert.ok(calledTools.includes('browser_console_messages'));
+      assert.ok(calledTools.includes('browser_network_requests'));
+
+      const extractRes = await agent.runExtract({
+        args: { url: 'https://example.com', selectors: { heading: 'h1' } },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(extractRes.isError, false);
+      assert.match(extractRes.content[0].text, /Example/);
+
+      const scrollRes = await agent.runScrollCapture({
+        args: { url: 'https://example.com', steps: 2, waitBetweenMs: 100 },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(scrollRes.isError, false);
+      assert.equal(scrollRes.content.length, 2);
+      assert.equal(scrollRes.content[1].type, 'image');
+
+      const batchRes = await agent.runBatchSteps({
+        args: {
+          steps: [{ tool: 'browser_navigate', arguments: { url: 'https://example.com' } }],
+          includeFinalScreenshot: true,
+        },
+        clientIp: '127.0.0.1',
+        activeToken: 'TOK',
+        upstreamCall,
+      });
+      assert.equal(batchRes.isError, false);
+      assert.equal(batchRes.content.length, 2);
+      assert.equal(batchRes.content[1].type, 'image');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});

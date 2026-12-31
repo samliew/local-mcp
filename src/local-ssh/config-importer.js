@@ -1,8 +1,8 @@
 // @ts-check
-import { realpathSync } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { glob } from 'tinyglobby';
 import { expandHomePath, isUncOrNetworkPath } from '../shared/subprocess-runner.js';
 
 export { isUncOrNetworkPath };
@@ -58,17 +58,17 @@ async function defaultReadInclude(fp) {
     const sshDir = path.join(os.homedir(), '.ssh');
     let canonicalSshDir;
     try {
-      canonicalSshDir = realpathSync.native(sshDir);
+      canonicalSshDir = await realpath(sshDir);
     } catch {
       return null;
     }
     const st = await lstat(fp);
     if (!st.isFile() || st.isSymbolicLink()) return null;
     if (st.size > MAX_INCLUDE_FILE_BYTES) return null;
-    const canonicalParent = realpathSync.native(path.dirname(fp));
+    const canonicalParent = await realpath(path.dirname(fp));
     const parentRel = path.relative(canonicalSshDir, canonicalParent);
     if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) return null;
-    const canonicalFile = realpathSync.native(fp);
+    const canonicalFile = await realpath(fp);
     const fileRel = path.relative(canonicalSshDir, canonicalFile);
     if (fileRel.startsWith('..') || path.isAbsolute(fileRel)) return null;
     return await readFile(canonicalFile, 'utf8');
@@ -136,16 +136,8 @@ export async function parseSshConfig(content, opts = {}) {
           warnings.push(`Skipped UNC Include path: ${pat}`);
           continue;
         }
-        if (pat.includes('*') || pat.includes('?')) {
-          warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
-          continue;
-        }
         if (depth >= MAX_INCLUDE_DEPTH) {
           warnings.push(`Skipped Include path exceeding max depth (${MAX_INCLUDE_DEPTH}): ${pat}`);
-          continue;
-        }
-        if (includeState.count >= MAX_INCLUDE_COUNT) {
-          warnings.push(`Skipped Include path exceeding max include count (${MAX_INCLUDE_COUNT}): ${pat}`);
           continue;
         }
         let expanded;
@@ -156,26 +148,87 @@ export async function parseSshConfig(content, opts = {}) {
           continue;
         }
         if (!expanded) continue;
-        const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
-        if (visited.has(resolved)) continue;
-        visited.add(resolved);
-        includeState.count += 1;
-        const reader = opts.readInclude ?? defaultReadInclude;
-        const included = await reader(resolved);
-        if (included !== null) {
-          if (Buffer.byteLength(included, 'utf8') > MAX_INCLUDE_FILE_BYTES) {
-            warnings.push(`Skipped Include file exceeding max size (${MAX_INCLUDE_FILE_BYTES} bytes): ${pat}`);
+
+        /** @type {string[]} */
+        let targetPaths;
+        if (pat.includes('*') || pat.includes('?')) {
+          if (opts.readInclude) {
+            warnings.push(`Skipped glob Include pattern (import files explicitly): ${pat}`);
             continue;
           }
-          const sub = await parseSshConfig(included, {
-            baseDir: path.dirname(resolved),
-            readInclude: opts.readInclude,
-            _visited: visited,
-            _depth: depth + 1,
-            _includeState: includeState,
-          });
-          hosts.push(...sub.hosts);
-          warnings.push(...sub.warnings);
+          const sshDir = path.join(os.homedir(), '.ssh');
+          let canonicalSshDir;
+          try {
+            canonicalSshDir = await realpath(sshDir);
+          } catch {
+            warnings.push(`Skipped glob Include pattern (cannot resolve ~/.ssh): ${pat}`);
+            continue;
+          }
+          const resolvedPattern = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
+          let globCwd = path.dirname(resolvedPattern);
+          while (/[*?]/.test(globCwd) && path.dirname(globCwd) !== globCwd) {
+            globCwd = path.dirname(globCwd);
+          }
+          let canonicalGlobCwd;
+          try {
+            canonicalGlobCwd = await realpath(globCwd);
+          } catch {
+            continue;
+          }
+          const relToSsh = path.relative(canonicalSshDir, canonicalGlobCwd);
+          if (relToSsh.startsWith('..') || path.isAbsolute(relToSsh)) {
+            warnings.push(`Skipped glob Include pattern outside ~/.ssh/: ${pat}`);
+            continue;
+          }
+          const relPattern = path
+            .relative(canonicalGlobCwd, path.resolve(canonicalGlobCwd, path.relative(globCwd, resolvedPattern)))
+            .replace(/\\/g, '/');
+          try {
+            const matched = await glob([relPattern], {
+              cwd: canonicalGlobCwd,
+              dot: true,
+              onlyFiles: true,
+              absolute: true,
+              followSymbolicLinks: false,
+            });
+            targetPaths = matched.map((m) => path.resolve(m)).sort();
+          } catch {
+            warnings.push(`Failed to expand glob Include pattern: ${pat}`);
+            continue;
+          }
+        } else {
+          targetPaths = [path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded)];
+        }
+
+        const reader = opts.readInclude ?? defaultReadInclude;
+        for (const resolved of targetPaths) {
+          if (includeState.count >= MAX_INCLUDE_COUNT) {
+            warnings.push(`Skipped Include path exceeding max include count (${MAX_INCLUDE_COUNT}): ${pat}`);
+            break;
+          }
+          if (isUncOrNetworkPath(resolved)) {
+            warnings.push(`Skipped UNC Include path: ${resolved}`);
+            continue;
+          }
+          if (visited.has(resolved)) continue;
+          visited.add(resolved);
+          includeState.count += 1;
+          const included = await reader(resolved);
+          if (included !== null) {
+            if (Buffer.byteLength(included, 'utf8') > MAX_INCLUDE_FILE_BYTES) {
+              warnings.push(`Skipped Include file exceeding max size (${MAX_INCLUDE_FILE_BYTES} bytes): ${pat}`);
+              continue;
+            }
+            const sub = await parseSshConfig(included, {
+              baseDir: path.dirname(resolved),
+              readInclude: opts.readInclude,
+              _visited: visited,
+              _depth: depth + 1,
+              _includeState: includeState,
+            });
+            hosts.push(...sub.hosts);
+            warnings.push(...sub.warnings);
+          }
         }
       }
       continue;

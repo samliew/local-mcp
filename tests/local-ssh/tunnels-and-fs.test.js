@@ -1,12 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { MountManager } from '../../src/local-folder/mount-manager.js';
 import { LocalSshService } from '../../src/local-ssh/service.js';
 import { SshTunnelManager } from '../../src/local-ssh/tunnel-manager.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const AUTO_APPROVE = /** @type {any} */ ({ requestApproval: async () => ({ approved: true }) });
 
@@ -35,7 +35,7 @@ test('Phase 7: SshTunnelManager enforces 127.0.0.1 bind, max cap & clean shutdow
 });
 
 test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_dir dryRun + Secret Guard', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lmcp-p7-ssh-'));
+  const dir = await createTempDir('lmcp-p7-ssh-');
   try {
     writeFileSync(path.join(dir, 'deploy.sh'), 'echo hi\n', 'utf8');
     writeFileSync(path.join(dir, '.env'), 'SECRET=1\n', 'utf8');

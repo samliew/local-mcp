@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
@@ -11,6 +10,7 @@ import {
   validateDbConnectionInput,
 } from '../../src/local-db/connection-store.js';
 import { SettingsStore, DEFAULT_DB_SETTINGS } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('local-db DbConnectionStore', () => {
   /** @type {string} */
@@ -23,7 +23,7 @@ describe('local-db DbConnectionStore', () => {
   let store;
 
   before(async () => {
-    tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-db-store-')));
+    tmpDir = await createTempDir('lmcp-db-store-');
     dbFile = path.join(tmpDir, 'sample.sqlite');
     await writeFile(dbFile, '');
     settingsStore = new SettingsStore(path.join(tmpDir, 'config.json'));
@@ -200,7 +200,7 @@ describe('local-db connection-store branch coverage', () => {
   });
 
   it('covers DbConnectionStore CRUD, health recording, secret extraction, and update/remove branches', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-dbstore-')));
+    const tmpDir = await createTempDir('lmcp-dbstore-');
     try {
       const settingsStore = new SettingsStore(path.join(tmpDir, 'settings.json'));
       await settingsStore.load();

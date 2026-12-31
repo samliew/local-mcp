@@ -1,11 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { formatHelpText, parseConfig, parseDurationMs, parsePort } from '../../src/shared/config.js';
 import { buildPlaywrightArgs, buildPlaywrightEnv } from '../../src/local-browser/playwright-manager.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('config parsing', () => {
   it('uses safe defaults matching unified Local MCP gateway and extension mode', () => {
@@ -78,7 +79,7 @@ describe('config parsing', () => {
       profileDir: '/tmp/p',
       headless: false,
       sharedBrowserContext: true,
-      playwrightExtraArgs: ['--allowed-origins', 'https://example.com'],
+      playwrightExtraArgs: ['--console-level', 'info'],
     });
     assert.deepEqual(extArgs, [
       '--port',
@@ -87,9 +88,21 @@ describe('config parsing', () => {
       '127.0.0.1',
       '--extension',
       '--shared-browser-context',
-      '--allowed-origins',
-      'https://example.com',
+      '--console-level',
+      'info',
     ]);
+    assert.throws(
+      () =>
+        buildPlaywrightArgs({
+          port: 8931,
+          browserMode: 'extension',
+          profileDir: '/tmp/p',
+          headless: false,
+          sharedBrowserContext: true,
+          playwrightExtraArgs: ['--allowed-origins', 'https://example.com'],
+        }),
+      /forbidden for security confinement/
+    );
 
     const fullArgs = buildPlaywrightArgs({
       port: 8931,
@@ -180,8 +193,8 @@ describe('config parsing', () => {
     });
   });
 
-  it('restores persisted dashboardLanEnabled and dashboardLanAllowlist from config.json', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cfg-lan-'));
+  it('restores persisted dashboardLanEnabled and dashboardLanAllowlist from config.json', async (t) => {
+    const tmpDir = await createTempDir('lbm-cfg-lan-', t);
     try {
       await writeFile(
         path.join(tmpDir, 'config.json'),
@@ -199,8 +212,8 @@ describe('config parsing', () => {
     }
   });
 
-  it('restores persisted webhooks config (including target secrets) from config.json', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-cfg-webhooks-'));
+  it('restores persisted webhooks config (including target secrets) from config.json', async (t) => {
+    const tmpDir = await createTempDir('lbm-cfg-webhooks-', t);
     try {
       const hookUrl = ['https:', '//', 'ntfy.example.test/lmcp-topic'].join('');
       await writeFile(

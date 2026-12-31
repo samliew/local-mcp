@@ -9,7 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
-import { parseMcpRpcSummary } from '../shared/audit-log.js';
+import { parseMcpRpcSummary, redactInlineCredentials } from '../shared/audit-log.js';
 import {
   BROWSER_APP_DECIDE_APPROVAL_TOOL,
   BROWSER_APP_GET_SCREENSHOT_TOOL,
@@ -31,6 +31,12 @@ import {
   NON_GRANTABLE_BROWSER_TOOLS,
   READ_ONLY_ALLOWED_TOOLS,
 } from './policy-engine.js';
+import {
+  BROWSER_STATE_RECIPE_TOOL_DEFS,
+  BROWSER_STATE_RECIPE_TOOL_NAMES,
+  executeBrowserStateRecipeTool,
+} from './state-recipe-tools.js';
+import { diffScreenshots } from './visual-diff.js';
 import { extractClientIp, isSameMachineRequest } from '../shared/rate-limiter.js';
 import { selectResponseEncoding } from '../shared/mcp-transport.js';
 
@@ -63,6 +69,45 @@ try {
   MCP_APP_INSPECTOR_HTML = '';
 }
 
+export const BROWSER_SCREENSHOT_DIFF_TOOL = {
+  name: 'browser_screenshot_diff',
+  title: 'Compare Screenshots',
+  description:
+    'Compare two screenshots (by ScreenshotGallery IDs or base64 PNG/JPEG/WebP buffers) and return pixel diff metrics and an optional diff PNG.',
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      beforeId: { type: 'string', description: 'Gallery ID of the baseline screenshot.' },
+      afterId: { type: 'string', description: 'Gallery ID of the updated screenshot.' },
+      beforeBase64: { type: 'string', description: 'Optional base64-encoded baseline image (or data URL).' },
+      afterBase64: { type: 'string', description: 'Optional base64-encoded updated image (or data URL).' },
+      threshold: { type: 'number', description: 'Max per-channel delta (0..255) ignored as noise (default 10).' },
+      maxDiffRatio: { type: 'number', description: 'Max changed-pixel ratio (0..1) allowed to match (default 0).' },
+      resizeToMatch: { type: 'boolean', description: 'Resize the after image to match baseline dimensions.' },
+      outputDiffPng: { type: 'boolean', description: 'Return a base64 PNG visual diff overlay highlighting changes.' },
+    },
+  },
+  outputSchema: {
+    type: 'object',
+    properties: {
+      dimensionsMatched: { type: 'boolean' },
+      beforeWidth: { type: 'integer' },
+      beforeHeight: { type: 'integer' },
+      afterWidth: { type: 'integer' },
+      afterHeight: { type: 'integer' },
+      totalPixels: { type: 'integer' },
+      diffPixels: { type: 'integer' },
+      diffRatio: { type: 'number' },
+      matched: { type: 'boolean' },
+      threshold: { type: 'number' },
+      maxDelta: { type: 'number' },
+      diffPngBase64: { type: 'string' },
+    },
+    required: ['dimensionsMatched', 'totalPixels', 'diffPixels', 'diffRatio', 'matched'],
+  },
+};
+
 const SYNTHETIC_INSPECTOR_TOOLS = new Set([
   'browser_open_monitor',
   'browser_app_get_state',
@@ -70,6 +115,8 @@ const SYNTHETIC_INSPECTOR_TOOLS = new Set([
   'browser_app_decide_approval',
   'browser_app_set_read_only',
 ]);
+
+const SYNTHETIC_LOCAL_UTILITY_TOOLS = new Set([...BROWSER_STATE_RECIPE_TOOL_NAMES, 'browser_screenshot_diff']);
 
 const SYNTHETIC_COMBO_TOOLS = new Set([
   'browser_batch_steps',
@@ -120,6 +167,12 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {() => boolean} [isGlobalReadOnly]
  * @property {(id: string, approved: boolean, reason?: string) => Promise<boolean>} [onDecideApproval]
  * @property {(readOnly: boolean, scope?: 'browser' | 'global') => Promise<{ readOnlyMode: boolean, globalReadOnly: boolean }>} [onSetReadOnly]
+ * @property {string} [dataDir] - Base data directory for browser profiles and storage states.
+ * @property {() => string} [getBrowserEngine] - Returns the active browser engine name.
+ * @property {() => import('./recipe-store.js').RecipeStore | null} [getRecipeStore] - Returns the active semantic recipe store.
+ * @property {(name: string, state: { cookies: unknown[], origins: unknown[] }) => Promise<boolean>} [onApplyStorageState]
+ * @property {() => Promise<{ cookies: unknown[], origins: unknown[] }>} [onCaptureStorageState]
+ * @property {(recipe: import('./recipe-store.js').SemanticRecipe, params: Record<string, unknown>) => Promise<unknown>} [onRunRecipe]
  */
 
 /** @type {import('./policy-engine.js').ToolPolicyConfig} */
@@ -516,6 +569,12 @@ export class AuthProxyServer {
     this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
     this._onDecideApproval = options.onDecideApproval ?? null;
     this._onSetReadOnly = options.onSetReadOnly ?? null;
+    this._dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
+    this._getBrowserEngine = options.getBrowserEngine ?? (() => 'chrome');
+    this._getRecipeStore = options.getRecipeStore ?? (() => null);
+    this._onApplyStorageState = options.onApplyStorageState;
+    this._onCaptureStorageState = options.onCaptureStorageState;
+    this._onRunRecipe = options.onRunRecipe;
     this._internalHeaderSecret = options.internalHeaderSecret || crypto.randomBytes(24).toString('hex');
 
     /** @type {http.Server | null} */
@@ -645,6 +704,7 @@ export class AuthProxyServer {
       }
     }
     this._activeAgentControllers.clear();
+    this._activeAgentByRequestId.clear();
 
     for (const entry of this._inFlight) {
       entry.abortedByControl = reason;
@@ -884,12 +944,15 @@ export class AuthProxyServer {
     };
   }
 
-  async _buildInjectedTools(isLocalhost = false) {
+  async _buildInjectedTools(_isLocalhost = false) {
     /** @type {Array<Record<string, unknown>>} */
-    const injected = [BROWSER_OPEN_MONITOR_TOOL, BROWSER_APP_GET_STATE_TOOL, BROWSER_APP_GET_SCREENSHOT_TOOL];
-    if (isLocalhost) {
-      injected.push(BROWSER_APP_DECIDE_APPROVAL_TOOL, BROWSER_APP_SET_READ_ONLY_TOOL);
-    }
+    const injected = [
+      BROWSER_OPEN_MONITOR_TOOL,
+      BROWSER_APP_GET_STATE_TOOL,
+      BROWSER_APP_GET_SCREENSHOT_TOOL,
+      BROWSER_SCREENSHOT_DIFF_TOOL,
+      ...BROWSER_STATE_RECIPE_TOOL_DEFS,
+    ];
     if (this._browserAgent) {
       injected.push(
         BROWSER_BATCH_STEPS_TOOL,
@@ -923,18 +986,35 @@ export class AuthProxyServer {
   }
 
   /**
-   * Looks up a cached `initialize` payload scoped strictly to this session or client IP.
+   * Computes an isolated cache key for `initialize` payloads scoped by client/key identity + session ID
+   * (never bare `clientIp`, which collides across distinct loopback clients on `127.0.0.1`).
+   *
+   * @param {http.IncomingMessage} req
+   * @param {string | null | undefined} clientIp
+   * @returns {string}
+   */
+  _deriveInitCacheKey(req, clientIp) {
+    const trusted = this._hasTrustedInternalHeaders(req);
+    const clientId = trusted ? String(req.headers['x-lmcp-client-id'] || '').trim() : '';
+    const keyId = trusted ? String(req.headers['x-lmcp-key-id'] || '').trim() : '';
+    const authHdr = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const authHash = authHdr ? crypto.createHash('sha256').update(authHdr).digest('hex').slice(0, 16) : 'noauth';
+    return clientId || keyId || `${clientIp || 'unknown'}:${authHash}`;
+  }
+
+  /**
+   * Looks up a cached `initialize` payload scoped strictly to this session or isolated client key.
    *
    * @param {string | null | undefined} clientSessionId
    * @param {string | null | undefined} mappedSessionId
-   * @param {string | null | undefined} clientIp
+   * @param {string | null | undefined} clientCacheKey
    * @returns {{ body: Buffer, accept: string } | null}
    */
-  _getInitEntry(clientSessionId, mappedSessionId, clientIp) {
+  _getInitEntry(clientSessionId, mappedSessionId, clientCacheKey) {
     return (
       (clientSessionId ? this._sessionInitCache.get(clientSessionId) : undefined) ??
       (mappedSessionId ? this._sessionInitCache.get(mappedSessionId) : undefined) ??
-      (clientIp ? this._clientInitCache.get(clientIp) : undefined) ??
+      (clientCacheKey ? this._clientInitCache.get(clientCacheKey) : undefined) ??
       null
     );
   }
@@ -1030,7 +1110,7 @@ export class AuthProxyServer {
       await this._handleRequestInner(req, res);
     } catch (err) {
       const activeToken = this._getActiveToken();
-      const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      const msg = redactInlineCredentials(redactToken(err instanceof Error ? err.message : String(err), activeToken));
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 500, { error: 'Internal proxy error', detail: msg });
       } else if (!res.writableEnded && !res.destroyed) {
@@ -1157,7 +1237,7 @@ export class AuthProxyServer {
             statusCode: status,
             durationMs: Date.now() - startedAt,
             outcome: 'error',
-            note: redactToken(err instanceof Error ? err.message : String(err), activeToken),
+            note: redactInlineCredentials(redactToken(err instanceof Error ? err.message : String(err), activeToken)),
           },
           activeToken
         );
@@ -1315,7 +1395,9 @@ export class AuthProxyServer {
             ? approvalItems.map((item) => ({
                 toolName: item.toolName,
                 args: item.args ?? null,
-                argsSummary: item.argsSummary ? redactToken(item.argsSummary, activeToken) : rpcInfo.argsSummary,
+                argsSummary: item.argsSummary
+                  ? redactInlineCredentials(redactToken(item.argsSummary, activeToken))
+                  : rpcInfo.argsSummary,
               }))
             : (decision.approvalTools && decision.approvalTools.length > 0
                 ? decision.approvalTools
@@ -1527,7 +1609,7 @@ export class AuthProxyServer {
         if (earlyClientSessionId) {
           this._setBoundedInitEntry(this._sessionInitCache, earlyClientSessionId, pendingInit);
         } else {
-          this._setBoundedInitEntry(this._clientInitCache, clientIp, pendingInit);
+          this._setBoundedInitEntry(this._clientInitCache, this._deriveInitCacheKey(req, clientIp), pendingInit);
         }
       }
     }
@@ -1572,6 +1654,7 @@ export class AuthProxyServer {
         batchInfo.hasResourceMethod ||
         (rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
+            (rpcInfo.toolName && SYNTHETIC_LOCAL_UTILITY_TOOLS.has(rpcInfo.toolName)) ||
             ((rpcInfo.toolName === 'browser_run_task' ||
               Boolean(rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
               Boolean(this._browserAgent)))));
@@ -1641,6 +1724,7 @@ export class AuthProxyServer {
                 const tName = typeof item.params?.name === 'string' ? item.params.name : '';
                 return (
                   SYNTHETIC_INSPECTOR_TOOLS.has(tName) ||
+                  SYNTHETIC_LOCAL_UTILITY_TOOLS.has(tName) ||
                   tName === 'browser_run_task' ||
                   SYNTHETIC_COMBO_TOOLS.has(tName)
                 );
@@ -1720,6 +1804,7 @@ export class AuthProxyServer {
           !batchInfo.isBatch &&
           rpcInfo.rpcMethod === 'tools/call' &&
           ((rpcInfo.toolName && SYNTHETIC_INSPECTOR_TOOLS.has(rpcInfo.toolName)) ||
+            (rpcInfo.toolName && SYNTHETIC_LOCAL_UTILITY_TOOLS.has(rpcInfo.toolName)) ||
             ((rpcInfo.toolName === 'browser_run_task' ||
               (rpcInfo.toolName && SYNTHETIC_COMBO_TOOLS.has(rpcInfo.toolName))) &&
               this._browserAgent))
@@ -1880,7 +1965,7 @@ export class AuthProxyServer {
 
         const handleStreamError = (/** @type {Error} */ streamErr) => {
           cleanupInFlight();
-          const msg = redactToken(streamErr.message, activeToken);
+          const msg = redactInlineCredentials(redactToken(streamErr.message, activeToken));
           recordAudit(`Upstream stream error: ${msg}`);
           if (!res.writableEnded) {
             res.end();
@@ -2112,7 +2197,7 @@ export class AuthProxyServer {
       if (currentEntry.abortedByControl) {
         return;
       }
-      const message = redactToken(err.message, activeToken);
+      const message = redactInlineCredentials(redactToken(err.message, activeToken));
       if (!res.headersSent) {
         sendJson(res, 502, { error: 'Upstream Playwright MCP unavailable', detail: message });
       } else if (!res.writableEnded) {
@@ -2217,6 +2302,7 @@ export class AuthProxyServer {
             method: httpMethod,
             path: upstreamPath,
             headers,
+            timeout: 120_000,
           },
           async (upstreamRes) => {
             const upstreamStatus = upstreamRes.statusCode ?? 502;
@@ -2300,9 +2386,19 @@ export class AuthProxyServer {
                   }
                 };
 
+                let settledSse = false;
+                const finishSse = (/** @type {Error | null} */ err) => {
+                  if (settledSse) return;
+                  settledSse = true;
+                  if (entry) this._inFlight.delete(entry);
+                  if (err) reject(err);
+                  else
+                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
+                };
                 let frameQueue = Promise.resolve();
                 let pendingFrames = 0;
                 upstreamRes.on('data', (chunk) => {
+                  if (res.writableEnded || res.destroyed) return;
                   this._onActivity();
                   const str =
                     typeof chunk === 'string'
@@ -2321,6 +2417,7 @@ export class AuthProxyServer {
                       );
                       res.end();
                     }
+                    finishSse(new Error('Upstream SSE frame exceeded maximum transform size.'));
                     return;
                   }
                   const frames = rem.split(/\r?\n\r?\n/);
@@ -2344,15 +2441,6 @@ export class AuthProxyServer {
                       }
                     });
                 });
-                let settledSse = false;
-                const finishSse = (/** @type {Error | null} */ err) => {
-                  if (settledSse) return;
-                  settledSse = true;
-                  if (entry) this._inFlight.delete(entry);
-                  if (err) reject(err);
-                  else
-                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
-                };
                 upstreamRes.on('end', () => {
                   const tail = rem + decoder.end();
                   frameQueue = frameQueue
@@ -2401,6 +2489,9 @@ export class AuthProxyServer {
         };
         res.once('close', onClientClose);
 
+        upstreamReq.on('timeout', () => {
+          upstreamReq.destroy(new Error('Upstream Playwright MCP request timed out.'));
+        });
         upstreamReq.on('error', (err) => {
           res.off('close', onClientClose);
           const aborted = entry?.abortedByControl ?? null;
@@ -2423,11 +2514,12 @@ export class AuthProxyServer {
     try {
       upstream = await executeAttempt(mappedSessionId);
 
+      const initCacheKey = this._deriveInitCacheKey(req, clientIp);
       // Transparent stale-session recovery on 400/404 "Session not found"
       if (
         this._isSessionRecoveryEnabled() &&
         clientSessionId &&
-        this._getInitEntry(clientSessionId, mappedSessionId, clientIp) &&
+        this._getInitEntry(clientSessionId, mappedSessionId, initCacheKey) &&
         (upstream.statusCode === 400 || upstream.statusCode === 404) &&
         /session not found/i.test(upstream.body.toString('utf8'))
       ) {
@@ -2438,7 +2530,7 @@ export class AuthProxyServer {
         res.once('close', onDisconnect);
         let newUpstreamSessionId = null;
         try {
-          newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, recoverAbort.signal, clientIp);
+          newUpstreamSessionId = await this._recoverUpstreamSession(clientSessionId, recoverAbort.signal, initCacheKey);
         } finally {
           res.off('close', onDisconnect);
         }
@@ -2449,7 +2541,7 @@ export class AuthProxyServer {
             }
             return;
           }
-          if (activeToken && this._getActiveToken() !== activeToken) {
+          if (activeToken && !verifyToken(activeToken, this._getActiveToken())) {
             if (!res.headersSent && !res.destroyed) {
               sendJson(res, 401, { error: 'Session token was rotated during recovery.' });
             }
@@ -2463,7 +2555,9 @@ export class AuthProxyServer {
       if (/** @type {Error & { abortedByControl?: string | null }} */ (err).abortedByControl) {
         return;
       }
-      const message = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      const message = redactInlineCredentials(
+        redactToken(err instanceof Error ? err.message : String(err), activeToken)
+      );
       if (!res.headersSent && !res.destroyed) {
         sendJson(res, 502, { error: 'Upstream Playwright MCP unavailable', detail: message });
       } else if (!res.writableEnded) {
@@ -2498,14 +2592,15 @@ export class AuthProxyServer {
             ? req.headers.accept
             : 'application/json, text/event-stream';
         const initEntry = pendingInit ?? { body: Buffer.from(bodyBuf), accept: acceptStr };
+        const initCacheKey = this._deriveInitCacheKey(req, clientIp);
         this._setBoundedInitEntry(this._sessionInitCache, sidStr, initEntry);
         if (clientSessionId && clientSessionId !== sidStr) {
           this._setBoundedInitEntry(this._sessionInitCache, clientSessionId, initEntry);
         }
-        if (this._clientInitCache.get(clientIp) === pendingInit) {
-          this._clientInitCache.delete(clientIp);
+        if (this._clientInitCache.get(initCacheKey) === pendingInit) {
+          this._clientInitCache.delete(initCacheKey);
         }
-        this._setBoundedInitEntry(this._clientInitCache, clientIp, initEntry);
+        this._setBoundedInitEntry(this._clientInitCache, initCacheKey, initEntry);
       }
       const durationMs = Date.now() - startedAt;
       this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, upstream.statusCode >= 500 ? 'error' : 'allowed');
@@ -2542,10 +2637,11 @@ export class AuthProxyServer {
         if (clientSessionId && clientSessionId !== sidStr) {
           this._setBoundedInitEntry(this._sessionInitCache, clientSessionId, initEntry);
         }
-        if (this._clientInitCache.get(clientIp) === pendingInit) {
-          this._clientInitCache.delete(clientIp);
+        const initCacheKey = this._deriveInitCacheKey(req, clientIp);
+        if (this._clientInitCache.get(initCacheKey) === pendingInit) {
+          this._clientInitCache.delete(initCacheKey);
         }
-        this._setBoundedInitEntry(this._clientInitCache, clientIp, initEntry);
+        this._setBoundedInitEntry(this._clientInitCache, initCacheKey, initEntry);
       }
     }
 
@@ -2787,7 +2883,8 @@ export class AuthProxyServer {
           path: rawUrl,
           rpcMethod,
           toolName: null,
-          argsSummary: typeof params.uri === 'string' ? redactToken(params.uri, activeToken) : '',
+          argsSummary:
+            typeof params.uri === 'string' ? redactInlineCredentials(redactToken(params.uri, activeToken)) : '',
           statusCode: 202,
           durationMs,
           outcome: 'error' in rpcResponse ? 'error' : 'allowed',
@@ -2834,7 +2931,8 @@ export class AuthProxyServer {
         path: rawUrl,
         rpcMethod,
         toolName: null,
-        argsSummary: typeof params.uri === 'string' ? redactToken(params.uri, activeToken) : '',
+        argsSummary:
+          typeof params.uri === 'string' ? redactInlineCredentials(redactToken(params.uri, activeToken)) : '',
         statusCode: 200,
         durationMs,
         outcome: 'error' in rpcResponse ? 'error' : 'allowed',
@@ -2885,7 +2983,7 @@ export class AuthProxyServer {
       requestedAt: item.requestedAt,
       expiresAt: item.expiresAt,
       remainingMs: item.remainingMs,
-      argsSummary: redactToken(String(item.argsSummary ?? ''), activeToken),
+      argsSummary: redactInlineCredentials(redactToken(String(item.argsSummary ?? ''), activeToken)),
     }));
     const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
 
@@ -2903,104 +3001,36 @@ export class AuthProxyServer {
     };
 
     if (toolName === 'browser_app_decide_approval') {
-      if (!isLocalhost) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: 'Approving blocked calls is restricted to same-machine localhost or the loopback dashboard.',
-            },
-          ],
-          structuredContent: { ok: false, reason: 'localhost_required' },
-        };
-      }
-      if (callerReadOnly) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Read-only callers cannot decide approval requests.' }],
-          structuredContent: { ok: false, reason: 'caller_read_only' },
-        };
-      }
-      const id = typeof toolArgs.id === 'string' ? toolArgs.id.trim() : '';
-      if (!id || typeof toolArgs.approved !== 'boolean') {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Missing required "id" (string) or "approved" (boolean).' }],
-          structuredContent: { ok: false, reason: 'invalid_arguments' },
-        };
-      }
-      const owned = browserPendingRaw.some((item) => item.id === id);
-      if (!owned) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: `Browser approval request "${id}" not found or already resolved.` }],
-          structuredContent: { ok: false, id, found: false },
-        };
-      }
-      const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
-      const found = this._onDecideApproval
-        ? await this._onDecideApproval(id, toolArgs.approved, reason)
-        : Boolean(this._approvalQueue?.decide(id, toolArgs.approved, reason));
-      if (!found) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: `Approval request "${id}" not found or already resolved.` }],
-          structuredContent: { ok: false, id, found: false },
-        };
-      }
       return {
-        isError: false,
-        content: [{ type: 'text', text: `Approval "${id}" ${toolArgs.approved ? 'approved' : 'denied'}.` }],
-        structuredContent: { ok: true, id, approved: toolArgs.approved },
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Approval decisions cannot be submitted via MCP. Please use the authenticated loopback dashboard: ${statePayload.dashboardUrl}`,
+          },
+        ],
+        structuredContent: {
+          ok: false,
+          reason: 'dashboard_only',
+          dashboardUrl: statePayload.dashboardUrl,
+        },
       };
     }
 
     if (toolName === 'browser_app_set_read_only') {
-      if (!isLocalhost) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: 'Toggling Read-Only Mode is restricted to same-machine localhost or the loopback dashboard.',
-            },
-          ],
-          structuredContent: { ok: false, reason: 'localhost_required' },
-        };
-      }
-      if (callerReadOnly) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Read-Only callers cannot toggle Read-Only Mode.' }],
-          structuredContent: { ok: false, reason: 'caller_read_only' },
-        };
-      }
-      if (typeof toolArgs.readOnly !== 'boolean') {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Missing required "readOnly" (boolean).' }],
-          structuredContent: { ok: false, reason: 'invalid_arguments' },
-        };
-      }
-      const scope = toolArgs.scope === 'global' ? 'global' : 'browser';
-      if (!this._onSetReadOnly) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'Read-Only Mode updates are not wired in this proxy instance.' }],
-          structuredContent: { ok: false, reason: 'not_supported' },
-        };
-      }
-      const updated = await this._onSetReadOnly(toolArgs.readOnly, scope);
       return {
-        isError: false,
+        isError: true,
         content: [
           {
             type: 'text',
-            text: `Read-Only Mode (${scope}) set to ${toolArgs.readOnly ? 'ON' : 'OFF'}${updated.globalReadOnly && !toolArgs.readOnly && scope === 'browser' ? ' (Global Read-Only Mode is still ON)' : ''}.`,
+            text: `Read-Only Mode toggles cannot be changed via MCP. Please use the authenticated loopback dashboard: ${statePayload.dashboardUrl}`,
           },
         ],
-        structuredContent: { ok: true, scope, ...updated },
+        structuredContent: {
+          ok: false,
+          reason: 'dashboard_only',
+          dashboardUrl: statePayload.dashboardUrl,
+        },
       };
     }
 
@@ -3088,6 +3118,13 @@ export class AuthProxyServer {
       { tool: BROWSER_APP_GET_SCREENSHOT_TOOL, category: 'app', ready: true, offReason: '' },
       { tool: BROWSER_APP_DECIDE_APPROVAL_TOOL, category: 'app', ready: true, offReason: '' },
       { tool: BROWSER_APP_SET_READ_ONLY_TOOL, category: 'app', ready: true, offReason: '' },
+      { tool: BROWSER_SCREENSHOT_DIFF_TOOL, category: 'app', ready: true, offReason: '' },
+      ...BROWSER_STATE_RECIPE_TOOL_DEFS.map((tool) => ({
+        tool,
+        category: /** @type {'app'} */ ('app'),
+        ready: true,
+        offReason: '',
+      })),
     ];
 
     const disabledSet = new Set(
@@ -3155,6 +3192,169 @@ export class AuthProxyServer {
    * }} ctx
    * @returns {Promise<void>}
    */
+  /**
+   * Decodes a raw base64 string or `data:` image URL into a Buffer.
+   *
+   * @param {string} raw
+   * @returns {Buffer}
+   */
+  _decodeImageInput(raw) {
+    const trimmed = raw.trim();
+    const commaIdx = trimmed.startsWith('data:') ? trimmed.indexOf(',') : -1;
+    const b64 = commaIdx >= 0 ? trimmed.slice(commaIdx + 1) : trimmed;
+    return Buffer.from(b64, 'base64');
+  }
+
+  /**
+   * Executes local utility synthetic tools: `browser_screenshot_diff` and the 8 state/recipe tools
+   * from `state-recipe-tools.js`.
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown>} toolArgs
+   * @param {{ isLocalhost: boolean, forceReadOnly: boolean, clientIp: string }} meta
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async _executeLocalUtilityTool(toolName, toolArgs, meta) {
+    const policy = this._getPolicy();
+    const disabledSet = new Set(
+      Array.isArray(policy.disabledTools) ? policy.disabledTools.map((t) => String(t).toLowerCase()) : []
+    );
+    if (disabledSet.has(toolName.toLowerCase())) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Tool "${toolName}" is disabled by operator.` }],
+      };
+    }
+
+    const readOnly = Boolean(policy.readOnlyMode || meta.forceReadOnly || this._isGlobalReadOnly());
+    if (readOnly && !READ_ONLY_ALLOWED_TOOLS.has(toolName)) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `Read-Only Mode is active. "${toolName}" is blocked.` }],
+      };
+    }
+
+    if (toolName === 'browser_screenshot_diff') {
+      try {
+        /** @type {Buffer | null} */
+        let beforeBuf = null;
+        /** @type {Buffer | null} */
+        let afterBuf = null;
+        const beforeId = typeof toolArgs.beforeId === 'string' ? toolArgs.beforeId.trim() : '';
+        const afterId = typeof toolArgs.afterId === 'string' ? toolArgs.afterId.trim() : '';
+        if (beforeId) {
+          const shot = this._screenshotGallery?.get?.(beforeId);
+          if (!shot || shot.serviceId !== 'browser') {
+            throw new Error(`Baseline screenshot "${beforeId}" not found.`);
+          }
+          beforeBuf = shot.buffer;
+        } else if (typeof toolArgs.beforeBase64 === 'string' && toolArgs.beforeBase64.trim()) {
+          beforeBuf = this._decodeImageInput(toolArgs.beforeBase64);
+        }
+        if (afterId) {
+          const shot = this._screenshotGallery?.get?.(afterId);
+          if (!shot || shot.serviceId !== 'browser') {
+            throw new Error(`Updated screenshot "${afterId}" not found.`);
+          }
+          afterBuf = shot.buffer;
+        } else if (typeof toolArgs.afterBase64 === 'string' && toolArgs.afterBase64.trim()) {
+          afterBuf = this._decodeImageInput(toolArgs.afterBase64);
+        }
+        if (!beforeBuf || !afterBuf) {
+          throw new Error('Provide both before (beforeId or beforeBase64) and after (afterId or afterBase64) images.');
+        }
+
+        const diff = await diffScreenshots(beforeBuf, afterBuf, {
+          threshold: typeof toolArgs.threshold === 'number' ? toolArgs.threshold : undefined,
+          maxDiffRatio: typeof toolArgs.maxDiffRatio === 'number' ? toolArgs.maxDiffRatio : undefined,
+          resizeToMatch: toolArgs.resizeToMatch === true,
+          outputDiffPng: toolArgs.outputDiffPng === true,
+        });
+
+        /** @type {Record<string, unknown>} */
+        const structuredContent = {
+          dimensionsMatched: diff.dimensionsMatched,
+          beforeWidth: diff.beforeWidth,
+          beforeHeight: diff.beforeHeight,
+          afterWidth: diff.afterWidth,
+          afterHeight: diff.afterHeight,
+          totalPixels: diff.totalPixels,
+          diffPixels: diff.diffPixels,
+          diffRatio: diff.diffRatio,
+          matched: diff.matched,
+          threshold: diff.threshold,
+          maxDelta: diff.maxDelta,
+          ...(diff.diffPng ? { diffPngBase64: diff.diffPng.toString('base64') } : {}),
+        };
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(structuredContent, null, 2) }],
+          structuredContent,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { isError: true, content: [{ type: 'text', text: msg }] };
+      }
+    }
+
+    try {
+      const result = await executeBrowserStateRecipeTool(toolName, toolArgs, {
+        dataDir: this._dataDir,
+        engine: this._getBrowserEngine(),
+        readOnly,
+        isRemoteClient: !meta.isLocalhost,
+        recipeStore: this._getRecipeStore(),
+        requestApproval: this._approvalQueue
+          ? async (tName, summary) => {
+              const queue = this._approvalQueue;
+              if (!queue) return { approved: false, reason: 'Approval queue unavailable.' };
+              const decision = await queue.requestApproval({
+                toolName: tName,
+                argsSummary: summary,
+                clientIp: meta.clientIp,
+                timeoutMs: this._getApprovalTimeoutMs(),
+                scopeKey: `browser:${tName}`,
+                grantable: false,
+              });
+              return { approved: decision.approved, reason: decision.reason };
+            }
+          : undefined,
+        onApplyStorageState: this._onApplyStorageState,
+        onCaptureStorageState: this._onCaptureStorageState,
+        onRunRecipe: this._onRunRecipe,
+      });
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+        structuredContent: result,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { isError: true, content: [{ type: 'text', text: msg }] };
+    }
+  }
+
+  /**
+   * @param {{
+   *   req: http.IncomingMessage,
+   *   res: http.ServerResponse,
+   *   sseTargetRes?: http.ServerResponse | null,
+   *   rpcReq: Record<string, unknown>,
+   *   syntheticToolName: string,
+   *   clientSessionId: string | null,
+   *   mappedSessionId: string | null,
+   *   legacySseSessionId?: string | null,
+   *   clientEncoding: 'br' | 'gzip' | 'zstd' | null,
+   *   rpcInfo: { rpcMethod: string | null, toolName: string | null, argsSummary: string | null, argsPayload?: string | null },
+   *   clientIp: string,
+   *   httpMethod: string,
+   *   rawUrl: string,
+   *   activeToken: string,
+   *   startedAt: number,
+   *   forceReadOnly?: boolean,
+   * }} ctx
+   * @returns {Promise<void>}
+   */
   async _handleSyntheticAgentToolCall(ctx) {
     const {
       req,
@@ -3176,8 +3376,10 @@ export class AuthProxyServer {
     } = ctx;
 
     const isInspectorTool = SYNTHETIC_INSPECTOR_TOOLS.has(syntheticToolName);
+    const isUtilityTool = SYNTHETIC_LOCAL_UTILITY_TOOLS.has(syntheticToolName);
     if (
       !isInspectorTool &&
+      !isUtilityTool &&
       (!this._browserAgent || (syntheticToolName === 'browser_run_task' && !this._isAgentEnabled()))
     ) {
       const errPayload = {
@@ -3204,16 +3406,23 @@ export class AuthProxyServer {
         ? /** @type {Record<string, unknown>} */ (params.arguments)
         : {};
 
-    if (isInspectorTool) {
-      const result = await this._executeInspectorTool(
-        /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only'} */ (
-          syntheticToolName
-        ),
-        toolArgs,
-        activeToken,
-        this._isLocalhostRequest(req),
-        this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'
-      );
+    if (isInspectorTool || isUtilityTool) {
+      const result = isInspectorTool
+        ? await this._executeInspectorTool(
+            /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only'} */ (
+              syntheticToolName
+            ),
+            toolArgs,
+            activeToken,
+            this._isLocalhostRequest(req),
+            this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'
+          )
+        : await this._executeLocalUtilityTool(syntheticToolName, toolArgs, {
+            isLocalhost: this._isLocalhostRequest(req),
+            forceReadOnly:
+              forceReadOnly || (this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'),
+            clientIp,
+          });
       const rpcResponse = {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,
@@ -3325,17 +3534,18 @@ export class AuthProxyServer {
         timeoutMs: upstreamTimeoutMs,
       });
 
+      const initCacheKey = this._deriveInitCacheKey(req, clientIp);
       if (
         this._isSessionRecoveryEnabled() &&
         clientSessionId &&
-        this._getInitEntry(clientSessionId, activeUpstreamSession, clientIp) &&
+        this._getInitEntry(clientSessionId, activeUpstreamSession, initCacheKey) &&
         (resp.statusCode === 400 || resp.statusCode === 404) &&
         /session not found/i.test(resp.body.toString('utf8'))
       ) {
         const newUpstreamSessionId = await this._recoverUpstreamSession(
           clientSessionId,
           abortController.signal,
-          clientIp
+          initCacheKey
         );
         if (newUpstreamSessionId) {
           if (activeToken && !verifyToken(activeToken, this._getActiveToken())) {
@@ -3496,7 +3706,7 @@ export class AuthProxyServer {
         activeToken
       );
     } catch (err) {
-      const msg = redactToken(err instanceof Error ? err.message : String(err), activeToken);
+      const msg = redactInlineCredentials(redactToken(err instanceof Error ? err.message : String(err), activeToken));
       const errPayload = {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,

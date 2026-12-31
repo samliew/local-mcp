@@ -12,20 +12,9 @@ import {
   VALID_VERTEX_LOCATION_RE,
 } from './settings-store.js';
 
-const PACKAGE_JSON_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
+import { PACKAGE_VERSION } from './version.js';
 
-/** @type {string} */
-export const PACKAGE_VERSION = (() => {
-  try {
-    const raw = JSON.parse(fs.readFileSync(PACKAGE_JSON_PATH, 'utf8'));
-    if (raw && typeof raw.version === 'string' && raw.version.trim()) {
-      return raw.version.trim();
-    }
-  } catch {
-    // Fallback if package.json cannot be read
-  }
-  return '0.0.0';
-})();
+export { PACKAGE_VERSION };
 
 /**
  * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'backup' | 'keys' | 'config' | 'audit' | 'logs' | 'help'} CliCommand

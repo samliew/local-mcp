@@ -1,5 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 /** @type {Promise<any> | null} */
@@ -16,6 +17,36 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_BYTES = 65_536;
 const DEFAULT_POOL_IDLE_MS = 90_000;
+export const DEFAULT_KEEPALIVE_INTERVAL_MS = 15_000;
+export const DEFAULT_KEEPALIVE_COUNT_MAX = 3;
+export const WIN32_SSH_AGENT_PIPE = '\\\\.\\pipe\\openssh-ssh-agent';
+
+/**
+ * Resolves the SSH agent socket or Windows named pipe path when available.
+ *
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: NodeJS.Platform,
+ *   pipeExists?: (pipePath: string) => boolean,
+ * }} [opts]
+ * @returns {string | undefined}
+ */
+export function resolveDefaultAgentSock(opts = {}) {
+  const env = opts.env ?? process.env;
+  if (env.SSH_AUTH_SOCK) return env.SSH_AUTH_SOCK;
+  const platform = opts.platform ?? process.platform;
+  if (platform === 'win32') {
+    const checkExists = opts.pipeExists ?? existsSync;
+    try {
+      if (checkExists(WIN32_SSH_AGENT_PIPE)) {
+        return WIN32_SSH_AGENT_PIPE;
+      }
+    } catch {
+      // Ignore pipe stat errors.
+    }
+  }
+  return undefined;
+}
 
 /**
  * Computes an OpenSSH-style `SHA256:<base64>` fingerprint from a raw host key buffer.
@@ -53,6 +84,8 @@ export class ManagedSshClient {
    *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
    *   clientFactory?: () => any,
    *   poolIdleMs?: number,
+   *   platform?: NodeJS.Platform,
+   *   pipeExists?: (pipePath: string) => boolean,
    * }} options
    */
   constructor(options) {
@@ -60,11 +93,14 @@ export class ManagedSshClient {
     this._authCooldown = options.authCooldown ?? null;
     this._clientFactory = options.clientFactory ?? (async () => new (await loadSsh2Client())());
     this._poolIdleMs = Math.max(100, Number(options.poolIdleMs) || DEFAULT_POOL_IDLE_MS);
+    this._platform = options.platform;
+    this._pipeExists = options.pipeExists;
     /**
      * @type {Map<string, {
      *   conn: any,
      *   credFingerprint: string,
      *   hostKeyFingerprint: string | null,
+     *   parentHostId: string | null,
      *   lastUsedAt: number,
      *   inFlight: number,
      *   closed: boolean,
@@ -77,7 +113,29 @@ export class ManagedSshClient {
   }
 
   /**
-   * Evicts and closes a single pooled SSH connection by `hostId`.
+   * Returns the number of currently pooled SSH connections.
+   *
+   * @returns {number}
+   */
+  getPooledConnectionCount() {
+    return this._pool.size;
+  }
+
+  /**
+   * Evicts any pooled child connections that depend on `parentHostId` (e.g., via ProxyJump).
+   *
+   * @param {string} parentHostId
+   */
+  _evictDependentChildren(parentHostId) {
+    for (const [childId, childEntry] of [...this._pool.entries()]) {
+      if (childEntry.parentHostId === parentHostId) {
+        this.evictHost(childId);
+      }
+    }
+  }
+
+  /**
+   * Evicts and closes a single pooled SSH connection by `hostId` and any dependent ProxyJump children.
    *
    * @param {string} hostId
    */
@@ -96,6 +154,7 @@ export class ManagedSshClient {
     } catch {
       // Ignore close errors.
     }
+    this._evictDependentChildren(hostId);
   }
 
   /**
@@ -186,13 +245,25 @@ export class ManagedSshClient {
         privateKey = await readFile(resolvedIdentityFile);
       }
     }
+    const agentSock =
+      !secrets.password && !privateKey
+        ? resolveDefaultAgentSock({ platform: this._platform, pipeExists: this._pipeExists })
+        : undefined;
+    const keyHash = privateKey
+      ? crypto
+          .createHash('sha256')
+          .update(Buffer.isBuffer(privateKey) ? privateKey : String(privateKey))
+          .digest('hex')
+      : '';
     const credFingerprint = computeCredentialFingerprint([
       host.hostname,
       String(host.port || 22),
       host.username || '',
       secrets.password || '',
-      privateKey ? 'key' : '',
+      secrets.passphrase || '',
+      keyHash,
       host.identityFile || '',
+      agentSock || '',
     ]);
 
     /** @type {{ error: Error | null, pendingPin: { fingerprint: string } | null }} */
@@ -204,9 +275,12 @@ export class ManagedSshClient {
       port: host.port || 22,
       username: host.username || undefined,
       readyTimeout: Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(opts.timeoutMs) || 15_000)),
+      keepaliveInterval: DEFAULT_KEEPALIVE_INTERVAL_MS,
+      keepaliveCountMax: DEFAULT_KEEPALIVE_COUNT_MAX,
       ...(secrets.password ? { password: secrets.password } : {}),
       ...(privateKey ? { privateKey } : {}),
       ...(secrets.passphrase ? { passphrase: secrets.passphrase } : {}),
+      ...(agentSock ? { agent: agentSock } : {}),
       hostVerifier: (/** @type {Buffer | string} */ hashedKey) => {
         const fp = computeHostKeyFingerprint(hashedKey);
         const existing = this._hostStore.getKnownHostKey(host.hostname, host.port);
@@ -259,6 +333,7 @@ export class ManagedSshClient {
       this._authCooldown.assertNotBlocked('ssh', host.id, credFingerprint, host.name);
     }
 
+    const usePool = !opts.allowTofuPin && !opts.pinOnConnect && opts.bypassPool !== true;
     if (host.proxyJump) {
       const jumpHost = this._hostStore.resolveHost(host.proxyJump);
       if (!jumpHost) {
@@ -266,6 +341,19 @@ export class ManagedSshClient {
       }
       if (jumpHost.enabled === false) {
         throw new Error(`SSH ProxyJump host "${jumpHost.name}" is disabled.`);
+      }
+      if (usePool) {
+        const pinnedFp = this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null;
+        const cached = this._pool.get(host.id);
+        if (
+          cached &&
+          !cached.closed &&
+          cached.credFingerprint === credFingerprint &&
+          cached.hostKeyFingerprint === pinnedFp &&
+          cached.parentHostId === jumpHost.id
+        ) {
+          return this._withPooledConnection(host, config, credFingerprint, verifierState, fn, jumpHost.id);
+        }
       }
       const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(opts.timeoutMs) || 15_000));
       // Strip TOFU auto-pin flags so bastion hosts must be explicitly pinned first.
@@ -316,6 +404,19 @@ export class ManagedSshClient {
           });
           let reachedReady = false;
           try {
+            if (usePool) {
+              return await this._withPooledConnection(
+                host,
+                { ...config, sock },
+                credFingerprint,
+                verifierState,
+                fn,
+                jumpHost.id,
+                () => {
+                  reachedReady = true;
+                }
+              );
+            }
             return await this._connectAndRun(host, { ...config, sock }, credFingerprint, verifierState, fn, {
               onReady: () => {
                 reachedReady = true;
@@ -331,27 +432,16 @@ export class ManagedSshClient {
             }
           }
         },
-        { ...jumpOpts, bypassPool: true, _depth: depth + 1 }
+        { ...jumpOpts, _depth: depth + 1 }
       );
     }
 
-    const usePool = !opts.allowTofuPin && !opts.pinOnConnect && opts.bypassPool !== true;
     if (usePool) {
       return this._withPooledConnection(host, config, credFingerprint, verifierState, fn);
     }
     return this._connectAndRun(host, config, credFingerprint, verifierState, fn);
   }
 
-  /**
-   * @template T
-   * @param {import('./host-store.js').SshHostProfile} host
-   * @param {Record<string, unknown>} config
-   * @param {string} credFingerprint
-   * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
-   * @param {(conn: any) => Promise<T>} fn
-   * @param {{ onReady?: () => void, signal?: AbortSignal }} [hooks]
-   * @returns {Promise<T>}
-   */
   /**
    * Acquires or opens a pooled per-host SSH connection validated against `credFingerprint`
    * and the currently pinned host key, runs `fn(conn)`, and arms the idle eviction timer.
@@ -362,9 +452,11 @@ export class ManagedSshClient {
    * @param {string} credFingerprint
    * @param {{ pendingPin: { fingerprint: string } | null, error: Error | null }} verifierState
    * @param {(conn: any) => Promise<T>} fn
+   * @param {string | null} [parentHostId]
+   * @param {(() => void) | null} [onReady]
    * @returns {Promise<T>}
    */
-  async _withPooledConnection(host, config, credFingerprint, verifierState, fn) {
+  async _withPooledConnection(host, config, credFingerprint, verifierState, fn, parentHostId = null, onReady = null) {
     const pinnedFp = this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null;
     let entry = this._pool.get(host.id);
     if (entry && (entry.closed || entry.credFingerprint !== credFingerprint || entry.hostKeyFingerprint !== pinnedFp)) {
@@ -415,6 +507,7 @@ export class ManagedSshClient {
         conn,
         credFingerprint,
         hostKeyFingerprint: this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null,
+        parentHostId,
         lastUsedAt: Date.now(),
         inFlight: 0,
         closed: false,
@@ -432,6 +525,7 @@ export class ManagedSshClient {
         if (this._pool.get(host.id) === pooledEntry) {
           this._pool.delete(host.id);
         }
+        this._evictDependentChildren(host.id);
       };
       if (typeof conn.on === 'function') {
         conn.on('error', onDrop);
@@ -439,6 +533,7 @@ export class ManagedSshClient {
       }
     }
 
+    onReady?.();
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
@@ -599,11 +694,19 @@ export class ManagedSshClient {
           let truncated = false;
           let settled = false;
 
+          /** @type {ReturnType<typeof setTimeout> | null} */
+          let timer = null;
+          /** @type {ReturnType<typeof setTimeout> | null} */
+          let graceTimer = null;
           /** @param {Error | null} err @param {number} [exitCode] */
           const finish = (err, exitCode = 0) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
+            if (timer !== null) clearTimeout(timer);
+            if (graceTimer !== null) {
+              clearTimeout(graceTimer);
+              graceTimer = null;
+            }
             opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve({ exitCode, stdout, stderr, truncated, durationMs: Date.now() - started });
@@ -624,7 +727,7 @@ export class ManagedSshClient {
             return;
           }
           opts.signal?.addEventListener('abort', onAbort, { once: true });
-          const timer = setTimeout(() => {
+          timer = setTimeout(() => {
             try {
               activeStream?.destroy?.();
             } catch {
@@ -660,6 +763,7 @@ export class ManagedSshClient {
                 } catch {
                   // ignore
                 }
+                graceTimer = setTimeout(() => finish(null, 0), 300);
                 return;
               }
               totalBytes += bytes;
@@ -760,10 +864,16 @@ export class ManagedSshClient {
           let settled = false;
           /** @type {any} */
           let activeStream = null;
+          /** @type {ReturnType<typeof setTimeout> | null} */
+          let graceTimer = null;
           const finish = (/** @type {Error | null} */ err, /** @type {any} */ result = undefined) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            if (graceTimer !== null) {
+              clearTimeout(graceTimer);
+              graceTimer = null;
+            }
             opts.signal?.removeEventListener('abort', onAbort);
             if (err) reject(err);
             else resolve(result);
@@ -808,12 +918,24 @@ export class ManagedSshClient {
                   total = maxBytes;
                   truncated = true;
                   stream.destroy();
+                  graceTimer = setTimeout(() => {
+                    const combined = Buffer.concat(chunks);
+                    finish(null, {
+                      path: remotePath,
+                      data: combined,
+                      bytesRead: combined.length,
+                      truncated,
+                    });
+                  }, 300);
                   return;
                 }
                 chunks.push(buf);
                 total += buf.length;
               });
-              stream.on('error', (/** @type {Error} */ sErr) => finish(sErr));
+              stream.on('error', (/** @type {Error} */ sErr) => {
+                if (truncated) return;
+                finish(sErr);
+              });
               stream.on('close', () => {
                 const combined = Buffer.concat(chunks);
                 finish(null, {

@@ -1,12 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { SettingsStore } from '../../src/shared/settings-store.js';
 import { buildWebhookRequest, redactWebhookText, WebhookNotifier } from '../../src/shared/webhook-notifier.js';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 
 /**
  * @param {'http' | 'https'} proto
@@ -156,7 +156,7 @@ describe('WebhookNotifier & Alert Webhooks (Priority 6B)', () => {
     notifier.notify('approval_requested', 'k1', 'Approve', 'tool1');
     notifier.notify('approval_requested', 'k1', 'Approve', 'tool1-dup'); // throttled
     notifier.notify('tunnel_failed', 'k2', 'Tunnel', 'ignored event'); // not subscribed
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => sent.length >= 1, { timeoutMs: 2000, intervalMs: 5 });
     assert.equal(sent.length, 1);
     assert.equal(sent[0].opts.method, 'POST');
     assert.equal(sent[0].opts.maxRedirects, 0);
@@ -164,7 +164,7 @@ describe('WebhookNotifier & Alert Webhooks (Priority 6B)', () => {
     // After cooldown expires, same eventKey delivers again
     now += 11_000;
     notifier.notify('approval_requested', 'k1', 'Approve', 'tool1-again');
-    await new Promise((r) => setTimeout(r, 15));
+    await waitFor(() => sent.length >= 2, { timeoutMs: 2000, intervalMs: 5 });
     assert.equal(sent.length, 2);
 
     // sendTest delivers to specific targetId and returns error for unknown targetId
@@ -175,8 +175,8 @@ describe('WebhookNotifier & Alert Webhooks (Priority 6B)', () => {
     assert.equal(testMissing.ok, false);
   });
 
-  it('SettingsStore persists webhook secrets privately and redacts them in getPublic()', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-wh-settings-'));
+  it('SettingsStore persists webhook secrets privately and redacts them in getPublic()', async (t) => {
+    const tmpDir = await createTempDir('lmcp-wh-settings-', t);
     try {
       const store = new SettingsStore(path.join(tmpDir, 'config.json'));
       const topic1 = buildUrl('https', 'ntfy.example.test', '/topic');

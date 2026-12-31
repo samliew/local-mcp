@@ -54,6 +54,7 @@ export function validateBatchSteps(steps, opts = {}) {
   if (!Array.isArray(steps) || steps.length === 0) {
     throw new Error('PREFLIGHT_INVALID: Batch must contain at least one step.');
   }
+  const heldModifiers = new Set();
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     if (!step || typeof step !== 'object') {
@@ -122,12 +123,26 @@ export function validateBatchSteps(steps, opts = {}) {
         const key = String(step.key ?? '').trim();
         const mods = Array.isArray(step.modifiers) ? step.modifiers.map(String) : [];
         if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} hotkey requires a key.`);
-        if (isBlockedHotkey(mods, key, { blockAltF4: opts.blockAltF4 })) {
+        const combinedMods = Array.from(new Set([...heldModifiers, ...mods]));
+        if (isBlockedHotkey(combinedMods, key, { blockAltF4: opts.blockAltF4 })) {
           throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
         }
-      } else if (step.action === 'press' || step.action === 'down' || step.action === 'up') {
-        if (!String(step.key ?? '').trim()) {
-          throw new Error(`PREFLIGHT_INVALID: Step ${i} ${step.action} requires a key.`);
+      } else if (step.action === 'down') {
+        const key = String(step.key ?? '').trim();
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} down requires a key.`);
+        if (isBlockedHotkey(Array.from(heldModifiers), key, { blockAltF4: opts.blockAltF4 })) {
+          throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
+        }
+        heldModifiers.add(key.toLowerCase());
+      } else if (step.action === 'up') {
+        const key = String(step.key ?? '').trim();
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} up requires a key.`);
+        heldModifiers.delete(key.toLowerCase());
+      } else if (step.action === 'press') {
+        const key = String(step.key ?? '').trim();
+        if (!key) throw new Error(`PREFLIGHT_INVALID: Step ${i} press requires a key.`);
+        if (isBlockedHotkey(Array.from(heldModifiers), key, { blockAltF4: opts.blockAltF4 })) {
+          throw new Error(`BLOCKED_HOTKEY: Step ${i} uses a blocked hotkey combination.`);
         }
       }
       continue;
@@ -226,7 +241,7 @@ export function resolveInputCoordinates(opts) {
  * @property {() => Promise<{ x: number, y: number, virtualBounds: { left: number, top: number, width: number, height: number }, scaleFactor?: number }>} getCursorPosition
  * @property {(x: number, y: number) => Promise<void>} mouseMove
  * @property {(button: 'left' | 'right' | 'middle', phase: 'down' | 'up') => Promise<void>} mouseButton
- * @property {(notches: number) => Promise<void>} mouseScroll
+ * @property {(notches: number, deltaX?: number) => Promise<void>} mouseScroll
  * @property {(key: string, phase: 'down' | 'up') => Promise<void>} keyboardKey
  * @property {(text: string, delayMs?: number, signal?: AbortSignal) => Promise<void>} keyboardType
  * @property {() => Promise<Record<string, unknown>>} [checkPermissions]
@@ -491,7 +506,7 @@ export class DesktopInputAdapter {
   async abortAll() {
     this._activeAbort?.abort();
     this._activeAbort = null;
-    await this.releaseAllHeld();
+    await this._withMutex(() => this.releaseAllHeld());
   }
 
   /**
@@ -548,10 +563,20 @@ export class DesktopInputAdapter {
     await this._backend.mouseButton(button, phase);
   }
 
-  /** @param {number} notches */
-  async _dispatchMouseScroll(notches) {
+  /**
+   * @param {number} notches
+   * @param {number} [deltaX=0]
+   */
+  async _dispatchMouseScroll(notches, deltaX = 0) {
     if (this._shouldUseElevatedPipe()) {
-      await this._elevatedHelper?.request('desktop.input.mouseScroll', { notches });
+      await this._elevatedHelper?.request('desktop.input.mouseScroll', deltaX ? { notches, deltaX } : { notches });
+      return;
+    }
+    if (deltaX) {
+      await /** @type {(notches: number, deltaX?: number) => Promise<void>} */ (this._backend.mouseScroll)(
+        notches,
+        deltaX
+      );
       return;
     }
     await this._backend.mouseScroll(notches);
@@ -612,6 +637,7 @@ export class DesktopInputAdapter {
    *   expectedBounds?: { width: number, height: number } | null,
    *   steps?: number,
    *   deltaY?: number,
+   *   deltaX?: number,
    *   allowElevated?: boolean,
    *   signal?: AbortSignal,
    * }} params
@@ -661,15 +687,24 @@ export class DesktopInputAdapter {
 
     try {
       if (params.action === 'scroll') {
-        const clamped = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
+        const clampedY = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaY ?? 0)));
+        const hasDeltaX = params.deltaX !== undefined;
+        const clampedX = Math.max(-MAX_SCROLL_NOTCHES, Math.min(MAX_SCROLL_NOTCHES, Math.trunc(params.deltaX ?? 0)));
         /** @type {{ x: number, y: number } | undefined} */
         let scrollPt;
         if (params.x !== undefined && params.y !== undefined) {
           scrollPt = resolvePt(params.x, params.y);
           await this._dispatchMouseMove(scrollPt.x, scrollPt.y);
         }
-        await this._dispatchMouseScroll(clamped);
-        return { ok: true, action: 'scroll', deltaY: clamped, ...(scrollPt ?? {}), elevated: this.isElevated };
+        await this._dispatchMouseScroll(clampedY, clampedX);
+        return {
+          ok: true,
+          action: 'scroll',
+          deltaY: clampedY,
+          ...(hasDeltaX || clampedX !== 0 ? { deltaX: clampedX } : {}),
+          ...(scrollPt ?? {}),
+          elevated: this.isElevated,
+        };
       }
 
       if (params.action === 'drag') {

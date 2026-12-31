@@ -2,11 +2,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import zlib from 'node:zlib';
 import { parseSetupMdmArgs } from '../../scripts/setup-mdm.mjs';
 import {
   detectArchiveFormat,
@@ -30,89 +29,8 @@ import { checkSecretGuard } from '../../src/local-folder/secret-guard.js';
 import { parseConfig } from '../../src/shared/config.js';
 import { validateMountPathSafety } from '../../src/shared/path-safety.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, mergeDownloadSettings, SettingsStore } from '../../src/shared/settings-store.js';
-
-/**
- * Builds a minimal standards-compliant ZIP archive buffer in pure JS for offline tests.
- *
- * @param {Array<{
- *   name: string,
- *   data?: Buffer | string,
- *   compress?: boolean,
- *   unixMode?: number,
- *   flags?: number,
- *   declaredUncompressedSize?: number,
- * }>} items
- * @returns {Buffer}
- */
-function buildTestZip(items) {
-  /** @type {Buffer[]} */
-  const localParts = [];
-  /** @type {Buffer[]} */
-  const centralParts = [];
-  let offset = 0;
-
-  for (const item of items) {
-    const nameBuf = Buffer.from(item.name, 'utf8');
-    const rawData =
-      item.data === undefined
-        ? Buffer.alloc(0)
-        : Buffer.isBuffer(item.data)
-          ? item.data
-          : Buffer.from(item.data, 'utf8');
-    const method = item.compress ? 8 : 0;
-    const payload = item.compress ? zlib.deflateRawSync(rawData) : rawData;
-    const crc = zlib.crc32(rawData) >>> 0;
-    const declaredUncompressed = item.declaredUncompressedSize ?? rawData.length;
-    const flags = item.flags ?? 0;
-    const unixMode = item.unixMode ?? (item.name.endsWith('/') ? 0o040755 : 0o100644);
-    const externalAttrs = (unixMode & 0xffff) << 16;
-
-    const lfh = Buffer.alloc(30);
-    lfh.writeUInt32LE(0x04034b50, 0);
-    lfh.writeUInt16LE(20, 4);
-    lfh.writeUInt16LE(flags, 6);
-    lfh.writeUInt16LE(method, 8);
-    lfh.writeUInt32LE(crc, 14);
-    lfh.writeUInt32LE(payload.length, 18);
-    lfh.writeUInt32LE(declaredUncompressed, 22);
-    lfh.writeUInt16LE(nameBuf.length, 26);
-    lfh.writeUInt16LE(0, 28);
-
-    const cdh = Buffer.alloc(46);
-    cdh.writeUInt32LE(0x02014b50, 0);
-    cdh.writeUInt16LE((3 << 8) | 20, 4); // Unix creator
-    cdh.writeUInt16LE(20, 6);
-    cdh.writeUInt16LE(flags, 8);
-    cdh.writeUInt16LE(method, 10);
-    cdh.writeUInt32LE(crc, 16);
-    cdh.writeUInt32LE(payload.length, 20);
-    cdh.writeUInt32LE(declaredUncompressed, 24);
-    cdh.writeUInt16LE(nameBuf.length, 28);
-    cdh.writeUInt16LE(0, 30);
-    cdh.writeUInt16LE(0, 32);
-    cdh.writeUInt16LE(0, 34);
-    cdh.writeUInt16LE(0, 36);
-    cdh.writeUInt32LE(externalAttrs >>> 0, 38);
-    cdh.writeUInt32LE(offset, 42);
-
-    localParts.push(lfh, nameBuf, payload);
-    centralParts.push(cdh, nameBuf);
-    offset += lfh.length + nameBuf.length + payload.length;
-  }
-
-  const cdBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(items.length, 8);
-  eocd.writeUInt16LE(items.length, 10);
-  eocd.writeUInt32LE(cdBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, cdBuf, eocd]);
-}
+import { buildTestZip } from '../helpers/zip.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Local Download Phase 1: config, settings, path-safety, and Secret Guard', () => {
   it('exposes validateMountPathSafety from shared path-safety and preserves mount-manager re-export', () => {
@@ -151,7 +69,7 @@ describe('Local Download Phase 1: config, settings, path-safety, and Secret Guar
     assert.equal(DEFAULT_DOWNLOAD_SETTINGS.requireApprovalForAdd, false);
     assert.equal(DEFAULT_DOWNLOAD_SETTINGS.redactUrlsInAudit, true);
 
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-dl-settings-'));
+    const tmpDir = await createTempDir('lmcp-dl-settings-');
     try {
       const safeDirA = path.join(tmpDir, 'dl-a');
       const safeDirB = path.join(tmpDir, 'dl-b');
@@ -273,7 +191,7 @@ describe('Local Download Phase 1: cross-platform safe archive helper (archive.js
   });
 
   it('inspects and safely extracts pure-JS .zip archives (stored + deflated) and rejects traversal, symlinks, and zip bombs', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-zip-test-'));
+    const tmpDir = await createTempDir('lmcp-zip-test-');
     try {
       // 1. Valid archive with stored + deflated entries
       const goodZip = path.join(tmpDir, 'good.zip');
@@ -347,7 +265,7 @@ describe('Local Download Phase 1: cross-platform safe archive helper (archive.js
   });
 
   it('rejects unsafe tar.gz entries (Tar-Slip, symlinks, hardlinks, bombs) before invoking tar -xzf', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-tar-test-'));
+    const tmpDir = await createTempDir('lmcp-tar-test-');
     try {
       const fakeTgz = path.join(tmpDir, 'sample.tar.gz');
       await writeFile(fakeTgz, 'stub');
@@ -456,7 +374,7 @@ describe('Local Download Phase 1: portable MDM installer & self-check', () => {
   });
 
   it('verifies SHA-256 checksums, strips bundled data/, flattens wrapper folder, and records version.json', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-install-'));
+    const tmpDir = await createTempDir('lmcp-mdm-install-');
     try {
       const binDir = path.join(tmpDir, 'bin', 'mdm');
       const zipBuf = buildTestZip([
@@ -604,7 +522,7 @@ describe('mdm-installer branch coverage', () => {
   });
 
   it('covers installMdmPortable latest-version and checksum fetch error branches', async () => {
-    const rawTmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-inst-'));
+    const rawTmp = await createTempDir('lmcp-mdm-inst-');
     const tmpDir = await realpath(rawTmp);
     try {
       // Latest lookup returns 500

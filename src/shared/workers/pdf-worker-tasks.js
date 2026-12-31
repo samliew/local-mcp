@@ -380,3 +380,83 @@ export async function pdfStamp(payload) {
     totalPages: allPages.length,
   };
 }
+
+/**
+ * Extracts selected 1-based page ranges from a PDF inside a worker thread using `pdf-lib`.
+ *
+ * @param {{
+ *   buffer?: Uint8Array | ArrayBuffer,
+ *   filePath?: string,
+ *   mountRoot?: string,
+ *   maxBytes?: number,
+ *   pages?: string,
+ *   startPage?: number,
+ *   endPage?: number,
+ * }} payload
+ * @returns {Promise<{
+ *   buffer: Uint8Array,
+ *   sourcePages: number,
+ *   pageCount: number,
+ *   pages: number[],
+ * }>}
+ */
+export async function pdfSplit(payload) {
+  const { PDFDocument } = await import('pdf-lib');
+  const u8 = await resolvePdfBytes(payload);
+  const srcDoc = await PDFDocument.load(u8, { ignoreEncryption: false });
+  const totalPages = srcDoc.getPageCount();
+  /** @type {number[]} */
+  const selectedPages = [];
+
+  const pagesArg = typeof payload.pages === 'string' ? payload.pages.trim() : '';
+  if (pagesArg) {
+    for (const rawPart of pagesArg.split(',')) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      const rangeMatch = /^(\d+)-(\d+)$/.exec(part);
+      if (rangeMatch) {
+        const a = Number(rangeMatch[1]);
+        const b = Number(rangeMatch[2]);
+        if (a < 1 || b < a || b > totalPages) {
+          throw new Error(`Invalid page range "${part}" for PDF with ${totalPages} page(s).`);
+        }
+        for (let p = a; p <= b; p++) selectedPages.push(p);
+      } else if (/^\d+$/.test(part)) {
+        const p = Number(part);
+        if (p < 1 || p > totalPages) {
+          throw new Error(`Page ${p} is out of range for PDF with ${totalPages} page(s).`);
+        }
+        selectedPages.push(p);
+      } else {
+        throw new Error(`Invalid page specification "${part}". Use formats like "1-3" or "1,3,5-7".`);
+      }
+    }
+  } else {
+    const start = payload.startPage ?? 1;
+    const end = payload.endPage ?? totalPages;
+    if (start < 1 || end < start || end > totalPages) {
+      throw new Error(`Invalid page range ${start}-${end} for PDF with ${totalPages} page(s).`);
+    }
+    for (let p = start; p <= end; p++) selectedPages.push(p);
+  }
+
+  if (selectedPages.length === 0) {
+    throw new Error('No pages selected to split.');
+  }
+
+  const outDoc = await PDFDocument.create();
+  const copied = await outDoc.copyPages(
+    srcDoc,
+    selectedPages.map((p) => p - 1)
+  );
+  for (const page of copied) {
+    outDoc.addPage(page);
+  }
+  const bytes = await outDoc.save();
+  return {
+    buffer: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    sourcePages: totalPages,
+    pageCount: selectedPages.length,
+    pages: selectedPages,
+  };
+}

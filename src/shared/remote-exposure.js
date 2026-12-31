@@ -20,15 +20,18 @@ export function isRemoteRequest(req) {
 
 /**
  * Resolves whether an MCP/REST auth or tool context represents a remote client.
- * Direct internal/stdio calls that omit both flags default to local (`false`).
+ * Fails closed: when both `isRemoteClient` and `isLocalhost` are omitted (or `ctx`
+ * is missing), treats the caller as remote (`true`). Only explicit
+ * `isRemoteClient: false` or `isLocalhost: true` grants local caller status.
  *
  * @param {RemoteExposureContext | null | undefined} ctx
  * @returns {boolean}
  */
 export function isRemoteCallerContext(ctx) {
-  if (!ctx || typeof ctx !== 'object') return false;
+  if (!ctx || typeof ctx !== 'object') return true;
   if (typeof ctx.isRemoteClient === 'boolean') return ctx.isRemoteClient;
-  return ctx.isLocalhost === false;
+  if (typeof ctx.isLocalhost === 'boolean') return !ctx.isLocalhost;
+  return true;
 }
 
 /**

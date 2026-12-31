@@ -620,9 +620,10 @@ function isWithinRoot(rootRealPath, candidatePath) {
  *
  * @param {string} stagingDir
  * @param {number} maxTotalBytes
+ * @param {((entry: ArchiveEntryInfo) => { blocked: boolean, reason?: string } | void)} [validateEntry]
  * @returns {Promise<{ files: string[], totalBytes: number }>}
  */
-async function verifyExtractedTree(stagingDir, maxTotalBytes) {
+async function verifyExtractedTree(stagingDir, maxTotalBytes, validateEntry) {
   const stagingReal = await realpath(stagingDir);
   /** @type {string[]} */
   const files = [];
@@ -651,6 +652,14 @@ async function verifyExtractedTree(stagingDir, maxTotalBytes) {
         totalBytes += lst.size;
         if (totalBytes > maxTotalBytes) {
           throw new Error(`Archive extraction aborted: extracted bytes exceed ${maxTotalBytes} byte limit.`);
+        }
+        if (validateEntry) {
+          const check = validateEntry({ path: rel, type: 'file', size: lst.size, safe: true });
+          if (check && check.blocked) {
+            throw new Error(
+              `Archive extraction blocked after unpack: ${check.reason || `entry "${rel}" failed validation.`}`
+            );
+          }
         }
         files.push(rel);
       } else {
@@ -807,6 +816,7 @@ export async function extractZipToStaging(archivePath, stagingDir, maxTotalBytes
  *   maxTotalBytes?: number,
  *   signal?: AbortSignal,
  *   useWorker?: boolean,
+ *   validateEntry?: (entry: ArchiveEntryInfo) => { blocked: boolean, reason?: string } | void,
  * }} [options]
  * @returns {Promise<{ format: ArchiveFormat, destDir: string, entryCount: number, totalBytes: number, files: string[] }>}
  */
@@ -817,7 +827,7 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
   // 1. Pre-extraction audit (touches zero destination files on failure).
   const inspection = await listArchiveEntries(archivePath, {
     execFileFn: options.execFileFn,
-    maxEntries: Math.min(maxEntries, DEFAULT_INSPECT_MAX_RETURNED_ENTRIES),
+    maxEntries: options.validateEntry ? maxEntries : Math.min(maxEntries, DEFAULT_INSPECT_MAX_RETURNED_ENTRIES),
   });
 
   if (inspection.unsafeEntries.length > 0) {
@@ -833,6 +843,17 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
     throw new Error(
       `Archive rejected before extraction: declared uncompressed size (${inspection.totalUncompressedBytes} bytes) exceeds limit (${maxTotalBytes} bytes).`
     );
+  }
+  if (options.validateEntry) {
+    for (const entry of inspection.entries) {
+      if (entry.type === 'directory') continue;
+      const check = options.validateEntry(entry);
+      if (check && check.blocked) {
+        throw new Error(
+          `Archive rejected before extraction: ${check.reason || `entry "${entry.path}" failed validation.`}`
+        );
+      }
+    }
   }
 
   // 2. Extract into isolated staging folder inside destDir so partial failures never pollute destDir.
@@ -943,7 +964,7 @@ export async function extractArchiveSafely(archivePath, destDir, options = {}) {
     }
 
     // 3. Post-extraction tree verification (zero symlinks, zero escapes, actual bytes <= cap).
-    const verified = await verifyExtractedTree(stagingDir, maxTotalBytes);
+    const verified = await verifyExtractedTree(stagingDir, maxTotalBytes, options.validateEntry);
 
     // 4. Merge staged entries into destDir without wiping unrelated files in existing subdirectories.
     const mergeDir = async (/** @type {string} */ srcDir, /** @type {string} */ dstDir) => {

@@ -9,18 +9,18 @@
  */
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { installMdmPortable } from '../../src/local-download/mdm-installer.js';
 import { MdmManager } from '../../src/local-download/mdm-manager.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const RUN_LIVE_MDM = process.env.LOCAL_MCP_TEST_MDM === '1';
 
 describe('Local Download live MDM integration (opt-in via LOCAL_MCP_TEST_MDM=1)', { skip: !RUN_LIVE_MDM }, () => {
-  it('installs MDM v0.6.0, verifies checksum, boots --headless, downloads a loopback file, and exits cleanly', async () => {
-    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mdm-live-'));
+  it('installs MDM v0.6.0, verifies checksum, boots --headless, downloads a loopback file, and exits cleanly', async (t) => {
+    const tmpRoot = await createTempDir('lmcp-mdm-live-', t);
     const binDir = path.join(tmpRoot, 'bin', 'mdm');
     const dataDir = path.join(tmpRoot, 'download', 'data');
     const dlDir = path.join(tmpRoot, 'Downloads');

@@ -1819,7 +1819,9 @@
       updateTopbarOffset();
       requestAnimationFrame(() => {
         if (typeof target.scrollIntoView === 'function') {
-          target.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+          const reducedMotion =
+            typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          target.scrollIntoView({ behavior: smooth && !reducedMotion ? 'smooth' : 'auto', block: 'start' });
         }
       });
       return true;
@@ -2621,11 +2623,14 @@
                   id +
                   '" data-tooltip="Approve now and auto-approve matching calls in this scope for 15 minutes.">Approve 15m</button>'
                 : '';
+            const previewLabel = a.preview && a.preview.kind === 'diff' ? 'Inspect Diff' : 'Preview';
             const previewBtn = a.preview
               ? '<button type="button" class="btn" data-global-approval="preview" data-approval-id="' +
                 id +
+                '" aria-label="' +
+                window.escapeHtml(previewLabel + ' for ' + String(a.toolName || id)) +
                 '">' +
-                (a.preview.kind === 'diff' ? 'Inspect Diff' : 'Preview') +
+                previewLabel +
                 '</button>'
               : '';
             return (
@@ -3580,7 +3585,10 @@
         window.__lmcpExpandHashTarget(id, true);
       } else {
         const el = document.getElementById(id);
-        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const reducedMotion =
+          typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (el && typeof el.scrollIntoView === 'function')
+          el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
       }
       try {
         if (window.history && typeof window.history.replaceState === 'function') {
@@ -3780,4 +3788,61 @@
       if (ed && typeof ed.enhanceAll === 'function') ed.enhanceAll(document);
     });
   }
+})();
+
+(function () {
+  const wiredToolsetProfiles = new WeakSet();
+  function wireToolsetProfileControls() {
+    document.querySelectorAll('select[data-toolset-profile-service]').forEach((sel) => {
+      if (!(sel instanceof HTMLSelectElement) || wiredToolsetProfiles.has(sel)) return;
+      wiredToolsetProfiles.add(sel);
+      let inFlight = false;
+      let prevVal = sel.value;
+      sel.addEventListener('change', async () => {
+        if (inFlight) {
+          sel.value = prevVal;
+          return;
+        }
+        const nextVal = sel.value;
+        const svcId = sel.getAttribute('data-toolset-profile-service') || '';
+        if (!svcId) {
+          sel.value = prevVal;
+          return;
+        }
+        const statusEl = document.getElementById('toolset-profile-status-' + svcId);
+        const prevDisabled = Boolean(sel.disabled);
+        inFlight = true;
+        sel.disabled = true;
+        if (statusEl) statusEl.textContent = 'Updating toolset profile...';
+        try {
+          await window.lmcpPostJson('/api/settings', { services: { [svcId]: { toolsetProfile: nextVal } } });
+          prevVal = nextVal;
+          if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
+          if (typeof window.showToast === 'function') {
+            window.showToast('Toolset profile updated to ' + nextVal, { type: 'success' });
+          }
+          if (typeof window.lmcpRefreshBrowserStatus === 'function') {
+            await window.lmcpRefreshBrowserStatus();
+          } else if (typeof window.lmcpRefreshView === 'function') {
+            await window.lmcpRefreshView();
+          }
+        } catch (err) {
+          sel.value = prevVal;
+          if (statusEl) statusEl.textContent = 'Failed to update toolset profile.';
+          if (typeof window.showToast === 'function') {
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        } finally {
+          inFlight = false;
+          sel.disabled = prevDisabled;
+        }
+      });
+    });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', wireToolsetProfileControls);
+  } else {
+    wireToolsetProfileControls();
+  }
+  window.addEventListener('lmcp:view-refreshed', wireToolsetProfileControls);
 })();

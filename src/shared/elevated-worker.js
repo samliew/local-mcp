@@ -813,7 +813,10 @@ export async function createElevatedWorkerRuntime(options) {
       const shellArgs =
         platform === 'win32' && (lowerShell === 'cmd.exe' || lowerShell === 'cmd')
           ? ['/d', '/s', '/c', command]
-          : lowerShell === 'powershell.exe' || lowerShell === 'pwsh.exe' || lowerShell === 'pwsh'
+          : lowerShell === 'powershell.exe' ||
+              lowerShell === 'powershell' ||
+              lowerShell === 'pwsh.exe' ||
+              lowerShell === 'pwsh'
             ? ['-NoProfile', '-Command', command]
             : ['-c', command];
       return await new Promise((resolve, reject) => {
@@ -1145,7 +1148,12 @@ export async function createElevatedWorkerRuntime(options) {
         return { ok: true };
       }
       if (method === 'desktop.input.mouseScroll') {
-        await backend.mouseScroll(Number(params.notches) || 0);
+        const deltaX = Number(params.deltaX) || 0;
+        if (deltaX) {
+          await backend.mouseScroll(Number(params.notches) || 0, deltaX);
+        } else {
+          await backend.mouseScroll(Number(params.notches) || 0);
+        }
         return { ok: true };
       }
       if (method === 'desktop.input.keyboardKey') {
@@ -1176,6 +1184,18 @@ export async function createElevatedWorkerRuntime(options) {
           y: Number(params.y) || 0,
           width: Number(params.width) || 0,
           height: Number(params.height) || 0,
+        });
+      }
+      if (method === 'desktop.window.setState') {
+        const state =
+          params.state === 'minimize' || params.state === 'maximize' || params.state === 'restore' ? params.state : '';
+        if (!state) {
+          throw new Error('Invalid window state. Expected "minimize", "maximize", or "restore".');
+        }
+        return await desktopTools.setDesktopWindowState({
+          ...(typeof params.id === 'string' && params.id ? { id: params.id } : {}),
+          ...(typeof params.title === 'string' && params.title ? { title: params.title } : {}),
+          state,
         });
       }
     }

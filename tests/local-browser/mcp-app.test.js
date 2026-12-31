@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import { buildInspectorHtml } from '../../scripts/build-assets.mjs';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import {
@@ -122,8 +122,8 @@ test('BrowserTaskAgent.runBatchSteps returns structuredContent with redacted sum
   assert.ok(!serialized.includes('superSecret_99'));
 });
 
-test('AuthProxyServer serves resources/list, resources/read, and read-only inspector app tools', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lbmcp-app-test-'));
+test('AuthProxyServer serves resources/list, resources/read, and read-only inspector app tools', async (t) => {
+  const tmpDir = await createTempDir('lbmcp-app-test-', t);
   const auditLog = new AuditLog({ logDir: tmpDir, retentionDays: 1 });
   await auditLog.init();
 
@@ -287,6 +287,5 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
     await proxy.stop();
     await new Promise((resolve) => upstream.close(() => resolve(undefined)));
     await auditLog.flush();
-    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

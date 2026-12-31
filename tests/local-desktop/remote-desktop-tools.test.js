@@ -1,6 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -23,7 +23,7 @@ import { generateOpenApiSpec } from '../../src/shared/openapi-generator.js';
 import { renderToolTogglesHtml } from '../../src/shared/service-dashboard-helpers.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS } from '../../src/shared/settings-store.js';
 import { createDesktopTaskAgentTools } from '../../src/local-desktop/task-agent.js';
-import { mkUrl } from '../helpers/test-utils.js';
+import { createTempDir, mkUrl } from '../helpers/test-utils.js';
 
 /**
  * Creates a lightweight fake MeshCentralManager snapshot provider for unit tests.
@@ -147,7 +147,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
   });
 
   it('enforces strict host-pinned node resolution (prefers online local over stale offline, rejects foreign-only)', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-pin-'));
+    const tmpDir = await createTempDir('lmcp-mc-pin-');
     try {
       let devicesPayload = JSON.stringify([
         { _id: 'node//foreign-1', name: 'FOREIGN-PC', host: 'foreign-pc.lan', conn: 1 },
@@ -189,7 +189,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
   });
 
   it('handles AgentDownload exit-code-1 quirk and redacts secrets in MeshCtrl errors', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-dl-'));
+    const tmpDir = await createTempDir('lmcp-mc-dl-');
     try {
       const hexGroup = 'a'.repeat(64);
       assert.equal(normalizeGroupMeshId(`mesh//${hexGroup}`), hexGroup);
@@ -238,7 +238,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
   });
 
   it('exposes 6 remote_desktop_* tools with schema lockout, ApprovalQueue, telemetry, and Read-Only kill-switch exception', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-mc-tools-'));
+    const tmpDir = await createTempDir('lmcp-mc-tools-');
     try {
       const localHost = 'DESKTOP-SAM';
       const createdUrl = mkUrl('https', '127.0.0.1:4430', '/?c=secretLinkToken777');

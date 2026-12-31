@@ -56,6 +56,7 @@ async function loadWin32Api() {
         CloseHandle: kernel32.func('bool __stdcall CloseHandle(void* hObject)'),
       };
     } catch {
+      _win32ApiPromise = null;
       return null;
     }
   })();
@@ -295,6 +296,34 @@ export async function resizeWindowWin32(target) {
       )
     );
     return { resized: ok };
+  } catch {
+    return null;
+  }
+}
+
+export const SW_MAXIMIZE = 3;
+export const SW_MINIMIZE = 6;
+export const SW_RESTORE = 9;
+
+/**
+ * Changes a window state (minimize, maximize, or restore) in-process on Windows via `ShowWindow`.
+ *
+ * @param {{ id?: string, title?: string, state: 'minimize' | 'maximize' | 'restore' }} target
+ * @returns {Promise<{ ok: boolean, state: 'minimize' | 'maximize' | 'restore', title?: string } | null>}
+ */
+export async function setWindowStateWin32(target) {
+  const cmdShow = target.state === 'minimize' ? SW_MINIMIZE : target.state === 'maximize' ? SW_MAXIMIZE : SW_RESTORE;
+  const api = await loadWin32Api();
+  if (!api) return null;
+  try {
+    const match = findWindowHandleWin32(api, target);
+    if (!match) return null;
+    api.ShowWindow(match.hwnd, cmdShow);
+    return {
+      ok: true,
+      state: target.state,
+      ...(match.title ? { title: match.title } : target.title ? { title: target.title } : {}),
+    };
   } catch {
     return null;
   }

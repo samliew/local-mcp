@@ -76,15 +76,18 @@ describe('Local Automation tools and dynamic macro projection', () => {
       })
     );
 
-    const listRes = await findTool(tools, 'automation_workflow_list').handler({}, {});
+    const listRes = await findTool(tools, 'automation_workflow_list').handler({}, { isLocalhost: true });
     assert.equal(listRes.structuredContent.workflows.length, 1);
 
-    const dryRes = await findTool(tools, 'automation_workflow_dry_run').handler({ id: 'daily_digest' }, {});
+    const dryRes = await findTool(tools, 'automation_workflow_dry_run').handler(
+      { id: 'daily_digest' },
+      { isLocalhost: true }
+    );
     assert.equal(dryRes.structuredContent.ok, true);
 
     const runRes = await findTool(tools, 'automation_workflow_run').handler(
       { id: 'daily_digest', inputs: { query: 'test' } },
-      { scopes: ['folder:read', 'automation:write'] }
+      { scopes: ['folder:read', 'automation:write'], isLocalhost: true }
     );
     assert.equal(runRes.structuredContent.status, 'succeeded');
     assert.deepEqual(lastRunOpts.callerScopes, ['folder:read', 'automation:write']);
@@ -92,7 +95,7 @@ describe('Local Automation tools and dynamic macro projection', () => {
     // Enabling unattended write schedule triggers approval gate
     const toggleRes = await findTool(tools, 'automation_schedule_toggle').handler(
       { id: 'daily_digest', enabled: true },
-      {}
+      { isLocalhost: true }
     );
     assert.equal(approvalCalled, true);
     assert.equal(toggleRes.structuredContent.schedule.enabled, true);
@@ -100,7 +103,11 @@ describe('Local Automation tools and dynamic macro projection', () => {
     // Read-Only Mode blocks schedule toggle
     readOnly = true;
     await assert.rejects(
-      () => findTool(tools, 'automation_schedule_toggle').handler({ id: 'daily_digest', enabled: false }, {}),
+      () =>
+        findTool(tools, 'automation_schedule_toggle').handler(
+          { id: 'daily_digest', enabled: false },
+          { isLocalhost: true }
+        ),
       /Read-Only Mode/i
     );
 
@@ -133,7 +140,7 @@ describe('Local Automation tools and dynamic macro projection', () => {
     assert.equal(macros[0].requiredScope, 'automation:read');
     assert.equal(macros[0].annotations.readOnlyHint, true);
 
-    const res = await macros[0].handler({ query: 'hello' }, { scopes: ['automation:read'] });
+    const res = await macros[0].handler({ query: 'hello' }, { scopes: ['automation:read'], isLocalhost: true });
     assert.equal(/** @type {any} */ (res.structuredContent).status, 'succeeded');
     assert.deepEqual(/** @type {any} */ (res.structuredContent).inputs, { query: 'hello' });
   });

@@ -458,6 +458,10 @@ export class SshHostStore {
    * @param {{ merge?: boolean, clear?: Array<'password' | 'passphrase' | 'privateKey'> }} [opts]
    */
   async setHostSecrets(hostId, secrets, opts = {}) {
+    const hasNonEmpty = Object.values(secrets ?? {}).some((v) => typeof v === 'string' && v.length > 0);
+    if (hasNonEmpty && !this.getSettings().hosts.some((h) => h.id === hostId)) {
+      throw new Error(`Unknown SSH host "${hostId}".`);
+    }
     if (typeof (/** @type {any} */ (this._settingsStore).setSshSecrets) === 'function') {
       await /** @type {any} */ (this._settingsStore).setSshSecrets(hostId, secrets, opts);
       this._onChanged();

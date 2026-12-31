@@ -1,9 +1,9 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   generateToken,
   isValidTokenFormat,
@@ -28,8 +28,8 @@ describe('KeyringStore and token utilities', () => {
     assert.equal(verifyToken(`${t1}extra`, t1), false);
   });
 
-  it('creates, persists, activates, rotates, scopes, and deletes named Master Keys', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-keyring-'));
+  it('creates, persists, activates, rotates, scopes, and deletes named Master Keys', async (t) => {
+    const tmpDir = await createTempDir('lmcp-keyring-', t);
     /** @type {KeyringStore | null} */
     let store = null;
     /** @type {KeyringStore | null} */

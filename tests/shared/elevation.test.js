@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   buildManualElevationCommand,
   classifyElevationError,
@@ -211,8 +211,8 @@ describe('shared elevation helper', () => {
     );
   });
 
-  it('runElevated() enforces lstat non-symlink and realpath containment for allowedDirs', async () => {
-    const tmpBase = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-')));
+  it('runElevated() enforces lstat non-symlink and realpath containment for allowedDirs', async (t) => {
+    const tmpBase = await createTempDir('lmcp-elev-', t);
     try {
       const allowedDir = path.join(tmpBase, 'allowed');
       const outsideDir = path.join(tmpBase, 'outside');
@@ -322,8 +322,8 @@ describe('shared elevation helper', () => {
     }
   });
 
-  it('runElevated() handles win32 Session 0, direct admin, runas success, and temp status cleanup on cancel', async () => {
-    const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-elev-win-')));
+  it('runElevated() handles win32 Session 0, direct admin, runas success, and temp status cleanup on cancel', async (t) => {
+    const tmpDir = await createTempDir('lmcp-elev-win-', t);
     try {
       // Session 0 fails fast without creating temp files
       const nonInt = await runElevated(
@@ -597,7 +597,7 @@ describe('shared elevation helper', () => {
     assert.throws(() => quoteWindowsCommandLineArg('bad\narg'), /control character/);
   });
 
-  it('spawnElevatedDetached() handles direct, non-win32, non-interactive, containment, koffi, and PowerShell fallback', async () => {
+  it('spawnElevatedDetached() handles direct, non-win32, non-interactive, containment, koffi, and PowerShell fallback', async (t) => {
     // Direct bypass when already elevated
     const direct = await spawnElevatedDetached(
       { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },
@@ -614,7 +614,7 @@ describe('shared elevation helper', () => {
     assert.equal(nonWin.ok, false);
 
     // Script containment rejection via exported validateBinaryContainment
-    const tmpBase = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-det-')));
+    const tmpBase = await createTempDir('lmcp-det-', t);
     try {
       const allowedDir = path.join(tmpBase, 'allowed');
       const outsideDir = path.join(tmpBase, 'outside');
@@ -678,7 +678,7 @@ describe('shared elevation helper', () => {
     assert.equal(cancelShell.errorKind, 'cancelled');
 
     // PowerShell fallback when koffi is unavailable
-    const psTmp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-ps-det-')));
+    const psTmp = await createTempDir('lmcp-ps-det-', t);
     try {
       const psOk = await spawnElevatedDetached(
         { kind: 'exec_binary', filePath: 'C:\\node.exe', args: ['worker.js'] },

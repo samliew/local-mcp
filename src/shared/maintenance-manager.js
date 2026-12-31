@@ -175,6 +175,8 @@ export class MaintenanceManager {
     this._auditLog = options.auditLog ?? null;
     /** @type {MaintenanceTargetId | null} */
     this._activeTarget = null;
+    /** @type {{ version: string | null, depCount: number, playwrightVersion: string | null } | null} */
+    this._packageSummaryCache = null;
   }
 
   /**
@@ -356,6 +358,7 @@ export class MaintenanceManager {
       };
     } finally {
       this._activeTarget = null;
+      this._packageSummaryCache = null;
     }
   }
 
@@ -562,11 +565,12 @@ export class MaintenanceManager {
    * @returns {Promise<{ version: string | null, depCount: number, playwrightVersion: string | null }>}
    */
   async _readPackageSummary() {
+    if (this._packageSummaryCache) return this._packageSummaryCache;
     try {
       const raw = await this._readFile(path.join(this.packageRoot, 'package.json'), 'utf8');
       const parsed = /** @type {{ version?: string, dependencies?: Record<string, string> }} */ (JSON.parse(raw));
       const deps = parsed.dependencies && typeof parsed.dependencies === 'object' ? parsed.dependencies : {};
-      return {
+      this._packageSummaryCache = {
         version: typeof parsed.version === 'string' ? parsed.version : null,
         depCount: Object.keys(deps).length,
         playwrightVersion:
@@ -576,6 +580,7 @@ export class MaintenanceManager {
               ? deps['playwright-core']
               : null,
       };
+      return this._packageSummaryCache;
     } catch {
       return { version: null, depCount: 0, playwrightVersion: null };
     }

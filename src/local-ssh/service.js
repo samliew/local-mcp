@@ -99,13 +99,39 @@ export class LocalSshService extends McpServiceBase {
             onChanged: notifyChange,
           }));
 
-    this._tunnelManager = options.tunnelManager ?? new SshTunnelManager();
-
     this._sshClient =
       options.sshClient ??
       new ManagedSshClient({
         hostStore: this._hostStore,
         authCooldown: this._authCooldown,
+      });
+
+    this._tunnelManager =
+      options.tunnelManager ??
+      new SshTunnelManager({
+        forwardFactory: async ({ hostId, remoteHost, remotePort }) => {
+          const host = this._hostStore.resolveHost(hostId);
+          if (!host) throw new Error(`SSH host "${hostId}" not found.`);
+          return this._sshClient.withConnection(
+            host,
+            (conn) =>
+              new Promise((resolve, reject) => {
+                conn.forwardOut(
+                  '127.0.0.1',
+                  0,
+                  remoteHost,
+                  remotePort,
+                  (/** @type {Error | null | undefined} */ err, /** @type {any} */ stream) => {
+                    if (err) {
+                      reject(err);
+                      return;
+                    }
+                    resolve(stream);
+                  }
+                );
+              })
+          );
+        },
       });
 
     for (const t of createSshTools({
@@ -139,12 +165,17 @@ export class LocalSshService extends McpServiceBase {
       const cfg = this._getSshSettings();
       const dashBase =
         typeof ctx.dashboardUrl === 'string' && ctx.dashboardUrl ? ctx.dashboardUrl : this._getDashboardUrl();
+      const activeTunnels = this._tunnelManager.listTunnels();
+      const pooledConnectionCount = this._sshClient.getPooledConnectionCount?.() ?? 0;
       return {
         isLocalhost: Boolean(ctx.isLocalhost),
         ...(typeof ctx.toolProfile === 'string' ? { toolProfile: ctx.toolProfile } : {}),
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         state: this.state,
         dashboardUrl: `${dashBase.replace(/\/+$/, '')}/ssh`,
+        activeTunnelCount: activeTunnels.length,
+        activeTunnels,
+        pooledConnectionCount,
         settings: {
           allowAiCommands: Boolean(cfg.allowAiCommands),
           allowAiFiles: Boolean(cfg.allowAiFiles),
@@ -273,6 +304,8 @@ export class LocalSshService extends McpServiceBase {
   getHealth() {
     const cfg = this._getSshSettings();
     const telemetry = this._getTelemetrySnapshot();
+    const activeTunnels = this._tunnelManager.listTunnels();
+    const pooledConnectionCount = this._sshClient.getPooledConnectionCount?.() ?? 0;
     return {
       id: this.id,
       name: this.name,
@@ -288,6 +321,9 @@ export class LocalSshService extends McpServiceBase {
         pinnedHostCount: Object.keys(cfg.knownHostKeys || {}).length,
         allowAiCommands: Boolean(cfg.allowAiCommands),
         allowAiFiles: Boolean(cfg.allowAiFiles),
+        activeTunnelCount: activeTunnels.length,
+        activeTunnels,
+        pooledConnectionCount,
         telemetry,
       },
     };
@@ -297,6 +333,8 @@ export class LocalSshService extends McpServiceBase {
   getStatus() {
     const cfg = this._getSshSettings();
     const telemetry = this._getTelemetrySnapshot();
+    const activeTunnels = this._tunnelManager.listTunnels();
+    const pooledConnectionCount = this._sshClient.getPooledConnectionCount?.() ?? 0;
     return {
       ...super.getStatus(),
       totalRequests: telemetry.totalRequests,
@@ -307,6 +345,9 @@ export class LocalSshService extends McpServiceBase {
         pinnedHostCount: Object.keys(cfg.knownHostKeys || {}).length,
         allowAiCommands: Boolean(cfg.allowAiCommands),
         allowAiFiles: Boolean(cfg.allowAiFiles),
+        activeTunnelCount: activeTunnels.length,
+        activeTunnels,
+        pooledConnectionCount,
         telemetry,
       },
     };

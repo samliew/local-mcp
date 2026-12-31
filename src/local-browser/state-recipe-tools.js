@@ -1,11 +1,16 @@
 // @ts-check
+import { stat } from 'node:fs/promises';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import {
   isValidProfileName,
   listNamedProfiles,
   listStorageStates,
   readStorageState,
+  resolveStorageStatePath,
   writeStorageState,
 } from './profile-manager.js';
+
+const MAX_STATE_LIST_FILE_BYTES = 10 * 1024 * 1024;
 
 /**
  * MCP tool definitions for browser profiles, storage states, and semantic recipes.
@@ -57,7 +62,7 @@ export const BROWSER_STATE_RECIPE_TOOL_DEFS = [
   },
   {
     name: 'browser_state_save',
-    description: 'Save a named Playwright storage-state JSON snapshot under ~/.local-mcp/storage-states/.',
+    description: 'Save a named Playwright storage-state JSON snapshot under profiles/<engine>/states/<name>.json.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -234,21 +239,30 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
     for (const stName of rawStates) {
       let cookieCount = 0;
       let originCount = 0;
+      let skippedOversized = false;
       try {
-        const parsed = await readStorageState(deps.dataDir, engine, stName);
-        cookieCount = Array.isArray(parsed.cookies) ? parsed.cookies.length : 0;
-        originCount = Array.isArray(parsed.origins) ? parsed.origins.length : 0;
+        const stPath = resolveStorageStatePath(deps.dataDir, engine, stName);
+        const info = await stat(stPath);
+        if (info.size > MAX_STATE_LIST_FILE_BYTES) {
+          skippedOversized = true;
+        } else {
+          const parsed = await readStorageState(deps.dataDir, engine, stName);
+          cookieCount = Array.isArray(parsed.cookies) ? parsed.cookies.length : 0;
+          originCount = Array.isArray(parsed.origins) ? parsed.origins.length : 0;
+        }
       } catch {
         // Ignore unreadable state metadata
       }
-      states.push({
-        name: stName,
-        cookieCount,
-        originCount,
-      });
+      states.push(
+        skippedOversized
+          ? { name: stName, cookieCount, originCount, oversized: true }
+          : { name: stName, cookieCount, originCount }
+      );
     }
     return { count: states.length, states };
   }
+
+  const getReadOnly = () => Boolean(deps.readOnly);
 
   if (toolName === 'browser_state_save') {
     if (readOnly) throw new Error('Read-Only Mode is active. browser_state_save is blocked.');
@@ -258,10 +272,12 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
         `Invalid storage state name "${name}". Use 1-48 lowercase letters, digits, hyphens, or underscores.`
       );
     }
-    if (deps.requestApproval) {
-      const dec = await deps.requestApproval('browser_state_save', `Save storage state "${name}"`);
-      if (!dec.approved) throw new Error(dec.reason || 'Operator denied browser_state_save.');
-    }
+    await requireApprovalAndRevalidate({
+      ctx: { requestApproval: deps.requestApproval },
+      toolName: 'browser_state_save',
+      summary: `Save storage state "${name}"`,
+      getReadOnly,
+    });
     let stateObj = /** @type {{ cookies?: unknown[], origins?: unknown[] } | null} */ (
       args.state && typeof args.state === 'object' ? args.state : null
     );
@@ -290,10 +306,12 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
     if (!isValidProfileName(name)) {
       throw new Error(`Invalid storage state name "${name}".`);
     }
-    if (deps.requestApproval) {
-      const dec = await deps.requestApproval('browser_state_load', `Load storage state "${name}"`);
-      if (!dec.approved) throw new Error(dec.reason || 'Operator denied browser_state_load.');
-    }
+    await requireApprovalAndRevalidate({
+      ctx: { requestApproval: deps.requestApproval },
+      toolName: 'browser_state_load',
+      summary: `Load storage state "${name}"`,
+      getReadOnly,
+    });
     const parsed = await readStorageState(deps.dataDir, engine, name);
     const cookies = Array.isArray(parsed.cookies) ? parsed.cookies : [];
     const origins = Array.isArray(parsed.origins) ? parsed.origins : [];
@@ -345,10 +363,16 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       };
     }
 
-    if (deps.requestApproval) {
-      const dec = await deps.requestApproval('browser_state_export', `Export raw cookies & localStorage for "${name}"`);
-      if (!dec.approved) throw new Error(dec.reason || 'Operator denied browser_state_export.');
-    }
+    await requireApprovalAndRevalidate({
+      ctx: { requestApproval: deps.requestApproval },
+      toolName: 'browser_state_export',
+      summary: `Export raw cookies & localStorage for "${name}"`,
+      revalidate: () => {
+        if (deps.isRemoteClient) {
+          throw new Error('Raw storage-state secret export is blocked for remote AI clients.');
+        }
+      },
+    });
     return {
       name,
       cookieCount: cookies.length,
@@ -386,10 +410,12 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
     const store = deps.recipeStore;
     const recipe = store?.list().find((r) => r.key === key) ?? null;
     if (!recipe) throw new Error(`Browser recipe "${key}" not found.`);
-    if (deps.requestApproval) {
-      const dec = await deps.requestApproval('browser_recipe_run', `Run browser recipe "${key}"`);
-      if (!dec.approved) throw new Error(dec.reason || 'Operator denied browser_recipe_run.');
-    }
+    await requireApprovalAndRevalidate({
+      ctx: { requestApproval: deps.requestApproval },
+      toolName: 'browser_recipe_run',
+      summary: `Run browser recipe "${key}"`,
+      getReadOnly,
+    });
     const params =
       args.params && typeof args.params === 'object' && !Array.isArray(args.params)
         ? /** @type {Record<string, unknown>} */ (args.params)
@@ -402,10 +428,12 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
     if (readOnly) throw new Error('Read-Only Mode is active. browser_recipe_delete is blocked.');
     const key = String(args.key || '').trim();
     if (!key) throw new Error('Recipe key is required.');
-    if (deps.requestApproval) {
-      const dec = await deps.requestApproval('browser_recipe_delete', `Delete browser recipe "${key}"`);
-      if (!dec.approved) throw new Error(dec.reason || 'Operator denied browser_recipe_delete.');
-    }
+    await requireApprovalAndRevalidate({
+      ctx: { requestApproval: deps.requestApproval },
+      toolName: 'browser_recipe_delete',
+      summary: `Delete browser recipe "${key}"`,
+      getReadOnly,
+    });
     const deleted = deps.recipeStore ? await deps.recipeStore.deleteRecipe(key) : false;
     return { ok: true, key, deleted };
   }

@@ -1,8 +1,16 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
+
+const gzipAsync = promisify(zlib.gzip);
+const gunzipAsync = promisify(zlib.gunzip);
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+const MAX_PERSISTED_INDEX_BYTES = 100 * 1024 * 1024; // 100 MiB safety cap before JSON.parse
 import {
   create,
   insertMultiple,
@@ -648,15 +656,18 @@ export class MountSemanticIndex {
 
     const hash = state?.mountHash ?? (rootPath ? computeMountHash(rootPath) : null);
     if (hash) {
+      await fs.rm(path.join(this._cacheDir, `${hash}.json.gz`), { force: true }).catch(() => {});
       await fs.rm(path.join(this._cacheDir, `${hash}.json`), { force: true }).catch(() => {});
       await fs.rm(path.join(this._cacheDir, `${hash}.vec`), { force: true }).catch(() => {});
     }
   }
 
   /**
-   * Stops background timers cleanly on service shutdown.
+   * Stops background timers cleanly on service shutdown and awaits pending persistence.
+   *
+   * @returns {Promise<void>}
    */
-  stop() {
+  async stop() {
     this._stopped = true;
     for (const pending of this._pendingUpdates.values()) {
       if (pending.timer) clearTimeout(pending.timer);
@@ -666,10 +677,37 @@ export class MountSemanticIndex {
       clearTimeout(timer);
     }
     this._persistTimers.clear();
+    /** @type {Promise<void>[]} */
+    const tasks = [];
     for (const state of this._states.values()) {
       if (state.dirty) {
         state.dirty = false;
-        void this._persistState(state).catch(() => {});
+        tasks.push(
+          this._persistState(state).catch((err) => {
+            console.warn(
+              `[semantic-index] failed to persist mount "${state.mountName}" during stop: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
+          })
+        );
+      }
+    }
+    if (tasks.length > 0) {
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let timer;
+      try {
+        await Promise.race([
+          Promise.allSettled(tasks),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              console.warn('[semantic-index] timed out waiting for persistence flush during stop()');
+              resolve(undefined);
+            }, 10_000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
   }
@@ -824,17 +862,19 @@ export class MountSemanticIndex {
   /**
    * Rebuilds all configured mounts and returns status summaries.
    *
-   * @param {{ mount?: string, signal?: AbortSignal }} [opts]
+   * @param {{ mount?: string, allowedMounts?: string[], signal?: AbortSignal }} [opts]
    */
   async rebuildAll(opts = {}) {
-    const mounts = opts.mount ? this._getMounts().filter((m) => m.name === opts.mount) : this._getMounts();
+    const allowedSet = Array.isArray(opts.allowedMounts) ? new Set(opts.allowedMounts) : null;
+    const allMounts = allowedSet ? this._getMounts().filter((m) => allowedSet.has(m.name)) : this._getMounts();
+    const mounts = opts.mount ? allMounts.filter((m) => m.name === opts.mount) : allMounts;
     if (opts.mount && mounts.length === 0) {
       throw new Error(`Unknown mount "${opts.mount}".`);
     }
     for (const m of mounts) {
       await this.rebuildMount(m.name, { signal: opts.signal });
     }
-    return this.getStatus();
+    return this.getStatus(allowedSet ? { allowedMounts: opts.allowedMounts } : undefined);
   }
 
   /**
@@ -843,6 +883,7 @@ export class MountSemanticIndex {
    * @param {{
    *   query: string,
    *   mount?: string,
+   *   allowedMounts?: string[],
    *   mode?: 'hybrid' | 'keyword' | 'vector',
    *   glob?: string,
    *   ext?: string,
@@ -870,7 +911,8 @@ export class MountSemanticIndex {
         : `.${params.ext.toLowerCase()}`
       : null;
 
-    const allMounts = this._getMounts();
+    const allowedSet = Array.isArray(params.allowedMounts) ? new Set(params.allowedMounts) : null;
+    const allMounts = allowedSet ? this._getMounts().filter((m) => allowedSet.has(m.name)) : this._getMounts();
     const targetMounts = params.mount ? allMounts.filter((m) => m.name === params.mount) : allMounts;
     if (params.mount && targetMounts.length === 0) {
       throw new Error(`Unknown mount "${params.mount}".`);
@@ -1072,10 +1114,13 @@ export class MountSemanticIndex {
 
   /**
    * Returns per-mount index status summaries.
+   *
+   * @param {{ allowedMounts?: string[] }} [opts]
    */
-  getStatus() {
+  getStatus(opts = {}) {
     const settings = this._getSettings();
-    const mounts = this._getMounts();
+    const allowedSet = Array.isArray(opts.allowedMounts) ? new Set(opts.allowedMounts) : null;
+    const mounts = allowedSet ? this._getMounts().filter((m) => allowedSet.has(m.name)) : this._getMounts();
     return {
       enabled: settings.enabled !== false,
       embeddingsMode: settings.embeddingsMode,
@@ -1133,20 +1178,25 @@ export class MountSemanticIndex {
     const kind = classifyIndexableFile(relPath);
     if (!kind) return;
     const absPath = path.join(rootPath, relPath);
+    let fh;
     let stat;
+    let rawBuf;
     try {
-      stat = await fs.stat(absPath);
+      fh = await fs.open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
+      stat = await fh.stat();
+      if (!stat.isFile() || stat.size === 0 || stat.size > DEFAULT_MAX_FILE_BYTES) {
+        return;
+      }
+      rawBuf = await fh.readFile();
     } catch {
       return;
-    }
-    if (!stat.isFile() || stat.size === 0 || stat.size > DEFAULT_MAX_FILE_BYTES) {
-      return;
+    } finally {
+      if (fh) await fh.close().catch(() => {});
     }
 
     let text;
     try {
       if (kind === 'doc') {
-        const rawBuf = await fs.readFile(absPath);
         const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
         const docExt = path.extname(relPath).toLowerCase();
         const extracted = await runCpuTask(
@@ -1162,10 +1212,9 @@ export class MountSemanticIndex {
         );
         text = typeof extracted?.text === 'string' ? extracted.text : '';
       } else {
-        const buf = await fs.readFile(absPath);
         // Skip binary files containing NUL bytes
-        if (buf.includes(0)) return;
-        text = buf.toString('utf8');
+        if (rawBuf.includes(0)) return;
+        text = rawBuf.toString('utf8');
       }
     } catch {
       return;
@@ -1297,8 +1346,10 @@ export class MountSemanticIndex {
       fileMtimes: Array.from(state.fileMtimes.entries()),
       orama: rawOrama,
     };
-    const jsonPath = path.join(this._cacheDir, `${state.mountHash}.json`);
-    await writeFileAtomic(jsonPath, JSON.stringify(snapshot));
+    const gzPath = path.join(this._cacheDir, `${state.mountHash}.json.gz`);
+    const compressed = /** @type {Buffer} */ (await gzipAsync(Buffer.from(JSON.stringify(snapshot), 'utf8')));
+    await writeFileAtomic(gzPath, compressed);
+    await fs.rm(path.join(this._cacheDir, `${state.mountHash}.json`), { force: true }).catch(() => {});
 
     const vecPath = path.join(this._cacheDir, `${state.mountHash}.vec`);
     if (state.vectors.size > 0 && state.vectorDims > 0) {
@@ -1325,8 +1376,20 @@ export class MountSemanticIndex {
    */
   async _loadPersistedState(mount, settings) {
     const mountHash = computeMountHash(mount.rootPath);
+    const gzPath = path.join(this._cacheDir, `${mountHash}.json.gz`);
     const jsonPath = path.join(this._cacheDir, `${mountHash}.json`);
-    const raw = await fs.readFile(jsonPath, 'utf8');
+    let raw;
+    try {
+      const gzStat = await fs.stat(gzPath);
+      if (gzStat.size > MAX_PERSISTED_INDEX_BYTES) return null;
+      const gzBuf = await fs.readFile(gzPath);
+      const inflated = /** @type {Buffer} */ (await gunzipAsync(gzBuf, { maxOutputLength: MAX_PERSISTED_INDEX_BYTES }));
+      raw = inflated.toString('utf8');
+    } catch {
+      const jsonStat = await fs.stat(jsonPath);
+      if (jsonStat.size > MAX_PERSISTED_INDEX_BYTES) return null;
+      raw = await fs.readFile(jsonPath, 'utf8');
+    }
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.version !== 1 || parsed.rootPath !== mount.rootPath || !parsed.orama) {
       return null;

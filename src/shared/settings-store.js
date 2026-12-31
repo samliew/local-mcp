@@ -219,6 +219,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
 /**
  * @typedef {Object} DownloadServiceSettings
  * @property {boolean} enabled
+ * @property {{ enabled: boolean, startHour: number, endHour: number, timezone?: string } | null} [schedule]
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
  * @property {boolean} [enableOpenApi]
@@ -667,6 +668,7 @@ export const DEFAULT_DOWNLOAD_SETTINGS = {
   requireApprovalForAdd: false,
   redactUrlsInAudit: true,
   disabledTools: [],
+  schedule: null,
   taskAgent: {
     ...DEFAULT_TASK_AGENT_SETTINGS,
     localFallbackOrder: [...DEFAULT_TASK_AGENT_SETTINGS.localFallbackOrder],
@@ -1362,6 +1364,7 @@ export function mergeDownloadSettings(patch, base = DEFAULT_DOWNLOAD_SETTINGS) {
         ? base.redactUrlsInAudit
         : DEFAULT_DOWNLOAD_SETTINGS.redactUrlsInAudit,
     disabledTools: Array.isArray(base.disabledTools) ? [...base.disabledTools] : [],
+    schedule: base.schedule && typeof base.schedule === 'object' ? { ...base.schedule } : null,
     taskAgent: mergeTaskAgentSettings(base.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
   };
 

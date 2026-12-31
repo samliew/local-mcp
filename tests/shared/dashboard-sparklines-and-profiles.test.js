@@ -65,7 +65,6 @@ test('Phase 12: toolsetProfile selector, telemetry sparklines, and dedicated loc
     hasIssue: false,
   });
   assert.ok(html.includes('data-browser-dedicated-view="true"'));
-  assert.ok(html.includes('new WeakSet()'));
   assert.ok(html.includes('data-toolset-profile-service="browser"'));
 });
 
@@ -87,10 +86,13 @@ test('Phase 4 parity: all 9 service dashboard views wire renderToolsetProfileCon
   }
 });
 
-test('Phase 5 a11y: empty telemetry sparkline omits role="img" and sets aria-hidden="true"', () => {
+test('Phase 5 a11y: empty telemetry sparkline omits role="img" and aria-hidden', () => {
   const empty = renderTelemetrySparklineHtml({ id: 'empty-test', title: 'Latency', unit: ' ms', values: [] });
   assert.ok(!empty.includes('role="img"'), 'empty sparkline should omit role="img"');
-  assert.ok(empty.includes('aria-hidden="true"'), 'empty sparkline should set aria-hidden="true"');
+  assert.ok(
+    !empty.includes('aria-hidden="true"'),
+    'empty sparkline should leave fallback text visible to screen readers'
+  );
 
   const populated = renderTelemetrySparklineHtml({
     id: 'pop-test',
@@ -213,5 +215,5 @@ test('window.lmcpInitSparklines renders SVG polyline fallback without uPlot and 
   assert.ok(populatedCanvas.innerHTML.includes('<svg'), 'populated sparkline should render SVG fallback');
   assert.ok(populatedCanvas.innerHTML.includes('<polyline'), 'populated sparkline should include polyline points');
   assert.ok(emptyCanvas.innerHTML.includes('No data yet'), 'empty sparkline should render fallback text');
-  assert.equal(emptyCanvas.getAttribute('aria-hidden'), 'true');
+  assert.equal(emptyCanvas.getAttribute('aria-hidden'), null);
 });

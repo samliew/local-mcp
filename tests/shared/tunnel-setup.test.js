@@ -1,12 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { SettingsStore } from '../../src/shared/settings-store.js';
+import { createTempDir } from '../helpers/test-utils.js';
 import {
   checkLoopbackPort,
   getCloudflaredInstallInstructions,
@@ -51,8 +51,8 @@ test('checkLoopbackPort detects listening and closed loopback ports', async () =
   assert.equal(await checkLoopbackPort(addr.port, 300), false);
 });
 
-test('runTunnelSetup validates inputs, checks port, and persists settings', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-tsetup-'));
+test('runTunnelSetup validates inputs, checks port, and persists settings', async (t) => {
+  const tempDir = await createTempDir('lmcp-tsetup-', t);
   try {
     const config = /** @type {any} */ ({
       proxyPort: 8932,
@@ -101,8 +101,8 @@ test('runTunnelSetup validates inputs, checks port, and persists settings', asyn
   }
 });
 
-test('runTunnelSetup handles TTY masked input and Ctrl+C cancellation', async () => {
-  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-tsetup-tty-'));
+test('runTunnelSetup handles TTY masked input and Ctrl+C cancellation', async (t) => {
+  const tempDir = await createTempDir('lmcp-tsetup-tty-', t);
   try {
     const config = /** @type {any} */ ({
       proxyPort: 8932,

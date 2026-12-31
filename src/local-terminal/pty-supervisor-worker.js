@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { killProcessTree } from '../shared/force-stop.js';
+import { BLOCKED_CALLER_ENV_KEYS } from '../shared/subprocess-env.js';
 import {
   ChunkedRingBuffer,
   attachPreAuthGuard,
@@ -122,16 +123,7 @@ if (!socketPath || !expectedToken) {
 }
 
 const MAX_EXITED_SESSIONS = 20;
-const BLOCKED_ENV_KEYS = new Set([
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'NODE_OPTIONS',
-  'LOCAL_MCP_PTY_SUPERVISOR_TOKEN',
-  'LOCAL_MCP_PTY_SUPERVISOR_SOCKET',
-  'LOCAL_MCP_PTY_SUPERVISOR_META',
-]);
+const BLOCKED_ENV_KEYS = BLOCKED_CALLER_ENV_KEYS;
 
 function pruneExitedSessions() {
   const exited = Array.from(sessions.values())
@@ -301,11 +293,12 @@ async function createSupervisedSession(params) {
       pruneExitedSessions();
     };
 
+    const safeArgs = Array.isArray(params.args) ? params.args.filter((a) => typeof a === 'string').slice(0, 64) : [];
     const pty = await loadNodePty();
     let spawned = false;
     if (pty && typeof pty.spawn === 'function') {
       try {
-        const proc = pty.spawn(shell, [], {
+        const proc = pty.spawn(shell, safeArgs, {
           name: 'xterm-256color',
           cols,
           rows,
@@ -349,7 +342,7 @@ async function createSupervisedSession(params) {
     }
 
     if (!spawned) {
-      const child = spawn(shell, [], {
+      const child = spawn(shell, safeArgs, {
         cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -631,6 +624,9 @@ async function startServer() {
           JSON.stringify({ pid: process.pid, socketPath, token: expectedToken, startedAt: new Date().toISOString() }),
           { mode: 0o600 }
         );
+        if (process.platform !== 'win32') {
+          fs.chmodSync(metaPath, 0o600);
+        }
       } catch {
         // Ignore.
       }

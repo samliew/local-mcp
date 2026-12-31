@@ -23,6 +23,7 @@ import {
  * @property {string} [dashboardUrl]
  * @property {string} [activeTab]
  * @property {Array<{ name: string, rootPath: string, readOnly?: boolean }>} [mounts]
+ * @property {{ mode?: string, files?: number, chunks?: number, enabled?: boolean }} [indexStatus]
  */
 
 /** @type {string} */
@@ -34,6 +35,38 @@ let callServerTool = null;
 
 let refreshSeq = 0;
 let dirReqSeq = 0;
+let previewReqSeq = 0;
+let searchReqSeq = 0;
+
+const PREVIEWABLE_EXT_RE =
+  /\.(txt|md|mdx|markdown|json|jsonc|ya?ml|toml|ini|log|csv|tsv|js|mjs|cjs|ts|mts|cts|tsx|jsx|py|go|rs|html?|css|scss|xml|sql|sh|ps1)$/i;
+
+/**
+ * Formats byte count into a compact human-readable label.
+ *
+ * @param {unknown} bytes
+ * @returns {string}
+ */
+function formatBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Formats an ISO timestamp into a compact local date string.
+ *
+ * @param {unknown} iso
+ * @returns {string}
+ */
+function formatMtime(iso) {
+  if (typeof iso !== 'string' || !iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toISOString().slice(0, 16).replace('T', ' ');
+}
 
 const { selectTab } = initTabs(['mounts', 'browse', 'safety'], (tab) => {
   if (tab === 'browse' && activeMount) {
@@ -62,6 +95,19 @@ function render(st) {
     appendKv(kpi, 'Mounted Folders', String(mounts.length));
     appendKv(kpi, 'Secret Guard', st.secretGuardEnabled !== false ? 'ON' : 'OFF');
     appendKv(kpi, 'Shell Execution', st.shellEnabled ? 'ON' : 'OFF');
+  }
+
+  const idxBar = $('index-status-bar');
+  if (idxBar) {
+    const idx = st.indexStatus;
+    if (idx) {
+      const files = Number(idx.files ?? 0);
+      const chunks = Number(idx.chunks ?? 0);
+      const mode = String(idx.mode || 'keyword');
+      idxBar.textContent = `Index: ${files} file${files === 1 ? '' : 's'}, ${chunks} chunk${chunks === 1 ? '' : 's'} (${mode})`;
+    } else {
+      idxBar.textContent = 'Index: unavailable';
+    }
   }
 
   // Sync mount selector
@@ -123,8 +169,8 @@ function render(st) {
         );
       }
       wrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Mounted folders' }, [
+          el('table', { 'aria-label': 'Mounted folders' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Alias']),
@@ -166,6 +212,108 @@ function render(st) {
 }
 
 /**
+ * Loads a bounded text/Markdown preview for a file.
+ *
+ * @param {string} mount
+ * @param {string} relPath
+ */
+async function previewFile(mount, relPath) {
+  const card = $('file-preview-card');
+  const titleEl = $('file-preview-title');
+  const metaEl = $('file-preview-meta');
+  const contentEl = $('file-preview-content');
+  if (!card || !titleEl || !metaEl || !contentEl || !callServerTool) return;
+  const seq = ++previewReqSeq;
+  card.classList.remove('hidden');
+  titleEl.textContent = `${mount}:${relPath}`;
+  metaEl.textContent = 'Loading preview…';
+  contentEl.textContent = '';
+  try {
+    const res = await callServerTool('folder_app_preview_file', { mount, path: relPath, maxBytes: 16384 });
+    if (seq !== previewReqSeq) return;
+    const size = formatBytes(res?.size);
+    const mtime = formatMtime(res?.mtime);
+    const trunc = res?.truncated ? ' (truncated to 16 KB)' : '';
+    metaEl.textContent = `${size} · Modified ${mtime}${trunc}`;
+    contentEl.textContent = String(res?.content ?? '');
+  } catch (err) {
+    if (seq !== previewReqSeq) return;
+    metaEl.textContent = 'Preview unavailable';
+    contentEl.textContent = err instanceof Error ? err.message : String(err);
+  }
+}
+
+/**
+ * Runs a quick semantic/keyword search via `folder_app_search`.
+ *
+ * @param {string} query
+ */
+async function runQuickSearch(query) {
+  const box = $('search-results');
+  const clearBtn = $('btn-search-clear');
+  if (!box || !callServerTool) return;
+  const trimmed = query.trim();
+  if (!trimmed) {
+    box.classList.add('hidden');
+    clearBtn?.classList.add('hidden');
+    clearEl(box);
+    return;
+  }
+  const seq = ++searchReqSeq;
+  box.classList.remove('hidden');
+  clearBtn?.classList.remove('hidden');
+  clearEl(box);
+  box.appendChild(el('div', { className: 'muted', style: 'font-size:12px;' }, ['Searching…']));
+  try {
+    const res = await callServerTool('folder_app_search', {
+      query: trimmed,
+      mount: activeMount || undefined,
+      limit: 8,
+    });
+    if (seq !== searchReqSeq) return;
+    clearEl(box);
+    const results = Array.isArray(res?.results) ? res.results : [];
+    if (results.length === 0) {
+      box.appendChild(el('div', { className: 'muted', style: 'font-size:12px;' }, ['No matching files found.']));
+      return;
+    }
+    const list = el('div', { style: 'display:flex;flex-direction:column;gap:4px;' });
+    for (const hit of results) {
+      const mName = String(hit.mount || activeMount || '');
+      const fPath = String(hit.path || '');
+      const snippet = String(hit.snippet || hit.text || '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 120);
+      const btn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'sm',
+          style: 'text-align:left;justify-content:flex-start;flex-direction:column;align-items:flex-start;',
+          onclick: () => {
+            if (mName && fPath) void previewFile(mName, fPath);
+          },
+        },
+        [
+          el('span', { className: 'mono', style: 'font-size:12px;' }, [`${mName ? `${mName}:` : ''}${fPath}`]),
+          ...(snippet ? [el('span', { className: 'muted', style: 'font-size:11px;' }, [snippet])] : []),
+        ]
+      );
+      list.appendChild(btn);
+    }
+    box.appendChild(list);
+  } catch (err) {
+    if (seq !== searchReqSeq) return;
+    clearEl(box);
+    box.appendChild(
+      el('div', { className: 'muted', style: 'font-size:12px;' }, [
+        `Search failed: ${err instanceof Error ? err.message : String(err)}`,
+      ])
+    );
+  }
+}
+
+/**
  * @param {string} mount
  * @param {string} relPath
  */
@@ -176,6 +324,7 @@ async function loadDirectory(mount, relPath) {
   const sel = /** @type {HTMLSelectElement | null} */ ($('mount-select'));
   if (!wrap || !callServerTool || !mount) return;
   const seq = ++dirReqSeq;
+  wrap.setAttribute('aria-busy', 'true');
   try {
     const res = await callServerTool('folder_app_list_dir', { mount, path: relPath || undefined });
     if (seq !== dirReqSeq) return;
@@ -196,6 +345,8 @@ async function loadDirectory(mount, relPath) {
     for (const item of entries) {
       const name = String(item.name || '');
       const isDir = item.type === 'dir' || item.type === 'directory';
+      const nextRelPath = relPath ? `${relPath}/${name}` : name;
+      const canPreview = !isDir && PREVIEWABLE_EXT_RE.test(name) && Number(item.size ?? 0) <= 256 * 1024;
       const nameNode = isDir
         ? el(
             'button',
@@ -203,21 +354,45 @@ async function loadDirectory(mount, relPath) {
               type: 'button',
               className: 'sm',
               onclick: () => {
-                const nextRelPath = relPath ? `${relPath}/${name}` : name;
                 void loadDirectory(mount, nextRelPath);
               },
             },
             [`${name}/`]
           )
-        : el('span', { className: 'mono' }, [name]);
+        : canPreview
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'sm',
+                title: 'Preview file',
+                onclick: () => {
+                  void previewFile(mount, nextRelPath);
+                },
+              },
+              [el('span', { className: 'mono' }, [name])]
+            )
+          : el('span', { className: 'mono' }, [name]);
       tbody.appendChild(
-        el('tr', {}, [el('td', {}, [nameNode]), el('td', { className: 'muted' }, [isDir ? 'Folder' : 'File'])])
+        el('tr', {}, [
+          el('td', {}, [nameNode]),
+          el('td', { className: 'muted' }, [isDir ? 'Folder' : 'File']),
+          el('td', { className: 'mono muted' }, [isDir ? '—' : formatBytes(item.size)]),
+          el('td', { className: 'mono muted' }, [formatMtime(item.mtime)]),
+        ])
       );
     }
     wrap.appendChild(
-      el('div', { className: 'table-wrap' }, [
-        el('table', {}, [
-          el('thead', {}, [el('tr', {}, [el('th', { scope: 'col' }, ['Name']), el('th', { scope: 'col' }, ['Type'])])]),
+      el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Directory contents' }, [
+        el('table', { 'aria-label': 'Directory contents' }, [
+          el('thead', {}, [
+            el('tr', {}, [
+              el('th', { scope: 'col' }, ['Name']),
+              el('th', { scope: 'col' }, ['Type']),
+              el('th', { scope: 'col' }, ['Size']),
+              el('th', { scope: 'col' }, ['Modified']),
+            ]),
+          ]),
           tbody,
         ]),
       ])
@@ -226,6 +401,8 @@ async function loadDirectory(mount, relPath) {
     if (seq !== dirReqSeq) return;
     if (sel) sel.value = activeMount;
     showToast(`Failed to open folder: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (seq === dirReqSeq) wrap.removeAttribute('aria-busy');
   }
 }
 
@@ -242,7 +419,13 @@ async function refreshState() {
   }
 }
 
-$('btn-refresh')?.addEventListener('click', () => void refreshState());
+$('btn-refresh')?.addEventListener('click', () => {
+  void refreshState();
+  const browsePanel = $('panel-browse');
+  if (browsePanel && !browsePanel.classList.contains('hidden') && activeMount) {
+    void loadDirectory(activeMount, activeRelPath);
+  }
+});
 $('mount-select')?.addEventListener('change', (ev) => {
   const nextMount = /** @type {HTMLSelectElement} */ (ev.target).value;
   if (nextMount) void loadDirectory(nextMount, '');
@@ -254,13 +437,25 @@ $('btn-dir-up')?.addEventListener('click', () => {
   const nextRelPath = parts.join('/');
   void loadDirectory(activeMount, nextRelPath);
 });
+$('search-form')?.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const input = /** @type {HTMLInputElement | null} */ ($('search-input'));
+  void runQuickSearch(input?.value ?? '');
+});
+$('btn-search-clear')?.addEventListener('click', () => {
+  const input = /** @type {HTMLInputElement | null} */ ($('search-input'));
+  if (input) input.value = '';
+  void runQuickSearch('');
+});
+$('btn-preview-close')?.addEventListener('click', () => {
+  $('file-preview-card')?.classList.add('hidden');
+});
 
 /** @type {{ stop: () => void, trigger: () => Promise<void> } | null} */
 let autoRefreshHandle = null;
 
 connectApp({
   name: 'Local Folder & Mounts',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (!data) return;
     const st = /** @type {FolderState} */ (data);

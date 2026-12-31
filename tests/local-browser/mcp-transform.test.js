@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
 import sharp from 'sharp';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
@@ -152,8 +152,8 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.equal(snap.topTools.length, 2);
   });
 
-  it('hydrates saved screenshot file links into inline optimized image blocks for remote callers', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-shot-file-'));
+  it('hydrates saved screenshot file links into inline optimized image blocks for remote callers', async (t) => {
+    const tmpDir = await createTempDir('lbm-shot-file-', t);
     try {
       const rawPixels = crypto.randomBytes(800 * 600 * 3);
       const pngBuf = await sharp(rawPixels, { raw: { width: 800, height: 600, channels: 3 } })
@@ -190,8 +190,8 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     }
   });
 
-  it('inlines saved .yml ARIA snapshot files into browser_navigate responses for remote callers', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-snap-file-'));
+  it('inlines saved .yml ARIA snapshot files into browser_navigate responses for remote callers', async (t) => {
+    const tmpDir = await createTempDir('lbm-snap-file-', t);
     try {
       const snapPath = path.join(tmpDir, 'page-test.yml');
       await writeFile(snapPath, '- heading "Example Domain" [level=1] [ref=e2]\n- link "More info" [ref=e4]', 'utf8');
@@ -243,9 +243,9 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     }
   });
 
-  it('rejects symlinks escaping allowedRoots and restricts DEFAULT_ALLOWED_OUTPUT_ROOTS', async () => {
-    const allowedDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-safe-root-'));
-    const outsideDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-outside-root-'));
+  it('rejects symlinks escaping allowedRoots and restricts DEFAULT_ALLOWED_OUTPUT_ROOTS', async (t) => {
+    const allowedDir = await createTempDir('lbm-safe-root-', t);
+    const outsideDir = await createTempDir('lbm-outside-root-', t);
     try {
       const secretYml = path.join(outsideDir, 'secret.yml');
       await writeFile(secretYml, '- heading "SECRET" [ref=e1]', 'utf8');
@@ -317,8 +317,8 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     }
   });
 
-  it("preserves $&, $', and $$ literally when inlining snapshots and console logs", async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lbm-dollar-'));
+  it("preserves $&, $', and $$ literally when inlining snapshots and console logs", async (t) => {
+    const tmpDir = await createTempDir('lbm-dollar-', t);
     try {
       const snapPath = path.join(tmpDir, 'snap.yml');
       const logPath = path.join(tmpDir, 'console.log');
@@ -385,5 +385,34 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.equal(res.modified, true);
     const names = JSON.parse(res.text).result.tools.map((/** @type {{ name: string }} */ t) => t.name);
     assert.deepEqual(names, ['browser_snapshot', 'browser_extract']);
+  });
+
+  it('redacts headers, cookies, and sensitive JSON fields in browser_network_request responses', async () => {
+    const raw = [
+      'GET https://api.example.com/me',
+      'Authorization: Bearer super-secret-token',
+      'Cookie: session=abc123; theme=dark',
+      'Set-Cookie: sid=xyz789; HttpOnly',
+      '{"token":"tok_live_123","password":"pw","ok":true}',
+    ].join('\n');
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 32,
+      result: { content: [{ type: 'text', text: raw }] },
+    };
+    const res = await transformMcpResponsePayload(JSON.stringify(rpc), 'application/json', {
+      readOnlyMode: false,
+      rpcMethod: 'tools/call',
+      toolName: 'browser_network_request',
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+    });
+    assert.equal(res.modified, true);
+    const out = JSON.parse(res.text).result.content[0].text;
+    assert.doesNotMatch(out, /super-secret-token|abc123|xyz789|tok_live_123|"pw"/);
+    assert.match(out, /Authorization: \[REDACTED\]/);
+    assert.match(out, /Cookie: \[REDACTED\]/);
+    assert.match(out, /Set-Cookie: \[REDACTED\]/);
+    assert.match(out, /"ok":true/);
   });
 });

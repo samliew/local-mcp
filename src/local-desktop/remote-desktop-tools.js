@@ -1028,7 +1028,17 @@ export function createRemoteDesktopTools(deps) {
         if (!ctx.requestApproval) {
           throw new Error('Operator approval queue is required for "remote_desktop_open_url" but is unavailable.');
         }
-        const querySuffix = parsed.search ? '?[REDACTED]' : '';
+        let querySuffix = '';
+        if (parsed.search) {
+          const safeParams = new URLSearchParams(parsed.search);
+          const sensitiveKeyRe =
+            /^(?:access_?token|refresh_?token|id_?token|token|api_?key|key|auth|sig|signature|code|secret|password)$/i;
+          for (const k of Array.from(safeParams.keys())) {
+            if (sensitiveKeyRe.test(k)) safeParams.set(k, '[REDACTED]');
+          }
+          const qs = safeParams.toString();
+          if (qs) querySuffix = `?${qs}`;
+        }
         const safeApprovalUrl = `${parsed.origin}${parsed.pathname}${querySuffix}`.slice(0, 110);
         const decision = await ctx.requestApproval(
           'remote_desktop_open_url',

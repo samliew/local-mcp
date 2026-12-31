@@ -192,6 +192,8 @@ export function renderTerminalDashboardView(state) {
               globalReadOnly: Boolean(state.globalReadOnly),
               statusLabel: effectiveRo ? 'READ-ONLY' : state.approvalRequired ? 'PROTECTED' : 'STANDARD',
               statusClass: effectiveRo ? 'status-warn' : state.approvalRequired ? 'status-ok' : 'status-info',
+              roOffLabel: state.approvalRequired ? 'PROTECTED' : 'STANDARD',
+              roOffClass: state.approvalRequired ? 'status-ok' : 'status-info',
               detailText: `Approval Prompts: ${state.approvalRequired ? 'ON' : 'OFF'}${state.allowElevated && state.elevatedHelper?.method && state.elevatedHelper.method !== 'none' ? ` • ${state.elevatedHelper.method === 'scheduled-task' || state.elevatedHelper.method === 'runas' ? 'Admin mode enabled on-demand' : 'Admin mode active'}` : ''} • Active Tools: ${availableCount}`,
               toggleTooltip:
                 'Toggle Read-Only mode for Local Terminal (blocks creating, editing, and running commands).',
@@ -278,10 +280,10 @@ export function renderTerminalDashboardView(state) {
                     <span class="toggle-title">Persist Sessions Across Restarts</span>
                     <span class="switch"><input id="set-term-persist" type="checkbox" role="switch" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
                   </label>
-                  <div class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
+                  <div id="term-persist-desc" class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
                   ${
                     state.persistSessionsAcrossRestarts
-                      ? '<div class="controls mt-4"><button type="button" class="btn danger" id="btn-term-stop-persistent">Stop All Persistent Shells</button></div>'
+                      ? '<div class="controls mt-8"><button type="button" class="btn danger" id="btn-term-stop-persistent" aria-describedby="term-persist-desc">Stop All Persistent Shells</button></div>'
                       : ''
                   }
                 </div>
@@ -325,11 +327,11 @@ export function renderTerminalDashboardView(state) {
         </summary>
         <div class="sec-body">
           ${presetsHtml}
-          <div class="row mt-10">
+          <form class="row mt-10" id="terminal-preset-form" novalidate>
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" data-no-autosave="true" />
             <input type="text" id="preset-cmd" aria-label="Preset command" placeholder="Command (e.g. npm test)" data-no-autosave="true" />
             <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
-          </div>
+          </form>
           <script type="application/json" id="terminal-presets-data">${JSON.stringify(presets).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
@@ -356,6 +358,10 @@ export function renderTerminalDashboardView(state) {
               ${state.sessions.length === 0 ? '<option value="">No active sessions</option>' : state.sessions.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${escapeHtml(s.shell)})</option>`).join('')}
             </select>
             <span id="xterm-conn-status" class="muted" role="status" aria-live="polite">Idle</span>
+            <button type="button" id="xterm-btn-reconnect" class="btn btn-sm" title="Reconnect stream">Reconnect</button>
+            <button type="button" id="xterm-btn-ctrlc" class="btn btn-sm" title="Send Ctrl+C (SIGINT)">Ctrl+C</button>
+            <button type="button" id="xterm-btn-export-txt" class="btn btn-sm" title="Export transcript as plain text">Export .txt</button>
+            <button type="button" id="xterm-btn-export-cast" class="btn btn-sm" title="Export transcript as asciicast v2">Export .cast</button>
             <div class="xterm-search">
               <input type="search" id="xterm-search-input" placeholder="Find in terminal…" aria-label="Search terminal output" data-no-autosave="true" />
               <button type="button" id="xterm-search-prev" class="btn btn-icon" data-tooltip="Previous match (Shift+Enter)" aria-label="Previous match">${ICONS.chevronUp}</button>
@@ -364,7 +370,7 @@ export function renderTerminalDashboardView(state) {
             </div>
           </div>
           <div id="xterm-mount" class="xterm-container" aria-label="Live interactive terminal"></div>
-          <div id="term-host-metrics" class="terminal-metrics-strip" aria-live="polite">CPU — · Memory — · Disk — · Load —</div>
+          <div id="term-host-metrics" class="terminal-metrics-strip">CPU — · Memory — · Disk — · Load —</div>
         </div>
       </details>
     </div>
@@ -406,6 +412,14 @@ export function renderTerminalDashboardView(state) {
       'sec-terminal-audit',
     ],
     helperJs: `
+      document.addEventListener('submit', (ev) => {
+        const form = ev.target;
+        if (form instanceof HTMLFormElement && form.id === 'terminal-preset-form') {
+          ev.preventDefault();
+          const btn = form.querySelector('[data-action="add-preset"]');
+          if (btn instanceof HTMLButtonElement && !btn.disabled) btn.click();
+        }
+      });
       ${renderPresetEditorClientJs({
         presetsDataElId: 'terminal-presets-data',
         presetsEndpoint: '/api/terminal/presets',
@@ -478,6 +492,8 @@ export function renderTerminalDashboardView(state) {
   let inputErrToastAt = 0;
   let es = null;
   let activeSid = '';
+  let rawTranscript = '';
+  const MAX_RAW_TRANSCRIPT = 262144;
   let metricsTimer = null;
   let metricsInFlight = false;
 
@@ -558,6 +574,7 @@ export function renderTerminalDashboardView(state) {
     if (resizePostTimer) { clearTimeout(resizePostTimer); resizePostTimer = null; }
     lastResizeSent = '';
     activeSid = sid || '';
+    rawTranscript = '';
     const statusEl = document.getElementById('xterm-conn-status');
     const mountEl = document.getElementById('xterm-mount');
     if (!mountEl) return;
@@ -657,8 +674,12 @@ export function renderTerminalDashboardView(state) {
       if (es !== localEs || activeSid !== localSid) return;
       try {
         const msg = JSON.parse(ev.data);
-        if (msg && typeof msg.chunk === 'string' && term) {
-          term.write(msg.chunk);
+        if (msg && typeof msg.chunk === 'string') {
+          rawTranscript += msg.chunk;
+          if (rawTranscript.length > MAX_RAW_TRANSCRIPT) {
+            rawTranscript = rawTranscript.slice(rawTranscript.length - MAX_RAW_TRANSCRIPT);
+          }
+          if (term) term.write(msg.chunk);
         }
       } catch {}
     });
@@ -802,8 +823,82 @@ export function renderTerminalDashboardView(state) {
     }
   }
 
+  function downloadTranscript(ext) {
+    const sid = activeSid || 'session';
+    const lib = window.LmcpXterm;
+    const filename =
+      lib && typeof lib.sanitizeExportFilename === 'function'
+        ? lib.sanitizeExportFilename(sid, ext)
+        : 'terminal-' + sid.replace(/[^a-zA-Z0-9._-]+/g, '-') + '.' + (ext === 'cast' ? 'cast' : 'txt');
+    let payload = '';
+    if (ext === 'cast') {
+      const width = term && typeof term.cols === 'number' ? term.cols : 120;
+      const height = term && typeof term.rows === 'number' ? term.rows : 30;
+      if (lib && typeof lib.formatAsciicastV2 === 'function') {
+        payload = lib.formatAsciicastV2(rawTranscript, { sessionId: sid, width, height });
+      } else {
+        const header = JSON.stringify({
+          version: 2,
+          width,
+          height,
+          timestamp: Math.floor(Date.now() / 1000),
+          title: 'local-terminal:' + sid,
+        });
+        payload = header + '\\n' + JSON.stringify([0.0, 'o', rawTranscript]) + '\\n';
+      }
+    } else {
+      const bufText =
+        lib && typeof lib.extractTerminalBufferText === 'function' ? lib.extractTerminalBufferText(term) : '';
+      payload = bufText || rawTranscript;
+    }
+    const blob = new Blob([payload], { type: ext === 'cast' ? 'application/x-asciicast' : 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function bindToolbarActions() {
+    const reconnectBtn = document.getElementById('xterm-btn-reconnect');
+    if (reconnectBtn && !reconnectBtn.dataset.bound) {
+      reconnectBtn.dataset.bound = '1';
+      reconnectBtn.addEventListener('click', () => {
+        const sel = document.getElementById('xterm-session-select');
+        const sid = activeSid || (sel instanceof HTMLSelectElement ? sel.value : '');
+        if (sid) connectSession(sid);
+      });
+    }
+    const ctrlCBtn = document.getElementById('xterm-btn-ctrlc');
+    if (ctrlCBtn && !ctrlCBtn.dataset.bound) {
+      ctrlCBtn.dataset.bound = '1';
+      ctrlCBtn.addEventListener('click', () => {
+        if (!activeSid) return;
+        window.lmcpPostJson('/api/terminal/input', { id: activeSid, data: '\\x03' }).catch((err) => {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Ctrl+C failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        });
+      });
+    }
+    const exportTxtBtn = document.getElementById('xterm-btn-export-txt');
+    if (exportTxtBtn && !exportTxtBtn.dataset.bound) {
+      exportTxtBtn.dataset.bound = '1';
+      exportTxtBtn.addEventListener('click', () => downloadTranscript('txt'));
+    }
+    const exportCastBtn = document.getElementById('xterm-btn-export-cast');
+    if (exportCastBtn && !exportCastBtn.dataset.bound) {
+      exportCastBtn.dataset.bound = '1';
+      exportCastBtn.addEventListener('click', () => downloadTranscript('cast'));
+    }
+  }
+
   function initXtermPanel() {
     bindSearchControls();
+    bindToolbarActions();
     const sel = document.getElementById('xterm-session-select');
     if (!sel) return;
     syncSessionDropdown();

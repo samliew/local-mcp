@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { OfficeGenerator } from 'officeparser';
@@ -12,6 +11,7 @@ import { dataInspect, dataQuery, parseTabularBuffer } from '../../src/shared/wor
 import { PDFDocument } from 'pdf-lib';
 import runWorkerTask from '../../src/shared/workers/cpu-worker.js';
 import { pdfFillForm, pdfInspectForm, pdfMerge, pdfStamp } from '../../src/shared/workers/pdf-worker-tasks.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Wave 1: Piscina CPU Worker Pool', () => {
   after(async () => {
@@ -85,8 +85,8 @@ describe('Wave 1: Piscina CPU Worker Pool', () => {
     assert.equal(u8.byteLength, 0);
   });
 
-  it('extracts valid ZIP archives inside worker thread via extractZip', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-wp-zip-'));
+  it('extracts valid ZIP archives inside worker thread via extractZip', async (t) => {
+    const tmpDir = await createTempDir('lmcp-wp-zip-', t);
     try {
       const genDocx = await OfficeGenerator.generate(
         /** @type {any} */ ({
@@ -111,8 +111,8 @@ describe('Wave 1: Piscina CPU Worker Pool', () => {
     }
   });
 
-  it('offloads bulk ast_search and ast_replace (>= 6 files) via astScanFiles worker task', async () => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-wp-ast-'));
+  it('offloads bulk ast_search and ast_replace (>= 6 files) via astScanFiles worker task', async (t) => {
+    const tmpDir = await createTempDir('lmcp-wp-ast-', t);
     try {
       const srcDir = path.join(tmpDir, 'src');
       await mkdir(srcDir, { recursive: true });
@@ -401,7 +401,7 @@ describe('Wave 1: Piscina CPU Worker Pool', () => {
       }
     });
 
-    it('covers cpu-worker dispatch for sharpOptimize formats, computeDiff, extractDocument error, astScanFiles, and unknown task', async () => {
+    it('covers cpu-worker dispatch for sharpOptimize formats, computeDiff, extractDocument error, astScanFiles, and unknown task', async (t) => {
       const rawPng = await sharp({
         create: { width: 4, height: 4, channels: 3, background: { r: 200, g: 100, b: 50 } },
       })
@@ -450,7 +450,7 @@ describe('Wave 1: Piscina CPU Worker Pool', () => {
       );
 
       // astScanFiles search + multi-capture $$$ replacement
-      const tmpDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'lmcp-cpuw-')));
+      const tmpDir = await createTempDir('lmcp-cpuw-', t);
       try {
         const jsPath = path.join(tmpDir, 'sample.js');
         await writeFile(jsPath, 'console.log(1, 2);\n', 'utf8');

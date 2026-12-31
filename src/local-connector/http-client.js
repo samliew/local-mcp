@@ -92,7 +92,83 @@ function toPlainJson(node) {
 }
 
 /**
- * Projects a scrubbed response payload down to selected dot-paths and/or caps array lengths.
+ * Applies a single dot-path (optionally containing `*` array wildcards such as `items.*.id`)
+ * from `src` into null-prototype `target`, respecting `FORBIDDEN_PROJECTION_KEYS` and `cap`.
+ *
+ * @param {unknown} src
+ * @param {Record<string, unknown>} target
+ * @param {string[]} segments
+ * @param {number | undefined} cap
+ * @param {number} idx
+ */
+function projectWildcardPath(src, target, segments, cap, idx = 0) {
+  if (src === null || src === undefined || typeof src !== 'object') return;
+  const seg = segments[idx];
+  if (FORBIDDEN_PROJECTION_KEYS.has(seg)) return;
+  const isLeaf = idx === segments.length - 1;
+
+  if (seg === '*') {
+    if (!Array.isArray(src)) return;
+    const sliced = cap !== undefined ? src.slice(0, cap) : src;
+    for (let i = 0; i < sliced.length; i++) {
+      const elem = sliced[i];
+      if (isLeaf) {
+        target[String(i)] = elem;
+      } else {
+        if (!Array.isArray(target)) return;
+        let child = target[i];
+        if (!child || typeof child !== 'object' || Array.isArray(child)) {
+          child = Object.create(null);
+          target[i] = child;
+        }
+        projectWildcardPath(elem, /** @type {Record<string, unknown>} */ (child), segments, cap, idx + 1);
+      }
+    }
+    return;
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(src, seg)) return;
+  const next = /** @type {Record<string, unknown>} */ (src)[seg];
+  if (isLeaf) {
+    target[seg] = Array.isArray(next) && cap !== undefined ? next.slice(0, cap) : next;
+    return;
+  }
+  const nextSeg = segments[idx + 1];
+  if (nextSeg === '*') {
+    if (!Array.isArray(next)) return;
+    const existing = Object.prototype.hasOwnProperty.call(target, seg) ? target[seg] : undefined;
+    const arr = Array.isArray(existing) ? existing : [];
+    const sliced = cap !== undefined ? next.slice(0, cap) : next;
+    if (idx + 1 === segments.length - 1) {
+      target[seg] = sliced;
+      return;
+    }
+    for (let i = 0; i < sliced.length; i++) {
+      let child = arr[i];
+      if (!child || typeof child !== 'object' || Array.isArray(child)) {
+        child = Object.create(null);
+        arr[i] = child;
+      }
+      projectWildcardPath(sliced[i], /** @type {Record<string, unknown>} */ (child), segments, cap, idx + 2);
+    }
+    target[seg] = arr;
+    return;
+  }
+  if (next === null || next === undefined || typeof next !== 'object') return;
+  const existing = Object.prototype.hasOwnProperty.call(target, seg) ? target[seg] : undefined;
+  const child =
+    existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? /** @type {Record<string, unknown>} */ (existing)
+      : /** @type {Record<string, unknown>} */ (Object.create(null));
+  projectWildcardPath(next, child, segments, cap, idx + 1);
+  if (Object.keys(child).length > 0) {
+    target[seg] = child;
+  }
+}
+
+/**
+ * Projects a scrubbed response payload down to selected dot-paths (including `*` array wildcards
+ * such as `items.*.id`) and/or caps array lengths.
  * Must always run strictly AFTER `scrubSecretsDeep()`.
  *
  * @param {unknown} data
@@ -132,10 +208,14 @@ export function projectResponse(data, select, maxItems) {
     }
     const bag = /** @type {Record<string, unknown>} */ (Object.create(null));
     for (const segments of parsedPaths) {
-      const val = readSafePath(item, segments);
-      if (val !== undefined) {
-        const cappedVal = Array.isArray(val) && cap !== undefined ? val.slice(0, cap) : val;
-        writeSafePath(bag, segments, cappedVal);
+      if (segments.includes('*')) {
+        projectWildcardPath(item, bag, segments, cap, 0);
+      } else {
+        const val = readSafePath(item, segments);
+        if (val !== undefined) {
+          const cappedVal = Array.isArray(val) && cap !== undefined ? val.slice(0, cap) : val;
+          writeSafePath(bag, segments, cappedVal);
+        }
       }
     }
     return toPlainJson(bag);
@@ -561,6 +641,7 @@ export class ConnectorHttpClient {
    *   getBlockedLocalPorts?: () => Set<number>,
    *   fetchFn?: typeof pinnedFetch,
    *   fetchStreamFn?: typeof pinnedFetchStream,
+   *   lookupFn?: import('node:dns/promises').lookup,
    *   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>,
    *   onBytesIn?: (bytes: number) => void,
    *   authCooldown?: import('../shared/auth-cooldown.js').AuthCooldownTracker | null,
@@ -572,6 +653,7 @@ export class ConnectorHttpClient {
     this._getBlockedLocalPorts = options.getBlockedLocalPorts;
     this._fetchFn = options.fetchFn ?? pinnedFetch;
     this._fetchStreamFn = options.fetchStreamFn ?? pinnedFetchStream;
+    this._lookupFn = options.lookupFn;
     this._sleepFn = options.sleepFn ?? sleepWithSignal;
     this._onBytesIn = options.onBytesIn ?? (() => {});
     this._authCooldown = options.authCooldown ?? null;
@@ -1044,7 +1126,7 @@ export class ConnectorHttpClient {
    */
   async executeWebhookSend(req) {
     const startedAt = Date.now();
-    const conn = req.conn;
+    const conn = typeof this._store.resolveEffective === 'function' ? this._store.resolveEffective(req.conn) : req.conn;
     const settings = this._store.getSettings();
     const scrubList = this._getScrubList(conn);
     const webhookUrl = String(conn.secrets?.webhookUrl || conn.baseUrl || '').trim();
@@ -1058,6 +1140,7 @@ export class ConnectorHttpClient {
         allowPrivate: true,
         blockedLocalPorts: this._getBlockedLocalPorts,
         blockMetadataIps: true,
+        ...(this._lookupFn ? { lookupFn: this._lookupFn } : {}),
       });
       if (!preCheck.ok) {
         throw new Error(preCheck.reason);
@@ -1104,6 +1187,7 @@ export class ConnectorHttpClient {
         allowPrivate: true,
         blockedLocalPorts: this._getBlockedLocalPorts,
         blockMetadataIps: true,
+        ...(this._lookupFn ? { lookupFn: this._lookupFn } : {}),
       });
 
       const shaped = this._shapeResponse(res, scrubList, Date.now() - startedAt);
@@ -1172,8 +1256,12 @@ export class ConnectorHttpClient {
         ? Math.floor(req.timeoutMs)
         : Math.max(settings.timeoutMs ?? 30_000, 120_000);
 
+    /** @type {import('node:fs/promises').FileHandle | null} */
+    let uploadFh = null;
     try {
-      const stat = await fsp.stat(req.canonicalPath);
+      const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+      uploadFh = await fsp.open(req.canonicalPath, openFlags);
+      const stat = await uploadFh.stat();
       if (!stat.isFile()) {
         throw new Error('Upload source must be a regular file.');
       }
@@ -1195,6 +1283,7 @@ export class ConnectorHttpClient {
       this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
 
       const fileContentType = (req.contentType || 'application/octet-stream').replace(/[\r\n]/g, '');
+      const uploadFd = uploadFh.fd;
       /** @type {import('node:stream').Readable} */
       let bodyStream;
       if (mode === 'binary') {
@@ -1202,7 +1291,7 @@ export class ConnectorHttpClient {
           mergedHeaders['content-type'] = fileContentType;
         }
         mergedHeaders['content-length'] = String(stat.size);
-        bodyStream = fs.createReadStream(req.canonicalPath);
+        bodyStream = fs.createReadStream('', { fd: uploadFd, autoClose: false });
       } else {
         const boundary = `----LocalMcpBoundary${crypto.randomBytes(12).toString('hex')}`;
         const safeFilename = (req.filename || path.basename(req.canonicalPath)).replace(/["\r\n]/g, '_');
@@ -1224,11 +1313,10 @@ export class ConnectorHttpClient {
         }
         mergedHeaders['content-type'] = `multipart/form-data; boundary=${boundary}`;
         mergedHeaders['content-length'] = String(totalLength);
-        const filePathToRead = req.canonicalPath;
         bodyStream = Readable.from(
           (async function* () {
             yield prefixBuf;
-            for await (const chunk of fs.createReadStream(filePathToRead)) {
+            for await (const chunk of fs.createReadStream('', { fd: uploadFd, autoClose: false })) {
               yield chunk;
             }
             yield suffixBuf;
@@ -1253,6 +1341,8 @@ export class ConnectorHttpClient {
       });
 
       if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
+        await uploadFh.close().catch(() => {});
+        uploadFh = null;
         await this._oauth.forceRefresh(conn);
         const refreshed = this._store.get(conn.id) ?? conn;
         return this.executeUploadStream({ ...req, conn: refreshed, _retried: true });
@@ -1303,6 +1393,10 @@ export class ConnectorHttpClient {
         outErr.retryAfterMs = /** @type {any} */ (err).retryAfterMs;
       }
       throw outErr;
+    } finally {
+      if (uploadFh) {
+        await uploadFh.close().catch(() => {});
+      }
     }
   }
 
@@ -1485,7 +1579,12 @@ export class ConnectorHttpClient {
         };
       }
 
-      await fsp.rename(partPath, req.destPath);
+      if (!overwrite) {
+        await fsp.link(partPath, req.destPath);
+        await fsp.unlink(partPath).catch(() => {});
+      } else {
+        await fsp.rename(partPath, req.destPath);
+      }
       partCreated = false;
       this._circuitBreaker.recordSuccess(conn.id);
       this._onBytesIn(outcome.bytes);

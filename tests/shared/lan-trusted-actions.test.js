@@ -238,7 +238,7 @@ describe('Trusted LAN / Tailscale management authorisation', () => {
     );
   });
 
-  it('keeps pick-folder, Connector OAuth, and launch-cdp strictly same-machine loopback only', async () => {
+  it('allows pick-folder on whitelisted Tailscale/LAN IP while keeping Connector OAuth and launch-cdp strictly same-machine loopback only', async () => {
     const { server, calls } = createSpyDashboard();
 
     const pickRes = await invokeDashboard(server, {
@@ -246,8 +246,8 @@ describe('Trusted LAN / Tailscale management authorisation', () => {
       remoteAddress: TAILSCALE_IP,
       body: {},
     });
-    assert.equal(pickRes.statusCode, 403);
-    assert.equal(calls.pickDownloadFolder, undefined);
+    assert.equal(pickRes.statusCode, 200);
+    assert.equal(calls.pickDownloadFolder?.isLoopback, true);
 
     const cdpRes = await invokeDashboard(server, {
       url: '/api/browser/launch-cdp',

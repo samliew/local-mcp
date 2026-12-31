@@ -1,7 +1,12 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ApprovalQueue } from '../../src/shared/approval-queue.js';
+import {
+  ApprovalQueue,
+  MAX_PREVIEW_BYTES,
+  redactPreviewText,
+  sanitizeApprovalPreview,
+} from '../../src/shared/approval-queue.js';
 
 describe('ApprovalQueue', () => {
   it('approves and denies pending tool calls cleanly', async () => {
@@ -288,4 +293,76 @@ it('ApprovalQueue enforces maxGrantTtlMs on snapshots and clamps granted TTLs (i
   assert.equal(snap4.maxGrantTtlMs, undefined);
   queue.decide(snap4.id, false, 'cancel');
   await p4;
+});
+
+it('ApprovalQueue fails closed on invalid grantOptions.maxUses', async () => {
+  const queue = new ApprovalQueue();
+  for (const bad of [0, -1, 1.5, Number.NaN]) {
+    const p = queue.requestApproval({
+      toolName: 'terminal_exec',
+      argsSummary: 'ls',
+      clientIp: '127.0.0.1',
+      timeoutMs: 5_000,
+      scopeKey: 'cwd:/repo',
+    });
+    const pending = queue.getPending()[0];
+    assert.throws(() => queue.decide(pending.id, true, 'bad', { durationMs: 60_000, maxUses: bad }), RangeError);
+    queue.decide(pending.id, false, 'cleanup');
+    await p;
+  }
+});
+
+it('ApprovalQueue redacts PEM keys linearly, redacts filePath, and caps sql strictly to remaining budget', () => {
+  const pem = 'before -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY----- after';
+  assert.equal(redactPreviewText(pem), 'before [REDACTED PRIVATE KEY] after');
+
+  const pathOnly = '-----BEGIN PRIVATE KEY-----'.repeat(200);
+  const start = Date.now();
+  assert.equal(redactPreviewText(pathOnly), pathOnly);
+  assert.ok(Date.now() - start < 200);
+
+  const craftedPem = '-----BEGIN PRIVATE KEY-----'.repeat(1000) + '-----END invalid PRIVATE KEY-----'.repeat(1000);
+  const craftedStart = Date.now();
+  assert.equal(redactPreviewText(craftedPem), craftedPem);
+  assert.ok(Date.now() - craftedStart < 200);
+
+  const preview = sanitizeApprovalPreview({
+    kind: 'sql',
+    filePath: '/tmp/secret.txt?api_key=supersecretvalue123',
+    unifiedDiff: 'a'.repeat(MAX_PREVIEW_BYTES),
+    sql: 'SELECT * FROM users',
+  });
+  assert.ok(preview);
+  assert.match(preview.filePath || '', /\[REDACTED\]/);
+  assert.equal(preview.sql, undefined);
+  assert.equal(preview.truncated, true);
+});
+
+it('ApprovalQueue.runWithWorkflowGrant enforces scopeKey binding when set', async () => {
+  const q = new ApprovalQueue();
+  const ok = await q.runWithWorkflowGrant(
+    { runId: 'run-sk', stepId: 's1', toolName: 'folder_write_file', scopeKey: 'mount:docs' },
+    () =>
+      q.requestApproval({
+        toolName: 'folder_write_file',
+        argsSummary: 'a.txt',
+        clientIp: '127.0.0.1',
+        timeoutMs: 5000,
+        scopeKey: 'mount:docs',
+      })
+  );
+  assert.equal(ok.approved, true);
+
+  const mismatch = await q.runWithWorkflowGrant(
+    { runId: 'run-sk', stepId: 's1', toolName: 'folder_write_file', scopeKey: 'mount:docs' },
+    () =>
+      q.requestApproval({
+        toolName: 'folder_write_file',
+        argsSummary: 'b.txt',
+        clientIp: '127.0.0.1',
+        timeoutMs: 50,
+        scopeKey: 'mount:other',
+      })
+  );
+  assert.equal(mismatch.approved, false);
 });

@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { GatewayServer } from '../../src/shared/gateway-server.js';
@@ -9,9 +8,10 @@ import { KeyringStore } from '../../src/shared/keyring-store.js';
 import { OAuthServer } from '../../src/shared/oauth-server.js';
 import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { ServiceRegistry } from '../../src/shared/service-plugin.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
-test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown routes, and does not strike on unauthenticated 401 probes', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-gw-'));
+test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown routes, and does not strike on unauthenticated 401 probes', async (t) => {
+  const tmpDir = await createTempDir('lmcp-gw-', t);
   /** @type {GatewayServer | null} */
   let gateway = null;
   /** @type {KeyringStore | null} */
@@ -114,8 +114,8 @@ test('GatewayServer routes /<service>/mcp and unified /mcp, rejects unknown rout
   }
 });
 
-test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed URLs/pause, and enforces scopes without strike', async () => {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'lmcp-gw-sec-'));
+test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed URLs/pause, and enforces scopes without strike', async (t) => {
+  const tmpDir = await createTempDir('lmcp-gw-sec-', t);
   /** @type {GatewayServer | null} */
   let gateway = null;
   /** @type {KeyringStore | null} */

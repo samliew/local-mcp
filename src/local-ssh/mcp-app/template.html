@@ -28,7 +28,7 @@
 
     <div id="readonly-notice" class="notice hidden" role="status"></div>
 
-    <nav class="tabs" role="tablist" aria-label="Local SSH sections">
+    <div class="tabs" role="tablist" aria-label="Local SSH sections">
       <button
         id="tab-btn-hosts"
         class="tab-btn active"
@@ -50,17 +50,19 @@
       >
         Permissions
       </button>
-    </nav>
+    </div>
 
-    <section id="panel-hosts" role="tabpanel" aria-labelledby="tab-btn-hosts">
-      <div class="card">
-        <div id="hosts-wrap" class="empty">Loading hosts…</div>
-      </div>
-    </section>
+    <main>
+      <section id="panel-hosts" role="tabpanel" aria-labelledby="tab-btn-hosts">
+        <div class="card">
+          <div id="hosts-wrap" class="empty">Loading hosts…</div>
+        </div>
+      </section>
 
-    <section id="panel-safety" class="hidden" role="tabpanel" aria-labelledby="tab-btn-safety">
-      <div id="safety-kpi" class="kv-grid"></div>
-    </section>
+      <section id="panel-safety" class="hidden" role="tabpanel" aria-labelledby="tab-btn-safety">
+        <div id="safety-kpi" class="kv-grid"></div>
+      </section>
+    </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

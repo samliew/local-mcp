@@ -5,6 +5,7 @@ import {
   closePinnedFetchAgent,
   isPrivateIpAddress,
   pinnedFetch,
+  pinnedFetchStream,
   pinnedProbe,
   validateOutboundUrl,
   isCloudMetadataIp,
@@ -480,6 +481,48 @@ describe('pinnedFetch method validation (CODE-14)', () => {
     } finally {
       server.close();
       resetServer.close();
+      await closePinnedFetchAgent();
+    }
+  });
+
+  it('pinnedFetchStream releases unconsumed response streams on return and on thrown error', async () => {
+    const http = await import('node:http');
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const chunk = Buffer.alloc(4096, 0x41);
+      res.write(chunk);
+      const timer = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) res.write(chunk);
+      }, 20);
+      res.on('close', () => clearInterval(timer));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+
+    try {
+      // Normal early return without consuming stream
+      const res = await pinnedFetchStream(`http://127.0.0.1:${port}/stream`, {
+        allowPrivate: true,
+        onResponseStream: async (meta) => {
+          assert.equal(meta.status, 200);
+          return 'ignored';
+        },
+      });
+      assert.equal(res.result, 'ignored');
+
+      // Thrown error without consuming stream
+      await assert.rejects(
+        () =>
+          pinnedFetchStream(`http://127.0.0.1:${port}/stream`, {
+            allowPrivate: true,
+            onResponseStream: async () => {
+              throw new Error('consumer failed');
+            },
+          }),
+        /consumer failed/
+      );
+    } finally {
+      server.close();
       await closePinnedFetchAgent();
     }
   });

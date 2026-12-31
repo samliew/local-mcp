@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import {
   checkActivePlans,
   checkInvariants,
+  checkOptionalApprovalGuards,
   findUnlabeledTables,
   hasStandaloneBtnAndSmClass,
   isEdgeTestFilename,
@@ -65,5 +66,53 @@ describe('check-invariants', () => {
     assert.equal(isEdgeTestFilename('tests/shared/foo-edge.test.js'), true);
     assert.equal(isEdgeTestFilename('tests/local-terminal/pty-manager.test.js'), false);
     assert.equal(isEdgeTestFilename('tests/shared/config-edge-cases.test.js'), false);
+  });
+
+  it('flags bare optional requestApproval guards while respecting comments and allowlists', () => {
+    const issues = checkOptionalApprovalGuards(
+      [
+        {
+          file: 'src/local-foo/tools.js',
+          content: [
+            '// if (ctx?.requestApproval) ignored comment',
+            'if (ctx?.requestApproval) {',
+            '  await ctx.requestApproval("op", {});',
+            '}',
+            'if (deps.requestApproval) {',
+            '  await deps.requestApproval("op", {});',
+            '}',
+            'if (ctx.requestApproval) {',
+            '  await ctx.requestApproval("op", {});',
+            '}',
+            'if (context?.requestApproval) {',
+            '  await context.requestApproval("op", {});',
+            '}',
+            'if (ctx && ctx.requestApproval) {',
+            '  await ctx.requestApproval("op", {});',
+            '}',
+            'if (',
+            '  ctx?.requestApproval',
+            ') {',
+            '  await ctx.requestApproval("op", {});',
+            '}',
+          ].join('\n'),
+        },
+        {
+          file: 'src/local-safe/tools.js',
+          content: 'if (typeof ctx?.requestApproval !== "function") throw new Error("missing");',
+        },
+        {
+          file: 'src/local-legacy/tools.js',
+          content: 'if (ctx?.requestApproval) {}',
+        },
+      ],
+      new Set(['src/local-legacy/tools.js'])
+    );
+    assert.equal(issues.length, 6);
+    assert.deepEqual(
+      issues.map((i) => i.line),
+      [2, 5, 8, 11, 14, 17]
+    );
+    assert.ok(issues.every((i) => i.rule === 'no-optional-approval-guard'));
   });
 });

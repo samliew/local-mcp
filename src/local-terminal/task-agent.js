@@ -1,5 +1,6 @@
 // @ts-check
 import { z } from 'zod';
+import { redactInlineCredentials } from '../shared/audit-log.js';
 import { raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
 import {
@@ -181,7 +182,7 @@ export function createTerminalTaskAgentTools(deps) {
         if (lastSessionId) {
           try {
             const readRes = ctx.pty.readSession(lastSessionId);
-            outputTail = String(readRes?.output ?? '').slice(-2000);
+            outputTail = redactInlineCredentials(String(readRes?.output ?? '').slice(-2000));
           } catch {
             outputTail = '';
           }
@@ -274,7 +275,7 @@ export function createTerminalTaskAgentTools(deps) {
                 status: String(parsed.status || 'matched'),
                 elapsedMs: Date.now() - startedAt,
                 reason: String(parsed.reason || ''),
-                matchedOutput: accumulated.slice(-2000),
+                matchedOutput: redactInlineCredentials(accumulated.slice(-2000)),
                 providerId: resp.providerId,
                 model: resp.model,
               };
@@ -287,7 +288,7 @@ export function createTerminalTaskAgentTools(deps) {
               status: 'exited',
               elapsedMs: Date.now() - startedAt,
               reason: `Session "${sessionId}" exited before condition "${condition}" was observed.`,
-              matchedOutput: accumulated.slice(-2000),
+              matchedOutput: redactInlineCredentials(accumulated.slice(-2000)),
               providerId: null,
               model: null,
             };
@@ -302,7 +303,7 @@ export function createTerminalTaskAgentTools(deps) {
           status: 'timeout',
           elapsedMs: Date.now() - startedAt,
           reason: `Condition "${condition}" not observed within ${Math.round(maxWait / 1000)}s.`,
-          matchedOutput: accumulated.slice(-2000),
+          matchedOutput: redactInlineCredentials(accumulated.slice(-2000)),
           providerId: null,
           model: null,
         };

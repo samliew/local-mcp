@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { runFolderPickerTui, runTui } from '../../src/shared/tui/index.js';
 import { EventEmitter } from 'node:events';
 import { fitLine, maskTunnelUrl, renderTopBar } from '../../src/shared/tui/ansi.js';
+import { waitFor } from '../helpers/test-utils.js';
 
 test('runFolderPickerTui: returns null in non-TTY stream', async () => {
   const stdin = /** @type {any} */ (new PassThrough());
@@ -143,14 +144,10 @@ test('runTui: renders tabs and handles keypress navigation against mock server',
 
     /** @param {import('node:events').EventEmitter} stream */
     const waitForKeypressListener = (stream) =>
-      new Promise((resolve, reject) => {
-        const deadline = Date.now() + 5000;
-        const check = () => {
-          if (stream.listenerCount('keypress') > 0) return resolve(undefined);
-          if (Date.now() >= deadline) return reject(new Error('Timed out waiting for keypress listener'));
-          setTimeout(check, 5);
-        };
-        check();
+      waitFor(() => stream.listenerCount('keypress') > 0, {
+        timeoutMs: 5000,
+        intervalMs: 5,
+        message: 'Timed out waiting for keypress listener',
       });
 
     await waitForKeypressListener(stdin);
@@ -259,14 +256,10 @@ test('runTui: covers SSE events, resize, clipboardWrite, and action keypresses',
 
     /** @param {import('node:events').EventEmitter} stream */
     const waitForKeypressListener = (stream) =>
-      new Promise((resolve, reject) => {
-        const deadline = Date.now() + 5000;
-        const check = () => {
-          if (stream.listenerCount('keypress') > 0) return resolve(undefined);
-          if (Date.now() >= deadline) return reject(new Error('Timed out waiting for keypress listener'));
-          setTimeout(check, 5);
-        };
-        check();
+      waitFor(() => stream.listenerCount('keypress') > 0, {
+        timeoutMs: 5000,
+        intervalMs: 5,
+        message: 'Timed out waiting for keypress listener',
       });
 
     await waitForKeypressListener(stdin);
@@ -322,14 +315,10 @@ test('runTui: handles ctrl+c keypress exit cleanly', async () => {
     });
     /** @param {import('node:events').EventEmitter} stream */
     const waitForKeypressListener = (stream) =>
-      new Promise((resolve, reject) => {
-        const deadline = Date.now() + 5000;
-        const check = () => {
-          if (stream.listenerCount('keypress') > 0) return resolve(undefined);
-          if (Date.now() >= deadline) return reject(new Error('Timed out waiting for keypress listener'));
-          setTimeout(check, 5);
-        };
-        check();
+      waitFor(() => stream.listenerCount('keypress') > 0, {
+        timeoutMs: 5000,
+        intervalMs: 5,
+        message: 'Timed out waiting for keypress listener',
       });
     await waitForKeypressListener(stdin);
     stdin.emit('keypress', '\x03', { name: 'c', ctrl: true });

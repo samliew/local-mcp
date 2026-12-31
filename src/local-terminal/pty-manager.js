@@ -10,6 +10,9 @@ import { killProcessTree } from '../shared/force-stop.js';
 import { ChunkedRingBuffer } from '../shared/ndjson-ipc.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import { processRegistry } from '../shared/process-registry.js';
+import { BLOCKED_CALLER_ENV_KEYS } from '../shared/subprocess-env.js';
+
+export { BLOCKED_CALLER_ENV_KEYS };
 
 const DEFAULT_BUFFER_LIMIT = 512 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
@@ -34,30 +37,22 @@ const DEFAULT_MAX_SESSIONS = 8;
  * @property {string} lastActivityAt
  */
 
+/** @type {any} */
+let cachedNodePty;
 /**
- * Resolves the default platform shell executable.
+ * Lazily loads and caches the optional `node-pty` module.
  *
- * @returns {string}
+ * @returns {Promise<any>}
  */
-const BLOCKED_CALLER_ENV_KEYS = new Set([
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'NODE_OPTIONS',
-  'NODE_EXTRA_CA_CERTS',
-  'BASH_ENV',
-  'ENV',
-  'PYTHONSTARTUP',
-  'PERL5OPT',
-  'RUBYOPT',
-  'PROMPT_COMMAND',
-  'IFS',
-  'PATH',
-  'COMSPEC',
-  'PATHEXT',
-  'SYSTEMROOT',
-]);
+async function loadNodePty() {
+  if (cachedNodePty !== undefined) return cachedNodePty;
+  try {
+    cachedNodePty = await import('node-pty');
+  } catch {
+    cachedNodePty = null;
+  }
+  return cachedNodePty;
+}
 
 /**
  * Filters caller-supplied environment overrides to block loader/interpreter injection keys.
@@ -579,6 +574,7 @@ export class PtyManager {
           'Elevated terminal PTY capability is not active on the elevated worker. Enable Elevated Access for Local Terminal first.'
         );
       }
+      const allowedShells = this._getAllowedShells?.() ?? [];
       const created = /** @type {{ id?: string, pid?: number | null }} */ (
         await this._elevatedHelper.request('terminal.pty.create', {
           sessionId: id,
@@ -587,6 +583,7 @@ export class PtyManager {
           cwd,
           cols,
           rows,
+          ...(allowedShells.length > 0 ? { allowedShells } : {}),
         })
       );
       session.backend = 'elevated-pipe';
@@ -626,7 +623,7 @@ export class PtyManager {
       return /** @type {TerminalSessionInfo} */ (this.getSession(id));
     }
 
-    if (this._supervisor && this._isPersistEnabled?.() && !opts?.elevated && args.length === 0) {
+    if (this._supervisor && this._isPersistEnabled?.() && !opts?.elevated) {
       try {
         const running = await this._supervisor.ensureRunning();
         if (running) {
@@ -634,6 +631,7 @@ export class PtyManager {
           const created = await this._supervisor.createSession({
             id,
             shell,
+            ...(args.length > 0 ? { args } : {}),
             cwd,
             cols,
             rows,
@@ -679,12 +677,7 @@ export class PtyManager {
     }
 
     /** @type {any} */
-    let ptyMod;
-    try {
-      ptyMod = await import('node-pty');
-    } catch {
-      ptyMod = null;
-    }
+    const ptyMod = await loadNodePty();
 
     const ptySpawn = ptyMod?.spawn ?? ptyMod?.default?.spawn;
     let startedPty = false;
@@ -844,7 +837,7 @@ export class PtyManager {
    * Reads buffered output from a session starting at `offset`.
    *
    * @param {string} id
-   * @param {{ offset?: number, maxChars?: number, strip?: boolean }} [opts]
+   * @param {{ offset?: number, maxChars?: number, strip?: boolean, allowLargeRead?: boolean }} [opts]
    * @returns {{ id: string, output: string, nextOffset: number, truncated: boolean, alive: boolean, exitCode: number | null }}
    */
   readSession(id, opts = {}) {
@@ -853,13 +846,20 @@ export class PtyManager {
     const reqOffset = opts.offset !== undefined ? Math.max(0, Number(opts.offset) || 0) : s.baseOffset;
     const clamped = Math.max(s.baseOffset, reqOffset);
     const relStart = clamped - s.baseOffset;
+    const maxLimit = opts.allowLargeRead ? 262_144 : 64_000;
+    const maxChars = Math.min(maxLimit, Math.max(256, Number(opts.maxChars) || 16_000));
     let slice = s.ringBuffer ? s.ringBuffer.sliceFrom(relStart) : (s.buffer ?? '').slice(relStart);
+    const preStripCap =
+      opts.strip !== false ? Math.min(slice.length, Math.max(maxChars * 4, maxChars + 4_096)) : slice.length;
+    const preTruncated = slice.length > preStripCap;
+    if (preTruncated) {
+      slice = slice.slice(-preStripCap);
+    }
     if (opts.strip !== false) {
       slice = stripAnsi(slice);
     }
-    const maxChars = Math.min(64_000, Math.max(256, Number(opts.maxChars) || 16_000));
-    const truncated = slice.length > maxChars;
-    if (truncated) {
+    const truncated = preTruncated || slice.length > maxChars;
+    if (slice.length > maxChars) {
       slice = slice.slice(-maxChars);
     }
     return {
@@ -872,13 +872,6 @@ export class PtyManager {
     };
   }
 
-  /**
-   * Resizes a session PTY.
-   *
-   * @param {string} id
-   * @param {number} cols
-   * @param {number} rows
-   */
   /**
    * Resizes an active terminal session and returns the clamped dimensions.
    *
@@ -906,11 +899,80 @@ export class PtyManager {
   async killSession(id) {
     const s = this._sessions.get(id);
     if (!s) return false;
-    await s.kill();
-    this._sessions.delete(id);
-    this._subscribers.delete(id);
-    this._onChange?.();
+    s.alive = false;
+    try {
+      await s.kill();
+    } finally {
+      this._sessions.delete(id);
+      this._subscribers.delete(id);
+      this._onChange?.();
+    }
     return true;
+  }
+
+  /**
+   * Sends a signal (`SIGINT`, `EOF`, `SIGTERM`, `SIGKILL`, `SIGHUP`, `SIGTSTP`, `SIGCONT`)
+   * to an active terminal session using control bytes for `EOF`/`SIGINT` on PTY/elevated/persistent/Windows
+   * sessions and backend-safe termination for `SIGTERM`/`SIGKILL`.
+   *
+   * @param {string} id
+   * @param {'SIGINT' | 'EOF' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} signal
+   * @returns {Promise<{ signaled: boolean, pid: number, signal: string }>}
+   */
+  async signalSession(id, signal) {
+    const allowed = new Set(['SIGINT', 'EOF', 'SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGTSTP', 'SIGCONT']);
+    if (!allowed.has(signal)) {
+      throw new Error(`Unsupported signal "${signal}". Allowed: ${Array.from(allowed).join(', ')}.`);
+    }
+    const s = this._sessions.get(id);
+    if (!s) throw new Error(`Unknown terminal session "${id}".`);
+    if (!s.alive) throw new Error(`Terminal session "${id}" has already exited (code ${s.exitCode ?? 0}).`);
+    const pid = typeof s.pid === 'number' && s.pid > 0 ? s.pid : 0;
+
+    if (signal === 'EOF') {
+      if (typeof s.write !== 'function') {
+        throw new Error(`Terminal session "${id}" does not support writing EOF.`);
+      }
+      await s.write('\x04');
+      return { signaled: true, pid, signal };
+    }
+
+    if (
+      signal === 'SIGINT' &&
+      (s.backend === 'pty' || s.backend === 'elevated-pipe' || s.persistent || process.platform === 'win32')
+    ) {
+      if (typeof s.write !== 'function') {
+        throw new Error(`Terminal session "${id}" does not support sending SIGINT.`);
+      }
+      await s.write('\x03');
+      return { signaled: true, pid, signal };
+    }
+
+    if (s.backend === 'elevated-pipe' || s.persistent) {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        s.alive = false;
+        await s.kill();
+        return { signaled: true, pid, signal };
+      }
+      throw new Error(
+        `Signal "${signal}" is not supported for ${s.backend === 'elevated-pipe' ? 'elevated' : 'persistent supervisor'} terminal sessions.`
+      );
+    }
+
+    if (process.platform === 'win32') {
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        s.alive = false;
+        await s.kill();
+        return { signaled: true, pid, signal };
+      }
+      throw new Error(`Signal "${signal}" is not supported on Windows.`);
+    }
+
+    if (pid <= 0) {
+      throw new Error(`Terminal session "${id}" does not have an active process ID.`);
+    }
+    process.kill(pid, signal);
+    return { signaled: true, pid, signal };
   }
 
   /**
@@ -955,8 +1017,11 @@ export class PtyManager {
       };
     }
     const allowedShells = this._getAllowedShells?.() ?? [];
-    const execShell =
-      allowedShells.length > 0 ? (allowedShells.includes(defaultShell()) ? defaultShell() : allowedShells[0]) : true;
+    const defShell = defaultShell();
+    if (allowedShells.length > 0 && !allowedShells.includes(defShell)) {
+      throw new Error(`Shell "${defShell}" is not in the allowedShells list.`);
+    }
+    const execShell = allowedShells.length > 0 ? defShell : true;
 
     return new Promise((resolve, reject) => {
       const child = spawn(command, {

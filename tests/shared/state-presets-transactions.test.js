@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -10,11 +9,12 @@ import { executeBrowserStateRecipeTool } from '../../src/local-browser/state-rec
 import { LocalDbService } from '../../src/local-db/service.js';
 import { SettingsStore } from '../../src/shared/settings-store.js';
 import { LocalTerminalService } from '../../src/local-terminal/service.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
 const AUTO_APPROVE = /** @type {any} */ ({ requestApproval: async () => ({ approved: true }) });
 
-test('Phase 6: local-browser state & recipe tools enforce PROFILE_NAME_RE and block remote secret export', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lmcp-p6-browser-'));
+test('Phase 6: local-browser state & recipe tools enforce PROFILE_NAME_RE and block remote secret export', async (t) => {
+  const dir = await createTempDir('lmcp-p6-browser-', t);
   try {
     const recipeStore = new RecipeStore(path.join(dir, 'recipes.json'));
     await recipeStore.saveRecipe('https://example.com/login', 'Click sign in', [
@@ -126,8 +126,8 @@ test('Phase 6: local-terminal preset CRUD, scrollback search redaction & asciica
   }
 });
 
-test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid schema ER diff', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lmcp-p6-db-'));
+test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid schema ER diff', async (t) => {
+  const dir = await createTempDir('lmcp-p6-db-', t);
   try {
     const dbFile = path.join(dir, 'test.sqlite');
     const db = new DatabaseSync(dbFile);

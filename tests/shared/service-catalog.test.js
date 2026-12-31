@@ -46,11 +46,25 @@ describe('service-catalog', () => {
     const scss = await readFile(path.join(REPO_ROOT, 'src/shared/css/common.scss'), 'utf8');
     const selfRepairSrc = await readFile(path.join(REPO_ROOT, 'src/shared/service-self-repair.js'), 'utf8');
 
+    const rootMatch = scss.match(/:root\s*\{([^}]*)\}/);
+    const rootTokens = new Map();
+    if (rootMatch) {
+      for (const m of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*(#[0-9a-f]{3,6})\s*;/gi)) {
+        rootTokens.set(m[1].toLowerCase(), m[2].toLowerCase());
+      }
+    }
+
     for (const svc of SERVICE_CATALOG) {
-      const accentRe = new RegExp(`\\[data-service='${svc.id}'\\]\\s*\\{\\s*--svc-accent:\\s*(#[0-9a-f]{6});`, 'i');
+      const accentRe = new RegExp(
+        `\\[data-service='${svc.id}'\\]\\s*\\{\\s*--svc-accent:\\s*(#[0-9a-f]{6}|var\\(--[a-z0-9-]+\\));`,
+        'i'
+      );
       const match = scss.match(accentRe);
       assert.ok(match, `Expected CSS accent color for ${svc.id}`);
-      assert.equal(match[1].toLowerCase(), svc.accentColor.toLowerCase());
+      const rawValue = match[1].toLowerCase();
+      const varMatch = rawValue.match(/^var\((--[a-z0-9-]+)\)$/);
+      const resolved = varMatch ? rootTokens.get(varMatch[1]) : rawValue;
+      assert.equal(resolved, svc.accentColor.toLowerCase());
 
       assert.ok(
         selfRepairSrc.includes(`${svc.id}: '${svc.label}'`),

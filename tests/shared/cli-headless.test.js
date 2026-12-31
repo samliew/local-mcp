@@ -1,7 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import {
@@ -15,8 +14,9 @@ import {
 } from '../../src/shared/startup-installer.js';
 import { runAuditCommand, runConfigCommand, runKeysCommand, runLogsCommand } from '../../src/shared/cli-headless.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
+import { createTempDir } from '../helpers/test-utils.js';
 
-test('Phase 11: startup-installer escapes XML, systemd paths with spaces/quotes, and rejects control chars', async () => {
+test('Phase 11: startup-installer escapes XML, systemd paths with spaces/quotes, and rejects control chars', async (t) => {
   assert.equal(escapeXml('<a&"b\'c>'), '&lt;a&amp;&quot;b&apos;c&gt;');
   assert.equal(escapeSystemdArg('/opt/My App/"bin"/node'), '"/opt/My App/\\"bin\\"/node"');
 
@@ -57,7 +57,7 @@ test('Phase 11: startup-installer escapes XML, systemd paths with spaces/quotes,
     /must not contain newline/i
   );
 
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-p11-startup-'));
+  const tmp = await createTempDir('lmcp-p11-startup-', t);
   try {
     /** @type {string[]} */
     const calls = [];
@@ -95,8 +95,8 @@ test('Phase 11: startup-installer escapes XML, systemd paths with spaces/quotes,
   }
 });
 
-test('Phase 11: headless CLI keys, config, audit, and logs never leak secrets unexpectedly', async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'lmcp-p11-cli-'));
+test('Phase 11: headless CLI keys, config, audit, and logs never leak secrets unexpectedly', async (t) => {
+  const tmp = await createTempDir('lmcp-p11-cli-', t);
   try {
     const keysFile = path.join(tmp, 'keys.json');
     const configFile = path.join(tmp, 'config.json');

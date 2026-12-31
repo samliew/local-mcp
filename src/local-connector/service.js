@@ -211,6 +211,7 @@ export class LocalConnectorService extends McpServiceBase {
         },
         authCooldown: this._authCooldown,
         fetchFn: options.fetchFn,
+        lookupFn: options.lookupFn,
       });
 
     this._rateLimiter = new TokenBucketLimiter();
@@ -290,7 +291,15 @@ export class LocalConnectorService extends McpServiceBase {
         getReadOnly: () => this.readOnly || this._isGlobalReadOnly(),
         getDisabledTools: () => this.disabledTools,
         getToolsMap: () => this._tools,
-        buildContext: (signal) => this._buildToolContext({ signal }),
+        buildContext: (signal, callerCtx) =>
+          this._buildToolContext({
+            signal,
+            ...(Array.isArray(callerCtx?.scopes) ? { scopes: callerCtx.scopes } : {}),
+            ...(typeof callerCtx?.isLocalhost === 'boolean' ? { isLocalhost: callerCtx.isLocalhost } : {}),
+            ...(typeof callerCtx?.isRemoteClient === 'boolean' ? { isRemoteClient: callerCtx.isRemoteClient } : {}),
+            ...(typeof callerCtx?.toolProfile === 'string' ? { toolProfile: callerCtx.toolProfile } : {}),
+            ...(typeof callerCtx?.clientIp === 'string' ? { clientIp: callerCtx.clientIp } : {}),
+          }),
         getTelemetry: () => this._telemetryTracker,
       }),
     ]) {
@@ -1184,6 +1193,7 @@ export class LocalConnectorService extends McpServiceBase {
     });
     return {
       ...base,
+      ...(typeof runtime.clientIp === 'string' && runtime.clientIp ? { clientIp: runtime.clientIp } : {}),
       requestApproval: async (
         /** @type {string} */ toolName,
         /** @type {Record<string, unknown>} */ args,

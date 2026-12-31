@@ -8,7 +8,7 @@ import { DesktopInputAdapter } from './input-adapter.js';
 import { createDesktopInputTools } from './input-tools.js';
 import { createRemoteDesktopTools } from './remote-desktop-tools.js';
 import { createDesktopTaskAgentTools } from './task-agent.js';
-import { createDesktopTools } from './tools.js';
+import { createDesktopTools, terminateOcrWorkers } from './tools.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
 export const MCP_APP_DESKTOP_PANEL_URI = 'ui://local-desktop/panel.html';
@@ -31,6 +31,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   allowScreenCapture?: boolean,
    *   allowClipboardWrite?: boolean,
    *   allowDesktopInput?: boolean,
+   *   allowWindowControl?: boolean,
    *   allowElevated?: boolean,
    *   hudOverlayEnabled?: boolean,
    *   cornerFailsafeEnabled?: boolean,
@@ -92,6 +93,7 @@ export class LocalDesktopService extends McpServiceBase {
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
     this.allowDesktopInput = options.allowDesktopInput ?? false;
+    this.allowWindowControl = options.allowWindowControl ?? this.allowDesktopInput;
     this.allowElevated = options.allowElevated ?? false;
     this.hudOverlayEnabled = options.hudOverlayEnabled ?? true;
     this.cornerFailsafeEnabled = options.cornerFailsafeEnabled ?? true;
@@ -346,6 +348,7 @@ export class LocalDesktopService extends McpServiceBase {
   async stop() {
     this.hudController.stop();
     await this.inputAdapter.abortAll();
+    await terminateOcrWorkers();
     await super.stop();
     if (this._meshcentral) {
       await this._meshcentral.stop();
@@ -435,6 +438,7 @@ export class LocalDesktopService extends McpServiceBase {
         allowScreenCapture: this.allowScreenCapture,
         allowClipboardWrite: this.allowClipboardWrite,
         allowDesktopInput: this.allowDesktopInput,
+        allowWindowControl: this.allowWindowControl,
         allowElevated: this.allowElevated,
         maxImageWidth: this.maxImageWidth,
         imageQuality: this.imageQuality,
@@ -497,7 +501,10 @@ export class LocalDesktopService extends McpServiceBase {
       return false;
     }
     if (
-      (tool.name === 'desktop_mouse' || tool.name === 'desktop_keyboard' || tool.name === 'desktop_input_batch') &&
+      (tool.name === 'desktop_mouse' ||
+        tool.name === 'desktop_keyboard' ||
+        tool.name === 'desktop_input_batch' ||
+        tool.name === 'desktop_click_text') &&
       !this.allowDesktopInput
     ) {
       return false;

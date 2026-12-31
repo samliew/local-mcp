@@ -19,7 +19,7 @@ import {
  * @property {boolean} [readOnly]
  * @property {string} [state]
  * @property {Array<{ id: string, name?: string, enabled?: boolean, stepCount?: number, writeStepCount?: number, exposeAsTool?: boolean }>} [workflows]
- * @property {Array<{ workflowId: string, workflowName?: string, cron?: string, timezone?: string, active?: boolean, allowUnattendedWrite?: boolean }>} [schedules]
+ * @property {Array<{ workflowId: string, workflowName?: string, cron?: string, timezone?: string, active?: boolean, enabled?: boolean, workflowEnabled?: boolean, allowUnattendedWrite?: boolean }>} [schedules]
  * @property {Array<{ runId: string, workflowId: string, workflowName?: string, status?: string, trigger?: string, durationMs?: number }>} [recentRuns]
  */
 
@@ -96,8 +96,8 @@ function render(st) {
         );
       }
       wfWrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Automation workflows' }, [
+          el('table', { 'aria-label': 'Automation workflows' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Workflow']),
@@ -122,19 +122,18 @@ function render(st) {
     } else {
       const tbody = el('tbody');
       for (const s of schedules) {
+        const active = s.active !== undefined ? Boolean(s.active) : Boolean(s.enabled && s.workflowEnabled !== false);
         tbody.appendChild(
           el('tr', {}, [
             el('td', {}, [s.workflowName || s.workflowId]),
             el('td', {}, [s.cron || '']),
-            el('td', {}, [
-              el('span', { className: s.active ? 'badge ok' : 'badge' }, [s.active ? 'Active' : 'Paused']),
-            ]),
+            el('td', {}, [el('span', { className: active ? 'badge ok' : 'badge' }, [active ? 'Active' : 'Paused'])]),
           ])
         );
       }
       schedWrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Cron schedules' }, [
+          el('table', { 'aria-label': 'Cron schedules' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Workflow']),
@@ -181,8 +180,8 @@ function render(st) {
         );
       }
       runsWrap.appendChild(
-        el('div', { className: 'table-wrap' }, [
-          el('table', {}, [
+        el('div', { className: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Recent workflow runs' }, [
+          el('table', { 'aria-label': 'Recent workflow runs' }, [
             el('thead', {}, [
               el('tr', {}, [
                 el('th', { scope: 'col' }, ['Workflow']),
@@ -220,7 +219,6 @@ let autoRefreshHandle = null;
 
 connectApp({
   name: 'Local Automation',
-  version: '3.2.0',
   onToolResult: (data) => {
     if (data && typeof data === 'object') {
       render(/** @type {AutomationPanelState} */ (data));

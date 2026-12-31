@@ -3,15 +3,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pickFolderNative } from '../../src/local-folder/folder-picker.js';
 
-test('pickFolderNative: returns null when native picker binary is unavailable', async () => {
-  const result = await pickFolderNative({
-    execFileFn: async () => {
-      const err = /** @type {NodeJS.ErrnoException} */ (new Error('spawn ENOENT'));
-      err.code = 'ENOENT';
-      throw err;
-    },
-  });
-  assert.equal(result, null);
+test('pickFolderNative: throws when native picker binary is unavailable', async () => {
+  await assert.rejects(
+    () =>
+      pickFolderNative({
+        execFileFn: async () => {
+          const err = /** @type {NodeJS.ErrnoException} */ (new Error('spawn ENOENT'));
+          err.code = 'ENOENT';
+          throw err;
+        },
+      }),
+    { code: 'ENOENT' }
+  );
 });
 
 test('pickFolderNative: invokes PowerShell FolderBrowserDialog on win32 and trims selection', async () => {
@@ -69,7 +72,9 @@ test('pickFolderNative: invokes zenity on linux and returns null on rejection', 
   const failed = await pickFolderNative({
     platform: 'linux',
     execFileFn: async () => {
-      throw new Error('zenity cancelled');
+      const err = /** @type {Error & { code?: unknown }} */ (new Error('zenity cancelled'));
+      err.code = 1;
+      throw err;
     },
   });
   assert.equal(failed, null);
