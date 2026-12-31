@@ -17,7 +17,8 @@ export function renderPlaygroundParts(tools) {
     <div class="playground-layout">
       <section class="panel playground-sidebar">
         <div class="section-head">
-          <h2>Tools (${safeTools.length})</h2>
+          <h2 id="pg-tools-heading">Tools (${safeTools.length})</h2>
+          <button type="button" id="pg-refresh-tools" class="btn btn-sm" data-tooltip="Reload available tools from the gateway">Refresh</button>
         </div>
         <div class="playground-filters">
           <select id="pg-service-filter" aria-label="Filter by service">
@@ -62,9 +63,11 @@ export function renderPlaygroundParts(tools) {
 
   const scriptHtml = `<script>
 (() => {
-  const tools = ${toolsJson};
+  let tools = ${toolsJson};
   const serviceEl = document.getElementById('pg-service-filter');
   const searchEl = document.getElementById('pg-search');
+  const toolsHeadingEl = document.getElementById('pg-tools-heading');
+  const refreshToolsBtn = document.getElementById('pg-refresh-tools');
   const listEl = document.getElementById('pg-tool-list');
   const emptyEl = document.getElementById('pg-empty');
   const titleEl = document.getElementById('pg-selected-title');
@@ -448,6 +451,71 @@ export function renderPlaygroundParts(tools) {
       }
     }
   });
+
+  function rebuildServiceOptions() {
+    if (!serviceEl) return;
+    const prev = serviceEl.value || 'all';
+    const svcs = Array.from(new Set(tools.map((t) => t.service))).sort();
+    serviceEl.replaceChildren();
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    allOpt.textContent = 'All Services';
+    serviceEl.appendChild(allOpt);
+    for (const s of svcs) {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      serviceEl.appendChild(opt);
+    }
+    serviceEl.value = svcs.includes(prev) ? prev : 'all';
+  }
+
+  let refreshSeq = 0;
+  async function refreshPlaygroundTools(showToastOnDone) {
+    const myRefresh = ++refreshSeq;
+    if (refreshToolsBtn instanceof HTMLButtonElement) refreshToolsBtn.disabled = true;
+    try {
+      const fetchOpts = { headers: { accept: 'application/json' }, cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        fetchOpts.signal = AbortSignal.timeout(8000);
+      }
+      const res = await fetch('/api/playground/tools', fetchOpts);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (myRefresh !== refreshSeq || !data || !Array.isArray(data.tools)) return;
+      tools = data.tools;
+      if (toolsHeadingEl) toolsHeadingEl.textContent = 'Tools (' + tools.length + ')';
+      rebuildServiceOptions();
+      const prevKey = selected ? selected.service + ':' + selected.name : '';
+      const stillExists = prevKey
+        ? tools.find((t) => t.service + ':' + t.name === prevKey)
+        : null;
+      if (stillExists) {
+        selected = stillExists;
+        renderList();
+      } else {
+        renderList();
+        if (tools.length > 0) selectTool(tools[0]);
+      }
+      if (showToastOnDone && typeof window.showToast === 'function') {
+        window.showToast('Tools refreshed (' + tools.length + ')');
+      }
+    } catch (err) {
+      if (showToastOnDone && typeof window.showToast === 'function') {
+        window.showToast('Failed to refresh tools: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      }
+    } finally {
+      if (myRefresh === refreshSeq && refreshToolsBtn instanceof HTMLButtonElement) {
+        refreshToolsBtn.disabled = false;
+      }
+    }
+  }
+  window.lmcpRefreshPlaygroundTools = () => refreshPlaygroundTools(false);
+  if (refreshToolsBtn) {
+    refreshToolsBtn.addEventListener('click', () => {
+      refreshPlaygroundTools(true);
+    });
+  }
 
   serviceEl.addEventListener('change', renderList);
   searchEl.addEventListener('input', renderList);

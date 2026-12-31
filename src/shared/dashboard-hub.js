@@ -188,12 +188,12 @@ export function renderDeveloperHubView(state) {
               : !t.supported
                 ? 'Target unavailable in current environment.'
                 : `${t.actionLabel} (${t.label})`;
-            return `<div class="hub-meta-row" data-maintenance-row="${escapeHtml(t.id)}">
+            return `<div class="hub-meta-row hub-maintenance-row" data-maintenance-row="${escapeHtml(t.id)}">
               <dt>
                 <div>${escapeHtml(t.label)}</div>
                 <div class="muted" data-maintenance-detail="${escapeHtml(t.id)}">${escapeHtml(t.detail)}</div>
               </dt>
-              <dd class="row row-end">
+              <dd class="hub-maintenance-actions">
                 <span class="${pillCls}" data-maintenance-pill="${escapeHtml(t.id)}">${escapeHtml(pillTxt)}</span>
                 <button
                   type="button"
@@ -487,6 +487,8 @@ export function renderDeveloperHubView(state) {
     if (next === 'system') {
       const pre = document.getElementById('hub-update-log-pre');
       if (pre) pre.scrollTop = pre.scrollHeight;
+    } else if (next === 'playground' && typeof window.lmcpRefreshPlaygroundTools === 'function') {
+      window.lmcpRefreshPlaygroundTools();
     }
     if (updateHistory && window.history && typeof window.history.replaceState === 'function') {
       const hash = next === 'docs' && window.location.hash ? window.location.hash : '';

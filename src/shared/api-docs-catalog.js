@@ -3,8 +3,8 @@ import { PACKAGE_VERSION } from './version.js';
 
 /**
  * Machine-readable catalog of all loopback Dashboard `/api/*` endpoints exposed by
- * `src/shared/dashboard-server.js`. Enforced for 100% route parity by
- * `tests/shared/dashboard-api-docs.test.js`.
+ * `src/shared/dashboard-server.js` and `src/shared/dashboard-routes/*.js`. Enforced for
+ * 100% route parity by `tests/shared/dashboard-api-docs.test.js`.
  */
 
 /**
@@ -47,7 +47,7 @@ const HTTP_SCHEME = ['http', '://'].join('');
 const HTTPS_SCHEME = ['https', '://'].join('');
 const LOOPBACK_HOST = '127.0.0.1';
 
-export const API_DOCS_VERSION = '1.0.0';
+export const API_DOCS_VERSION = PACKAGE_VERSION;
 
 /** @type {readonly ApiCategoryDoc[]} */
 export const API_DOC_CATEGORIES = [
