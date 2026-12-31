@@ -1686,7 +1686,6 @@ export function renderConnectorDashboardView(state) {
                 <tr>
                   <th scope="col" class="col-name">Preset</th>
                   <th scope="col" class="nowrap">Kind</th>
-                  <th scope="col" class="col-badges">Auth</th>
                   <th scope="col" class="col-xl">Base URL / Docs</th>
                   <th scope="col" class="text-right nowrap">Actions</th>
                 </tr>
@@ -1697,7 +1696,6 @@ export function renderConnectorDashboardView(state) {
                     (p) => `<tr>
                       <td class="col-name nowrap"><strong>${escapeHtml(p.name)}</strong> <span class="muted mono">${escapeHtml(p.id)}</span></td>
                       <td class="nowrap"><span class="pill">${escapeHtml(p.kind)}</span></td>
-                      <td class="col-badges"><div class="chip-wrap">${(p.authTypes ?? []).length ? (p.authTypes ?? []).map((a) => `<span class="pill">${escapeHtml(a)}</span>`).join('') : '<span class="pill">none</span>'}</div></td>
                       <td class="mono mono-url">${escapeHtml(p.baseUrl || p.docsUrl || p.kind)}</td>
                       <td class="text-right nowrap">
                         <div class="row-actions">

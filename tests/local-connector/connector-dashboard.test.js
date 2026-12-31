@@ -891,5 +891,10 @@ describe('LocalConnector dashboard-view branch coverage', () => {
     assert.ok(html.includes('data-tooltip="Circuit breaker open'));
     assert.ok(html.includes('data-tooltip="Additional allowed HTTPS origins'));
     assert.ok(html.includes('data-tooltip="1 saved action template configured."'));
+
+    // Built-in Presets table omits the Auth column
+    const presetsTableMatch = html.match(/<table aria-label="Built-in Presets">[\s\S]*?<\/table>/);
+    assert.ok(presetsTableMatch, 'Built-in Presets table should render');
+    assert.equal(presetsTableMatch[0].includes('>Auth</th>'), false);
   });
 });

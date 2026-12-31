@@ -570,7 +570,7 @@ table {
 
 .col-badges {
   min-width: 140px;
-  max-width: 240px;
+  white-space: nowrap;
 }
 
 .col-md {
@@ -598,6 +598,10 @@ table {
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
+}
+
+table td .chip-wrap {
+  flex-wrap: nowrap;
 }
 
 .num {
