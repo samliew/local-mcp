@@ -201,6 +201,7 @@ describe('LocalBrowserMcpOrchestrator controller & update branches', () => {
     });
 
     await orch.settingsStore.load();
+    await orch._ensureAllServices();
 
     const snap = await orch.getStatusSnapshot();
     assert.ok(snap && typeof snap === 'object');

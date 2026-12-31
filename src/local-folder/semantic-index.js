@@ -11,14 +11,20 @@ const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
 const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 const MAX_PERSISTED_INDEX_BYTES = 100 * 1024 * 1024; // 100 MiB safety cap before JSON.parse
-import {
-  create,
-  insertMultiple,
-  load as oramaLoad,
-  removeMultiple,
-  save as oramaSave,
-  search as oramaSearch,
-} from '@orama/orama';
+/** @type {Promise<typeof import('@orama/orama')> | null} */
+let _oramaPromise = null;
+
+/**
+ * Lazily imports `@orama/orama` on first semantic index, search, or restore call.
+ *
+ * @returns {Promise<typeof import('@orama/orama')>}
+ */
+function loadOrama() {
+  if (!_oramaPromise) {
+    _oramaPromise = import('@orama/orama');
+  }
+  return _oramaPromise;
+}
 import pLimit from 'p-limit';
 import { runCpuTask } from '../shared/worker-pool.js';
 import { DEFAULT_MAX_INDEXED_FILES } from './mount-watcher.js';
@@ -764,6 +770,7 @@ export class MountSemanticIndex {
     }
 
     const settings = this._getSettings();
+    const { create } = await loadOrama();
     const db = await create({ schema: ORAMA_SCHEMA });
     /** @type {MountIndexState} */
     const state = {
@@ -964,6 +971,7 @@ export class MountSemanticIndex {
 
     // 1. BM25 keyword search via Orama
     if (modeUsed === 'keyword' || modeUsed === 'hybrid') {
+      const { search: oramaSearch } = await loadOrama();
       for (const state of states) {
         const res = await oramaSearch(state.db, {
           term: query,
@@ -1049,6 +1057,7 @@ export class MountSemanticIndex {
         }
         let doc = item.state.docById.get(item.id);
         if (!doc) {
+          const { search: oramaSearch } = await loadOrama();
           const lookup = await oramaSearch(item.state.db, {
             term: item.id,
             properties: ['id'],
@@ -1154,6 +1163,7 @@ export class MountSemanticIndex {
     const oldIds = state.fileChunkIds.get(relPath);
     if (!oldIds || oldIds.length === 0) return;
     try {
+      const { removeMultiple } = await loadOrama();
       await removeMultiple(state.db, oldIds);
     } catch {
       /* ignore */
@@ -1231,6 +1241,7 @@ export class MountSemanticIndex {
       return;
     }
 
+    const { insertMultiple } = await loadOrama();
     await insertMultiple(state.db, chunks);
     for (let i = 0; i < chunks.length; i += 1) {
       state.docById.set(chunks[i].id, chunks[i]);
@@ -1331,6 +1342,7 @@ export class MountSemanticIndex {
    * @param {MountIndexState} state
    */
   async _persistState(state) {
+    const { save: oramaSave } = await loadOrama();
     const rawOrama = await oramaSave(state.db);
     const snapshot = {
       version: 1,
@@ -1401,6 +1413,7 @@ export class MountSemanticIndex {
       return null;
     }
 
+    const { create, load: oramaLoad } = await loadOrama();
     const db = await create({ schema: ORAMA_SCHEMA });
     await oramaLoad(db, parsed.orama);
 

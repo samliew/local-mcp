@@ -16,6 +16,7 @@ import {
   syncMeshCentralConfigFile,
 } from '../../scripts/setup-meshcentral.mjs';
 import { buildManualElevationCommand, getSystemPowerShellPath, runElevated } from '../shared/elevation.js';
+import { resolveOptionalPackagePath } from '../shared/optional-runtime.js';
 import { buildServiceSelfRepairResult, resolvePortConflict } from '../shared/self-repair.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 import { resolveNpmInvocation } from '../shared/update-manager.js';
@@ -368,7 +369,9 @@ export async function checkAndRepairRuntimeDeps(opts) {
         maxBuffer: 1024 * 1024,
       });
       const diffText = String(diffRes.stdout ?? '');
-      const hasMeshMutation = diffText.length > 0 && /node-windows|loadavg-windows|0\.1\.14/.test(diffText);
+      const hasMeshMutation = diffText
+        .split(/\r?\n/)
+        .some((line) => /^[+-](?![+-])/.test(line) && /node-windows|loadavg-windows|0\.1\.14/.test(line));
       if (hasMeshMutation) {
         issues.push('package.json had MeshCentral-induced dependency mutations');
         const filesToRestore = ['package.json'];
@@ -391,7 +394,10 @@ export async function checkAndRepairRuntimeDeps(opts) {
   }
 
   // 2. Ensure MeshCentral entrypoint patch is applied
-  const meshEntry = path.join(repoRoot, 'node_modules', 'meshcentral', 'meshcentral.js');
+  const meshEntry =
+    (path.resolve(repoRoot) === DEFAULT_REPO_ROOT
+      ? resolveOptionalPackagePath('meshcentral', 'meshcentral.js', { projectRoot: repoRoot })
+      : null) ?? path.join(repoRoot, 'node_modules', 'meshcentral', 'meshcentral.js');
   if (existsSyncFn(meshEntry)) {
     try {
       const patchRes = patchMeshCentralFn(meshEntry);

@@ -20,6 +20,7 @@ import {
   resolveSafeDuckDbPath,
   validateDuckDbSqlPolicy,
 } from '../../src/local-db/drivers/duckdb-driver.js';
+import { isOptionalPackageInstalled } from '../../src/shared/optional-runtime.js';
 import {
   classifyRedisCommand,
   validateRedisCommandArgs,
@@ -173,7 +174,11 @@ describe('Local DB DuckDB & Redis Drivers', () => {
     }
   });
 
-  it('runs DuckDB queries, writes, schema inspection, mounted CSV guard, and clean handle close', async () => {
+  it('runs DuckDB queries, writes, schema inspection, mounted CSV guard, and clean handle close', async (t) => {
+    if (!isOptionalPackageInstalled('@duckdb/node-api')) {
+      t.skip('@duckdb/node-api optional runtime is not installed');
+      return;
+    }
     const tmp = await makeTmpDir('lmcp-duckdb-');
     const mountDir = path.join(tmp, 'mount');
     const outsideDir = path.join(tmp, 'outside');
@@ -624,7 +629,11 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
   }
 });
 
-it('DuckDB canonicalizes symlink lock keys, ref-counts sibling connIds, and serializes concurrent writes & reads', async () => {
+it('DuckDB canonicalizes symlink lock keys, ref-counts sibling connIds, and serializes concurrent writes & reads', async (t) => {
+  if (!isOptionalPackageInstalled('@duckdb/node-api')) {
+    t.skip('@duckdb/node-api optional runtime is not installed');
+    return;
+  }
   const tmp = await makeTmpDir('lmcp-duck-ref-');
   const realDb = path.join(tmp, 'shared.duckdb');
   const symDb = path.join(tmp, 'shared-link.duckdb');

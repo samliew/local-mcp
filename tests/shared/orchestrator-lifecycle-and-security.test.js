@@ -72,6 +72,7 @@ describe('LocalBrowserMcpOrchestrator lifecycle, serialisation, and security gat
     tmpDir = await createTempDir('lbm-orch-sec-');
     const created = await createOrchestrator(tmpDir);
     orch = created.orchestrator;
+    await orch._ensureAllServices();
     // Initialise settingsStore & dashboard internals without spawning external Playwright
     await orch.settingsStore.load();
   });

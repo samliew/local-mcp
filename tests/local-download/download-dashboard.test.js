@@ -423,6 +423,7 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
           },
         }),
       });
+      await orchestrator.ensureService('download');
       const ctrl = /** @type {any} */ (orchestrator.dashboard)._controller;
       const res = await ctrl.addDownloadFromDashboard({
         url: 'https://downloads.test/large.iso',
@@ -432,8 +433,8 @@ describe('Local Download Phase 4 & 5: /download dashboard SSR & /api/download/* 
       assert.equal(res.statusCode, 400);
       assert.match(String(res.error), /Insufficient free disk space/i);
     } finally {
-      await orchestrator.downloadService.stop().catch(() => {});
-      await orchestrator.folderService.stop().catch(() => {});
+      await orchestrator.downloadService?.stop().catch(() => {});
+      await orchestrator.folderService?.stop().catch(() => {});
       orchestrator.auditLog.close?.();
       await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }

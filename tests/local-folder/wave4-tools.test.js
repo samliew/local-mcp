@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
 import { LocalFolderService } from '../../src/local-folder/service.js';
+import { isOptionalPackageInstalled } from '../../src/shared/optional-runtime.js';
 import { createTempDir } from '../helpers/test-utils.js';
 
 const AUTO_APPROVE_QUEUE = /** @type {any} */ ({ requestApproval: async () => ({ approved: true }) });
@@ -244,7 +245,7 @@ describe('Phase 4.2 — DuckDB fast path & fallback', () => {
       ],
       sql: 'SELECT region, SUM(amount) AS total FROM data GROUP BY region ORDER BY total DESC',
     });
-    assert.equal(duckRes.engine, 'duckdb-memory');
+    assert.equal(duckRes.engine, isOptionalPackageInstalled('@duckdb/node-api') ? 'duckdb-memory' : 'sqlite-memory');
     assert.equal(duckRes.rowCount, 2);
     assert.equal(duckRes.rows[0].region, 'APAC');
     assert.equal(duckRes.rows[0].total, 300);

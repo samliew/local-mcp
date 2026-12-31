@@ -35,34 +35,8 @@ import {
   resolveStorageStatePath,
   writeStorageState,
 } from '../local-browser/profile-manager.js';
-import { LocalBrowserService } from '../local-browser/service.js';
-import { inspectMeshCentralWebCert, syncMeshCentralConfigFile } from '../../scripts/setup-meshcentral.mjs';
-import { installLocalMeshAgent, uninstallLocalMeshAgent } from '../local-desktop/meshagent-installer.js';
-import { MeshCentralManager, redactMeshCentralLog } from '../local-desktop/meshcentral-manager.js';
-import { LocalDesktopService } from '../local-desktop/service.js';
-import { installMdmPortable, runMdmSelfCheck } from '../local-download/mdm-installer.js';
-import { MdmManager, redactMdmLog } from '../local-download/mdm-manager.js';
-import {
-  checkMinFreeDisk,
-  resolveAllowedDownloadDir,
-  sanitizeUrlForAudit,
-  validateDownloadFilename,
-  validateDownloadUrl,
-} from '../local-download/policy.js';
-import { LocalConnectorService } from '../local-connector/service.js';
-import { serializeWorkflowDocument } from '../local-automation/schema.js';
-import { verifyWorkflowApprovalGrant } from '../local-automation/workflow-runner.js';
-import { LocalAutomationService } from '../local-automation/service.js';
-import { LocalDbService } from '../local-db/service.js';
-import { LocalSshService } from '../local-ssh/service.js';
-import { parseAnsibleInventory, parseSshConfig } from '../local-ssh/config-importer.js';
-import { LocalDownloadService } from '../local-download/service.js';
 import { closePinnedFetchAgent } from './ssrf-guard.js';
 import { destroyWorkerPool } from './worker-pool.js';
-import { pickFolderNative } from '../local-folder/folder-picker.js';
-import { LocalFolderService } from '../local-folder/service.js';
-import { suggestPresetsForMount } from '../local-folder/tools/preset-shell-tools.js';
-import { LocalTerminalService } from '../local-terminal/service.js';
 import { DesktopNotifier } from './notifier.js';
 import { WebhookNotifier } from './webhook-notifier.js';
 import { OAuthServer } from './oauth-server.js';
@@ -93,7 +67,7 @@ import {
   runServiceSelfRepair as runServiceSelfRepairImpl,
 } from './service-self-repair.js';
 import { runWithConcurrency } from './mcp-service-base.js';
-import { SERVICE_IDS } from './service-catalog.js';
+import { SERVICE_CATALOG, SERVICE_IDS } from './service-catalog.js';
 import { ServiceRegistry } from './service-plugin.js';
 import { resolveTaskAgentSettings, SettingsStore } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
@@ -103,6 +77,18 @@ import { TrayManager } from './tray-manager.js';
 import { TunnelManager } from './tunnel-manager.js';
 
 import { getPackageVersion } from './version.js';
+
+/** @typedef {import('../local-browser/service.js').LocalBrowserService} LocalBrowserService */
+/** @typedef {import('../local-folder/service.js').LocalFolderService} LocalFolderService */
+/** @typedef {import('../local-terminal/service.js').LocalTerminalService} LocalTerminalService */
+/** @typedef {import('../local-desktop/service.js').LocalDesktopService} LocalDesktopService */
+/** @typedef {import('../local-desktop/meshcentral-manager.js').MeshCentralManager} MeshCentralManager */
+/** @typedef {import('../local-download/service.js').LocalDownloadService} LocalDownloadService */
+/** @typedef {import('../local-download/mdm-manager.js').MdmManager} MdmManager */
+/** @typedef {import('../local-connector/service.js').LocalConnectorService} LocalConnectorService */
+/** @typedef {import('../local-db/service.js').LocalDbService} LocalDbService */
+/** @typedef {import('../local-ssh/service.js').LocalSshService} LocalSshService */
+/** @typedef {import('../local-automation/service.js').LocalAutomationService} LocalAutomationService */
 
 const CLI_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'local-mcp.js');
 const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -711,62 +697,10 @@ export class LocalBrowserMcpOrchestrator {
     });
 
     const initialSettings = this.settingsStore.get();
-    this.browserService = new LocalBrowserService({
-      playwright: this.playwright,
-      proxy: this.proxy,
-      getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
-      enabled: initialSettings.services.browser.enabled,
-      trayEnabled: initialSettings.services.browser.trayEnabled,
-      isReadOnly: () =>
-        Boolean(
-          this.settingsStore.getReadOnly().services?.browser?.readOnly || this.settingsStore.getReadOnly().readOnlyMode
-        ),
-      onQuickRestart: () => {
-        this.rateLimiter.clearAll();
-        this.approvalQueue.rejectAll('Service quick restart.');
-      },
-      onFullRestart: () => this.playwright.restart(),
-    });
-    this.folderService = new LocalFolderService({
-      enabled: initialSettings.services.folder.enabled,
-      trayEnabled: initialSettings.services.folder.trayEnabled,
-      readOnly: initialSettings.services.folder.readOnly,
-      secretGuardEnabled: initialSettings.services.folder.secretGuardEnabled,
-      requireWriteApproval: Boolean(initialSettings.services.folder.requireWriteApproval),
-      shellEnabled: initialSettings.services.folder.shellEnabled,
-      approvalQueue: this.approvalQueue,
-      approvalTimeoutMs: initialSettings.approvalTimeoutMs,
-      disabledTools: initialSettings.services.folder.disabledTools,
-      auditLog: this.auditLog,
-      llmRouter: this.llmRouter,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'folder'),
-      getSemanticSearchSettings: () =>
-        this.settingsStore.getReadOnly().services.folder.semanticSearch ?? {
-          enabled: true,
-          embeddingsMode: 'none',
-          embeddingModel: '',
-          maxChunksPerFile: 200,
-        },
-      semanticIndexCacheDir: path.join(this.config.dataDir, 'cache', 'folder-index'),
-      snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
-      addPreset: async (preset) => {
-        this.folderService.presets.push(preset);
-        await this._persistFolderSettings();
-        this._scheduleStateBroadcast();
-      },
-      onJobComplete: (job) => {
-        const exitLabel = job.exitCode === 0 ? 'succeeded' : `exited with code ${job.exitCode ?? 'unknown'}`;
-        this.webhookNotifier.notify(
-          'job_completed',
-          `job_${job.id}`,
-          `Background Job Finished (${job.mountName})`,
-          `Job ${job.id} (${job.command.slice(0, 120)}) ${exitLabel}.`
-        );
-        this._scheduleStateBroadcast();
-      },
-    });
+    /** @type {LocalBrowserService} */
+    this.browserService = /** @type {any} */ (null);
+    /** @type {LocalFolderService} */
+    this.folderService = /** @type {any} */ (null);
     this.elevatedHelper = new ElevatedHelper();
     this.elevatedHelper.on('stopped', () => {
       let changed = false;
@@ -784,114 +718,30 @@ export class LocalBrowserMcpOrchestrator {
         this._scheduleStateBroadcast();
       }
     });
-    this.terminalService = new LocalTerminalService({
-      enabled: initialSettings.services.terminal.enabled,
-      trayEnabled: initialSettings.services.terminal.trayEnabled,
-      readOnly: initialSettings.services.terminal.readOnly,
-      approvalRequired: initialSettings.services.terminal.approvalRequired,
-      allowElevated: false,
-      persistSessionsAcrossRestarts: Boolean(initialSettings.services.terminal.persistSessionsAcrossRestarts),
-      dataDir: this.config.dataDir,
-      elevatedHelper: this.elevatedHelper,
-      maxSessions: initialSettings.services.terminal.maxSessions,
-      idleTimeoutMs: initialSettings.services.terminal.idleTimeoutMs,
-      allowedShells: initialSettings.services.terminal.allowedShells,
-      presets: (initialSettings.services.terminal.presets ?? []).map((p, idx) => ({
-        id: `preset_${idx}_${p.name}`,
-        name: p.name,
-        command: p.command,
-        args: [...(p.args ?? [])],
-      })),
-      addPreset: async (preset) => {
-        this.terminalService.presets.push(preset);
-        await this.settingsStore.update({
-          services: /** @type {any} */ ({
-            terminal: {
-              presets: this.terminalService.presets.map((p) => ({
-                name: p.name,
-                command: p.command,
-                args: [...(p.args ?? [])],
-              })),
-            },
-          }),
-        });
-        this.gateway.getUnifiedMcp().notifyToolsListChanged();
-        this._scheduleStateBroadcast();
-      },
-      disabledTools: initialSettings.services.terminal.disabledTools,
-      auditLog: this.auditLog,
-      approvalQueue: this.approvalQueue,
-      llmRouter: this.llmRouter,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'terminal'),
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-    });
-    this.meshcentral =
-      options.meshcentralManager ??
-      new MeshCentralManager({
-        baseDir: this.config.meshcentralDir,
-        settings: initialSettings.services.desktop.meshcentral,
-        tailscaleBin: this.config.tailscaleBin,
-        log: (line) => this._log(`[meshcentral] ${line}`),
-      });
-    this.desktopService = new LocalDesktopService({
-      enabled: initialSettings.services.desktop.enabled,
-      trayEnabled: initialSettings.services.desktop.trayEnabled,
-      readOnly: initialSettings.services.desktop.readOnly,
-      allowScreenCapture: initialSettings.services.desktop.allowScreenCapture,
-      allowClipboardWrite: initialSettings.services.desktop.allowClipboardWrite,
-      allowDesktopInput: initialSettings.services.desktop.allowDesktopInput,
-      allowElevated: false,
-      hudOverlayEnabled: initialSettings.services.desktop.hudOverlayEnabled,
-      cornerFailsafeEnabled: initialSettings.services.desktop.cornerFailsafeEnabled,
-      escapeKillSwitchEnabled: initialSettings.services.desktop.escapeKillSwitchEnabled,
-      blockAltF4: initialSettings.services.desktop.blockAltF4,
-      maxInputActionsPerMinute: initialSettings.services.desktop.maxInputActionsPerMinute,
-      elevatedHelper: this.elevatedHelper,
-      maxImageWidth: initialSettings.services.desktop.maxImageWidth,
-      imageQuality: initialSettings.services.desktop.imageQuality,
-      disabledTools: initialSettings.services.desktop.disabledTools,
-      auditLog: this.auditLog,
-      approvalQueue: this.approvalQueue,
-      screenshotGallery: this.screenshotGallery,
-      llmRouter: this.llmRouter,
-      meshcentralManager: this.meshcentral,
-      getMeshCentralSettings: () => this.settingsStore.getReadOnly().services.desktop.meshcentral,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'desktop'),
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-    });
-    this.mdmManager =
-      options.mdmManager ??
-      new MdmManager({
-        binDir: this.config.mdmBinDir,
-        dataDir: path.join(this.config.downloadDir, 'data'),
-        settings: initialSettings.services.download,
-        log: (line) => this._log(`[download] ${line}`),
-      });
+    /** @type {LocalTerminalService} */
+    this.terminalService = /** @type {any} */ (null);
+    /** @type {MeshCentralManager | null} */
+    this._meshcentralManagerOption = options.meshcentralManager ?? null;
+    /** @type {MeshCentralManager} */
+    this.meshcentral = /** @type {any} */ (options.meshcentralManager ?? null);
+    /** @type {Promise<MeshCentralManager> | null} */
+    this._meshcentralLoadPromise = null;
+    /** @type {LocalDesktopService} */
+    this.desktopService = /** @type {any} */ (null);
+    /** @type {MdmManager | null} */
+    this._mdmManagerOption = options.mdmManager ?? null;
+    /** @type {MdmManager} */
+    this.mdmManager = /** @type {any} */ (options.mdmManager ?? null);
+    /** @type {Promise<MdmManager> | null} */
+    this._mdmLoadPromise = null;
     /** @type {Promise<Record<string, unknown>> | null} */
     this._mdmInstallPromise = null;
     /** @type {Promise<unknown> | null} */
     this._downloadOpPromise = null;
     /** @type {Promise<unknown> | null} */
     this._desktopOpPromise = null;
-    this.downloadService = new LocalDownloadService({
-      enabled: initialSettings.services.download.enabled,
-      trayEnabled: initialSettings.services.download.trayEnabled,
-      readOnly: initialSettings.services.download.readOnly,
-      disabledTools: initialSettings.services.download.disabledTools,
-      auditLog: this.auditLog,
-      approvalQueue: this.approvalQueue,
-      llmRouter: this.llmRouter,
-      mdmManager: this.mdmManager,
-      getDownloadSettings: () => this.settingsStore.getReadOnly().services.download,
-      schedule: initialSettings.services.download.schedule ?? undefined,
-      onScheduleChange: (schedule) => {
-        this.settingsStore.update({
-          services: { download: { ...this.settingsStore.getReadOnly().services.download, schedule } },
-        });
-      },
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'download'),
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-    });
+    /** @type {LocalDownloadService} */
+    this.downloadService = /** @type {any} */ (null);
     /** @type {AuthCooldownTracker} */
     this.authCooldown = new AuthCooldownTracker({
       cooldownMs: initialSettings.authCooldownMs,
@@ -911,175 +761,16 @@ export class LocalBrowserMcpOrchestrator {
         });
       },
     });
-
     /** @type {LocalConnectorService} */
-    this.connectorService = new LocalConnectorService({
-      enabled: initialSettings.services.connector.enabled,
-      authCooldown: this.authCooldown,
-      trayEnabled: initialSettings.services.connector.trayEnabled,
-      readOnly: initialSettings.services.connector.readOnly,
-      disabledTools: initialSettings.services.connector.disabledTools,
-      auditLog: this.auditLog,
-      auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
-      getAuditStore: () => /** @type {any} */ (this.auditLog)._store ?? null,
-      approvalQueue: this.approvalQueue,
-      llmRouter: this.llmRouter,
-      settingsStore: this.settingsStore,
-      getConnectorSettings: () => this.settingsStore.getReadOnly().services.connector,
-      getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'connector'),
-      getBlockedLocalPorts: () => {
-        /** @type {number[]} */
-        const ports = [
-          this.gateway?.port || this.config.proxyPort,
-          this.dashboard?.getPort() || this.config.dashboardPort,
-          this.config.playwrightPort,
-          this.meshcentral?.getSnapshot?.()?.port ||
-            this.settingsStore.get().services.desktop.meshcentral?.port ||
-            4430,
-        ];
-        const mdmIpcPort = this.mdmManager?.getSnapshot?.()?.ipcPort;
-        if (typeof mdmIpcPort === 'number' && mdmIpcPort > 0) ports.push(mdmIpcPort);
-        return ports.filter((/** @type {number} */ p) => typeof p === 'number' && p > 0);
-      },
-      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
-      folderMountResolver: {
-        resolvePath: (input) => this.folderService.mounts.resolvePath(input),
-        isFolderReadOnly: () => Boolean(this.folderService.readOnly || this.settingsStore.getReadOnly().readOnlyMode),
-        isSecretGuardEnabled: () => Boolean(this.folderService.secretGuardEnabled),
-      },
-    });
-    this.registry.register(this.browserService);
-    this.registry.register(this.folderService);
-    this.registry.register(this.terminalService);
-    this.registry.register(this.desktopService);
-    this.registry.register(this.downloadService);
+    this.connectorService = /** @type {any} */ (null);
     /** @type {LocalDbService} */
-    this.dbService = new LocalDbService({
-      enabled: initialSettings.services.db.enabled,
-      authCooldown: this.authCooldown,
-      trayEnabled: initialSettings.services.db.trayEnabled,
-      readOnly: initialSettings.services.db.readOnly,
-      disabledTools: initialSettings.services.db.disabledTools,
-      auditLog: this.auditLog,
-      approvalQueue: this.approvalQueue,
-      settingsStore: this.settingsStore,
-      getDbSettings: () => this.settingsStore.getReadOnly().services.db,
-      getFolderMounts: () => this.folderService.mounts,
-      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.getReadOnly().readOnlyMode,
-      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
-      onStatusChanged: () => {
-        if (!this._stopping) {
-          this.dashboard?.broadcastEvent('db_status', this.dbService.getStatus());
-        }
-      },
-    });
-    this.registry.register(this.connectorService);
-    this.registry.register(this.dbService);
-
-    const initialSshCfg = /** @type {any} */ (initialSettings.services)?.ssh || {};
+    this.dbService = /** @type {any} */ (null);
     /** @type {LocalSshService} */
-    this.sshService = new LocalSshService({
-      enabled: Boolean(initialSshCfg.enabled),
-      authCooldown: this.authCooldown,
-      trayEnabled: Boolean(initialSshCfg.trayEnabled),
-      readOnly: Boolean(initialSshCfg.readOnly),
-      disabledTools: Array.isArray(initialSshCfg.disabledTools) ? initialSshCfg.disabledTools : [],
-      auditLog: this.auditLog,
-      approvalQueue: this.approvalQueue,
-      settingsStore: this.settingsStore,
-      getFolderMounts: () => this.folderService.mounts,
-      getFolderReadOnly: () => this.folderService.readOnly || this.settingsStore.getReadOnly().readOnlyMode,
-      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
-      onStatusChanged: () => {
-        if (!this._stopping) {
-          this.dashboard?.broadcastEvent('ssh_status', this.sshService.getStatus());
-        }
-      },
-    });
-    this.registry.register(this.sshService);
-
+    this.sshService = /** @type {any} */ (null);
     /** @type {LocalAutomationService} */
-    this.automationService = new LocalAutomationService({
-      enabled: initialSettings.services.automation.enabled,
-      trayEnabled: initialSettings.services.automation.trayEnabled,
-      readOnly: initialSettings.services.automation.readOnly,
-      disabledTools: initialSettings.services.automation.disabledTools,
-      dataDir: this.config.dataDir,
-      auditLog: this.auditLog,
-      auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
-      getAuditStore: () => /** @type {any} */ (this.auditLog)._store ?? null,
-      approvalQueue: this.approvalQueue,
-      webhookNotifier: this.webhookNotifier,
-      settingsStore: this.settingsStore,
-      getAutomationSettings: () => this.settingsStore.getReadOnly().services.automation,
-      getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
-      isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
-      isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
-      isServiceReadOnly: (svcId) => {
-        if (!svcId) return false;
-        const target = this.registry.get(svcId);
-        return Boolean(target && 'readOnly' in target && /** @type {any} */ (target).readOnly);
-      },
-      inspectTool: (svcId, toolName) => {
-        const target = this.registry.get(svcId);
-        if (!target || typeof (/** @type {any} */ (target).listRegisteredTools) !== 'function') return null;
-        const list = /** @type {Array<{ name: string, readOnlyAllowed?: boolean, requiredScope?: string }>} */ (
-          /** @type {any} */ (target).listRegisteredTools()
-        );
-        const found = list.find((t) => t.name === toolName);
-        if (!found) return null;
-        const isFed = toolName.startsWith('mcp_');
-        return {
-          isReadOnly: !isFed && Boolean(found.readOnlyAllowed),
-          requiredScope: found.requiredScope || `${svcId}:${found.readOnlyAllowed ? 'read' : 'write'}`,
-          isFederatedUntrusted: isFed,
-        };
-      },
-      dispatchTool: async (service, tool, args, ctx) => {
-        const target = /** @type {any} */ (this.registry.get(service));
-        if (!target) throw new Error(`Target service "${service}" is not registered.`);
-        if (!target.enabled) throw new Error(`Target service "${service}" is disabled.`);
-        const rpcReq = {
-          jsonrpc: '2.0',
-          id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
-          method: 'tools/call',
-          params: { name: tool, arguments: args },
-        };
-        const rpcAuth = {
-          method: /** @type {'token'} */ ('token'),
-          scopes: ctx.scopes,
-          .../** @type {any} */ (ctx.isRemoteClient ? { isRemoteClient: true } : {}),
-        };
-        const invoke = () => {
-          const unified = this.gateway?.getUnifiedMcp?.();
-          if (unified && typeof unified._invokePluginRpc === 'function') {
-            return unified._invokePluginRpc(target, rpcReq, rpcAuth, '127.0.0.1', 'POST', '/automation', {
-              signal: ctx.signal,
-            });
-          }
-          return target._dispatchRpc(rpcReq, rpcAuth, '127.0.0.1', 'POST', '/automation', { signal: ctx.signal });
-        };
-        const rpcRes =
-          ctx.grantToken && verifyWorkflowApprovalGrant(ctx.grantToken, ctx.workflowRunId, ctx.stepId)
-            ? await this.approvalQueue.runWithWorkflowGrant(
-                { runId: ctx.workflowRunId, stepId: ctx.stepId, toolName: tool },
-                invoke
-              )
-            : await invoke();
-        if (rpcRes && typeof rpcRes === 'object' && 'error' in rpcRes && rpcRes.error) {
-          const msg = /** @type {any} */ (rpcRes.error).message || JSON.stringify(rpcRes.error);
-          throw new Error(String(msg));
-        }
-        return /** @type {any} */ (rpcRes)?.result ?? rpcRes;
-      },
-    });
-    this.registry.register(this.automationService);
+    this.automationService = /** @type {any} */ (null);
+    /** @type {Map<string, Promise<import('./service-plugin.js').McpServicePlugin>>} */
+    this._serviceLoadPromises = new Map();
 
     /** @type {GatewayServer} */
     this.gateway = new GatewayServer({
@@ -1090,7 +781,10 @@ export class LocalBrowserMcpOrchestrator {
       oauth: this.oauthServer,
       rateLimiter: this.rateLimiter,
       auditLog: this.auditLog,
-      getExtraRedactSecrets: () => [...this.connectorService.getRedactSecrets(), ...this.dbService.getRedactSecrets()],
+      getExtraRedactSecrets: () => [
+        ...(this.connectorService?.getRedactSecrets() ?? []),
+        ...(this.dbService?.getRedactSecrets() ?? []),
+      ],
       isPaused: () => this.proxy.isPaused(),
       getPublicBaseUrl: () => this._getPublicBaseUrl(),
       isOpenApiEnabled: (serviceId) => {
@@ -1117,7 +811,7 @@ export class LocalBrowserMcpOrchestrator {
             blockInternalUrls: Boolean(s.blockInternalUrls),
             approvalTimeoutMs: s.approvalTimeoutMs,
             dashboardUrl: `http://127.0.0.1:${dashPort}`,
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             pendingApprovals: this.approvalQueue.getPending(),
             approvalGrants: this.approvalQueue.listGrants(),
           };
@@ -1152,7 +846,7 @@ export class LocalBrowserMcpOrchestrator {
             humanizeMode: s.humanizeMode,
             blockInternalUrls: Boolean(s.blockInternalUrls),
             approvalTimeoutMs: s.approvalTimeoutMs,
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
           };
         },
         setServiceEnabled: async (serviceId, enabled) => {
@@ -1286,7 +980,7 @@ export class LocalBrowserMcpOrchestrator {
           const flatUrls = this._buildServiceUrls(activeSecret);
           return {
             settings: s,
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             tunnel: this.tunnelManager.getStatus(),
             linkMode: s.linkMode,
             keys: this.keyringStore.listPublicKeys(),
@@ -1313,7 +1007,7 @@ export class LocalBrowserMcpOrchestrator {
           const allUrls = this._buildServiceUrls(activeSecret);
           await this.folderService._beforeListTools();
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             mounts: this.folderService.mounts.listMounts(),
             snapshots: this.folderService.snapshots.list(),
             presets: this.folderService.presets,
@@ -1356,7 +1050,7 @@ export class LocalBrowserMcpOrchestrator {
           const allUrls = this._buildServiceUrls(activeSecret);
           await this.terminalService._beforeListTools();
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             sessions: this.terminalService.pty.listSessions(),
             readOnly: this.terminalService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
@@ -1536,7 +1230,7 @@ export class LocalBrowserMcpOrchestrator {
           const allUrls = this._buildServiceUrls(activeSecret);
           await this.desktopService._beforeListTools();
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             readOnly: this.desktopService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             allowScreenCapture: this.desktopService.allowScreenCapture,
@@ -1570,7 +1264,9 @@ export class LocalBrowserMcpOrchestrator {
             screenshots: this.screenshotGallery.list('desktop'),
             meshcentral: this.meshcentral.getSnapshot(),
             meshcentralSettings: s.services.desktop.meshcentral,
-            meshcentralCert: inspectMeshCentralWebCert(this.meshcentral.getPaths()),
+            meshcentralCert: (await import('../../scripts/setup-meshcentral.mjs')).inspectMeshCentralWebCert(
+              this.meshcentral.getPaths()
+            ),
             meshcentralLogs: this.meshcentral.getLogs().slice(-100),
             taskAgent: resolveTaskAgentSettings(s, 'desktop'),
             agent: await this.llmRouter.probeAll({ force: false, serviceId: 'desktop' }).catch(() => null),
@@ -1665,6 +1361,7 @@ export class LocalBrowserMcpOrchestrator {
           if (patch.meshcentral && typeof patch.meshcentral === 'object' && !Array.isArray(patch.meshcentral)) {
             const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
             try {
+              const { syncMeshCentralConfigFile } = await import('../../scripts/setup-meshcentral.mjs');
               await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral);
             } catch (syncErr) {
               const syncMsg = syncErr instanceof Error ? syncErr.message : String(syncErr);
@@ -1760,6 +1457,7 @@ export class LocalBrowserMcpOrchestrator {
               nodeId: created.nodeId,
             };
           } catch (err) {
+            const { redactMeshCentralLog } = await import('../local-desktop/meshcentral-manager.js');
             const message = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
               this.meshcentral.getPaths().loginKeyFile,
             ]);
@@ -1801,9 +1499,10 @@ export class LocalBrowserMcpOrchestrator {
               agentEnrolled: snap.agentEnrolled,
               agentOnline: snap.agentOnline,
               meshcentralState: snap.state,
-              error: redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
-                this.meshcentral.getPaths().loginKeyFile,
-              ]),
+              error: (await import('../local-desktop/meshcentral-manager.js')).redactMeshCentralLog(
+                err instanceof Error ? err.message : String(err),
+                [this.meshcentral.getPaths().loginKeyFile]
+              ),
             };
           }
         },
@@ -1849,7 +1548,9 @@ export class LocalBrowserMcpOrchestrator {
               shares: [],
               nodeId: snap.localNodeId,
               meshcentralState: snap.state,
-              error: redactMeshCentralLog(rawMsg, [this.meshcentral.getPaths().loginKeyFile]),
+              error: (await import('../local-desktop/meshcentral-manager.js')).redactMeshCentralLog(rawMsg, [
+                this.meshcentral.getPaths().loginKeyFile,
+              ]),
             };
           }
         },
@@ -1891,6 +1592,7 @@ export class LocalBrowserMcpOrchestrator {
             );
             return { ok: true, statusCode: 200, shareId: res.shareId, nodeId: res.nodeId };
           } catch (err) {
+            const { redactMeshCentralLog } = await import('../local-desktop/meshcentral-manager.js');
             const msg = redactMeshCentralLog(err instanceof Error ? err.message : String(err), [
               this.meshcentral.getPaths().loginKeyFile,
             ]);
@@ -1898,6 +1600,7 @@ export class LocalBrowserMcpOrchestrator {
           }
         },
         getMeshCentralLogs: async ({ limit = 100 } = {}) => {
+          const { redactMeshCentralLog } = await import('../local-desktop/meshcentral-manager.js');
           const snap = this.meshcentral.getSnapshot();
           const keyFile = this.meshcentral.getPaths().loginKeyFile;
           const allLogs = this.meshcentral.getLogs();
@@ -1921,6 +1624,7 @@ export class LocalBrowserMcpOrchestrator {
               error: 'Another Remote Desktop operation is already in progress. Please wait and retry.',
             };
           }
+          const { installLocalMeshAgent } = await import('../local-desktop/meshagent-installer.js');
           const op = installLocalMeshAgent({
             manager: this.meshcentral,
             client: this.desktopService.meshctrl,
@@ -1944,6 +1648,7 @@ export class LocalBrowserMcpOrchestrator {
               error: 'Another Remote Desktop operation is already in progress. Please wait and retry.',
             };
           }
+          const { uninstallLocalMeshAgent } = await import('../local-desktop/meshagent-installer.js');
           const op = uninstallLocalMeshAgent({
             manager: this.meshcentral,
             client: this.desktopService.meshctrl,
@@ -2026,8 +1731,8 @@ export class LocalBrowserMcpOrchestrator {
           const allUrls = this._buildServiceUrls(activeSecret);
           await this.connectorService._beforeListTools();
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
-            navServices: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
+            navServices: this._getServiceStatuses(),
             enabled: this.connectorService.enabled,
             state: this.connectorService.state,
             readOnly: this.connectorService.readOnly || s.readOnlyMode,
@@ -2096,7 +1801,7 @@ export class LocalBrowserMcpOrchestrator {
           const allUrls = this._buildServiceUrls(activeSecret);
           const status = this.dbService.getStatus();
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             status,
             enabled: this.dbService.enabled,
             state: this.dbService.state,
@@ -2145,7 +1850,7 @@ export class LocalBrowserMcpOrchestrator {
           const activeSecret = this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '';
           const allUrls = this._buildServiceUrls(activeSecret);
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             enabled: this.sshService.enabled,
             state: this.sshService.state,
             readOnly: this.sshService.readOnly || s.readOnlyMode,
@@ -2194,10 +1899,12 @@ export class LocalBrowserMcpOrchestrator {
           }
           if (!rawText) throw new Error('No SSH config or Ansible inventory content provided.');
           if (opts.format === 'ansible') {
+            const { parseAnsibleInventory } = await import('../local-ssh/config-importer.js');
             const parsed = parseAnsibleInventory(rawText);
             const res = await this.sshService.hostStore.importHosts(parsed.hosts, parsed.groups);
             return { ...res, warnings: parsed.warnings };
           }
+          const { parseSshConfig } = await import('../local-ssh/config-importer.js');
           const parsed = await parseSshConfig(rawText);
           const res = await this.sshService.hostStore.importHosts(parsed.hosts);
           return { ...res, warnings: parsed.warnings };
@@ -2269,6 +1976,7 @@ export class LocalBrowserMcpOrchestrator {
           const store = this.automationService.getWorkflowStore();
           const runner = this.automationService.getWorkflowRunner();
           const scheduler = this.automationService.getScheduler();
+          const { serializeWorkflowDocument } = await import('../local-automation/schema.js');
           const workflows = store.list().map((wf) => {
             const analysis = runner.analyzeWorkflow(wf);
             return {
@@ -2286,7 +1994,7 @@ export class LocalBrowserMcpOrchestrator {
             };
           });
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             status,
             enabled: this.automationService.enabled,
             state: this.automationService.state,
@@ -2538,7 +2246,7 @@ export class LocalBrowserMcpOrchestrator {
               .catch(() => liveList);
           }
           return {
-            services: this.registry.list().map((svc) => svc.getStatus()),
+            services: this._getServiceStatuses(),
             readOnly: this.downloadService.readOnly || s.readOnlyMode,
             globalReadOnly: s.readOnlyMode,
             enableOpenApi: Boolean(s.services?.download?.enableOpenApi),
@@ -2559,10 +2267,13 @@ export class LocalBrowserMcpOrchestrator {
             mdm: mdmSnap,
             downloads:
               s.services.download.redactUrlsInAudit !== false
-                ? liveList.downloads.map((d) => ({
-                    ...d,
-                    url: d.url ? sanitizeUrlForAudit(String(d.url)) : d.url,
-                  }))
+                ? await (async () => {
+                    const { sanitizeUrlForAudit } = await import('../local-download/policy.js');
+                    return liveList.downloads.map((d) => ({
+                      ...d,
+                      url: d.url ? sanitizeUrlForAudit(String(d.url)) : d.url,
+                    }));
+                  })()
                 : liveList.downloads,
             speed: liveList.speed,
             queues: liveList.queues,
@@ -2771,6 +2482,7 @@ export class LocalBrowserMcpOrchestrator {
             await this.mdmManager.stop().catch(() => {});
             this.mdmManager.setInstalling(true);
             try {
+              const { installMdmPortable } = await import('../local-download/mdm-installer.js');
               const res = await installMdmPortable({
                 binDir: this.config.mdmBinDir,
                 ...(typeof version === 'string' && version.trim() ? { version: version.trim() } : {}),
@@ -2801,6 +2513,7 @@ export class LocalBrowserMcpOrchestrator {
           if (!snap.installed || !snap.appBin) {
             return { ok: false, statusCode: 404, error: 'Mister Download Manager is not installed yet.' };
           }
+          const { runMdmSelfCheck } = await import('../local-download/mdm-installer.js');
           const res = await runMdmSelfCheck(snap.appBin);
           return { ok: res.headlessReady, statusCode: 200, selfCheck: res };
         },
@@ -2836,6 +2549,7 @@ export class LocalBrowserMcpOrchestrator {
           }
         },
         getMdmLogs: async ({ limit = 100 } = {}) => {
+          const { redactMdmLog } = await import('../local-download/mdm-manager.js');
           const snap = this.mdmManager.getSnapshot();
           const all = this.mdmManager.getLogs();
           const sliced = all.slice(-limit).map((entry) => ({
@@ -2849,9 +2563,11 @@ export class LocalBrowserMcpOrchestrator {
           if (!isLoopback) {
             return { ok: false, statusCode: 403, error: 'Native folder picker is only available from loopback.' };
           }
+          const { pickFolderNative } = await import('../local-folder/folder-picker.js');
           const chosen = await pickFolderNative();
           if (!chosen) return { ok: true, cancelled: true };
           const dl = this.settingsStore.get().services.download;
+          const { resolveAllowedDownloadDir } = await import('../local-download/policy.js');
           const dirCheck = resolveAllowedDownloadDir(chosen, { ...dl, defaultDownloadDir: chosen });
           if (!dirCheck.ok) {
             return { ok: false, statusCode: 400, error: dirCheck.reason };
@@ -2872,6 +2588,8 @@ export class LocalBrowserMcpOrchestrator {
           if (snap.state !== 'running') {
             return { ok: false, statusCode: 503, error: `MDM sidecar is not running (state: ${snap.state}).` };
           }
+          const { validateDownloadUrl, resolveAllowedDownloadDir, validateDownloadFilename } =
+            await import('../local-download/policy.js');
           const urlCheck = await validateDownloadUrl(String(url ?? ''), dl, {
             resolveRedirects: dl.blockInternalUrls !== false,
           });
@@ -2906,6 +2624,7 @@ export class LocalBrowserMcpOrchestrator {
                 };
               }
             }
+            const { checkMinFreeDisk } = await import('../local-download/policy.js');
             const diskCheck = checkMinFreeDisk(freeBytes ?? -1, dl);
             if (!diskCheck.ok) {
               return { ok: false, statusCode: 400, error: diskCheck.reason };
@@ -3080,14 +2799,14 @@ export class LocalBrowserMcpOrchestrator {
             await this.elevatedHelper.onGlobalReadOnly();
           }
           if (typeof patch.readOnlyMode === 'boolean') {
-            this.folderService.notifyToolsListChanged();
-            this.terminalService.notifyToolsListChanged();
-            this.desktopService.notifyToolsListChanged();
-            this.downloadService.notifyToolsListChanged();
-            this.connectorService.notifyToolsListChanged();
-            this.dbService.notifyToolsListChanged();
-            this.automationService.notifyToolsListChanged();
-            this.sshService.notifyToolsListChanged();
+            this.folderService?.notifyToolsListChanged();
+            this.terminalService?.notifyToolsListChanged();
+            this.desktopService?.notifyToolsListChanged();
+            this.downloadService?.notifyToolsListChanged();
+            this.connectorService?.notifyToolsListChanged();
+            this.dbService?.notifyToolsListChanged();
+            this.automationService?.notifyToolsListChanged();
+            this.sshService?.notifyToolsListChanged();
             this.gateway.getUnifiedMcp().notifyToolsListChanged();
           }
           this.notifier.setEnabled(updated.notifyEnabled);
@@ -3107,25 +2826,26 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         setServiceEnabled: async (serviceId, enabled) => {
-          const svc = this.registry.get(serviceId);
-          if (!svc) {
+          const isKnownCatalogService = SERVICE_IDS.includes(
+            /** @type {import('./service-catalog.js').ServiceId} */ (serviceId)
+          );
+          let svc = this.registry.get(serviceId);
+          if (!svc && !isKnownCatalogService) {
             const err = new Error(`Unknown service "${serviceId}".`);
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
           if (
             serviceId === 'download' &&
-            (this._mdmInstallPromise || this.mdmManager.getSnapshot().state === 'installing')
+            (this._mdmInstallPromise || this.mdmManager?.getSnapshot().state === 'installing')
           ) {
             const err = new Error('MDM installation is currently in progress; try again once install completes.');
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 409;
             throw err;
           }
-          const prevEnabled = Boolean(/** @type {{ enabled?: boolean }} */ (svc).enabled);
-          /** @type {{ enabled?: boolean }} */ (svc).enabled = enabled;
           const setServiceFlag = (/** @type {Record<string, any>} */ cur, /** @type {boolean} */ value) => {
             if (
-              SERVICE_IDS.includes(/** @type {import('./service-catalog.js').ServiceId} */ (serviceId)) &&
+              isKnownCatalogService &&
               Object.hasOwn(cur, serviceId) &&
               cur[serviceId] &&
               typeof cur[serviceId] === 'object'
@@ -3133,10 +2853,23 @@ export class LocalBrowserMcpOrchestrator {
               cur[serviceId].enabled = value;
             }
           };
+          if (!enabled && !svc) {
+            await this._updateServicesSettings((cur) => {
+              setServiceFlag(cur, false);
+            });
+            const status = this._getServiceStatuses().find((s) => s.id === serviceId) ?? null;
+            return { id: serviceId, enabled: false, status };
+          }
+          if (enabled && !svc) {
+            svc = await this.ensureService(/** @type {import('./service-catalog.js').ServiceId} */ (serviceId));
+          }
+          const targetSvc = /** @type {import('./service-plugin.js').McpServicePlugin} */ (svc);
+          const prevEnabled = Boolean(/** @type {{ enabled?: boolean }} */ (targetSvc).enabled);
+          /** @type {{ enabled?: boolean }} */ (targetSvc).enabled = enabled;
           await this._updateServicesSettings((cur) => {
             setServiceFlag(cur, enabled);
           });
-          if (serviceId === 'download') {
+          if (serviceId === 'download' && this.mdmManager) {
             this.mdmManager.updateSettings(this.settingsStore.get().services.download);
           }
           try {
@@ -3144,24 +2877,24 @@ export class LocalBrowserMcpOrchestrator {
               if (serviceId === 'browser' && this.playwright.getSnapshot().status === 'stopped') {
                 await this.playwright.start();
               }
-              await svc.start();
+              await targetSvc.start();
             } else {
               this.approvalQueue.revokeAllGrants(`Service "${serviceId}" disabled.`);
-              await svc.stop();
+              await targetSvc.stop();
             }
           } catch (err) {
-            /** @type {{ enabled?: boolean }} */ (svc).enabled = prevEnabled;
+            /** @type {{ enabled?: boolean }} */ (targetSvc).enabled = prevEnabled;
             await this._updateServicesSettings((cur) => {
               setServiceFlag(cur, prevEnabled);
             }).catch(() => null);
-            if (serviceId === 'download') {
+            if (serviceId === 'download' && this.mdmManager) {
               this.mdmManager.updateSettings(this.settingsStore.get().services.download);
             }
             throw err;
           }
           this.gateway.getUnifiedMcp().clearBridgeSessions();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
-          return { id: serviceId, enabled, status: svc.getStatus() };
+          return { id: serviceId, enabled, status: targetSvc.getStatus() };
         },
         restartService: async (serviceId, mode) => {
           const svc = this.registry.get(serviceId);
@@ -3420,6 +3153,7 @@ export class LocalBrowserMcpOrchestrator {
           }
         },
         pickFolderMount: async () => {
+          const { pickFolderNative } = await import('../local-folder/folder-picker.js');
           const chosen = await pickFolderNative();
           if (!chosen) return { cancelled: true };
           try {
@@ -3622,6 +3356,7 @@ export class LocalBrowserMcpOrchestrator {
             /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
             throw err;
           }
+          const { suggestPresetsForMount } = await import('../local-folder/tools/preset-shell-tools.js');
           return { suggestions: await suggestPresetsForMount(m.rootPath) };
         },
         stopFolderJob: async (jobId) => {
@@ -3771,26 +3506,12 @@ export class LocalBrowserMcpOrchestrator {
     this.playwright.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
       this.notifier.notify('pw_restart', 'Playwright MCP Crashed', `Auto-restarting (attempt #${info.attempt})...`);
     });
-    this.meshcentral.on('state', (/** @type {unknown} */ snapshot) => {
-      this.dashboard?.broadcastEvent('meshcentral_status', snapshot ?? this.meshcentral.getSnapshot());
-      this._scheduleStateBroadcast();
-      if (this._startedAt && !this._stopping) {
-        void this._writeStateFile().catch(() => {});
-      }
-    });
-    this.meshcentral.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
-      this.notifier.notify('mc_restart', 'MeshCentral Crashed', `Auto-restarting (attempt #${info.attempt})...`);
-    });
-    this.mdmManager.on('state', () => {
-      this._syncTray();
-      this._scheduleStateBroadcast();
-      if (this._startedAt && !this._stopping) {
-        void this._writeStateFile().catch(() => {});
-      }
-    });
-    this.mdmManager.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
-      this.notifier.notify('mdm_restart', 'Download Sidecar Crashed', `Auto-restarting (attempt #${info.attempt})...`);
-    });
+    if (this.meshcentral) {
+      this._bindMeshCentralListeners(this.meshcentral);
+    }
+    if (this.mdmManager) {
+      this._bindMdmListeners(this.mdmManager);
+    }
     this.approvalQueue.on('requested', (/** @type {import('./approval-queue.js').PendingApprovalSnapshot} */ item) => {
       this.notifier.notify(
         `approval_${item.id}`,
@@ -3947,189 +3668,216 @@ export class LocalBrowserMcpOrchestrator {
 
     if (updated.readOnlyMode) {
       this.approvalQueue.revokeAllGrants('Global Read-Only mode enabled.');
-      await this.desktopService.inputAdapter.abortAll().catch(() => {});
-      this.desktopService.hudController.stop();
+      await this.desktopService?.inputAdapter?.abortAll?.().catch(() => {});
+      this.desktopService?.hudController?.stop?.();
       await this.elevatedHelper.onGlobalReadOnly();
     }
 
     if ('services' in patchObj && patchObj.services && typeof patchObj.services === 'object') {
       const svcPatch = /** @type {Record<string, unknown>} */ (patchObj.services);
 
-      this.browserService.enabled = updated.services.browser.enabled;
-      this.browserService.trayEnabled = updated.services.browser.trayEnabled;
-      if (updated.services.browser.enabled && this.browserService.getStatus().state !== 'running') {
-        await this.browserService.start().catch(() => {});
-      } else if (!updated.services.browser.enabled && this.browserService.getStatus().state === 'running') {
-        await this.browserService.stop().catch(() => {});
+      if (updated.services.browser.enabled && !this.browserService) {
+        await this.ensureService('browser');
       }
-
-      this.folderService.enabled = updated.services.folder.enabled;
-      this.folderService.trayEnabled = updated.services.folder.trayEnabled;
-      this.folderService.readOnly = updated.services.folder.readOnly;
-      if (this.folderService.secretGuardEnabled !== updated.services.folder.secretGuardEnabled) {
-        this.folderService.secretGuardEnabled = updated.services.folder.secretGuardEnabled;
-        this.folderService.mountWatcher.invalidateMount();
-      }
-      this.folderService.shellEnabled = updated.services.folder.shellEnabled;
-      this.folderService.disabledTools = new Set(updated.services.folder.disabledTools);
-
-      const folderPatch =
-        svcPatch.folder && typeof svcPatch.folder === 'object'
-          ? /** @type {Record<string, unknown>} */ (svcPatch.folder)
-          : null;
-      if (folderPatch && Array.isArray(folderPatch.mounts)) {
-        /** @type {import('./settings-store.js').FolderMountSetting[]} */
-        const validMounts = [];
-        for (const m of updated.services.folder.mounts) {
-          const check = validateMountPathSafety(m.path);
-          if (!check.safe) {
-            this._log(`[folder] Skipped unsafe imported mount path: ${check.reason || m.path}`);
-            continue;
-          }
-          try {
-            if (statSync(check.resolvedPath).isDirectory()) {
-              validMounts.push(m);
-            }
-          } catch {
-            // Skip missing mount path during import.
-          }
+      if (this.browserService) {
+        this.browserService.enabled = updated.services.browser.enabled;
+        this.browserService.trayEnabled = updated.services.browser.trayEnabled;
+        if (updated.services.browser.enabled && this.browserService.getStatus().state !== 'running') {
+          await this.browserService.start().catch(() => {});
+        } else if (!updated.services.browser.enabled && this.browserService.getStatus().state === 'running') {
+          await this.browserService.stop().catch(() => {});
         }
-        if (validMounts.length > 0 || updated.services.folder.mounts.length === 0) {
-          for (const existing of this.folderService.mounts.listMounts()) {
-            this.folderService.mounts.removeMount(existing.name);
-          }
-          for (const m of validMounts) {
+      }
+
+      if (updated.services.folder.enabled && !this.folderService) {
+        await this.ensureService('folder');
+      }
+      if (this.folderService) {
+        this.folderService.enabled = updated.services.folder.enabled;
+        this.folderService.trayEnabled = updated.services.folder.trayEnabled;
+        this.folderService.readOnly = updated.services.folder.readOnly;
+        if (this.folderService.secretGuardEnabled !== updated.services.folder.secretGuardEnabled) {
+          this.folderService.secretGuardEnabled = updated.services.folder.secretGuardEnabled;
+          this.folderService.mountWatcher.invalidateMount();
+        }
+        this.folderService.shellEnabled = updated.services.folder.shellEnabled;
+        this.folderService.disabledTools = new Set(updated.services.folder.disabledTools);
+
+        const folderPatch =
+          svcPatch.folder && typeof svcPatch.folder === 'object'
+            ? /** @type {Record<string, unknown>} */ (svcPatch.folder)
+            : null;
+        if (folderPatch && Array.isArray(folderPatch.mounts)) {
+          /** @type {import('./settings-store.js').FolderMountSetting[]} */
+          const validMounts = [];
+          for (const m of updated.services.folder.mounts) {
+            const check = validateMountPathSafety(m.path);
+            if (!check.safe) {
+              this._log(`[folder] Skipped unsafe imported mount path: ${check.reason || m.path}`);
+              continue;
+            }
             try {
-              this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
+              if (statSync(check.resolvedPath).isDirectory()) {
+                validMounts.push(m);
+              }
             } catch {
-              // Skip missing or invalid mount path during import.
+              // Skip missing mount path during import.
             }
           }
-        } else {
-          this._log('[folder] Imported mounts had no valid directories; keeping existing mounts.');
+          if (validMounts.length > 0 || updated.services.folder.mounts.length === 0) {
+            for (const existing of this.folderService.mounts.listMounts()) {
+              this.folderService.mounts.removeMount(existing.name);
+            }
+            for (const m of validMounts) {
+              try {
+                this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
+              } catch {
+                // Skip missing or invalid mount path during import.
+              }
+            }
+          } else {
+            this._log('[folder] Imported mounts had no valid directories; keeping existing mounts.');
+          }
+          await this._persistFolderSettings();
         }
-        await this._persistFolderSettings();
+        if (folderPatch && Array.isArray(folderPatch.presets)) {
+          this.folderService.presets = updated.services.folder.presets.map((p, idx) => ({
+            id: `preset_${idx}_${p.name}`,
+            name: p.name,
+            command: p.command,
+            args: p.args,
+            mount: p.mountName ?? null,
+          }));
+        }
+        if (updated.services.folder.enabled && this.folderService.getStatus().state !== 'running') {
+          await this.folderService.start().catch(() => {});
+        } else if (!updated.services.folder.enabled && this.folderService.getStatus().state === 'running') {
+          await this.folderService.stop().catch(() => {});
+        }
+        this.folderService.notifyToolsListChanged();
       }
-      if (folderPatch && Array.isArray(folderPatch.presets)) {
-        this.folderService.presets = updated.services.folder.presets.map((p, idx) => ({
-          id: `preset_${idx}_${p.name}`,
-          name: p.name,
-          command: p.command,
-          args: p.args,
-          mount: p.mountName ?? null,
-        }));
-      }
-      if (updated.services.folder.enabled && this.folderService.getStatus().state !== 'running') {
-        await this.folderService.start().catch(() => {});
-      } else if (!updated.services.folder.enabled && this.folderService.getStatus().state === 'running') {
-        await this.folderService.stop().catch(() => {});
-      }
-      this.folderService.notifyToolsListChanged();
 
-      this.terminalService.enabled = updated.services.terminal.enabled;
-      this.terminalService.trayEnabled = updated.services.terminal.trayEnabled;
-      this.terminalService.readOnly = updated.services.terminal.readOnly;
-      this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
-      if (!updated.services.terminal.allowElevated && this.terminalService.allowElevated) {
-        this.terminalService.allowElevated = false;
-        await this.terminalService.pty.killElevatedSessions().catch(() => {});
-        await this.elevatedHelper.disableForService('terminal').catch((err) => {
-          this._log(
-            `[elevated] Failed to disable terminal elevation: ${err instanceof Error ? err.message : String(err)}`
-          );
-        });
+      if (updated.services.terminal.enabled && !this.terminalService) {
+        await this.ensureService('terminal');
       }
-      this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
-      const terminalPatch =
-        svcPatch.terminal && typeof svcPatch.terminal === 'object'
-          ? /** @type {Record<string, unknown>} */ (svcPatch.terminal)
-          : null;
-      if (terminalPatch && Array.isArray(terminalPatch.presets)) {
-        this.terminalService.presets = (updated.services.terminal.presets ?? []).map((p, idx) => ({
-          id: `preset_${idx}_${p.name}`,
-          name: p.name,
-          command: p.command,
-          args: [...(p.args ?? [])],
-        }));
+      if (this.terminalService) {
+        this.terminalService.enabled = updated.services.terminal.enabled;
+        this.terminalService.trayEnabled = updated.services.terminal.trayEnabled;
+        this.terminalService.readOnly = updated.services.terminal.readOnly;
+        this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
+        if (!updated.services.terminal.allowElevated && this.terminalService.allowElevated) {
+          this.terminalService.allowElevated = false;
+          await this.terminalService.pty.killElevatedSessions().catch(() => {});
+          await this.elevatedHelper.disableForService('terminal').catch((err) => {
+            this._log(
+              `[elevated] Failed to disable terminal elevation: ${err instanceof Error ? err.message : String(err)}`
+            );
+          });
+        }
+        this.terminalService.disabledTools = new Set(updated.services.terminal.disabledTools);
+        const terminalPatch =
+          svcPatch.terminal && typeof svcPatch.terminal === 'object'
+            ? /** @type {Record<string, unknown>} */ (svcPatch.terminal)
+            : null;
+        if (terminalPatch && Array.isArray(terminalPatch.presets)) {
+          this.terminalService.presets = (updated.services.terminal.presets ?? []).map((p, idx) => ({
+            id: `preset_${idx}_${p.name}`,
+            name: p.name,
+            command: p.command,
+            args: [...(p.args ?? [])],
+          }));
+        }
+        if (updated.services.terminal.enabled && this.terminalService.getStatus().state !== 'running') {
+          await this.terminalService.start().catch(() => {});
+        } else if (!updated.services.terminal.enabled && this.terminalService.getStatus().state === 'running') {
+          await this.terminalService.stop().catch(() => {});
+        }
+        this.terminalService.notifyToolsListChanged();
       }
-      if (updated.services.terminal.enabled && this.terminalService.getStatus().state !== 'running') {
-        await this.terminalService.start().catch(() => {});
-      } else if (!updated.services.terminal.enabled && this.terminalService.getStatus().state === 'running') {
-        await this.terminalService.stop().catch(() => {});
-      }
-      this.terminalService.notifyToolsListChanged();
 
-      this.desktopService.enabled = updated.services.desktop.enabled;
-      this.desktopService.trayEnabled = updated.services.desktop.trayEnabled;
-      this.desktopService.readOnly = updated.services.desktop.readOnly;
-      this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
-      this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
-      this.desktopService.allowDesktopInput = updated.services.desktop.allowDesktopInput;
-      this.desktopService.hudOverlayEnabled = updated.services.desktop.hudOverlayEnabled;
-      this.desktopService.cornerFailsafeEnabled = updated.services.desktop.cornerFailsafeEnabled;
-      this.desktopService.escapeKillSwitchEnabled = updated.services.desktop.escapeKillSwitchEnabled;
-      this.desktopService.blockAltF4 = updated.services.desktop.blockAltF4;
-      this.desktopService.maxInputActionsPerMinute = updated.services.desktop.maxInputActionsPerMinute;
-      this.desktopService.syncInputSafetySettings();
-      if (!updated.services.desktop.allowDesktopInput || updated.services.desktop.readOnly || updated.readOnlyMode) {
-        await this.desktopService.inputAdapter.abortAll().catch(() => {});
-        this.desktopService.hudController.stop();
+      if (updated.services.desktop.enabled && !this.desktopService) {
+        await this.ensureService('desktop');
       }
-      if (!updated.services.desktop.allowElevated && this.desktopService.allowElevated) {
-        this.desktopService.allowElevated = false;
-        await this.desktopService.inputAdapter.abortAll().catch(() => {});
-        await this.elevatedHelper.disableForService('desktop').catch((err) => {
-          this._log(
-            `[elevated] Failed to disable desktop elevation: ${err instanceof Error ? err.message : String(err)}`
-          );
-        });
-      }
-      this.desktopService.maxImageWidth = updated.services.desktop.maxImageWidth;
-      this.desktopService.imageQuality = updated.services.desktop.imageQuality;
-      this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
-      const { serverSettingsChanged } = this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
-      const desktopWasRunning = this.desktopService.getStatus().state === 'running';
-      if (updated.services.desktop.enabled && !desktopWasRunning) {
-        await this.desktopService.start().catch(() => {});
-      } else if (!updated.services.desktop.enabled && desktopWasRunning) {
-        await this.desktopService.stop().catch(() => {});
-      } else if (updated.services.desktop.enabled && serverSettingsChanged) {
-        if (!updated.services.desktop.meshcentral.enabled) {
-          await this.meshcentral.stop().catch(() => {});
-        } else if (!this._desktopOpPromise) {
-          this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
-          const op = this.meshcentral.restart();
-          this._desktopOpPromise = op;
-          try {
-            await op;
-          } catch {
-            // Best-effort restart.
-          } finally {
-            if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+      if (this.desktopService) {
+        this.desktopService.enabled = updated.services.desktop.enabled;
+        this.desktopService.trayEnabled = updated.services.desktop.trayEnabled;
+        this.desktopService.readOnly = updated.services.desktop.readOnly;
+        this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
+        this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
+        this.desktopService.allowDesktopInput = updated.services.desktop.allowDesktopInput;
+        this.desktopService.hudOverlayEnabled = updated.services.desktop.hudOverlayEnabled;
+        this.desktopService.cornerFailsafeEnabled = updated.services.desktop.cornerFailsafeEnabled;
+        this.desktopService.escapeKillSwitchEnabled = updated.services.desktop.escapeKillSwitchEnabled;
+        this.desktopService.blockAltF4 = updated.services.desktop.blockAltF4;
+        this.desktopService.maxInputActionsPerMinute = updated.services.desktop.maxInputActionsPerMinute;
+        this.desktopService.syncInputSafetySettings();
+        if (!updated.services.desktop.allowDesktopInput || updated.services.desktop.readOnly || updated.readOnlyMode) {
+          await this.desktopService.inputAdapter.abortAll().catch(() => {});
+          this.desktopService.hudController.stop();
+        }
+        if (!updated.services.desktop.allowElevated && this.desktopService.allowElevated) {
+          this.desktopService.allowElevated = false;
+          await this.desktopService.inputAdapter.abortAll().catch(() => {});
+          await this.elevatedHelper.disableForService('desktop').catch((err) => {
+            this._log(
+              `[elevated] Failed to disable desktop elevation: ${err instanceof Error ? err.message : String(err)}`
+            );
+          });
+        }
+        this.desktopService.maxImageWidth = updated.services.desktop.maxImageWidth;
+        this.desktopService.imageQuality = updated.services.desktop.imageQuality;
+        this.desktopService.disabledTools = new Set(updated.services.desktop.disabledTools);
+        const meshcentral = this.meshcentral ?? (await this._ensureMeshCentralManager());
+        const { serverSettingsChanged } = meshcentral.updateSettings(updated.services.desktop.meshcentral);
+        const desktopWasRunning = this.desktopService.getStatus().state === 'running';
+        if (updated.services.desktop.enabled && !desktopWasRunning) {
+          await this.desktopService.start().catch(() => {});
+        } else if (!updated.services.desktop.enabled && desktopWasRunning) {
+          await this.desktopService.stop().catch(() => {});
+        } else if (updated.services.desktop.enabled && serverSettingsChanged) {
+          if (!updated.services.desktop.meshcentral.enabled) {
+            await meshcentral.stop().catch(() => {});
+          } else if (!this._desktopOpPromise) {
+            this._log('[meshcentral] Server settings changed; restarting MeshCentral...');
+            const op = meshcentral.restart();
+            this._desktopOpPromise = op;
+            try {
+              await op;
+            } catch {
+              // Best-effort restart.
+            } finally {
+              if (this._desktopOpPromise === op) this._desktopOpPromise = null;
+            }
           }
         }
+        this.desktopService.notifyToolsListChanged();
       }
-      this.desktopService.notifyToolsListChanged();
 
-      this.downloadService.enabled = updated.services.download.enabled;
-      this.downloadService.trayEnabled = updated.services.download.trayEnabled;
-      this.downloadService.readOnly = updated.services.download.readOnly;
-      this.downloadService.disabledTools = new Set(updated.services.download.disabledTools);
-      const { runtimeSettingsChanged: mdmSettingsChanged } = this.mdmManager.updateSettings(updated.services.download);
-      const dlWasRunning = this.downloadService.state !== 'stopped';
-      if (updated.services.download.enabled && !dlWasRunning) {
-        await this.downloadService.start().catch(() => {});
-      } else if (!updated.services.download.enabled && dlWasRunning) {
-        await this.downloadService.stop().catch(() => {});
-      } else if (updated.services.download.enabled && mdmSettingsChanged) {
-        if (!updated.services.download.autoStartSidecar) {
-          await this.mdmManager.stop().catch(() => {});
-        } else if (!this._mdmInstallPromise && this.mdmManager.getSnapshot().state !== 'installing') {
-          this._log('[download] Sidecar settings changed; restarting MDM...');
-          await this.mdmManager.restart().catch(() => {});
-        }
+      if (updated.services.download.enabled && !this.downloadService) {
+        await this.ensureService('download');
       }
-      this.downloadService.notifyToolsListChanged();
+      if (this.downloadService) {
+        this.downloadService.enabled = updated.services.download.enabled;
+        this.downloadService.trayEnabled = updated.services.download.trayEnabled;
+        this.downloadService.readOnly = updated.services.download.readOnly;
+        this.downloadService.disabledTools = new Set(updated.services.download.disabledTools);
+        const mdmManager = this.mdmManager ?? (await this._ensureMdmManager());
+        const { runtimeSettingsChanged: mdmSettingsChanged } = mdmManager.updateSettings(updated.services.download);
+        const dlWasRunning = this.downloadService.state !== 'stopped';
+        if (updated.services.download.enabled && !dlWasRunning) {
+          await this.downloadService.start().catch(() => {});
+        } else if (!updated.services.download.enabled && dlWasRunning) {
+          await this.downloadService.stop().catch(() => {});
+        } else if (updated.services.download.enabled && mdmSettingsChanged) {
+          if (!updated.services.download.autoStartSidecar) {
+            await mdmManager.stop().catch(() => {});
+          } else if (!this._mdmInstallPromise && mdmManager.getSnapshot().state !== 'installing') {
+            this._log('[download] Sidecar settings changed; restarting MDM...');
+            await mdmManager.restart().catch(() => {});
+          }
+        }
+        this.downloadService.notifyToolsListChanged();
+      }
 
       /** @type {Record<import('./service-catalog.js').ServiceId, any>} */
       const serviceInstances = {
@@ -4211,14 +3959,14 @@ export class LocalBrowserMcpOrchestrator {
       this.llmRouter.invalidateCache();
       const hasSecretsPatch = 'agentSecrets' in patchObj;
       await this.llmRouter.probeAll({ force: hasSecretsPatch }).catch(() => {});
-      this.folderService.notifyToolsListChanged();
-      this.terminalService.notifyToolsListChanged();
-      this.desktopService.notifyToolsListChanged();
-      this.downloadService.notifyToolsListChanged();
-      this.connectorService.notifyToolsListChanged();
-      this.dbService.notifyToolsListChanged();
-      this.automationService.notifyToolsListChanged();
-      this.sshService.notifyToolsListChanged();
+      this.folderService?.notifyToolsListChanged();
+      this.terminalService?.notifyToolsListChanged();
+      this.desktopService?.notifyToolsListChanged();
+      this.downloadService?.notifyToolsListChanged();
+      this.connectorService?.notifyToolsListChanged();
+      this.dbService?.notifyToolsListChanged();
+      this.automationService?.notifyToolsListChanged();
+      this.sshService?.notifyToolsListChanged();
     }
     if ('dashboardLanEnabled' in patchObj || 'dashboardLanAllowlist' in patchObj) {
       this._syncDashboardLan(updated);
@@ -4583,11 +4331,16 @@ export class LocalBrowserMcpOrchestrator {
       pid: process.pid,
       settings: currentSettings,
       dashboardLanUrls: currentSettings.dashboardLanEnabled ? getLanDashboardUrls(this.dashboard.getPort()) : [],
-      services: this.registry.list().map((s) => s.getStatus()),
+      services: this._getServiceStatuses(),
       tunnel: this.tunnelManager.getStatus(),
       playwright: this.playwright.getSnapshot(),
-      meshcentral: this.meshcentral.getSnapshot(),
-      mdm: this.mdmManager.getSnapshot(),
+      meshcentral: this.meshcentral?.getSnapshot() ?? {
+        state: 'stopped',
+        installed: false,
+        enabled: false,
+        port: currentSettings.services.desktop.meshcentral?.port ?? 4430,
+      },
+      mdm: this.mdmManager?.getSnapshot() ?? { state: 'stopped', installed: false, enabled: false, ipcPort: null },
       proxy: { ...this.proxy.getStats(), port: gatewayPort },
       tailscale: tsSnapshot,
       startup: getWindowsStartupStatus(),
@@ -4617,10 +4370,10 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Record<string, unknown>}
    */
   getMetricsSnapshot() {
-    const services = this.registry.list().map((s) => {
-      const status = s.getStatus();
+    const services = this._getServiceStatuses().map((status) => {
+      const s = this.registry.get(status.id);
       const maybeSvc = /** @type {{ getTelemetry?: () => Record<string, unknown> }} */ (/** @type {unknown} */ (s));
-      const tel = typeof maybeSvc.getTelemetry === 'function' ? maybeSvc.getTelemetry() : undefined;
+      const tel = maybeSvc && typeof maybeSvc.getTelemetry === 'function' ? maybeSvc.getTelemetry() : undefined;
       return tel ? { ...status, telemetry: tel } : status;
     });
     return {
@@ -4864,6 +4617,7 @@ export class LocalBrowserMcpOrchestrator {
           });
           this.meshcentral.updateSettings(updated.services.desktop.meshcentral);
           try {
+            const { syncMeshCentralConfigFile } = await import('../../scripts/setup-meshcentral.mjs');
             await syncMeshCentralConfigFile(this.meshcentral.getPaths(), updated.services.desktop.meshcentral);
           } catch (err) {
             const rolled = await this.settingsStore
@@ -5242,6 +4996,568 @@ export class LocalBrowserMcpOrchestrator {
   }
 
   /**
+   * Returns status objects for all catalog services, substituting lightweight
+   * stopped placeholders for disabled services that have not been lazily loaded yet.
+   *
+   * @returns {Array<import('./service-plugin.js').ServiceHealthStatus>}
+   */
+  _getServiceStatuses() {
+    const servicesCfg = /** @type {Record<string, any>} */ (this.settingsStore.getReadOnly().services ?? {});
+    return SERVICE_CATALOG.map((meta) => {
+      const registered = this.registry.get(meta.id);
+      if (registered) {
+        return registered.getStatus();
+      }
+      const cfg = servicesCfg[meta.id] ?? {};
+      return {
+        id: meta.id,
+        name: meta.label,
+        enabled: Boolean(cfg.enabled),
+        state: 'stopped',
+        port: null,
+        routePrefix: meta.mcpPath,
+        dashboardPath: meta.route,
+        trayEnabled: Boolean(cfg.trayEnabled),
+        lastError: null,
+        totalRequests: 0,
+        activeSessions: 0,
+      };
+    });
+  }
+
+  /**
+   * Attaches state/restart event listeners to a MeshCentral manager instance.
+   *
+   * @param {MeshCentralManager} mgr
+   */
+  _bindMeshCentralListeners(mgr) {
+    mgr.on('state', (/** @type {unknown} */ snapshot) => {
+      this.dashboard?.broadcastEvent('meshcentral_status', snapshot ?? mgr.getSnapshot());
+      this._scheduleStateBroadcast();
+      if (this._startedAt && !this._stopping) {
+        void this._writeStateFile().catch(() => {});
+      }
+    });
+    mgr.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
+      this.notifier.notify('mc_restart', 'MeshCentral Crashed', `Auto-restarting (attempt #${info.attempt})...`);
+    });
+  }
+
+  /**
+   * Attaches state/restart event listeners to an MDM manager instance.
+   *
+   * @param {MdmManager} mgr
+   */
+  _bindMdmListeners(mgr) {
+    mgr.on('state', () => {
+      this._syncTray();
+      this._scheduleStateBroadcast();
+      if (this._startedAt && !this._stopping) {
+        void this._writeStateFile().catch(() => {});
+      }
+    });
+    mgr.on('restarting', (/** @type {{ attempt: number, delayMs: number }} */ info) => {
+      this.notifier.notify('mdm_restart', 'Download Sidecar Crashed', `Auto-restarting (attempt #${info.attempt})...`);
+    });
+  }
+
+  /**
+   * Lazily imports and constructs the MeshCentral manager if not already created.
+   *
+   * @returns {Promise<MeshCentralManager>}
+   */
+  async _ensureMeshCentralManager() {
+    if (this.meshcentral) {
+      return this.meshcentral;
+    }
+    if (!this._meshcentralLoadPromise) {
+      this._meshcentralLoadPromise = (async () => {
+        const s = this.settingsStore.get();
+        const { MeshCentralManager } = await import('../local-desktop/meshcentral-manager.js');
+        const mgr =
+          this._meshcentralManagerOption ??
+          new MeshCentralManager({
+            baseDir: this.config.meshcentralDir,
+            settings: s.services.desktop.meshcentral,
+            tailscaleBin: this.config.tailscaleBin,
+            log: (line) => this._log(`[meshcentral] ${line}`),
+          });
+        this._bindMeshCentralListeners(mgr);
+        this.meshcentral = mgr;
+        return mgr;
+      })().finally(() => {
+        this._meshcentralLoadPromise = null;
+      });
+    }
+    return this._meshcentralLoadPromise;
+  }
+
+  /**
+   * Lazily imports and constructs the MDM manager if not already created.
+   *
+   * @returns {Promise<MdmManager>}
+   */
+  async _ensureMdmManager() {
+    if (this.mdmManager) {
+      return this.mdmManager;
+    }
+    if (!this._mdmLoadPromise) {
+      this._mdmLoadPromise = (async () => {
+        const s = this.settingsStore.get();
+        const { MdmManager } = await import('../local-download/mdm-manager.js');
+        const mgr =
+          this._mdmManagerOption ??
+          new MdmManager({
+            binDir: this.config.mdmBinDir,
+            dataDir: path.join(this.config.downloadDir, 'data'),
+            settings: s.services.download,
+            log: (line) => this._log(`[download] ${line}`),
+          });
+        this._bindMdmListeners(mgr);
+        this.mdmManager = mgr;
+        return mgr;
+      })().finally(() => {
+        this._mdmLoadPromise = null;
+      });
+    }
+    return this._mdmLoadPromise;
+  }
+
+  /**
+   * Lazily imports, instantiates, and registers a single service plugin by ID.
+   * Deduplicates concurrent loads via `_serviceLoadPromises`.
+   *
+   * @param {import('./service-catalog.js').ServiceId} serviceId
+   * @returns {Promise<import('./service-plugin.js').McpServicePlugin>}
+   */
+  async ensureService(serviceId) {
+    const existing = this.registry.get(serviceId);
+    if (existing) {
+      return existing;
+    }
+    const inflight = this._serviceLoadPromises.get(serviceId);
+    if (inflight) {
+      return inflight;
+    }
+    const promise = this._loadServiceInternal(serviceId).finally(() => {
+      this._serviceLoadPromises.delete(serviceId);
+    });
+    this._serviceLoadPromises.set(serviceId, promise);
+    return promise;
+  }
+
+  /**
+   * Lazily loads all catalog services (used by test helpers or full inspection paths).
+   *
+   * @returns {Promise<void>}
+   */
+  async _ensureAllServices() {
+    for (const id of SERVICE_IDS) {
+      await this.ensureService(id);
+    }
+  }
+
+  /**
+   * @param {import('./service-catalog.js').ServiceId} serviceId
+   * @returns {Promise<import('./service-plugin.js').McpServicePlugin>}
+   */
+  async _loadServiceInternal(serviceId) {
+    const s = this.settingsStore.get();
+    /** @type {import('./service-plugin.js').McpServicePlugin} */
+    let svc;
+
+    switch (serviceId) {
+      case 'browser': {
+        const { LocalBrowserService } = await import('../local-browser/service.js');
+        const inst = new LocalBrowserService({
+          playwright: this.playwright,
+          proxy: this.proxy,
+          getActiveToken: () => (this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : ''),
+          enabled: s.services.browser.enabled,
+          trayEnabled: s.services.browser.trayEnabled,
+          isReadOnly: () =>
+            Boolean(
+              this.settingsStore.getReadOnly().services?.browser?.readOnly ||
+              this.settingsStore.getReadOnly().readOnlyMode
+            ),
+          onQuickRestart: () => {
+            this.rateLimiter.clearAll();
+            this.approvalQueue.rejectAll('Service quick restart.');
+          },
+          onFullRestart: () => this.playwright.restart(),
+        });
+        this.browserService = inst;
+        svc = inst;
+        break;
+      }
+      case 'folder': {
+        const { LocalFolderService } = await import('../local-folder/service.js');
+        const inst = new LocalFolderService({
+          enabled: s.services.folder.enabled,
+          trayEnabled: s.services.folder.trayEnabled,
+          readOnly: s.services.folder.readOnly,
+          secretGuardEnabled: s.services.folder.secretGuardEnabled,
+          requireWriteApproval: Boolean(s.services.folder.requireWriteApproval),
+          shellEnabled: s.services.folder.shellEnabled,
+          approvalQueue: this.approvalQueue,
+          approvalTimeoutMs: s.approvalTimeoutMs,
+          disabledTools: s.services.folder.disabledTools,
+          auditLog: this.auditLog,
+          llmRouter: this.llmRouter,
+          getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'folder'),
+          getSemanticSearchSettings: () =>
+            this.settingsStore.getReadOnly().services.folder.semanticSearch ?? {
+              enabled: true,
+              embeddingsMode: 'none',
+              embeddingModel: '',
+              maxChunksPerFile: 200,
+            },
+          semanticIndexCacheDir: path.join(this.config.dataDir, 'cache', 'folder-index'),
+          snapshotDbPath: path.join(this.config.dataDir, 'folder-snapshots.db'),
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+          isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
+          addPreset: async (preset) => {
+            if (!this.folderService) return;
+            this.folderService.presets.push(preset);
+            await this._persistFolderSettings();
+            this._scheduleStateBroadcast();
+          },
+          onJobComplete: (job) => {
+            const exitLabel = job.exitCode === 0 ? 'succeeded' : `exited with code ${job.exitCode ?? 'unknown'}`;
+            this.webhookNotifier.notify(
+              'job_completed',
+              `job_${job.id}`,
+              `Background Job Finished (${job.mountName})`,
+              `Job ${job.id} (${job.command.slice(0, 120)}) ${exitLabel}.`
+            );
+            this._scheduleStateBroadcast();
+          },
+        });
+        for (const m of s.services.folder.mounts ?? []) {
+          try {
+            inst.mounts.addMount(m.path, { readOnly: m.readOnly });
+          } catch {
+            // Skip missing/unavailable mount path on load.
+          }
+        }
+        inst.presets = (s.services.folder.presets ?? []).map((p, idx) => ({
+          id: `preset_${idx}_${p.name}`,
+          name: p.name,
+          command: p.command,
+          args: p.args,
+          mount: p.mountName ?? null,
+        }));
+        this.folderService = inst;
+        svc = inst;
+        break;
+      }
+      case 'terminal': {
+        const { LocalTerminalService } = await import('../local-terminal/service.js');
+        const inst = new LocalTerminalService({
+          enabled: s.services.terminal.enabled,
+          trayEnabled: s.services.terminal.trayEnabled,
+          readOnly: s.services.terminal.readOnly,
+          approvalRequired: s.services.terminal.approvalRequired,
+          allowElevated: false,
+          persistSessionsAcrossRestarts: Boolean(s.services.terminal.persistSessionsAcrossRestarts),
+          dataDir: this.config.dataDir,
+          elevatedHelper: this.elevatedHelper,
+          maxSessions: s.services.terminal.maxSessions,
+          idleTimeoutMs: s.services.terminal.idleTimeoutMs,
+          allowedShells: s.services.terminal.allowedShells,
+          presets: (s.services.terminal.presets ?? []).map((p, idx) => ({
+            id: `preset_${idx}_${p.name}`,
+            name: p.name,
+            command: p.command,
+            args: [...(p.args ?? [])],
+          })),
+          addPreset: async (preset) => {
+            if (!this.terminalService) return;
+            this.terminalService.presets.push(preset);
+            await this.settingsStore.update({
+              services: /** @type {any} */ ({
+                terminal: {
+                  presets: this.terminalService.presets.map((p) => ({
+                    name: p.name,
+                    command: p.command,
+                    args: [...(p.args ?? [])],
+                  })),
+                },
+              }),
+            });
+            this.gateway.getUnifiedMcp().notifyToolsListChanged();
+            this._scheduleStateBroadcast();
+          },
+          disabledTools: s.services.terminal.disabledTools,
+          auditLog: this.auditLog,
+          approvalQueue: this.approvalQueue,
+          llmRouter: this.llmRouter,
+          getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'terminal'),
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+        });
+        this.terminalService = inst;
+        svc = inst;
+        break;
+      }
+      case 'desktop': {
+        const meshcentral = await this._ensureMeshCentralManager();
+        const { LocalDesktopService } = await import('../local-desktop/service.js');
+        const inst = new LocalDesktopService({
+          enabled: s.services.desktop.enabled,
+          trayEnabled: s.services.desktop.trayEnabled,
+          readOnly: s.services.desktop.readOnly,
+          allowScreenCapture: s.services.desktop.allowScreenCapture,
+          allowClipboardWrite: s.services.desktop.allowClipboardWrite,
+          allowDesktopInput: s.services.desktop.allowDesktopInput,
+          allowElevated: false,
+          hudOverlayEnabled: s.services.desktop.hudOverlayEnabled,
+          cornerFailsafeEnabled: s.services.desktop.cornerFailsafeEnabled,
+          escapeKillSwitchEnabled: s.services.desktop.escapeKillSwitchEnabled,
+          blockAltF4: s.services.desktop.blockAltF4,
+          maxInputActionsPerMinute: s.services.desktop.maxInputActionsPerMinute,
+          elevatedHelper: this.elevatedHelper,
+          maxImageWidth: s.services.desktop.maxImageWidth,
+          imageQuality: s.services.desktop.imageQuality,
+          disabledTools: s.services.desktop.disabledTools,
+          auditLog: this.auditLog,
+          approvalQueue: this.approvalQueue,
+          screenshotGallery: this.screenshotGallery,
+          llmRouter: this.llmRouter,
+          meshcentralManager: meshcentral,
+          getMeshCentralSettings: () => this.settingsStore.getReadOnly().services.desktop.meshcentral,
+          getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'desktop'),
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+        });
+        this.desktopService = inst;
+        svc = inst;
+        break;
+      }
+      case 'download': {
+        const mdmManager = await this._ensureMdmManager();
+        const { LocalDownloadService } = await import('../local-download/service.js');
+        const inst = new LocalDownloadService({
+          enabled: s.services.download.enabled,
+          trayEnabled: s.services.download.trayEnabled,
+          readOnly: s.services.download.readOnly,
+          disabledTools: s.services.download.disabledTools,
+          auditLog: this.auditLog,
+          approvalQueue: this.approvalQueue,
+          llmRouter: this.llmRouter,
+          mdmManager,
+          getDownloadSettings: () => this.settingsStore.getReadOnly().services.download,
+          schedule: s.services.download.schedule ?? undefined,
+          onScheduleChange: (schedule) => {
+            this.settingsStore.update({
+              services: { download: { ...this.settingsStore.getReadOnly().services.download, schedule } },
+            });
+          },
+          getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'download'),
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+        });
+        this.downloadService = inst;
+        svc = inst;
+        break;
+      }
+      case 'connector': {
+        const { LocalConnectorService } = await import('../local-connector/service.js');
+        const inst = new LocalConnectorService({
+          enabled: s.services.connector.enabled,
+          authCooldown: this.authCooldown,
+          trayEnabled: s.services.connector.trayEnabled,
+          readOnly: s.services.connector.readOnly,
+          disabledTools: s.services.connector.disabledTools,
+          auditLog: this.auditLog,
+          auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
+          getAuditStore: () => /** @type {any} */ (this.auditLog)._store ?? null,
+          approvalQueue: this.approvalQueue,
+          llmRouter: this.llmRouter,
+          settingsStore: this.settingsStore,
+          getConnectorSettings: () => this.settingsStore.getReadOnly().services.connector,
+          getTaskAgentSettings: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'connector'),
+          getBlockedLocalPorts: () => {
+            /** @type {number[]} */
+            const ports = [
+              this.gateway?.port || this.config.proxyPort,
+              this.dashboard?.getPort() || this.config.dashboardPort,
+              this.config.playwrightPort,
+              this.meshcentral?.getSnapshot?.()?.port ||
+                this.settingsStore.get().services.desktop.meshcentral?.port ||
+                4430,
+            ];
+            const mdmIpcPort = this.mdmManager?.getSnapshot?.()?.ipcPort;
+            if (typeof mdmIpcPort === 'number' && mdmIpcPort > 0) ports.push(mdmIpcPort);
+            return ports.filter((/** @type {number} */ p) => typeof p === 'number' && p > 0);
+          },
+          getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+          isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
+          folderMountResolver: {
+            resolvePath: (input) => {
+              if (!this.folderService) {
+                throw new Error('Local Folder service is not loaded.');
+              }
+              return this.folderService.mounts.resolvePath(input);
+            },
+            isFolderReadOnly: () =>
+              Boolean(this.folderService?.readOnly || this.settingsStore.getReadOnly().readOnlyMode),
+            isSecretGuardEnabled: () => Boolean(this.folderService?.secretGuardEnabled),
+          },
+        });
+        this.connectorService = inst;
+        svc = inst;
+        break;
+      }
+      case 'db': {
+        const { LocalDbService } = await import('../local-db/service.js');
+        const inst = new LocalDbService({
+          enabled: s.services.db.enabled,
+          authCooldown: this.authCooldown,
+          trayEnabled: s.services.db.trayEnabled,
+          readOnly: s.services.db.readOnly,
+          disabledTools: s.services.db.disabledTools,
+          auditLog: this.auditLog,
+          approvalQueue: this.approvalQueue,
+          settingsStore: this.settingsStore,
+          getDbSettings: () => this.settingsStore.getReadOnly().services.db,
+          getFolderMounts: () => /** @type {any} */ (this.folderService?.mounts ?? null),
+          getFolderReadOnly: () =>
+            Boolean(this.folderService?.readOnly || this.settingsStore.getReadOnly().readOnlyMode),
+          getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+          isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
+          onStatusChanged: () => {
+            if (!this._stopping && this.dbService) {
+              this.dashboard?.broadcastEvent('db_status', this.dbService.getStatus());
+            }
+          },
+        });
+        this.dbService = inst;
+        svc = inst;
+        break;
+      }
+      case 'ssh': {
+        const sshCfg = /** @type {any} */ (s.services)?.ssh || {};
+        const { LocalSshService } = await import('../local-ssh/service.js');
+        const inst = new LocalSshService({
+          enabled: Boolean(sshCfg.enabled),
+          authCooldown: this.authCooldown,
+          trayEnabled: Boolean(sshCfg.trayEnabled),
+          readOnly: Boolean(sshCfg.readOnly),
+          disabledTools: Array.isArray(sshCfg.disabledTools) ? sshCfg.disabledTools : [],
+          auditLog: this.auditLog,
+          approvalQueue: this.approvalQueue,
+          settingsStore: this.settingsStore,
+          getFolderMounts: () => /** @type {any} */ (this.folderService?.mounts ?? null),
+          getFolderReadOnly: () =>
+            Boolean(this.folderService?.readOnly || this.settingsStore.getReadOnly().readOnlyMode),
+          getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+          isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
+          onStatusChanged: () => {
+            if (!this._stopping && this.sshService) {
+              this.dashboard?.broadcastEvent('ssh_status', this.sshService.getStatus());
+            }
+          },
+        });
+        this.sshService = inst;
+        svc = inst;
+        break;
+      }
+      case 'automation': {
+        const { LocalAutomationService } = await import('../local-automation/service.js');
+        const { verifyWorkflowApprovalGrant } = await import('../local-automation/workflow-runner.js');
+        const inst = new LocalAutomationService({
+          enabled: s.services.automation.enabled,
+          trayEnabled: s.services.automation.trayEnabled,
+          readOnly: s.services.automation.readOnly,
+          disabledTools: s.services.automation.disabledTools,
+          dataDir: this.config.dataDir,
+          auditLog: this.auditLog,
+          auditStore: /** @type {any} */ (this.auditLog)._store ?? null,
+          getAuditStore: () => /** @type {any} */ (this.auditLog)._store ?? null,
+          approvalQueue: this.approvalQueue,
+          webhookNotifier: this.webhookNotifier,
+          settingsStore: this.settingsStore,
+          getAutomationSettings: () => this.settingsStore.getReadOnly().services.automation,
+          getDashboardUrl: () => `http://127.0.0.1:${this.dashboard?.getPort() || this.config.dashboardPort}`,
+          isGlobalReadOnly: () => this.settingsStore.getReadOnly().readOnlyMode,
+          isEnforceRemoteTargetOptIn: () => this.settingsStore.getReadOnly().enforceRemoteTargetOptIn !== false,
+          isServiceReadOnly: (svcId) => {
+            if (!svcId) return false;
+            const target = this.registry.get(svcId);
+            return Boolean(target && 'readOnly' in target && /** @type {any} */ (target).readOnly);
+          },
+          inspectTool: (svcId, toolName) => {
+            const target = this.registry.get(svcId);
+            if (!target || typeof (/** @type {any} */ (target).listRegisteredTools) !== 'function') return null;
+            const list = /** @type {Array<{ name: string, readOnlyAllowed?: boolean, requiredScope?: string }>} */ (
+              /** @type {any} */ (target).listRegisteredTools()
+            );
+            const found = list.find((t) => t.name === toolName);
+            if (!found) return null;
+            const isFed = toolName.startsWith('mcp_');
+            return {
+              isReadOnly: !isFed && Boolean(found.readOnlyAllowed),
+              requiredScope: found.requiredScope || `${svcId}:${found.readOnlyAllowed ? 'read' : 'write'}`,
+              isFederatedUntrusted: isFed,
+            };
+          },
+          dispatchTool: async (service, tool, args, ctx) => {
+            const target = /** @type {any} */ (this.registry.get(service));
+            if (!target) throw new Error(`Target service "${service}" is not registered.`);
+            if (!target.enabled) throw new Error(`Target service "${service}" is disabled.`);
+            const rpcReq = {
+              jsonrpc: '2.0',
+              id: `wf_${ctx.workflowRunId}_${ctx.stepId}`,
+              method: 'tools/call',
+              params: { name: tool, arguments: args },
+            };
+            const rpcAuth = {
+              method: /** @type {'token'} */ ('token'),
+              scopes: ctx.scopes,
+              .../** @type {any} */ (ctx.isRemoteClient ? { isRemoteClient: true } : {}),
+            };
+            const invoke = () => {
+              const unified = this.gateway?.getUnifiedMcp?.();
+              if (unified && typeof unified._invokePluginRpc === 'function') {
+                return unified._invokePluginRpc(target, rpcReq, rpcAuth, '127.0.0.1', 'POST', '/automation', {
+                  signal: ctx.signal,
+                });
+              }
+              return target._dispatchRpc(rpcReq, rpcAuth, '127.0.0.1', 'POST', '/automation', { signal: ctx.signal });
+            };
+            const rpcRes =
+              ctx.grantToken && verifyWorkflowApprovalGrant(ctx.grantToken, ctx.workflowRunId, ctx.stepId)
+                ? await this.approvalQueue.runWithWorkflowGrant(
+                    { runId: ctx.workflowRunId, stepId: ctx.stepId, toolName: tool },
+                    invoke
+                  )
+                : await invoke();
+            if (rpcRes && typeof rpcRes === 'object' && 'error' in rpcRes && rpcRes.error) {
+              const msg = /** @type {any} */ (rpcRes.error).message || JSON.stringify(rpcRes.error);
+              throw new Error(String(msg));
+            }
+            return /** @type {any} */ (rpcRes)?.result ?? rpcRes;
+          },
+        });
+        this.automationService = inst;
+        svc = inst;
+        break;
+      }
+      default: {
+        const err = new Error(`Unknown service "${serviceId}".`);
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+        throw err;
+      }
+    }
+
+    if (!this.registry.get(serviceId)) {
+      this.registry.register(svc);
+    }
+    return svc;
+  }
+
+  /**
    * Starts every subsystem in safe dependency order.
    *
    * @returns {Promise<Record<string, unknown>>}
@@ -5288,37 +5604,8 @@ export class LocalBrowserMcpOrchestrator {
         : `[auth] Loaded persistent Master Keyring from ${this.config.keysFile}`
     );
 
-    // Hydrate persisted Local Folder mounts, presets, and security flags
+    // Hydrate persisted settings only for enabled services (lazy-loaded on demand)
     const loadedSettings = this.settingsStore.get();
-    this.browserService.enabled = loadedSettings.services.browser.enabled;
-    this.browserService.trayEnabled = loadedSettings.services.browser.trayEnabled;
-    this.folderService.enabled = loadedSettings.services.folder.enabled;
-    this.folderService.trayEnabled = loadedSettings.services.folder.trayEnabled;
-    this.folderService.readOnly = loadedSettings.services.folder.readOnly;
-    this.folderService.secretGuardEnabled = loadedSettings.services.folder.secretGuardEnabled;
-    this.folderService.requireWriteApproval = Boolean(loadedSettings.services.folder.requireWriteApproval);
-    this.folderService.shellEnabled = loadedSettings.services.folder.shellEnabled;
-    this.folderService.disabledTools = new Set(loadedSettings.services.folder.disabledTools);
-    for (const m of loadedSettings.services.folder.mounts) {
-      try {
-        this.folderService.mounts.addMount(m.path, { readOnly: m.readOnly });
-      } catch {
-        // Skip missing/unavailable mount path on startup.
-      }
-    }
-    this.folderService.presets = loadedSettings.services.folder.presets.map((p, idx) => ({
-      id: `preset_${idx}_${p.name}`,
-      name: p.name,
-      command: p.command,
-      args: p.args,
-      mount: p.mountName ?? null,
-    }));
-    this.terminalService.presets = (loadedSettings.services.terminal.presets ?? []).map((p, idx) => ({
-      id: `preset_${idx}_${p.name}`,
-      name: p.name,
-      command: p.command,
-      args: [...(p.args ?? [])],
-    }));
 
     const assertNotStopping = () => {
       if (this._stopping) {
@@ -5334,16 +5621,19 @@ export class LocalBrowserMcpOrchestrator {
 
       let pwSnap = null;
       if (loadedSettings.services.browser.enabled) {
+        const browserSvc = /** @type {LocalBrowserService} */ (await this.ensureService('browser'));
+        browserSvc.enabled = loadedSettings.services.browser.enabled;
+        browserSvc.trayEnabled = loadedSettings.services.browser.trayEnabled;
         const browserRes = await runBoundedStep({
           component: 'service:browser',
           startFn: async () => {
             await this.playwright.start();
             assertNotStopping();
-            await this.browserService.start();
+            await browserSvc.start();
             return this.playwright.getSnapshot();
           },
           repairFn: async () => {
-            await this.browserService.stop().catch(() => {});
+            await browserSvc.stop().catch(() => {});
             await this.playwright.stop().catch(() => {});
             await this._ensurePortFree(this.config.playwrightPort, 'playwright');
             return 'Cleared Playwright process/port and retried Local Browser startup.';
@@ -5366,11 +5656,12 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.folder.enabled) {
+        const folderSvc = /** @type {LocalFolderService} */ (await this.ensureService('folder'));
         const folderRes = await runBoundedStep({
           component: 'service:folder',
-          startFn: () => this.folderService.start(),
+          startFn: () => folderSvc.start(),
           repairFn: async () => {
-            await this.folderService.stop().catch(() => {});
+            await folderSvc.stop().catch(() => {});
             return 'Stopped Local Folder service and retried startup.';
           },
           maxRetries: 1,
@@ -5384,11 +5675,12 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.terminal.enabled) {
+        const termSvc = /** @type {LocalTerminalService} */ (await this.ensureService('terminal'));
         const termRes = await runBoundedStep({
           component: 'service:terminal',
-          startFn: () => this.terminalService.start(),
+          startFn: () => termSvc.start(),
           repairFn: async () => {
-            await this.terminalService.stop().catch(() => {});
+            await termSvc.stop().catch(() => {});
             return 'Stopped Local Terminal service and retried startup.';
           },
           maxRetries: 1,
@@ -5425,13 +5717,15 @@ export class LocalBrowserMcpOrchestrator {
       })();
 
       if (loadedSettings.services.desktop.enabled) {
-        this.meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
+        const deskSvc = /** @type {LocalDesktopService} */ (await this.ensureService('desktop'));
+        const meshcentral = await this._ensureMeshCentralManager();
+        meshcentral.updateSettings(loadedSettings.services.desktop.meshcentral);
         const deskRes = await runBoundedStep({
           component: 'service:desktop',
-          startFn: () => this.desktopService.start(),
+          startFn: () => deskSvc.start(),
           repairFn: async () => {
-            await this.desktopService.stop().catch(() => {});
-            await this._ensurePortFree(this.meshcentral.getSnapshot().port, 'meshcentral');
+            await deskSvc.stop().catch(() => {});
+            await this._ensurePortFree(meshcentral.getSnapshot().port, 'meshcentral');
             return 'Cleared MeshCentral port and retried Local Desktop startup.';
           },
           maxRetries: 1,
@@ -5445,12 +5739,14 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.download.enabled) {
-        this.mdmManager.updateSettings(loadedSettings.services.download);
+        const dlSvc = /** @type {LocalDownloadService} */ (await this.ensureService('download'));
+        const mdmManager = await this._ensureMdmManager();
+        mdmManager.updateSettings(loadedSettings.services.download);
         const dlRes = await runBoundedStep({
           component: 'service:download',
-          startFn: () => this.downloadService.start(),
+          startFn: () => dlSvc.start(),
           repairFn: async () => {
-            await this.downloadService.stop().catch(() => {});
+            await dlSvc.stop().catch(() => {});
             return 'Stopped MDM sidecar and retried Local Download startup.';
           },
           maxRetries: 1,
@@ -5464,11 +5760,12 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.connector?.enabled) {
+        const connSvc = /** @type {LocalConnectorService} */ (await this.ensureService('connector'));
         const connRes = await runBoundedStep({
           component: 'service:connector',
-          startFn: () => this.connectorService.start(),
+          startFn: () => connSvc.start(),
           repairFn: async () => {
-            await this.connectorService.stop().catch(() => {});
+            await connSvc.stop().catch(() => {});
             return 'Stopped Local Connector service and retried startup.';
           },
           maxRetries: 1,
@@ -5482,11 +5779,12 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.db?.enabled) {
+        const dbSvc = /** @type {LocalDbService} */ (await this.ensureService('db'));
         const dbRes = await runBoundedStep({
           component: 'service:db',
-          startFn: () => this.dbService.start(),
+          startFn: () => dbSvc.start(),
           repairFn: async () => {
-            await this.dbService.stop().catch(() => {});
+            await dbSvc.stop().catch(() => {});
             return 'Stopped Local DB service and retried startup.';
           },
           maxRetries: 1,
@@ -5500,11 +5798,12 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.automation?.enabled) {
+        const autoSvc = /** @type {LocalAutomationService} */ (await this.ensureService('automation'));
         const autoRes = await runBoundedStep({
           component: 'service:automation',
-          startFn: () => this.automationService.start(),
+          startFn: () => autoSvc.start(),
           repairFn: async () => {
-            await this.automationService.stop().catch(() => {});
+            await autoSvc.stop().catch(() => {});
             return 'Stopped Local Automation service and retried startup.';
           },
           maxRetries: 1,
@@ -5518,11 +5817,12 @@ export class LocalBrowserMcpOrchestrator {
       assertNotStopping();
 
       if (loadedSettings.services.ssh?.enabled) {
+        const sshSvc = /** @type {LocalSshService} */ (await this.ensureService('ssh'));
         const sshRes = await runBoundedStep({
           component: 'service:ssh',
-          startFn: () => this.sshService.start(),
+          startFn: () => sshSvc.start(),
           repairFn: async () => {
-            await this.sshService.stop().catch(() => {});
+            await sshSvc.stop().catch(() => {});
             return 'Stopped Local SSH service and retried startup.';
           },
           maxRetries: 1,
@@ -5682,7 +5982,7 @@ export class LocalBrowserMcpOrchestrator {
     const stateDir = path.dirname(this.config.stateFile);
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await chmod(stateDir, 0o700).catch(() => {});
-    const mdmSnap = this.mdmManager.getSnapshot();
+    const mdmSnap = this.mdmManager?.getSnapshot() ?? { pid: null, ipcPort: null };
     const cfSnap = this.cloudflare.getStatus();
     const payload = {
       pid: process.pid,
@@ -5691,7 +5991,10 @@ export class LocalBrowserMcpOrchestrator {
       proxyPort: this.gateway.port || this.proxy.getPort(),
       internalProxyPort: this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
-      meshcentralPort: this.meshcentral.getSnapshot().port,
+      meshcentralPort:
+        this.meshcentral?.getSnapshot().port ??
+        this.settingsStore.getReadOnly().services.desktop.meshcentral?.port ??
+        4430,
       mdmPid: mdmSnap.pid,
       mdmIpcPort: mdmSnap.ipcPort,
       cloudflaredPid: cfSnap.pid,
@@ -5789,17 +6092,19 @@ export class LocalBrowserMcpOrchestrator {
     }
 
     await safeStop('gateway', () => this.gateway.stop());
-    await safeStop('automationService', () => this.automationService.stop());
-    await safeStop('dbService', () => this.dbService.stop());
-    await safeStop('sshService', () => this.sshService.stop());
-    await safeStop('connectorService', () => this.connectorService.stop());
-    await safeStop('folderService', () => this.folderService.stop());
-    await safeStop('terminalService', () =>
-      this.terminalService.stop({ keepPersistent: this.terminalService.persistSessionsAcrossRestarts })
-    );
-    await safeStop('desktopService', () => this.desktopService.stop());
-    await safeStop('downloadService', () => this.downloadService.stop());
-    await safeStop('browserService', () => this.browserService.stop());
+    if (this.automationService) await safeStop('automationService', () => this.automationService.stop());
+    if (this.dbService) await safeStop('dbService', () => this.dbService.stop());
+    if (this.sshService) await safeStop('sshService', () => this.sshService.stop());
+    if (this.connectorService) await safeStop('connectorService', () => this.connectorService.stop());
+    if (this.folderService) await safeStop('folderService', () => this.folderService.stop());
+    if (this.terminalService) {
+      await safeStop('terminalService', () =>
+        this.terminalService.stop({ keepPersistent: this.terminalService.persistSessionsAcrossRestarts })
+      );
+    }
+    if (this.desktopService) await safeStop('desktopService', () => this.desktopService.stop());
+    if (this.downloadService) await safeStop('downloadService', () => this.downloadService.stop());
+    if (this.browserService) await safeStop('browserService', () => this.browserService.stop());
     await safeStop('dashboard', () => this.dashboard.stop());
     await safeStop('proxy', () => this.proxy.stop());
     await safeStop('playwright', () => this.playwright.stop());

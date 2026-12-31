@@ -58,6 +58,7 @@ async function createTestOrchestrator(t) {
     log: () => {},
   });
   await orch.settingsStore.load();
+  await orch._ensureAllServices();
   t.after(async () => {
     if (orch._updateCheckTimer) {
       clearInterval(orch._updateCheckTimer);

@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { checkSecretGuard } from '../../local-folder/secret-guard.js';
+import { loadOptionalPackage } from '../../shared/optional-runtime.js';
 import { lexSql, quoteSqliteIdent } from '../../shared/sql-guard.js';
 
 const HARD_BLOCKED_DUCKDB_KEYWORDS = new Set([
@@ -66,13 +67,14 @@ const pathByConnId = new Map();
 let duckdbModulePromise = null;
 
 /**
- * Lazy-loads `@duckdb/node-api` on first use.
+ * Lazy-loads `@duckdb/node-api` on first use (auto-installing into
+ * `~/.local-mcp/optional-deps/` when absent).
  *
  * @returns {Promise<any>}
  */
 async function loadDuckDbModule() {
   if (!duckdbModulePromise) {
-    duckdbModulePromise = import('@duckdb/node-api').catch((err) => {
+    duckdbModulePromise = loadOptionalPackage('@duckdb/node-api', { autoInstall: true }).catch((err) => {
       duckdbModulePromise = null;
       throw err;
     });

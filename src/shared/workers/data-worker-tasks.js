@@ -1,6 +1,7 @@
 // @ts-check
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { loadOptionalPackage } from '../optional-runtime.js';
 import { quoteSqliteIdent, validateReadOnlySql } from '../sql-guard.js';
 
 const MAX_PARSE_ROWS = 100_000;
@@ -21,7 +22,7 @@ let _duckdbPromise = null;
  */
 async function loadDuckDb() {
   if (!_duckdbPromise) {
-    _duckdbPromise = import('@duckdb/node-api').catch((err) => {
+    _duckdbPromise = loadOptionalPackage('@duckdb/node-api', { autoInstall: false }).catch((err) => {
       _duckdbPromise = null;
       throw err;
     });

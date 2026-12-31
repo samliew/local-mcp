@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { createTtlCache } from '../shared/cache.js';
+import { loadOptionalPackage } from '../shared/optional-runtime.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import {
   buildCaptureOverlaySvg,
@@ -636,7 +637,13 @@ async function defaultRecognizeImage(imageBuf, language = 'eng', opts = {}) {
   if (!entry) {
     const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
     const workerPromise = withTimeout(
-      import('tesseract.js').then(({ createWorker }) => createWorker(language, 1, { cachePath })),
+      loadOptionalPackage('tesseract.js', { autoInstall: true }).then((mod) => {
+        const createWorker = mod.createWorker ?? mod.default?.createWorker;
+        if (typeof createWorker !== 'function') {
+          throw new Error('tesseract.js createWorker export is unavailable.');
+        }
+        return createWorker(language, 1, { cachePath });
+      }),
       OCR_WORKER_INIT_TIMEOUT_MS,
       `OCR worker init (${language})`
     );

@@ -323,6 +323,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
       const mgr = new MeshCentralManager({
         baseDir: tmpDir,
         autoRestart: false,
+        isInstalledFn: () => true,
         bootstrapFn: async () => {
           throw new Error('disk full');
         },
@@ -417,8 +418,10 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
         log: () => {},
       });
       try {
+        await defaultOrch._ensureMeshCentralManager();
         assert.equal(defaultOrch.meshcentral.getPaths().baseDir, config.meshcentralDir);
 
+        await orchestrator.ensureService('desktop');
         await orchestrator.desktopService.start();
         await orchestrator.desktopService._meshcentralStartPromise;
         assert.equal(mcStartCount, 1);
@@ -448,13 +451,13 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
         assert.equal(mcMgr.getSnapshot().state, 'stopped');
         assert.ok(mcStopCount >= 2);
       } finally {
-        await orchestrator.desktopService.stop();
-        await orchestrator.folderService.stop();
-        await orchestrator.terminalService.stop();
+        await orchestrator.desktopService?.stop();
+        await orchestrator.folderService?.stop();
+        await orchestrator.terminalService?.stop();
         orchestrator.auditLog.close();
-        await defaultOrch.desktopService.stop();
-        await defaultOrch.folderService.stop();
-        await defaultOrch.terminalService.stop();
+        await defaultOrch.desktopService?.stop();
+        await defaultOrch.folderService?.stop();
+        await defaultOrch.terminalService?.stop();
         defaultOrch.auditLog.close();
       }
     } finally {
@@ -610,7 +613,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
       assert.equal(match.localNodeId, 'node//local-on');
       assert.equal(match.agentOnline, true);
 
-      const mgr = new MeshCentralManager({ settings: { enabled: false, port: 4430 } });
+      const mgr = new MeshCentralManager({ settings: { enabled: false, port: 4430 }, isInstalledFn: () => true });
       assert.equal(mgr._state, 'stopped');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });

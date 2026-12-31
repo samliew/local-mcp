@@ -368,6 +368,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         llmFetchFn: async () => new Response('', { status: 404 }),
         log: () => {},
       });
+      await orchestrator.ensureService('desktop');
 
       // Inject mock MeshCtrlClient onto desktopService
       orchestrator.desktopService.meshctrl = new MeshCtrlClient({
@@ -535,9 +536,9 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         assert.equal(mcRestartCount, 2);
       } finally {
         await orchestrator.dashboard.stop();
-        await orchestrator.desktopService.stop();
-        await orchestrator.folderService.stop();
-        await orchestrator.terminalService.stop();
+        await orchestrator.desktopService?.stop();
+        await orchestrator.folderService?.stop();
+        await orchestrator.terminalService?.stop();
         orchestrator.auditLog.close();
       }
     } finally {

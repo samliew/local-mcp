@@ -258,6 +258,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       const failingMc = new MeshCentralManager({
         baseDir: failCfg.meshcentralDir,
         autoRestart: false,
+        isInstalledFn: () => true,
         bootstrapFn: async () => {
           throw new Error('simulated meshcentral boot failure');
         },
@@ -459,6 +460,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
         llmFetchFn: async () => new Response('', { status: 404 }),
         log: () => {},
       });
+      await orchestrator.ensureService('desktop');
       orchestrator.desktopService.meshctrl = new MeshCtrlClient({
         manager: mcMgr,
         baseDir: config.meshcentralDir,
@@ -596,9 +598,9 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
           orchestrator._stateBroadcastTimer = null;
         }
         await orchestrator.dashboard.stop();
-        await orchestrator.desktopService.stop();
-        await orchestrator.folderService.stop();
-        await orchestrator.terminalService.stop();
+        await orchestrator.desktopService?.stop();
+        await orchestrator.folderService?.stop();
+        await orchestrator.terminalService?.stop();
         orchestrator.auditLog.close();
       }
     } finally {

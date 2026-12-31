@@ -53,6 +53,7 @@ async function createTestOrchestrator(t) {
     log: () => {},
   });
   await orch.settingsStore.load();
+  await orch._ensureAllServices();
   if (orch.keyringStore.keys.length === 0) await orch.keyringStore.rotateKey();
   t.after(async () => {
     for (const timer of [orch._updateCheckTimer, orch._updateRetryTimer, orch._stateBroadcastTimer]) {

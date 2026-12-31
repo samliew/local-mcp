@@ -1,10 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +69,13 @@ describe('Doctor diagnostics and Windows startup installer', () => {
         },
       });
 
-      const report = await runDoctor(config, { tailscaleManager: tsMgr, isPortOpenFn: async () => false });
+      const fakeMeshEntry = path.join(tmpDir, 'meshcentral.js');
+      await writeFile(fakeMeshEntry, '// stub\n', 'utf8');
+      const report = await runDoctor(config, {
+        tailscaleManager: tsMgr,
+        isPortOpenFn: async () => false,
+        meshcentralEntry: fakeMeshEntry,
+      });
       assert.equal(report.ok, true);
       const formatted = formatDoctorReport(report);
       assert.match(formatted, /\[PASS\] Node\.js runtime/);
@@ -127,31 +133,70 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       await writeFile(keyFile, `${fakeHexKey}\n`, { encoding: 'utf8', mode: 0o600 });
       await chmod(keyFile, 0o600).catch(() => {});
 
-      const req = createRequire(import.meta.url);
-      const mcReq = createRequire(req.resolve('meshcentral/package.json'));
-      const forge = mcReq('node-forge');
+      const derLen = (/** @type {number} */ len) => {
+        if (len < 0x80) return Buffer.from([len]);
+        const bytes = [];
+        let n = len;
+        while (n > 0) {
+          bytes.unshift(n & 0xff);
+          n >>= 8;
+        }
+        return Buffer.from([0x80 | bytes.length, ...bytes]);
+      };
+      const derTag = (/** @type {number} */ tag, /** @type {Buffer} */ body) =>
+        Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+      const derSeq = (/** @type {Buffer[]} */ items) => derTag(0x30, Buffer.concat(items));
+      const derSet = (/** @type {Buffer[]} */ items) => derTag(0x31, Buffer.concat(items));
+      const derInt = (/** @type {Buffer} */ bytes) => derTag(0x02, bytes);
+      const derOid = (/** @type {number[]} */ bytes) => derTag(0x06, Buffer.from(bytes));
+      const derUtf8 = (/** @type {string} */ s) => derTag(0x0c, Buffer.from(s, 'utf8'));
+      const derBitStr = (/** @type {Buffer} */ b) => derTag(0x03, Buffer.concat([Buffer.from([0x00]), b]));
+      const derOctet = (/** @type {Buffer} */ b) => derTag(0x04, b);
+      const derTime = (/** @type {Date} */ d) => {
+        const iso = d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z';
+        return derTag(0x17, Buffer.from(iso, 'ascii'));
+      };
+      const rdn = (/** @type {number[]} */ oid, /** @type {string} */ val) =>
+        derSet([derSeq([derOid(oid), derUtf8(val)])]);
+      const sha256RsaAlg = derSeq([
+        derOid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]),
+        Buffer.from([0x05, 0x00]),
+      ]);
       const makeCertPem = (
         /** @type {string} */ cn,
         /** @type {string} */ issuerOrg,
         /** @type {string} */ issuerCn,
         /** @type {number} */ daysValid
       ) => {
-        const keys = forge.pki.rsa.generateKeyPair(1024);
-        const cert = forge.pki.createCertificate();
-        cert.publicKey = keys.publicKey;
-        cert.serialNumber = '01';
-        cert.validity.notBefore = new Date(Date.now() - 60_000);
-        cert.validity.notAfter = new Date(Date.now() + daysValid * 86_400_000);
-        cert.setSubject([{ name: 'commonName', value: cn }]);
-        cert.setIssuer([
-          { name: 'organizationName', value: issuerOrg },
-          { name: 'commonName', value: issuerCn },
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+        const spki = /** @type {Buffer} */ (publicKey.export({ type: 'spki', format: 'der' }));
+        const notBefore = new Date(Date.now() - 60_000);
+        const notAfter = new Date(Date.now() + daysValid * 86_400_000);
+        const issuer = derSeq([rdn([0x55, 0x04, 0x0a], issuerOrg), rdn([0x55, 0x04, 0x03], issuerCn)]);
+        const subject = derSeq([rdn([0x55, 0x04, 0x03], cn)]);
+        const sanExt = derSeq([derOid([0x55, 0x1d, 0x11]), derOctet(derSeq([derTag(0x82, Buffer.from(cn, 'ascii'))]))]);
+        const tbs = derSeq([
+          derTag(0xa0, derInt(Buffer.from([0x02]))),
+          derInt(Buffer.from([0x01])),
+          sha256RsaAlg,
+          issuer,
+          derSeq([derTime(notBefore), derTime(notAfter)]),
+          subject,
+          spki,
+          derTag(0xa3, derSeq([sanExt])),
         ]);
-        cert.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: cn }] }]);
-        cert.sign(keys.privateKey, forge.md.sha256.create());
-        return forge.pki.certificateToPem(cert);
+        const sig = crypto.sign('sha256', tbs, privateKey);
+        const certDer = derSeq([tbs, sha256RsaAlg, derBitStr(sig)]);
+        const b64 =
+          certDer
+            .toString('base64')
+            .match(/.{1,64}/g)
+            ?.join('\n') ?? '';
+        return `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`;
       };
 
+      const fakeMeshEntry = path.join(tmpDir, 'meshcentral.js');
+      await writeFile(fakeMeshEntry, '// stub\n', 'utf8');
       const webCertFile = path.join(mcDataDir, 'webserver-cert-public.crt');
       await writeFile(webCertFile, makeCertPem('host.tail.ts.net', "Let's Encrypt", 'YE2', 60), 'utf8');
 
@@ -159,6 +204,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       const passReport = await runDoctor(config, {
         tailscaleManager: tsMgr,
         isPortOpenFn: async () => false,
+        meshcentralEntry: fakeMeshEntry,
         findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
       });
       const passCheck = passReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
@@ -171,6 +217,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       const expiringReport = await runDoctor(config, {
         tailscaleManager: tsMgr,
         isPortOpenFn: async () => false,
+        meshcentralEntry: fakeMeshEntry,
         findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
       });
       assert.equal(expiringReport.ok, true);
@@ -183,6 +230,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       const selfReport = await runDoctor(config, {
         tailscaleManager: tsMgr,
         isPortOpenFn: async () => false,
+        meshcentralEntry: fakeMeshEntry,
         findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
       });
       const selfCheck = selfReport.checks.find((c) => c.name === 'MeshCentral Remote Desktop');
@@ -193,6 +241,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       const warnReport = await runDoctor(config, {
         tailscaleManager: tsMgr,
         isPortOpenFn: async () => false,
+        meshcentralEntry: fakeMeshEntry,
         findMeshAgentBinaryFn: async () => null,
       });
       assert.equal(warnReport.ok, true);
@@ -205,6 +254,7 @@ describe('Doctor diagnostics and Windows startup installer', () => {
       const failKeyReport = await runDoctor(config, {
         tailscaleManager: tsMgr,
         isPortOpenFn: async () => false,
+        meshcentralEntry: fakeMeshEntry,
         findMeshAgentBinaryFn: async () => 'C:\\Program Files\\Mesh Agent\\MeshAgent.exe',
       });
       assert.equal(failKeyReport.ok, false);

@@ -275,6 +275,7 @@ server.listen(port, '127.0.0.1', () => {
       llmFetchFn: async () => new Response('', { status: 404 }),
       log: () => {},
     });
+    await orchestrator._ensureAllServices();
 
     try {
       await orchestrator.start();
@@ -398,6 +399,7 @@ server.listen(port, '127.0.0.1', () => {
       llmFetchFn: async () => new Response('', { status: 404 }),
       log: () => {},
     });
+    await orchestrator._ensureAllServices();
 
     // Simulate terminalService failing on startup while folderService stays healthy
     let failTerminal = true;
@@ -769,6 +771,7 @@ server.listen(port, '127.0.0.1', () => {
       }),
       log: () => {},
     });
+    await orch._ensureAllServices();
 
     try {
       // 1. Stopped gateway with non-zero configured port must report core:gateway as failed
@@ -930,6 +933,7 @@ server.listen(port, '127.0.0.1', () => {
     await orchestrator.recipeStore.load();
     await orchestrator.keyringStore.ensure();
     await orchestrator.oauthServer.load();
+    await orchestrator._ensureAllServices();
 
     const cleanup = async () => {
       try {
@@ -1253,6 +1257,7 @@ server.listen(port, '127.0.0.1', () => {
     await orchestrator.recipeStore.load();
     await orchestrator.keyringStore.ensure();
     await orchestrator.oauthServer.load();
+    await orchestrator._ensureAllServices();
 
     const cleanup = async () => {
       try {

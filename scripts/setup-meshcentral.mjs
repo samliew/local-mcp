@@ -15,7 +15,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  installOptionalPackage,
+  isOptionalPackageInstalled,
+  resolveOptionalPackagePath,
+} from '../src/shared/optional-runtime.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, mergeMeshCentralSettings } from '../src/shared/settings-store.js';
+import { patchMeshCentral } from './patch-meshcentral.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -241,23 +247,37 @@ export function inspectMeshCentralWebCert(paths) {
 }
 
 /**
- * Resolves the installed MeshCentral server entrypoint (`node_modules/meshcentral/meshcentral.js`).
+ * Resolves the installed MeshCentral server entrypoint (`meshcentral/meshcentral.js`)
+ * from local `node_modules/` first, or `~/.local-mcp/optional-deps/node_modules/` when
+ * using the default project root.
  *
  * @param {string} [projectRoot]
  * @returns {string}
  */
 export function resolveMeshCentralEntry(projectRoot = PROJECT_ROOT) {
-  return path.join(path.resolve(projectRoot), 'node_modules', 'meshcentral', 'meshcentral.js');
+  const resolvedRoot = path.resolve(projectRoot);
+  if (resolvedRoot === PROJECT_ROOT) {
+    const resolved = resolveOptionalPackagePath('meshcentral', 'meshcentral.js', { projectRoot: resolvedRoot });
+    if (resolved) return resolved;
+  }
+  return path.join(resolvedRoot, 'node_modules', 'meshcentral', 'meshcentral.js');
 }
 
 /**
- * Resolves the installed `meshctrl.js` CLI entrypoint (`node_modules/meshcentral/meshctrl.js`).
+ * Resolves the installed `meshctrl.js` CLI entrypoint (`meshcentral/meshctrl.js`)
+ * from local `node_modules/` first, or `~/.local-mcp/optional-deps/node_modules/` when
+ * using the default project root.
  *
  * @param {string} [projectRoot]
  * @returns {string}
  */
 export function resolveMeshCtrlEntry(projectRoot = PROJECT_ROOT) {
-  return path.join(path.resolve(projectRoot), 'node_modules', 'meshcentral', 'meshctrl.js');
+  const resolvedRoot = path.resolve(projectRoot);
+  if (resolvedRoot === PROJECT_ROOT) {
+    const resolved = resolveOptionalPackagePath('meshcentral', 'meshctrl.js', { projectRoot: resolvedRoot });
+    if (resolved) return resolved;
+  }
+  return path.join(resolvedRoot, 'node_modules', 'meshcentral', 'meshctrl.js');
 }
 
 /**
@@ -500,7 +520,10 @@ export function patchSharingMobileTemplate(source) {
 export async function syncMeshCentralSharingMobileView(paths, options = {}) {
   const viewsDir = paths.viewsDir || path.join(paths.baseDir, 'meshcentral-web', 'views');
   const projectRoot = options.projectRoot ? path.resolve(options.projectRoot) : PROJECT_ROOT;
-  const sourcePath = path.join(projectRoot, 'node_modules', 'meshcentral', 'views', 'sharing-mobile.handlebars');
+  const sourcePath =
+    (projectRoot === PROJECT_ROOT
+      ? resolveOptionalPackagePath('meshcentral', path.join('views', 'sharing-mobile.handlebars'), { projectRoot })
+      : null) ?? path.join(projectRoot, 'node_modules', 'meshcentral', 'views', 'sharing-mobile.handlebars');
   if (!existsSync(sourcePath)) {
     return false;
   }
@@ -1115,6 +1138,21 @@ async function main() {
       throw new Error('Missing value for --data-dir.');
     }
     const dataDir = dataDirIdx !== -1 ? process.argv[dataDirIdx + 1] : undefined;
+    if (!isOptionalPackageInstalled('meshcentral', { projectRoot: PROJECT_ROOT })) {
+      console.log('[meshcentral-setup] Installing optional runtime meshcentral into ~/.local-mcp/optional-deps/...');
+      await installOptionalPackage('meshcentral', {
+        onProgress: (ev) => {
+          console.log(`[meshcentral-setup] ${ev.message}`);
+        },
+      });
+    }
+    const resolvedMeshEntry = resolveMeshCentralEntry(PROJECT_ROOT);
+    if (existsSync(resolvedMeshEntry)) {
+      const patchResult = patchMeshCentral(resolvedMeshEntry);
+      if (patchResult.patched) {
+        console.log(`[meshcentral-setup] Patched meshcentral.js (${patchResult.changes.join(', ')}).`);
+      }
+    }
     const result = await ensureMeshCentralBootstrapped(dataDir ? { dataDir } : {});
     if (result.skipped) {
       console.log('[meshcentral-setup] MeshCentral package not found; skipping bootstrap.');
