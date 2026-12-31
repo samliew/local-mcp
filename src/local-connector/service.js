@@ -211,7 +211,6 @@ export class LocalConnectorService extends McpServiceBase {
         },
         authCooldown: this._authCooldown,
         fetchFn: options.fetchFn,
-        lookupFn: options.lookupFn,
       });
 
     this._rateLimiter = new TokenBucketLimiter();
@@ -471,7 +470,72 @@ export class LocalConnectorService extends McpServiceBase {
    * @param {Partial<import('../shared/settings-store.js').ConnectorSecrets>} secretPatch
    */
   async setCredentialProfileSecrets(id, secretPatch) {
+    if (
+      secretPatch &&
+      typeof secretPatch === 'object' &&
+      'serviceAccountJson' in secretPatch &&
+      /** @type {Record<string, unknown>} */ (secretPatch).serviceAccountJson
+    ) {
+      return this.importCredentialServiceAccountJson(
+        id,
+        /** @type {string | Record<string, unknown>} */ (
+          /** @type {Record<string, unknown>} */ (secretPatch).serviceAccountJson
+        )
+      );
+    }
     const updated = await this._credentialStore.setSecrets(id, secretPatch);
+    const refs = this._connectionStore.getReferencingConnections(updated.id);
+    for (const cid of refs) {
+      this._httpClient?.clearCache(cid);
+      this._httpClient?.invalidateScrubList(cid);
+    }
+    return {
+      ...updated,
+      connectionIds: refs,
+    };
+  }
+
+  /**
+   * Imports a Google Service Account JSON key into a shared credential profile, updating OAuth metadata
+   * and persisting `privateKey` in profile secrets (invalidating caches across all referencing connections).
+   *
+   * @param {string} id
+   * @param {string | Record<string, unknown>} rawJson
+   */
+  async importCredentialServiceAccountJson(id, rawJson) {
+    const existing = this._credentialStore.get(id);
+    if (!existing) throw new Error(`Credential profile "${id}" not found.`);
+    const parsed = parseServiceAccountJson(rawJson);
+    const existingOa = existing.auth?.oauth2;
+    const origins =
+      Array.isArray(existing.allowedTokenOrigins) && existing.allowedTokenOrigins.length > 0
+        ? existing.allowedTokenOrigins
+        : ['https://*.googleapis.com'];
+    await this._credentialStore.upsert({
+      id: existing.id,
+      name: existing.name,
+      allowedTokenOrigins: origins,
+      auth: {
+        type: 'oauth2',
+        oauth2: {
+          grant: 'jwt_bearer',
+          tokenUrl: parsed.tokenUrl,
+          scopes: existingOa?.scopes?.length
+            ? existingOa.scopes
+            : ['https://www.googleapis.com/auth/cloud-platform.read-only'],
+          usePkce: false,
+          tokenAuthMethod: 'client_secret_post',
+          serviceAccountEmail: parsed.serviceAccountEmail,
+          ...(parsed.privateKeyId ? { privateKeyId: parsed.privateKeyId } : {}),
+          ...(existingOa?.subject ? { subject: existingOa.subject } : {}),
+        },
+      },
+    });
+    const updated = await this._credentialStore.setSecrets(existing.id, {
+      privateKey: parsed.privateKey,
+      accessToken: '',
+      expiresAt: 0,
+    });
     const refs = this._connectionStore.getReferencingConnections(updated.id);
     for (const cid of refs) {
       this._httpClient?.clearCache(cid);
@@ -498,12 +562,15 @@ export class LocalConnectorService extends McpServiceBase {
    * and binds the connection to it via `credentialId`.
    *
    * @param {string} connectionId
-   * @param {{ id?: string, name?: string, allowedTokenOrigins?: string[] }} [opts]
+   * @param {{ id?: string, name?: string, allowedTokenOrigins?: string[], bindSourceConnection?: boolean }} [opts]
    */
   async createCredentialProfileFromConnection(connectionId, opts = {}) {
     const conn = this._connectionStore.get(connectionId);
     if (!conn) {
       throw new Error(`Connection "${connectionId}" not found.`);
+    }
+    if (!conn.auth || conn.auth.type === 'none') {
+      throw new Error(`Connection "${connectionId}" has no authentication configured to copy.`);
     }
     const profileId = String(opts.id || `${conn.id}-cred`)
       .trim()
@@ -532,7 +599,10 @@ export class LocalConnectorService extends McpServiceBase {
       allowedTokenOrigins: derivedOrigins,
       secrets: conn.secrets,
     });
-    await this._connectionStore.upsert({ id: conn.id, credentialId: created.id }, { allowSecrets: false });
+    const bindSource = opts.bindSourceConnection !== false;
+    if (bindSource) {
+      await this._connectionStore.upsert({ id: conn.id, credentialId: created.id }, { allowSecrets: false });
+    }
     return {
       profile: {
         ...created,
