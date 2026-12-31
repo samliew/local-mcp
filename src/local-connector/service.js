@@ -569,12 +569,18 @@ export class LocalConnectorService extends McpServiceBase {
     if (!conn) {
       throw new Error(`Connection "${connectionId}" not found.`);
     }
+    if (conn.credentialId) {
+      throw new Error(`Connection "${connectionId}" already uses shared credential profile "${conn.credentialId}".`);
+    }
     if (!conn.auth || conn.auth.type === 'none') {
       throw new Error(`Connection "${connectionId}" has no authentication configured to copy.`);
     }
     const profileId = String(opts.id || `${conn.id}-cred`)
       .trim()
       .toLowerCase();
+    if (this._credentialStore.get(profileId)) {
+      throw new Error(`Credential profile "${profileId}" already exists.`);
+    }
     const profileName = String(opts.name || `${conn.name} Credentials`).trim();
     /** @type {string[]} */
     const derivedOrigins = [];
@@ -602,6 +608,16 @@ export class LocalConnectorService extends McpServiceBase {
     const bindSource = opts.bindSourceConnection !== false;
     if (bindSource) {
       await this._connectionStore.upsert({ id: conn.id, credentialId: created.id }, { allowSecrets: false });
+      await this._connectionStore.setSecrets(conn.id, {
+        apiKey: '',
+        username: '',
+        password: '',
+        clientSecret: '',
+        privateKey: '',
+        accessToken: '',
+        refreshToken: '',
+        expiresAt: 0,
+      });
     }
     return {
       profile: {

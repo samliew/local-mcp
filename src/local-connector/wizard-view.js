@@ -87,7 +87,7 @@ export function renderConnectorWizardModalHtml(opts) {
   const bodyHtml = `<div id="conn-wizard-panel">
     <div class="wizard-header-bar">
       <ol class="wizard-stepper" aria-label="Setup steps">
-        <li class="wizard-step-pill is-active" data-wiz-step-pill="1">1. Service</li>
+        <li class="wizard-step-pill is-active" data-wiz-step-pill="1" aria-current="step">1. Service</li>
         <li class="wizard-step-pill" data-wiz-step-pill="2">2. Auth Method</li>
         <li class="wizard-step-pill" data-wiz-step-pill="3">3. Credentials</li>
         <li class="wizard-step-pill" data-wiz-step-pill="4">4. Policy &amp; Save</li>
@@ -121,11 +121,11 @@ export function renderConnectorWizardModalHtml(opts) {
       <div class="row">
         <div class="field">
           <label for="conn-wiz-name">Connection Name</label>
-          <input id="conn-wiz-name" type="text" data-no-autosave="true" placeholder="e.g. Google Cloud Service Account" />
+          <input id="conn-wiz-name" type="text" required data-no-autosave="true" placeholder="e.g. Google Cloud Service Account" />
         </div>
         <div class="field">
           <label for="conn-wiz-id">Connection ID (slug)</label>
-          <input id="conn-wiz-id" type="text" data-no-autosave="true" placeholder="e.g. google-cloud-sa" />
+          <input id="conn-wiz-id" type="text" required data-no-autosave="true" placeholder="e.g. google-cloud-sa" />
         </div>
       </div>
 
@@ -290,7 +290,10 @@ export function renderConnectorWizardModalHtml(opts) {
           </div>
           <div id="conn-wiz-oauth-redirect-wrap" class="field mt-10 hidden">
             <label for="conn-wiz-oauth-redirect">Redirect / Callback URI (register in your OAuth app)</label>
-            <input id="conn-wiz-oauth-redirect" type="text" readonly value="${escapeHtml(redirectUri)}" data-no-autosave="true" />
+            <div class="url-row">
+              <input id="conn-wiz-oauth-redirect" type="text" readonly value="${escapeHtml(redirectUri)}" data-no-autosave="true" />
+              <button type="button" class="btn btn-sm" data-action="conn-wiz-copy-redirect">Copy</button>
+            </div>
           </div>
         </div>
 
@@ -318,15 +321,15 @@ export function renderConnectorWizardModalHtml(opts) {
     <div id="conn-wiz-step-4" class="wizard-step-panel hidden" data-wiz-panel="4">
       <div class="field-desc">Choose the default access guardrail for AI tool calls using this connection.</div>
       <div class="wizard-policy-grid" role="radiogroup" aria-label="Access policy">
-        <button type="button" class="wizard-card" data-wiz-policy="readonly" aria-pressed="false">
+        <button type="button" class="wizard-card" role="radio" data-wiz-policy="readonly" aria-checked="false">
           <span class="wizard-card-title">Read-Only</span>
           <span class="wizard-card-desc">Only GET / read queries allowed. All mutating requests are blocked.</span>
         </button>
-        <button type="button" class="wizard-card is-selected" data-wiz-policy="writes" aria-pressed="true">
+        <button type="button" class="wizard-card is-selected" role="radio" data-wiz-policy="writes" aria-checked="true">
           <span class="wizard-card-title">Read + Write (Approve Writes) <span class="pill ok">Default</span></span>
           <span class="wizard-card-desc">Reads run automatically; writes pause for your approval in the queue.</span>
         </button>
-        <button type="button" class="wizard-card" data-wiz-policy="off" aria-pressed="false">
+        <button type="button" class="wizard-card" role="radio" data-wiz-policy="off" aria-checked="false">
           <span class="wizard-card-title">Read + Write (No Prompts)</span>
           <span class="wizard-card-desc">Both reads and writes run immediately without approval prompts.</span>
         </button>
@@ -350,6 +353,20 @@ export function renderConnectorWizardModalHtml(opts) {
           <div class="field mt-10">
             <label for="conn-wiz-rate-limit">Rate Limit (requests / minute)</label>
             <input id="conn-wiz-rate-limit" type="number" min="1" max="6000" value="60" data-no-autosave="true" />
+          </div>
+          <div class="toggle-list mt-10">
+            <div class="toggle-field">
+              <div class="toggle-row">
+                <div class="toggle-text">
+                  <label class="toggle-title" for="conn-wiz-allow-remote-mcp">Expose to Remote MCP Clients</label>
+                  <div class="field-desc">Allow remote or tunnelled AI clients to invoke this connection (off by default).</div>
+                </div>
+                <label class="switch" for="conn-wiz-allow-remote-mcp">
+                  <input id="conn-wiz-allow-remote-mcp" type="checkbox" role="switch" data-no-autosave="true" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
       </details>
@@ -437,11 +454,11 @@ export function renderCredentialsProfileModalHtml(opts) {
     <div class="row">
       <div class="field">
         <label for="conn-cred-id">Profile ID (slug)</label>
-        <input id="conn-cred-id" type="text" data-no-autosave="true" placeholder="e.g. google-cloud-sa" />
+        <input id="conn-cred-id" type="text" required data-no-autosave="true" placeholder="e.g. google-cloud-sa" />
       </div>
       <div class="field">
         <label for="conn-cred-name">Display Name</label>
-        <input id="conn-cred-name" type="text" data-no-autosave="true" placeholder="e.g. GCP Service Account" title="Google Cloud Service Account" />
+        <input id="conn-cred-name" type="text" required data-no-autosave="true" placeholder="e.g. GCP Service Account" title="Google Cloud Service Account" />
       </div>
     </div>
 
@@ -516,11 +533,6 @@ export function renderCredentialsProfileModalHtml(opts) {
             <div id="conn-cred-sa-preview" class="wizard-sa-preview hidden" aria-live="polite"></div>
           </div>
           <div class="field mt-10">
-            <label for="conn-cred-oauth-scopes">OAuth Scopes (quick-select or comma-separated)</label>
-            ${renderGoogleScopeCheckboxesHtml('conn-cred-jwt')}
-            <input id="conn-cred-oauth-scopes" type="text" class="mt-8" data-no-autosave="true" placeholder="https://www.googleapis.com/auth/cloud-platform" />
-          </div>
-          <div class="field mt-10">
             <label for="conn-cred-oauth-subject">Impersonate User Email / Subject (optional)</label>
             <input id="conn-cred-oauth-subject" type="email" data-no-autosave="true" placeholder="user@yourdomain.com" />
           </div>
@@ -547,6 +559,14 @@ export function renderCredentialsProfileModalHtml(opts) {
               <input id="conn-cred-oauth-token-url" type="url" data-no-autosave="true" placeholder="https://provider.example/oauth/token" />
             </div>
           </div>
+        </div>
+
+        <div class="field mt-10">
+          <label for="conn-cred-oauth-scopes">OAuth Scopes (comma-separated)</label>
+          <div id="conn-cred-jwt-scope-presets" class="mt-6">
+            ${renderGoogleScopeCheckboxesHtml('conn-cred-jwt')}
+          </div>
+          <input id="conn-cred-oauth-scopes" type="text" class="mt-8" data-no-autosave="true" placeholder="https://www.googleapis.com/auth/cloud-platform" />
         </div>
       </div>
     </div>
@@ -809,6 +829,7 @@ export function renderConnectorWizardScript() {
         setVal('conn-wiz-existing-cred', '');
         setChk('conn-wiz-save-shared', false);
         setChk('conn-wiz-skip-creds', false);
+        setChk('conn-wiz-allow-remote-mcp', false);
         showEl('conn-wiz-shared-fields', false);
         clearWizardSecrets();
         syncCheckboxesFromScopes('conn-wiz-jwt', 'conn-wiz-jwt-scopes');
@@ -835,7 +856,7 @@ export function renderConnectorWizardScript() {
         document.querySelectorAll('[data-wiz-policy]').forEach((btn) => {
           const active = btn.getAttribute('data-wiz-policy') === policy;
           btn.classList.toggle('is-selected', active);
-          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          btn.setAttribute('aria-checked', active ? 'true' : 'false');
         });
       }
 
@@ -843,8 +864,10 @@ export function renderConnectorWizardScript() {
         document.querySelectorAll('[data-wiz-step-pill]').forEach((pill) => {
           const n = Number(pill.getAttribute('data-wiz-step-pill'));
           pill.classList.remove('is-active', 'is-done', 'is-skipped');
+          pill.removeAttribute('aria-current');
           if (n === wiz.step) {
             pill.classList.add('is-active');
+            pill.setAttribute('aria-current', 'step');
           } else if (n === 2 && wiz.skipStep2 && wiz.step > 2) {
             pill.classList.add('is-skipped');
           } else if (n < wiz.step) {
@@ -935,7 +958,7 @@ export function renderConnectorWizardScript() {
               esc(o.authType) +
               '" data-wiz-oauth-grant="' +
               esc(o.oauthGrant) +
-              '" aria-pressed="' +
+              '" role="radio" aria-checked="' +
               (selected ? 'true' : 'false') +
               '"><span class="wizard-card-title">' +
               esc(o.title) +
@@ -1331,6 +1354,7 @@ export function renderConnectorWizardScript() {
               auth,
               pathAllowlist,
               readOnly: wiz.policy === 'readonly',
+              allowRemoteMcp: chk('conn-wiz-allow-remote-mcp'),
               requireApproval: wiz.policy === 'off' ? 'off' : 'writes',
               rateLimitPerMin: rateNum,
               enabled: true,
@@ -1408,6 +1432,7 @@ export function renderConnectorWizardScript() {
           if (val('conn-wiz-allowed-origins')) setVal('conn-allowed-origins', val('conn-wiz-allowed-origins'));
           if (val('conn-wiz-allowlist')) setVal('conn-allowlist', val('conn-wiz-allowlist'));
           setChk('conn-readonly', wiz.policy === 'readonly');
+          setChk('conn-allow-remote-mcp', chk('conn-wiz-allow-remote-mcp'));
           setVal('conn-approval', wiz.policy === 'off' ? 'off' : 'writes');
           const authEl = document.getElementById('conn-auth-type');
           if (authEl) authEl.dispatchEvent(new Event('change'));
@@ -1450,6 +1475,7 @@ export function renderConnectorWizardScript() {
         showEl('conn-cred-basic-wrap', authType === 'basic');
         showEl('conn-cred-oauth-wrap', authType === 'oauth2');
         showEl('conn-cred-jwt-wrap', authType === 'oauth2' && grant === 'jwt_bearer');
+        showEl('conn-cred-jwt-scope-presets', authType === 'oauth2' && grant === 'jwt_bearer');
         showEl('conn-cred-oauth-std-wrap', authType === 'oauth2' && grant !== 'jwt_bearer');
         showEl('conn-cred-oauth-auth-url-wrap', authType === 'oauth2' && grant === 'authorization_code');
       }
@@ -1735,9 +1761,11 @@ export function renderConnectorWizardScript() {
           }
           prev.classList.remove('hidden');
           if (parsed.error) {
+            prev.classList.add('is-error');
             prev.textContent = 'Invalid Service Account JSON: ' + parsed.error;
             return;
           }
+          prev.classList.remove('is-error');
           prev.textContent = 'Verified: ' + parsed.email + (parsed.projectId ? ' (project: ' + parsed.projectId + ')' : '');
           if (!val('conn-wiz-name') || val('conn-wiz-name') === 'Google Cloud Service Account') {
             const localPart = parsed.email.split('@')[0];
@@ -1759,9 +1787,11 @@ export function renderConnectorWizardScript() {
           }
           prev.classList.remove('hidden');
           if (parsed.error) {
+            prev.classList.add('is-error');
             prev.textContent = 'Invalid Service Account JSON: ' + parsed.error;
             return;
           }
+          prev.classList.remove('is-error');
           prev.textContent = 'Verified: ' + parsed.email + (parsed.projectId ? ' (project: ' + parsed.projectId + ')' : '');
           const localPart = parsed.email.split('@')[0];
           if (localPart && !val('conn-cred-id')) setVal('conn-cred-id', slugify(localPart));
@@ -1792,12 +1822,16 @@ export function renderConnectorWizardScript() {
             clearWizardSecrets();
             setWizErr('');
           });
+          wizModal.addEventListener('input', () => setWizErr(''));
         }
         const credModal = document.getElementById('conn-credentials-modal');
         if (credModal && !credModal.dataset.wizCloseBound) {
           credModal.dataset.wizCloseBound = '1';
           credModal.addEventListener('close', () => {
             clearCredModalSecrets();
+            if (typeof window.lmcpSetModalError === 'function') window.lmcpSetModalError('conn-cred-error', '');
+          });
+          credModal.addEventListener('input', () => {
             if (typeof window.lmcpSetModalError === 'function') window.lmcpSetModalError('conn-cred-error', '');
           });
         }
@@ -1904,6 +1938,13 @@ export function renderConnectorWizardScript() {
           void saveWizard(true);
           return;
         }
+        if (action === 'conn-wiz-copy-redirect') {
+          const uri = val('conn-wiz-oauth-redirect');
+          if (uri && typeof window.lmcpCopyWithToast === 'function') {
+            window.lmcpCopyWithToast(uri, 'Redirect URI copied');
+          }
+          return;
+        }
         if (action === 'conn-wiz-switch-advanced') {
           transferWizardToAdvancedForm();
           return;
@@ -1923,6 +1964,18 @@ export function renderConnectorWizardScript() {
         const target = ev.target instanceof Element ? ev.target : null;
         if (!target) return;
         if (target.closest('#conn-wiz-step-1 .wizard-card') && wiz.step === 1 && (wiz.presetId || wiz.customKind)) {
+          wiz.step = wiz.skipStep2 ? 3 : 2;
+          renderWizardStep();
+        }
+      });
+
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter') return;
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (!target) return;
+        const card = target.closest('#conn-wiz-step-1 .wizard-card');
+        if (card && card.classList.contains('is-selected') && wiz.step === 1 && (wiz.presetId || wiz.customKind)) {
+          ev.preventDefault();
           wiz.step = wiz.skipStep2 ? 3 : 2;
           renderWizardStep();
         }

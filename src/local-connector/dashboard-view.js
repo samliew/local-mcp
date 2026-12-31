@@ -1392,25 +1392,41 @@ export function renderConnectorDashboardView(state) {
                         .map((p) => {
                           const pid = escapeHtml(String(p.id || ''));
                           const pname = escapeHtml(String(p.name || p.id || ''));
-                          const authType = escapeHtml(String(p.auth?.type || 'none'));
+                          const rawAuthType = String(p.auth?.type || 'none');
+                          const oauthGrant = p.auth?.oauth2?.grant ? String(p.auth.oauth2.grant) : '';
+                          const authType = escapeHtml(
+                            rawAuthType === 'oauth2' && oauthGrant ? `oauth2 (${oauthGrant})` : rawAuthType
+                          );
                           const origins = Array.isArray(p.allowedTokenOrigins) ? p.allowedTokenOrigins.join(', ') : '';
-                          const deps = Array.isArray(p.dependentIds) ? p.dependentIds : [];
+                          const deps = Array.isArray(p.connectionIds)
+                            ? p.connectionIds
+                            : Array.isArray(p.dependentIds)
+                              ? p.dependentIds
+                              : [];
                           return (
                             '<tr><td><strong>' +
                             pname +
                             '</strong><div class="muted mono">' +
                             pid +
-                            '</div></td><td class="nowrap"><span class="badge">' +
+                            '</div></td><td class="nowrap"><span class="pill">' +
                             authType +
                             '</span></td><td class="mono">' +
                             escapeHtml(origins || '—') +
                             '</td><td class="nowrap">' +
                             (deps.length > 0 ? escapeHtml(deps.join(', ')) : '<span class="muted">0</span>') +
-                            '</td><td class="text-right nowrap"><button type="button" class="btn btn-sm" data-action="conn-cred-edit" data-cred-id="' +
+                            '</td><td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-icon" data-action="conn-cred-edit" data-cred-id="' +
                             pid +
-                            '">Edit</button> <button type="button" class="btn btn-sm btn-danger" data-action="conn-cred-delete" data-cred-id="' +
+                            '" aria-label="Edit ' +
+                            pname +
+                            '" data-tooltip="Edit profile">' +
+                            ICONS.pencil +
+                            '</button><button type="button" class="btn btn-icon btn-danger-hover" data-action="conn-cred-delete" data-cred-id="' +
                             pid +
-                            '">Delete</button></td></tr>'
+                            '" aria-label="Delete ' +
+                            pname +
+                            '" data-tooltip="Delete profile">' +
+                            ICONS.trash +
+                            '</button></div></td></tr>'
                           );
                         })
                         .join('')
@@ -1418,9 +1434,9 @@ export function renderConnectorDashboardView(state) {
               </tbody>
             </table>
           </div>
-          ${renderCredentialsProfileModalHtml({ connections })}
         </div>
       </details>
+      ${renderCredentialsProfileModalHtml({ connections })}
     </div>
 
     <div id="sec-connector-webhooks" class="card section">

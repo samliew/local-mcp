@@ -379,13 +379,14 @@ test('LocalConnectorService fallback store, getters, credential promotion, and t
       enabled: true,
       baseUrl: 'https://api.example.test',
       allowedOrigins: ['https://alt.example.test'],
-      auth: { type: 'none' },
+      auth: { type: 'bearer' },
+      secrets: { apiKey: 'demo-rest-secret-token' },
       actions: [{ id: 'list', name: 'List Items', method: 'GET', pathTemplate: '/v1/items' }],
       requireApproval: 'writes',
     },
     { allowSecrets: true }
   );
-  const promoted = await svc.createCredentialProfileFromConnection(restConn.id);
+  const promoted = await svc.createCredentialProfileFromConnection(restConn.id, { bindSourceConnection: false });
   assert.equal(promoted.connectionId, 'demo-rest');
   assert.equal(svc.listCredentialProfiles().length, 1);
 
