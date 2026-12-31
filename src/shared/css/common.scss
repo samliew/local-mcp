@@ -2495,22 +2495,6 @@ select.w-auto,
     margin-left: 0;
     width: 100%;
   }
-
-  .hub-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .hub-sidebar {
-    position: static;
-  }
-
-  .hub-toc {
-    max-height: 30vh;
-  }
-
-  .hub-main {
-    padding: 16px;
-  }
 }
 
 // Developer Hub (/hub) tabs, sidebar, runtime metadata card & Markdown renderer
@@ -2676,6 +2660,24 @@ select.w-auto,
 .hub-main {
   padding: 20px 24px;
   min-width: 0;
+}
+
+@media (max-width: 1023px) {
+  .hub-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hub-sidebar {
+    position: static;
+  }
+
+  .hub-toc-card {
+    display: none;
+  }
+
+  .hub-main {
+    padding: 16px;
+  }
 }
 
 .markdown-body {
