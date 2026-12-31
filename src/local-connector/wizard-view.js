@@ -44,40 +44,45 @@ export function renderConnectorWizardModalHtml(opts) {
     groups.set(cat, arr);
   }
 
+  let firstStep1Card = true;
   const presetGroupsHtml = Array.from(groups.entries())
-    .map(([category, items]) => {
+    .map(([category, items], gIdx) => {
+      const grpHeadingId = `conn-wiz-grp-${gIdx}`;
       const cards = items
         .map((p) => {
+          const tabIdx = firstStep1Card ? '0' : '-1';
+          firstStep1Card = false;
           const searchHaystack = `${p.name} ${p.id} ${p.description || ''} ${category} ${p.kind}`.toLowerCase();
-          return `<button type="button" class="wizard-card" data-wiz-select-preset="${escapeHtml(p.id)}" data-wiz-search-text="${escapeHtml(searchHaystack)}" aria-pressed="false">
+          return `<button type="button" class="wizard-card" role="radio" tabindex="${tabIdx}" data-wiz-select-preset="${escapeHtml(p.id)}" data-wiz-search-text="${escapeHtml(searchHaystack)}" aria-checked="false">
             <span class="wizard-card-title">${escapeHtml(p.name)} <span class="pill">${escapeHtml(p.kind)}</span></span>
             <span class="wizard-card-desc">${escapeHtml(p.description || '')}</span>
           </button>`;
         })
         .join('');
-      return `<div class="wizard-preset-group" data-wiz-group="${escapeHtml(category)}">
-        <div class="wizard-group-label">${escapeHtml(category)}</div>
+      return `<div class="wizard-preset-group" role="group" aria-labelledby="${grpHeadingId}" data-wiz-group="${escapeHtml(category)}">
+        <h3 id="${grpHeadingId}" class="wizard-group-label">${escapeHtml(category)}</h3>
         <div class="wizard-card-grid">${cards}</div>
       </div>`;
     })
     .join('');
 
-  const customCardsHtml = `<div class="wizard-preset-group" data-wiz-group="Custom Connection">
-    <div class="wizard-group-label">Custom Connection</div>
+  const customFirstTab = firstStep1Card ? '0' : '-1';
+  const customCardsHtml = `<div class="wizard-preset-group" role="group" aria-labelledby="conn-wiz-grp-custom" data-wiz-group="Custom Connection">
+    <h3 id="conn-wiz-grp-custom" class="wizard-group-label">Custom Connection</h3>
     <div class="wizard-card-grid">
-      <button type="button" class="wizard-card" data-wiz-select-custom="rest" data-wiz-search-text="custom rest api http json" aria-pressed="false">
+      <button type="button" class="wizard-card" role="radio" tabindex="${customFirstTab}" data-wiz-select-custom="rest" data-wiz-search-text="custom rest api http json" aria-checked="false">
         <span class="wizard-card-title">Custom REST API <span class="pill">rest</span></span>
         <span class="wizard-card-desc">Connect any HTTP/JSON API with Bearer, API Key, Basic, OAuth 2.0, or no auth.</span>
       </button>
-      <button type="button" class="wizard-card" data-wiz-select-custom="graphql" data-wiz-search-text="custom graphql api query mutation" aria-pressed="false">
+      <button type="button" class="wizard-card" role="radio" tabindex="-1" data-wiz-select-custom="graphql" data-wiz-search-text="custom graphql api query mutation" aria-checked="false">
         <span class="wizard-card-title">Custom GraphQL API <span class="pill">graphql</span></span>
         <span class="wizard-card-desc">Query and mutate any GraphQL endpoint with schema-safe policies.</span>
       </button>
-      <button type="button" class="wizard-card" data-wiz-select-custom="webhook" data-wiz-search-text="custom webhook outbound post notification" aria-pressed="false">
+      <button type="button" class="wizard-card" role="radio" tabindex="-1" data-wiz-select-custom="webhook" data-wiz-search-text="custom webhook outbound post notification" aria-checked="false">
         <span class="wizard-card-title">Custom Webhook <span class="pill">webhook</span></span>
         <span class="wizard-card-desc">Send outbound webhook notifications to Slack, Discord, Make, or custom URLs.</span>
       </button>
-      <button type="button" class="wizard-card" data-wiz-select-custom="mcp" data-wiz-search-text="external mcp server stdio http federated tools" aria-pressed="false">
+      <button type="button" class="wizard-card" role="radio" tabindex="-1" data-wiz-select-custom="mcp" data-wiz-search-text="external mcp server stdio http federated tools" aria-checked="false">
         <span class="wizard-card-title">External MCP Server <span class="pill">mcp</span></span>
         <span class="wizard-card-desc">Federate a local stdio command or remote Streamable HTTP MCP server.</span>
       </button>
@@ -85,7 +90,9 @@ export function renderConnectorWizardModalHtml(opts) {
   </div>`;
 
   const bodyHtml = `<div id="conn-wizard-panel">
+    <div id="conn-wiz-live" class="sr-only" role="status" aria-live="polite"></div>
     <div class="wizard-header-bar">
+      <span id="conn-wiz-mobile-step" class="wizard-mobile-step" aria-hidden="true">Step 1 of 4 · Service</span>
       <ol class="wizard-stepper" aria-label="Setup steps">
         <li class="wizard-step-pill is-active" data-wiz-step-pill="1" aria-current="step">1. Service</li>
         <li class="wizard-step-pill" data-wiz-step-pill="2">2. Auth Method</li>
@@ -100,8 +107,11 @@ export function renderConnectorWizardModalHtml(opts) {
         <label for="conn-wiz-search">What service or API are you connecting?</label>
         <input id="conn-wiz-search" type="search" data-no-autosave="true" placeholder="Filter services (e.g. Google, GitHub, Slack, MCP, Webhook)…" />
       </div>
-      ${presetGroupsHtml}
-      ${customCardsHtml}
+      <div id="conn-wiz-search-empty" class="field-desc hidden" role="status" aria-live="polite">No matching services found. Try a different search term or clear the filter to choose a Custom Connection.</div>
+      <div id="conn-wiz-step1-radiogroup" class="wizard-step1-groups" role="radiogroup" aria-label="Service or connection type">
+        ${presetGroupsHtml}
+        ${customCardsHtml}
+      </div>
     </div>
 
     <div id="conn-wiz-step-2" class="wizard-step-panel hidden" data-wiz-panel="2">
@@ -198,8 +208,8 @@ export function renderConnectorWizardModalHtml(opts) {
         <div id="conn-wiz-inline-jwt" class="hidden">
           <div class="wizard-sa-dropzone" id="conn-wiz-sa-dropzone">
             <div class="wizard-sa-actions">
-              <label class="btn btn-sm" for="conn-wiz-sa-file">Upload Service Account JSON…</label>
-              <input id="conn-wiz-sa-file" type="file" accept=".json,application/json" class="hidden" data-no-autosave="true" />
+              <button type="button" class="btn btn-sm" data-action="conn-wiz-sa-upload">Upload Service Account JSON…</button>
+              <input id="conn-wiz-sa-file" type="file" accept=".json,application/json" class="sr-only" tabindex="-1" data-no-autosave="true" />
               <span class="field-desc">Or drag and drop a Google Cloud <code>.json</code> key file, or paste it below.</span>
             </div>
             <div class="field">
@@ -290,7 +300,7 @@ export function renderConnectorWizardModalHtml(opts) {
           </div>
           <div id="conn-wiz-oauth-redirect-wrap" class="field mt-10 hidden">
             <label for="conn-wiz-oauth-redirect">Redirect / Callback URI (register in your OAuth app)</label>
-            <div class="url-row">
+            <div class="wizard-copy-row">
               <input id="conn-wiz-oauth-redirect" type="text" readonly value="${escapeHtml(redirectUri)}" data-no-autosave="true" />
               <button type="button" class="btn btn-sm" data-action="conn-wiz-copy-redirect">Copy</button>
             </div>
@@ -321,15 +331,15 @@ export function renderConnectorWizardModalHtml(opts) {
     <div id="conn-wiz-step-4" class="wizard-step-panel hidden" data-wiz-panel="4">
       <div class="field-desc">Choose the default access guardrail for AI tool calls using this connection.</div>
       <div class="wizard-policy-grid" role="radiogroup" aria-label="Access policy">
-        <button type="button" class="wizard-card" role="radio" data-wiz-policy="readonly" aria-checked="false">
+        <button type="button" class="wizard-card" role="radio" tabindex="-1" data-wiz-policy="readonly" aria-checked="false">
           <span class="wizard-card-title">Read-Only</span>
           <span class="wizard-card-desc">Only GET / read queries allowed. All mutating requests are blocked.</span>
         </button>
-        <button type="button" class="wizard-card is-selected" role="radio" data-wiz-policy="writes" aria-checked="true">
+        <button type="button" class="wizard-card is-selected" role="radio" tabindex="0" data-wiz-policy="writes" aria-checked="true">
           <span class="wizard-card-title">Read + Write (Approve Writes) <span class="pill ok">Default</span></span>
           <span class="wizard-card-desc">Reads run automatically; writes pause for your approval in the queue.</span>
         </button>
-        <button type="button" class="wizard-card" role="radio" data-wiz-policy="off" aria-checked="false">
+        <button type="button" class="wizard-card" role="radio" tabindex="-1" data-wiz-policy="off" aria-checked="false">
           <span class="wizard-card-title">Read + Write (No Prompts)</span>
           <span class="wizard-card-desc">Both reads and writes run immediately without approval prompts.</span>
         </button>
@@ -522,8 +532,8 @@ export function renderCredentialsProfileModalHtml(opts) {
         <div id="conn-cred-jwt-wrap" class="mt-10">
           <div class="wizard-sa-dropzone" id="conn-cred-sa-dropzone">
             <div class="wizard-sa-actions">
-              <label class="btn btn-sm" for="conn-cred-sa-file">Upload Service Account JSON…</label>
-              <input id="conn-cred-sa-file" type="file" accept=".json,application/json" class="hidden" data-no-autosave="true" />
+              <button type="button" class="btn btn-sm" data-action="conn-cred-sa-upload">Upload Service Account JSON…</button>
+              <input id="conn-cred-sa-file" type="file" accept=".json,application/json" class="sr-only" tabindex="-1" data-no-autosave="true" />
               <span class="field-desc">Upload or paste a Google Cloud Service Account <code>.json</code> key (write-only).</span>
             </div>
             <div class="field">
@@ -798,10 +808,12 @@ export function renderConnectorWizardScript() {
         setWizErr('');
         setVal('conn-wiz-search', '');
         filterWizardStep1('');
-        document.querySelectorAll('#conn-wiz-step-1 .wizard-card').forEach((c) => {
+        document.querySelectorAll('#conn-wiz-step-1 .wizard-card').forEach((c, idx) => {
           c.classList.remove('is-selected');
-          c.setAttribute('aria-pressed', 'false');
+          c.setAttribute('aria-checked', 'false');
+          c.setAttribute('tabindex', idx === 0 ? '0' : '-1');
         });
+        document.querySelectorAll('#conn-wizard-modal [aria-invalid="true"]').forEach((el) => el.removeAttribute('aria-invalid'));
         [
           'conn-wiz-name',
           'conn-wiz-id',
@@ -837,18 +849,32 @@ export function renderConnectorWizardScript() {
         renderWizardStep();
       }
 
+      function syncRadiogroupTabindex(groupEl) {
+        if (!groupEl) return;
+        const radios = Array.from(groupEl.querySelectorAll('[role="radio"]:not(.hidden)'));
+        if (radios.length === 0) return;
+        const active = radios.find((r) => r.getAttribute('aria-checked') === 'true') || radios[0];
+        radios.forEach((r) => r.setAttribute('tabindex', r === active ? '0' : '-1'));
+      }
+
       function filterWizardStep1(query) {
         const q = String(query || '').trim().toLowerCase();
+        let totalVisible = 0;
         document.querySelectorAll('#conn-wiz-step-1 .wizard-preset-group').forEach((grp) => {
           let visibleCount = 0;
           grp.querySelectorAll('.wizard-card').forEach((card) => {
             const text = (card.getAttribute('data-wiz-search-text') || '').toLowerCase();
             const match = !q || text.includes(q);
             card.classList.toggle('hidden', !match);
-            if (match) visibleCount++;
+            if (match) {
+              visibleCount++;
+              totalVisible++;
+            }
           });
           grp.classList.toggle('hidden', visibleCount === 0);
         });
+        showEl('conn-wiz-search-empty', totalVisible === 0);
+        syncRadiogroupTabindex(document.getElementById('conn-wiz-step1-radiogroup'));
       }
 
       function selectPolicyCard(policy) {
@@ -857,23 +883,30 @@ export function renderConnectorWizardScript() {
           const active = btn.getAttribute('data-wiz-policy') === policy;
           btn.classList.toggle('is-selected', active);
           btn.setAttribute('aria-checked', active ? 'true' : 'false');
+          btn.setAttribute('tabindex', active ? '0' : '-1');
         });
       }
+
+      const STEP_TITLES = { 1: 'Service', 2: 'Auth Method', 3: 'Credentials', 4: 'Policy & Save' };
 
       function updateWizardStepper() {
         document.querySelectorAll('[data-wiz-step-pill]').forEach((pill) => {
           const n = Number(pill.getAttribute('data-wiz-step-pill'));
           pill.classList.remove('is-active', 'is-done', 'is-skipped');
           pill.removeAttribute('aria-current');
+          pill.removeAttribute('aria-label');
           if (n === wiz.step) {
             pill.classList.add('is-active');
             pill.setAttribute('aria-current', 'step');
           } else if (n === 2 && wiz.skipStep2 && wiz.step > 2) {
             pill.classList.add('is-skipped');
+            pill.setAttribute('aria-label', '2. Auth Method (skipped)');
           } else if (n < wiz.step) {
             pill.classList.add('is-done');
           }
         });
+        const mobEl = document.getElementById('conn-wiz-mobile-step');
+        if (mobEl) mobEl.textContent = 'Step ' + wiz.step + ' of 4 · ' + (STEP_TITLES[wiz.step] || '');
       }
 
       function renderWizardStep2Options() {
@@ -958,7 +991,9 @@ export function renderConnectorWizardScript() {
               esc(o.authType) +
               '" data-wiz-oauth-grant="' +
               esc(o.oauthGrant) +
-              '" role="radio" aria-checked="' +
+              '" role="radio" tabindex="' +
+              (selected ? '0' : '-1') +
+              '" aria-checked="' +
               (selected ? 'true' : 'false') +
               '"><span class="wizard-card-title">' +
               esc(o.title) +
@@ -970,6 +1005,7 @@ export function renderConnectorWizardScript() {
           })
           .join('');
 
+        syncRadiogroupTabindex(container);
         if (wiz.customKind === 'mcp' && wiz.kind === 'mcp-http') {
           showEl('conn-wiz-mcp-http-auth-wrap', true);
         }
@@ -1114,7 +1150,7 @@ export function renderConnectorWizardScript() {
         dl.innerHTML = rows.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('');
       }
 
-      function renderWizardStep() {
+      function renderWizardStep(shouldFocus) {
         updateWizardStepper();
         [1, 2, 3, 4].forEach((n) => {
           const panel = document.getElementById('conn-wiz-step-' + n);
@@ -1139,30 +1175,59 @@ export function renderConnectorWizardScript() {
         if (wiz.step === 2) renderWizardStep2Options();
         if (wiz.step === 3) populateWizardStep3();
         if (wiz.step === 4) populateWizardReview();
+
+        if (shouldFocus) {
+          const liveEl = document.getElementById('conn-wiz-live');
+          if (liveEl) liveEl.textContent = 'Step ' + wiz.step + ' of 4: ' + (STEP_TITLES[wiz.step] || '');
+          const bodyEl = document.querySelector('#conn-wizard-modal .lmcp-form-dialog-body');
+          if (bodyEl) bodyEl.scrollTop = 0;
+          let focusTarget = null;
+          if (wiz.step === 1) {
+            focusTarget = document.getElementById('conn-wiz-search');
+          } else if (wiz.step === 2) {
+            focusTarget =
+              document.querySelector('#conn-wiz-auth-cards [role="radio"][aria-checked="true"]') ||
+              document.querySelector('#conn-wiz-auth-cards [role="radio"]');
+          } else if (wiz.step === 3) {
+            focusTarget = document.getElementById('conn-wiz-name');
+          } else if (wiz.step === 4) {
+            focusTarget =
+              document.querySelector('#conn-wiz-step-4 [role="radio"][aria-checked="true"]') ||
+              document.querySelector('#conn-wiz-step-4 [role="radio"]');
+          }
+          if (focusTarget instanceof HTMLElement) focusTarget.focus();
+        }
+      }
+
+      function failWizardField(msg, fieldId) {
+        setWizErr(msg);
+        const errEl = document.getElementById('conn-wizard-error');
+        if (errEl && typeof errEl.scrollIntoView === 'function') errEl.scrollIntoView({ block: 'nearest' });
+        const field = fieldId ? document.getElementById(fieldId) : null;
+        if (field instanceof HTMLElement) {
+          field.setAttribute('aria-invalid', 'true');
+          field.focus();
+        }
+        return false;
       }
 
       function validateWizardStep3() {
+        document.querySelectorAll('#conn-wiz-step-3 [aria-invalid="true"]').forEach((el) => el.removeAttribute('aria-invalid'));
         const id = val('conn-wiz-id').toLowerCase();
         const name = val('conn-wiz-name');
-        if (!name) {
-          setWizErr('Connection Name is required.');
-          return false;
-        }
+        if (!name) return failWizardField('Connection Name is required.', 'conn-wiz-name');
         if (!id || !SLUG_RE.test(id)) {
-          setWizErr('Connection ID must be a lowercase slug (letters, digits, hyphens, max 48 chars).');
-          return false;
+          return failWizardField('Connection ID must be a lowercase slug (letters, digits, hyphens, max 48 chars).', 'conn-wiz-id');
         }
         const preset = getSelectedPreset();
         const isWebhook = wiz.kind === 'webhook';
         const isStdio = wiz.kind === 'mcp-stdio';
         const baseUrl = val('conn-wiz-base-url') || (preset && preset.baseUrl) || '';
         if (!isWebhook && !isStdio && (!baseUrl || !isHttpUrl(baseUrl))) {
-          setWizErr('Base URL must be a valid http:// or https:// URL.');
-          return false;
+          return failWizardField('Base URL must be a valid http:// or https:// URL.', 'conn-wiz-base-url');
         }
         if (isStdio && !val('conn-wiz-mcp-command')) {
-          setWizErr('Command is required for stdio MCP servers.');
-          return false;
+          return failWizardField('Command is required for stdio MCP servers.', 'conn-wiz-mcp-command');
         }
         const usingExisting = Boolean(val('conn-wiz-existing-cred'));
         const skipping = chk('conn-wiz-skip-creds');
@@ -1170,39 +1235,33 @@ export function renderConnectorWizardScript() {
           if (wiz.authType === 'oauth2' && wiz.oauthGrant === 'jwt_bearer') {
             const sa = rawVal('conn-wiz-sa-json').trim();
             if (!sa) {
-              setWizErr('Upload or paste a Google Service Account JSON key (or enable "Skip credentials for now").');
-              return false;
+              return failWizardField('Upload or paste a Google Service Account JSON key (or enable "Skip credentials for now").', 'conn-wiz-sa-json');
             }
             const parsed = parseSaJsonPreview(sa);
             if (!parsed || parsed.error) {
-              setWizErr('Invalid Service Account JSON: ' + ((parsed && parsed.error) || 'check format.'));
-              return false;
+              return failWizardField('Invalid Service Account JSON: ' + ((parsed && parsed.error) || 'check format.'), 'conn-wiz-sa-json');
             }
           } else if (wiz.authType === 'oauth2') {
             const tokenUrl = val('conn-wiz-oauth-token-url');
             if (!tokenUrl || !isHttpUrl(tokenUrl)) {
-              setWizErr('OAuth Token URL must be a valid http:// or https:// URL.');
-              return false;
+              return failWizardField('OAuth Token URL must be a valid http:// or https:// URL.', 'conn-wiz-oauth-token-url');
             }
             if (wiz.oauthGrant === 'authorization_code') {
               const authUrl = val('conn-wiz-oauth-auth-url');
               if (!authUrl || !isHttpUrl(authUrl)) {
-                setWizErr('OAuth Authorization URL must be a valid http:// or https:// URL.');
-                return false;
+                return failWizardField('OAuth Authorization URL must be a valid http:// or https:// URL.', 'conn-wiz-oauth-auth-url');
               }
             }
           } else if (isWebhook) {
             const wh = val('conn-wiz-webhook-url');
             if (!wh || !isHttpUrl(wh)) {
-              setWizErr('Webhook URL must be a valid http:// or https:// URL (or enable "Skip credentials for now").');
-              return false;
+              return failWizardField('Webhook URL must be a valid http:// or https:// URL (or enable "Skip credentials for now").', 'conn-wiz-webhook-url');
             }
           }
           if (chk('conn-wiz-save-shared')) {
             const sid = (val('conn-wiz-shared-id') || slugify(id + '-cred')).toLowerCase();
             if (!SLUG_RE.test(sid)) {
-              setWizErr('Shared Profile ID must be a valid lowercase slug.');
-              return false;
+              return failWizardField('Shared Profile ID must be a valid lowercase slug.', 'conn-wiz-shared-id');
             }
           }
         }
@@ -1822,7 +1881,12 @@ export function renderConnectorWizardScript() {
             clearWizardSecrets();
             setWizErr('');
           });
-          wizModal.addEventListener('input', () => setWizErr(''));
+          wizModal.addEventListener('input', (ev) => {
+            setWizErr('');
+            if (ev.target instanceof HTMLElement && ev.target.hasAttribute('aria-invalid')) {
+              ev.target.removeAttribute('aria-invalid');
+            }
+          });
         }
         const credModal = document.getElementById('conn-credentials-modal');
         if (credModal && !credModal.dataset.wizCloseBound) {
@@ -1858,7 +1922,8 @@ export function renderConnectorWizardScript() {
           document.querySelectorAll('#conn-wiz-step-1 .wizard-card').forEach((c) => {
             const on = c === presetCard;
             c.classList.toggle('is-selected', on);
-            c.setAttribute('aria-pressed', on ? 'true' : 'false');
+            c.setAttribute('aria-checked', on ? 'true' : 'false');
+            c.setAttribute('tabindex', on ? '0' : '-1');
           });
           setWizErr('');
           renderWizardStep();
@@ -1878,7 +1943,8 @@ export function renderConnectorWizardScript() {
           document.querySelectorAll('#conn-wiz-step-1 .wizard-card').forEach((c) => {
             const on = c === customCard;
             c.classList.toggle('is-selected', on);
-            c.setAttribute('aria-pressed', on ? 'true' : 'false');
+            c.setAttribute('aria-checked', on ? 'true' : 'false');
+            c.setAttribute('tabindex', on ? '0' : '-1');
           });
           setWizErr('');
           renderWizardStep();
@@ -1920,14 +1986,14 @@ export function renderConnectorWizardScript() {
             if (!validateWizardStep3()) return;
             wiz.step = 4;
           }
-          renderWizardStep();
+          renderWizardStep(true);
           return;
         }
         if (action === 'conn-wiz-back') {
           setWizErr('');
           if (wiz.step === 3 && wiz.skipStep2) wiz.step = 1;
           else if (wiz.step > 1) wiz.step -= 1;
-          renderWizardStep();
+          renderWizardStep(true);
           return;
         }
         if (action === 'conn-wiz-save') {
@@ -1936,6 +2002,16 @@ export function renderConnectorWizardScript() {
         }
         if (action === 'conn-wiz-save-test') {
           void saveWizard(true);
+          return;
+        }
+        if (action === 'conn-wiz-sa-upload') {
+          const f = document.getElementById('conn-wiz-sa-file');
+          if (f instanceof HTMLInputElement) f.click();
+          return;
+        }
+        if (action === 'conn-cred-sa-upload') {
+          const f = document.getElementById('conn-cred-sa-file');
+          if (f instanceof HTMLInputElement) f.click();
           return;
         }
         if (action === 'conn-wiz-copy-redirect') {
@@ -1965,19 +2041,40 @@ export function renderConnectorWizardScript() {
         if (!target) return;
         if (target.closest('#conn-wiz-step-1 .wizard-card') && wiz.step === 1 && (wiz.presetId || wiz.customKind)) {
           wiz.step = wiz.skipStep2 ? 3 : 2;
-          renderWizardStep();
+          renderWizardStep(true);
         }
       });
 
       document.addEventListener('keydown', (ev) => {
-        if (ev.key !== 'Enter') return;
         const target = ev.target instanceof Element ? ev.target : null;
         if (!target) return;
+        const radio = target.closest('#conn-wizard-modal [role="radiogroup"] [role="radio"]');
+        if (radio && ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'].includes(ev.key)) {
+          const group = radio.closest('[role="radiogroup"]');
+          const radios = group ? Array.from(group.querySelectorAll('[role="radio"]:not(.hidden)')) : [];
+          const idx = radios.indexOf(radio);
+          if (idx !== -1 && radios.length > 1) {
+            ev.preventDefault();
+            let nextIdx = idx;
+            if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') nextIdx = (idx + 1) % radios.length;
+            else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') nextIdx = (idx - 1 + radios.length) % radios.length;
+            else if (ev.key === 'Home') nextIdx = 0;
+            else if (ev.key === 'End') nextIdx = radios.length - 1;
+            const nextRadio = radios[nextIdx];
+            if (nextRadio instanceof HTMLElement) {
+              nextRadio.click();
+              const liveRadio = group ? group.querySelector('[role="radio"][aria-checked="true"]') : nextRadio;
+              if (liveRadio instanceof HTMLElement) liveRadio.focus();
+            }
+          }
+          return;
+        }
+        if (ev.key !== 'Enter') return;
         const card = target.closest('#conn-wiz-step-1 .wizard-card');
         if (card && card.classList.contains('is-selected') && wiz.step === 1 && (wiz.presetId || wiz.customKind)) {
           ev.preventDefault();
           wiz.step = wiz.skipStep2 ? 3 : 2;
-          renderWizardStep();
+          renderWizardStep(true);
         }
       });
 

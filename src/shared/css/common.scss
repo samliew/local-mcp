@@ -5166,7 +5166,7 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   &.is-done {
     border-color: rgba(34, 197, 94, 0.45);
     background: rgba(34, 197, 94, 0.12);
-    color: var(--green);
+    color: var(--green-text);
   }
 
   &.is-skipped {
@@ -5176,10 +5176,31 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   }
 }
 
+.wizard-mobile-step {
+  display: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
 .wizard-step-panel {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.wizard-step1-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wizard-copy-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
 }
 
 .wizard-group-label {
@@ -5294,7 +5315,7 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   &.is-error {
     border-color: rgba(239, 68, 68, 0.55);
     background: rgba(239, 68, 68, 0.12);
-    color: var(--red);
+    color: var(--red-text);
   }
 }
 
@@ -5366,15 +5387,36 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
 }
 
 @media (max-width: 640px) {
+  .wizard-stepper {
+    display: none;
+  }
+
+  .wizard-mobile-step {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .wizard-header-bar {
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 10px;
+  }
+
   .wizard-card-grid,
   .wizard-policy-grid,
   .wizard-review-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .wizard-step-panel [data-scope-grid] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
   .wizard-footer-row {
-    flex-direction: column;
-    align-items: stretch;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
   }
 
   .wizard-footer-group {

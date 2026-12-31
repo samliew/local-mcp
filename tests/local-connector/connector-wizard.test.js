@@ -338,6 +338,12 @@ describe('Local Connector Guided Wizard & Shared Credential Profiles', () => {
     assert.ok(wizHtml.includes('data-action="conn-wiz-copy-redirect"'));
     assert.ok(wizHtml.includes('aria-current="step"'));
     assert.ok(wizHtml.includes('role="radio"'));
+    assert.ok(wizHtml.includes('id="conn-wiz-live"'));
+    assert.ok(wizHtml.includes('id="conn-wiz-mobile-step"'));
+    assert.ok(wizHtml.includes('id="conn-wiz-search-empty"'));
+    assert.ok(wizHtml.includes('class="wizard-copy-row"'));
+    assert.ok(wizHtml.includes('data-action="conn-wiz-sa-upload"'));
+    assert.ok(wizHtml.includes('id="conn-wiz-step1-radiogroup"'));
 
     const credHtml = renderCredentialsProfileModalHtml({ connections: [] });
     assert.ok(credHtml.includes('id="conn-credentials-modal"'));

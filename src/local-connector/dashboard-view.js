@@ -851,8 +851,6 @@ export function renderConnectorDashboardView(state) {
             </table>
           </div>
 
-          ${renderConnectorWizardModalHtml({ presets, redirectUri })}
-
           ${renderFormModalHtml({
             errorId: 'conn-editor-error',
             id: 'conn-editor-modal',
@@ -1362,6 +1360,7 @@ export function renderConnectorDashboardView(state) {
           })}
         </div>
       </details>
+      ${renderConnectorWizardModalHtml({ presets, redirectUri })}
     </div>
 
     <div id="sec-connector-credentials" class="card section">
