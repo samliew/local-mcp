@@ -211,6 +211,7 @@ export class LocalConnectorService extends McpServiceBase {
         },
         authCooldown: this._authCooldown,
         fetchFn: options.fetchFn,
+        lookupFn: options.lookupFn,
       });
 
     this._rateLimiter = new TokenBucketLimiter();

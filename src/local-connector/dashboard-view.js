@@ -2210,6 +2210,8 @@ export function renderConnectorDashboardView(state) {
         const el = document.getElementById('conn-inbound-webhook-url');
         const txt = el && 'value' in el ? String(el.value).trim() : '';
         if (!txt) {
+          const idEl = document.getElementById('conn-id');
+          if (idEl instanceof HTMLElement) idEl.focus();
           window.showToast('Enter a Connection ID first.', { type: 'error' });
           return;
         }
