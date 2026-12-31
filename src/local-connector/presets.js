@@ -28,6 +28,9 @@
  * @property {string} docsUrl
  * @property {string} [graphqlPath]
  * @property {'ntfy' | 'discord' | 'telegram' | 'generic'} [webhookTemplateType]
+ * @property {'cloud' | 'automation' | 'custom'} [category]
+ * @property {string} [description]
+ * @property {Partial<Record<'none' | 'apiKey' | 'bearer' | 'basic' | 'oauth2', string>>} [authLabels]
  */
 
 /** @type {readonly ConnectorPreset[]} */
@@ -36,6 +39,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'discord',
       name: 'Discord',
+      category: 'automation',
+      description: 'Discord REST API or Bot commands.',
+      authLabels: { apiKey: 'Bot Token (Recommended)', bearer: 'Bearer Token', oauth2: 'OAuth 2.0 User Sign-In' },
       kind: 'rest',
       baseUrl: 'https://discord.com/api/v10',
       baseUrlEditable: false,
@@ -58,6 +64,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'zapier',
       name: 'Zapier',
+      category: 'automation',
+      description: 'Trigger Zapier Catch Hooks via outbound webhooks.',
+      authLabels: { none: 'No Auth (Webhook URL)', apiKey: 'API Key Header', bearer: 'Bearer Token' },
       kind: 'webhook',
       baseUrl: 'https://hooks.zapier.com',
       baseUrlEditable: true,
@@ -69,6 +78,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'make',
       name: 'Make',
+      category: 'automation',
+      description: 'Manage Make scenarios, teams, and executions.',
+      authLabels: { apiKey: 'API Token (Recommended)', bearer: 'Bearer Token' },
       kind: 'rest',
       baseUrl: 'https://eu2.make.com/api/v2',
       baseUrlEditable: true,
@@ -81,6 +93,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'n8n',
       name: 'n8n',
+      category: 'automation',
+      description: 'Self-hosted or cloud n8n workflow automation API.',
+      authLabels: { apiKey: 'X-N8N-API-KEY (Recommended)', bearer: 'Bearer Token', none: 'No Auth (Local)' },
       kind: 'rest',
       baseUrl: 'http://127.0.0.1:5678/api/v1',
       baseUrlEditable: true,
@@ -93,6 +108,13 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'google',
       name: 'Google APIs',
+      category: 'cloud',
+      description: 'Google Drive, Sheets, Gmail, Calendar, or YouTube via user OAuth.',
+      authLabels: {
+        oauth2: 'OAuth 2.0 User Sign-In (Recommended)',
+        bearer: 'Bearer Access Token',
+        apiKey: 'API Key (Query)',
+      },
       kind: 'rest',
       baseUrl: 'https://www.googleapis.com',
       baseUrlEditable: true,
@@ -115,6 +137,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'google-cloud-sa',
       name: 'Google Cloud Service Account (JWT)',
+      category: 'cloud',
+      description: 'Server-to-server Google Cloud, Drive, Sheets, or YouTube via Service Account JSON.',
+      authLabels: { oauth2: 'Service Account JSON (RS256 JWT)' },
       kind: 'rest',
       baseUrl: 'https://www.googleapis.com',
       allowedOrigins: ['https://*.googleapis.com'],
@@ -133,6 +158,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'github',
       name: 'GitHub',
+      category: 'cloud',
+      description: 'GitHub REST & GraphQL API for repos, issues, and Actions.',
+      authLabels: { bearer: 'Personal Access Token (Recommended)', oauth2: 'OAuth 2.0 App' },
       kind: 'rest',
       baseUrl: 'https://api.github.com',
       baseUrlEditable: true,
@@ -156,6 +184,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'slack',
       name: 'Slack',
+      category: 'cloud',
+      description: 'Slack Web API for channels, messages, and users.',
+      authLabels: { bearer: 'Bot / User Token (Recommended)', oauth2: 'OAuth 2.0 App' },
       kind: 'rest',
       baseUrl: 'https://slack.com/api',
       baseUrlEditable: false,
@@ -176,6 +207,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'notion',
       name: 'Notion',
+      category: 'cloud',
+      description: 'Notion pages, databases, and search API.',
+      authLabels: { bearer: 'Internal Integration Secret (Recommended)', oauth2: 'OAuth 2.0 Public Integration' },
       kind: 'rest',
       baseUrl: 'https://api.notion.com/v1',
       baseUrlEditable: false,
@@ -198,6 +232,9 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'airtable',
       name: 'Airtable',
+      category: 'cloud',
+      description: 'Airtable bases, tables, and records API.',
+      authLabels: { bearer: 'Personal Access Token (Recommended)', oauth2: 'OAuth 2.0 App' },
       kind: 'rest',
       baseUrl: 'https://api.airtable.com/v0',
       baseUrlEditable: false,
@@ -217,6 +254,8 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'generic-rest',
       name: 'Generic REST API',
+      category: 'custom',
+      description: 'Any HTTP/HTTPS REST endpoint with custom auth and origin pinning.',
       kind: 'rest',
       baseUrl: '',
       baseUrlEditable: true,
@@ -227,6 +266,8 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'generic-graphql',
       name: 'Generic GraphQL API',
+      category: 'custom',
+      description: 'Any GraphQL endpoint with query/mutation support.',
       kind: 'graphql',
       baseUrl: '',
       baseUrlEditable: true,
@@ -238,6 +279,8 @@ export const CONNECTOR_PRESETS = Object.freeze(
     Object.freeze({
       id: 'generic-webhook',
       name: 'Generic Webhook',
+      category: 'custom',
+      description: 'Send notifications or payloads to Discord, ntfy, Telegram, or custom webhooks.',
       kind: 'webhook',
       baseUrl: '',
       baseUrlEditable: true,
@@ -274,6 +317,12 @@ export const GOOGLE_SCOPE_PRESETS = Object.freeze([
     note: 'Read-only access to Google Drive files.',
   }),
   Object.freeze({
+    id: 'drive',
+    label: 'Google Drive (Read & Write)',
+    scope: 'https://www.googleapis.com/auth/drive',
+    note: 'Full read and write access to shared Google Drive files and folders.',
+  }),
+  Object.freeze({
     id: 'spreadsheets',
     label: 'Google Sheets',
     scope: 'https://www.googleapis.com/auth/spreadsheets',
@@ -290,6 +339,18 @@ export const GOOGLE_SCOPE_PRESETS = Object.freeze([
     label: 'Google Calendar (Read-Only)',
     scope: 'https://www.googleapis.com/auth/calendar.readonly',
     note: 'Read-only access to Google Calendar events.',
+  }),
+  Object.freeze({
+    id: 'youtube',
+    label: 'YouTube Data API',
+    scope: 'https://www.googleapis.com/auth/youtube',
+    note: 'Manage YouTube account data, playlists, and videos.',
+  }),
+  Object.freeze({
+    id: 'youtube-upload',
+    label: 'YouTube Upload',
+    scope: 'https://www.googleapis.com/auth/youtube.upload',
+    note: 'Upload videos to YouTube channels.',
   }),
 ]);
 
@@ -326,5 +387,6 @@ export function listConnectorPresets() {
     ...(p.apiKey ? { apiKey: { ...p.apiKey } } : {}),
     ...(p.oauth2 ? { oauth2: { ...p.oauth2, scopes: [...p.oauth2.scopes] } } : {}),
     ...(p.test ? { test: { ...p.test } } : {}),
+    ...(p.authLabels ? { authLabels: { ...p.authLabels } } : {}),
   }));
 }
