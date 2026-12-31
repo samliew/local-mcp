@@ -2,7 +2,7 @@
 
 **Status:** Planned  
 **Target repository:** `samliew/local-mcp` (`@samliew/local-mcp`, Node.js `>=22.13.0`, ESM, `// @ts-check` + JSDoc, MIT licence)  
-**Primary scope:** `src/local-browser/`, `src/shared/`, `src/local-folder/` (`fetch_url`), `src/local-automation/`, and `/browser` dashboard + Browser Inspector MCP App  
+**Primary scope:** `src/local-browser/`, `src/shared/`, `src/local-folder/` (`fetch_url`), `src/local-automation/`, `src/local-connector/`, and `/browser` dashboard + Browser Inspector MCP App  
 **Reference inspirations:** Sanderling (`sanderlingbrowser/sanderling` `src/agent/`), Lightpanda (`lightpanda-io/browser` 1.0), and Ombrine (`ombrine/ombrine` v0.5.0)
 
 ---
@@ -31,10 +31,13 @@
 | **Wave 1** | 1.2 | Password-value CSS selector oracle blocking & length-only form-input audit logging | `src/local-browser/policy-engine.js`, `src/local-browser/browser-proxy.js`, `src/shared/audit-log.js` |
 | **Wave 1** | 1.3 | Network-layer ad/tracker & resource-type filtering in managed contexts | `src/local-browser/egress-proxy.js`, `src/local-browser/playwright-manager.js`, `src/local-browser/dashboard-view.js` |
 | **Wave 1** | 1.4 | Monotonic non-reusable element IDs (`STALE_ELEMENT_REF`) & landmark overflow summaries | `src/local-browser/aria-resolver.js`, `src/local-browser/mcp-transform.js` |
+| **Wave 1** | 1.5 | Granular browser capability scopes, credentialed-URL guard, JS audit truncation & tab-ownership isolation | `src/local-browser/policy-engine.js`, `src/local-browser/browser-proxy.js`, `src/local-browser/dashboard-view.js`, `src/shared/audit-log.js` |
 | **Wave 2** | 2.1 | Incremental post-action DOM diffs (`diffMode: auto \| full \| diff`) | `src/local-browser/mcp-transform.js`, `src/local-browser/browser-proxy.js`, `src/local-browser/dashboard-view.js` |
 | **Wave 2** | 2.2 | Trace capture in `browser_run_task` & deterministic recipe / DAG export | `src/local-browser/browser-agent.js`, `src/local-browser/recipe-store.js`, `src/local-browser/state-recipe-tools.js`, `src/local-browser/mcp-app/` |
+| **Wave 2** | 2.3 | Token-efficient article extraction (`browser_read_article`) & `viewportOnly` snapshots | `src/local-browser/mcp-transform.js`, `src/local-browser/service.js`, `src/shared/output-schemas.js` |
 | **Wave 3** | 3.1 | Explicit multi-agent browser session handles (`browser_session_*`) | `src/local-browser/playwright-manager.js`, `src/local-browser/service.js`, `src/local-browser/dashboard-view.js`, `src/local-browser/mcp-app/` |
 | **Wave 3** | 3.2 | Per-key Master Keyring tool profiles & opt-in loopback external CDP tier | `src/shared/keyring-store.js`, `src/shared/unified-mcp.js`, `src/shared/client-config-generator.js`, `src/local-browser/playwright-manager.js` |
+| **Wave 3** | 3.3 | Optional `Local Connector` federation preset for Ombrine (`stdio` + Streamable HTTP) | `src/local-connector/presets.js`, `src/local-connector/mcp-federation.js`, `src/local-connector/dashboard-view.js` |
 
 ---
 
@@ -118,6 +121,38 @@
 
 ---
 
+---
+
+### Phase 1.5: Granular Browser Capability Scopes, Credentialed-URL Guard & Tab-Ownership Isolation
+
+**Problem:**
+1. Treating `Local Browser` as a binary Read-Only vs. Full-Access switch leaves high-risk capabilities (`browser_evaluate`, `browser_run_code_unsafe`, cookie/storage mutations, file uploads, and driving pre-existing personal user tabs) enabled together whenever Read-Only Mode is turned off.
+2. Navigating to credentialed URLs (`https://user:pass@host/`) or browser internal schemes (`about:`, `chrome:`, `edge:`, `view-source:`) can leak secrets into audit logs/history or expose internal browser settings pages.
+3. Logging unbounded `browser_evaluate` expressions in audit logs can bloat logs and capture embedded secrets.
+
+**Design:**
+1. **Service-Level Capability Scopes (`src/local-browser/policy-engine.js` & `src/local-browser/dashboard-view.js`):**
+   - Introduce explicit boolean capability scopes in `Local Browser` settings (complementing `globalReadOnly` and Master Keyring tool profiles):
+     - `inspect` (default `true`): snapshots, screenshots, text/article reads, console, network.
+     - `interact` (default `true` when Read-Only Mode is OFF): navigation, clicks, typing, forms, tabs opened by the agent.
+     - `eval` (default `false`, opt-in): `browser_evaluate` and `browser_run_code_unsafe`.
+     - `storageWrite` (default `false`, opt-in): mutating cookies, `localStorage`, or `sessionStorage`.
+     - `upload` (default `false`, opt-in): `browser_file_upload` / `browser_drop` (restricted strictly to configured upload allowlist directories).
+     - `allTabs` (default `false` in Bridge/attached mode, opt-in): allow interacting with tabs not opened by the current agent session; when `false`, `browser_tabs` lists only agent-owned tabs and hides titles/URLs of personal/internal tabs.
+   - Refused tool calls return a clear structured error naming the missing scope (e.g. `POLICY_SCOPE_REQUIRED: permission "eval" is not enabled in Local Browser settings`) so callers know why the action was blocked.
+2. **Credentialed-URL & Internal-Page Guard (`src/local-browser/policy-engine.js`):**
+   - Reject URLs containing embedded userinfo (`url.username || url.password`) before navigation or logging.
+   - Block internal browser schemes (`about:` except `about:blank`, `chrome:`, `chrome-extension:`, `edge:`, `view-source:`) across `browser_navigate`, `browser_extract`, and `browser_batch_steps`.
+3. **Evaluated-JS Audit Truncation & Envelope Origin Attribute (`src/local-browser/browser-proxy.js`, `src/shared/audit-log.js`, `src/shared/untrusted-content.js`):**
+   - Truncate logged JavaScript code arguments for `browser_evaluate` / `browser_run_code_unsafe` at `200` characters (recording full byte length alongside the truncated preview).
+   - Include `origin="<scheme>://<host>"` on `<untrusted-page-content id="<nonce>" origin="..." source="...">` wrappers from Phase 1.1 so downstream agents can distinguish cross-origin content provenance.
+
+**Acceptance Criteria:**
+- With default settings and Read-Only Mode OFF, `browser_evaluate` and `browser_file_upload` fail closed until explicitly enabled in `/browser` settings.
+- `https://alice:secret@example.com/` and `chrome://settings` are deterministically blocked before reaching Playwright and never written verbatim to audit logs.
+- In Bridge/attached mode with `allTabs: false`, an agent cannot click, read, or close pre-existing user tabs outside its own opened tab set.
+- `browser_evaluate` audit entries truncate source strings to `<= 200` characters.
+
 ## 4. Wave 2 — Token Efficiency & Zero-Token Deterministic Replay
 
 ### Phase 2.1: Incremental Post-Action DOM Diffs
@@ -165,6 +200,26 @@
 - Exported recipes survive `local-mcp backup` / restore round-trips.
 
 ---
+
+---
+
+### Phase 2.3: Token-Efficient Article Extraction & Viewport-Only Snapshots
+
+**Problem:** Full-page accessibility snapshots on long documentation, news, or blog pages frequently exceed 10,000–30,000 characters even when the caller only needs the visible viewport or the main article body.
+
+**Design:**
+1. **Viewport-Only Snapshot Mode (`src/local-browser/mcp-transform.js` & `src/local-browser/service.js`):**
+   - Add optional `viewportOnly?: boolean` (default `false`) to `browser_snapshot` and `browser_inspect_page`.
+   - When `viewportOnly: true`, filter the accessibility tree to nodes intersecting the current viewport bounding box (plus landmark ancestors for context), typically cutting output to ~1,000–4,000 tokens while preserving monotonic element refs from Phase 1.4.
+2. **Main-Article Reader Tool (`browser_read_article`):**
+   - Register `browser_read_article` (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`, strict `zodSchema`, `inputSchema`, `outputSchema`, `TOOL_LAYMAN_DESCRIPTIONS`, `api-docs-catalog.js` entry) in `src/local-browser/service.js`.
+   - Reuse existing `linkedom` (`^0.18.15`) to strip chrome (`nav`, `aside`, `footer`, ads, cookie banners, hidden nodes) and extract the primary `<article>` / `<main>` content as clean Markdown (`format: 'markdown'`, default) or plain text (`format: 'text'`), bounded by `maxChars` and wrapped in `wrapUntrustedContent()`.
+   - Zero new npm dependencies required.
+
+**Acceptance Criteria:**
+- `browser_snapshot({ viewportOnly: true })` returns only in-viewport interactive/text elements and reduces token payload on long scrollable pages by `>= 50%`.
+- `browser_read_article` returns clean Markdown wrapped in `<untrusted-page-content>` with deterministic `maxChars` truncation and works in Read-Only Mode.
+- Unit tests cover `viewportOnly` filtering, article extraction on multi-column layouts, and `outputSchema` validation.
 
 ## 5. Wave 3 — Concurrency, Tool Context Efficiency & Dual-Tier Headless Routing
 
@@ -214,12 +269,35 @@
 
 ---
 
+---
+
+### Phase 3.3: Optional `Local Connector` Federation Preset for Ombrine
+
+**Problem:** Ombrine (`ombrine/ombrine`, Apache-2.0) does not speak CDP or support Playwright/extensions, so it does not belong inside `Local Browser`. However, its single ~30 MB pure-Go binary ships a native MCP server (`-mcp` stdio and `127.0.0.1:9233/mcp` Streamable HTTP) with built-in `-strict-egress` isolation, making it a compelling opt-in lightweight reader/scraper sidecar via `Local Connector`.
+
+**Design:**
+1. **Preset Definition (`src/local-connector/presets.js`):**
+   - Add an opt-in `ombrine` external MCP server preset (disabled by default, user-installed binary—never bundled into `@samliew/local-mcp`):
+     - **Mode A — Isolated `stdio` (recommended default):** `command: "ombrine"`, `args: ["-mcp", "-strict-egress", "-mcp-quiet"]` (ephemeral in-memory profile, loopback/private-IP/metadata/WebRTC egress blocked, `eval` and `storage.write` disabled).
+     - **Mode B — Attached Streamable HTTP:** `url: "http://127.0.0.1:9233/mcp"` with Bearer token stored via `src/local-connector/credential-store.js` (loopback-only).
+2. **Tool-Name Collision Prevention (`src/local-connector/mcp-federation.js`):**
+   - Ombrine exposes `browser_navigate`, `browser_snapshot`, `browser_click`, etc., which directly collide with `Local Browser` tool names.
+   - Enforce mandatory tool prefixing (e.g. `ombrine_` -> `ombrine_browser_navigate`, `ombrine_browser_read_article`) in the preset so `Local Browser` and federated Ombrine tools coexist cleanly in `tools/list` without shadowing.
+3. **Maturity & Security Readiness Gate (`src/local-connector/dashboard-view.js` & `README.md`):**
+   - Label the preset **Experimental** in the `/connector` dashboard UI with an explicit note of Ombrine's current constraints (single-process web content without OS sandbox until `tabproc` graduates to default, unsigned desktop binaries, no auto-updater).
+   - Promote from Experimental only once Ombrine ships signed releases and default multi-process OS sandboxing.
+
+**Acceptance Criteria:**
+- Adding the `ombrine` preset via `Local Connector` registers prefixed tools with zero naming collisions against `Local Browser`.
+- Secret Bearer tokens for HTTP mode are redacted by `SettingsStore.getPublic()` and stored in `credential-store.js`.
+- Unit tests in `tests/local-connector/` verify preset validation, prefixing, and loopback URL enforcement.
+
 ## 6. Verification, Testing & Documentation Sync Checklist
 
 Every wave must pass full verification before merge to `main`:
 
-- [ ] **Canonical unit tests:** Add tests in existing canonical `tests/local-browser/*.test.js` and `tests/shared/*.test.js` files (never `*-branches.test.js` or `*-edge.test.js`; use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`).
-- [ ] **Hardcoded tool-count & schema assertions:** Grep `tests/` for `tools.length`, `listRegisteredTools`, `directTools.length`, and `output-schemas` whenever adding `browser_session_*` tools in Wave 3.
+- [ ] **Canonical unit tests:** Add tests in existing canonical `tests/local-browser/*.test.js`, `tests/local-connector/*.test.js`, and `tests/shared/*.test.js` files (never `*-branches.test.js` or `*-edge.test.js`; use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`).
+- [ ] **Hardcoded tool-count & schema assertions:** Grep `tests/` for `tools.length`, `listRegisteredTools`, `directTools.length`, and `output-schemas` whenever adding `browser_read_article` (Wave 2.3) or `browser_session_*` (Wave 3.1) tools.
 - [ ] **Invariant checks:** Add pure invariant helpers in `scripts/check-invariants.mjs` (e.g. verifying `untrusted-content` wrapping on browser text outputs and zero cross-service imports) with tests in `tests/shared/check-invariants.test.js`.
 - [ ] **Documentation lockstep:** Update `AGENTS.md`, `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) as each wave lands, and rebuild MCP App HTML bundles (`npm run build`) when modifying `src/local-browser/mcp-app/`.
 - [ ] **Full CI gate:** Run `npm run ci` (`build:check`, `check:invariants`, `eslint .`, `prettier --check .`, `typecheck`, `test:coverage:ci` at `>=75/75/75`) and confirm 4/4 green GitHub Actions matrix jobs (`ubuntu-latest` + `windows-latest` on Node 22 & 24).
