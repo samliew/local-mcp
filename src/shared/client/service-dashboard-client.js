@@ -1216,7 +1216,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
           if (curEl.innerHTML !== nextEl.innerHTML) {
             if (window.Idiomorph && typeof window.Idiomorph.morph === 'function') {
               window.Idiomorph.morph(curEl, nextEl, {
-                morphStyle: 'innerHTML',
+                morphStyle: 'outerHTML',
                 ignoreActiveValue: true,
                 restoreFocus: true,
                 callbacks: {

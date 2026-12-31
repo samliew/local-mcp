@@ -1925,7 +1925,17 @@
     }
 
     function isInteractiveTarget(el) {
-      return el instanceof Element && Boolean(el.closest(INTERACTIVE_SELECTOR));
+      if (!(el instanceof Element)) return false;
+      if (el.closest(INTERACTIVE_SELECTOR)) return true;
+      const label = el.closest('label');
+      if (label && (('control' in label && label.control) || label.querySelector('input, select, textarea, button'))) {
+        return true;
+      }
+      return false;
+    }
+
+    function isTruncatedPill(el) {
+      return el instanceof Element && el.classList.contains('pill') && el.scrollWidth > el.clientWidth;
     }
 
     function isWithin(node, ancestor) {
@@ -1967,7 +1977,9 @@
     function getTooltipText(el, allowAriaFallback) {
       const promoted = promoteTitle(el);
       if (promoted) return promoted;
-      if (!allowAriaFallback || !el) return '';
+      if (!el) return '';
+      const truncated = isTruncatedPill(el);
+      if (!allowAriaFallback && !truncated) return '';
       const tag = el.tagName.toUpperCase();
       const role = el.getAttribute('role');
       if (
@@ -1981,7 +1993,7 @@
         const aria = (el.getAttribute('aria-label') || '').trim();
         if (aria) return aria;
       }
-      return (el.textContent || '').replace(/s+/g, ' ').trim();
+      return (el.textContent || '').replace(/\s+/g, ' ').trim();
     }
 
     function findTooltipTarget(target, allowFallback, forLongPress) {
@@ -1992,10 +2004,17 @@
         if (forLongPress && explicit.getAttribute('data-no-long-press') === 'true') return null;
         return explicit;
       }
-      if (!allowFallback) return null;
-      const fallback = target.closest('button, .btn, [role="button"], [role="switch"]');
-      if (fallback && forLongPress && fallback.getAttribute('data-no-long-press') === 'true') return null;
-      return fallback;
+      if (allowFallback) {
+        const fallback = target.closest('button, .btn, [role="button"], [role="switch"], .pill');
+        if (fallback && forLongPress && fallback.getAttribute('data-no-long-press') === 'true') return null;
+        return fallback;
+      }
+      const pill = target.closest('.pill');
+      if (pill && isTruncatedPill(pill)) {
+        if (forLongPress && pill.getAttribute('data-no-long-press') === 'true') return null;
+        return pill;
+      }
+      return null;
     }
 
     function getViewport() {
@@ -2135,7 +2154,13 @@
     }
 
     promoteAllTitles(document);
-    window.addEventListener('lmcp:view-refreshed', () => promoteAllTitles(document));
+    window.addEventListener('lmcp:view-refreshed', () => {
+      promoteAllTitles(document);
+      if (activeTooltipTarget && !activeTooltipTarget.isConnected) {
+        cancelGesture();
+        hideTooltip();
+      }
+    });
 
     // Desktop hover (220ms delay, 0ms warm-start when scrubbing toolbars)
     document.addEventListener('pointerover', (ev) => {

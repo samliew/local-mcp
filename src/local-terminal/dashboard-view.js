@@ -121,7 +121,7 @@ export function renderTerminalDashboardView(state) {
               : state.sessions
                   .map(
                     (s) =>
-                      `<tr><td class="mono col-id">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok">ALIVE</span>' : `<span class="pill">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
+                      `<tr><td class="mono col-id">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok" data-tooltip="Terminal process is currently running.">ALIVE</span>' : `<span class="pill" data-tooltip="Terminal process exited with code ${s.exitCode ?? 0}.">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
                   )
                   .join('')
           }</tbody>

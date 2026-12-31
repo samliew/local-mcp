@@ -335,6 +335,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {Record<string, string>} defaultHeaders
  * @property {number} rateLimitPerMin
  * @property {string} [credentialId]
+ * @property {string} [notes]
  * @property {ConnectorAuth} auth
  * @property {ConnectorSecrets} secrets
  * @property {string} createdAt
@@ -2025,6 +2026,14 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
           ? { allowPrivate: rc.allowPrivate }
           : existing?.allowPrivate !== undefined
             ? { allowPrivate: existing.allowPrivate }
+            : {}),
+        ...(rc.notes !== undefined
+          ? (() => {
+              const n = typeof rc.notes === 'string' ? rc.notes.trim().slice(0, 1000) : '';
+              return n ? { notes: n } : {};
+            })()
+          : existing?.notes
+            ? { notes: existing.notes }
             : {}),
         ...(rc.allowedOrigins !== undefined
           ? (() => {

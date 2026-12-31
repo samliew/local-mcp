@@ -116,7 +116,7 @@ function renderDownloadRowsHtml(downloads, effectiveRo, mdmState) {
           <div class="mono">${escapeHtml(name)}</div>
           ${d.error ? `<div class="field-desc text-amber">${escapeHtml(String(d.error))}</div>` : ''}
         </td>
-        <td class="nowrap"><span class="pill ${pillClass}">${escapeHtml(status)}</span></td>
+        <td class="nowrap"><span class="pill ${pillClass}" data-tooltip="Current download state: ${escapeHtml(status)}.">${escapeHtml(status)}</span></td>
         <td class="nowrap">
           <div class="dl-progress-wrap">
             <div class="dl-progress-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${escapeHtml(name)} download progress: ${pct}%"><div class="dl-progress-fill" style="--progress:${pct}%"></div></div>
@@ -963,8 +963,8 @@ export function renderDownloadDashboardView(state) {
         <div class="sec-body">
           <div class="svc-status-bar">
             <div class="svc-status-badges">
-              <span class="pill ${mdmStatusPillClass}" id="dl-mdm-status-pill">Plugin: ${escapeHtml(mdmStatusText)}</span>
-              <span class="pill ${mdmInstalled ? 'ok' : ''}" id="dl-mdm-ver-pill">${escapeHtml(mdmVersionLabel)}</span>
+              <span class="pill ${mdmStatusPillClass}" id="dl-mdm-status-pill" data-tooltip="Local Downloader Plugin background daemon status.">Plugin: ${escapeHtml(mdmStatusText)}</span>
+              <span class="pill ${mdmInstalled ? 'ok' : ''}" id="dl-mdm-ver-pill" data-tooltip="Installed version of the Downloader Plugin.">${escapeHtml(mdmVersionLabel)}</span>
               ${mdm?.ipcPort ? `<span class="meta mono">Local port ${mdm.ipcPort}</span>` : ''}
             </div>
             <div class="controls mt-0">

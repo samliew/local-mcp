@@ -305,6 +305,9 @@ a {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 
   .mono {
     font-size: 12px;

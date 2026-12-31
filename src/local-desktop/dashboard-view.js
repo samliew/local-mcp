@@ -587,11 +587,11 @@ export function renderDesktopDashboardView(state) {
 
   const mcCertValidTo = renderLocalTimestampAttrs(mcCert?.validTo, { mode: 'date', emptyText: '' });
   const mcTlsPillHtml = mcCert?.isTailscale
-    ? `<span class="pill ok" id="mc-tls-pill">TLS: Tailscale</span>`
+    ? `<span class="pill ok" id="mc-tls-pill" data-tooltip="Trusted Tailscale HTTPS certificate active for remote desktop connections.">TLS: Tailscale</span>`
     : mcCert?.trusted
-      ? `<span class="pill ok" id="mc-tls-pill">TLS: Trusted</span>`
+      ? `<span class="pill ok" id="mc-tls-pill" data-tooltip="Browser-trusted TLS certificate configured for MeshCentral.">TLS: Trusted</span>`
       : mcCert?.exists
-        ? `<span class="pill" id="mc-tls-pill">TLS: Self-Signed</span>`
+        ? `<span class="pill" id="mc-tls-pill" data-tooltip="Self-signed certificate in use; browsers may show a trust warning.">TLS: Self-Signed</span>`
         : '';
   const mcTlsNoteHtml = mcCert?.isTailscale
     ? `Trusted Tailscale HTTPS certificate active for <span class="mono">${escapeHtml(mcCert.commonName || 'ts.net')}</span>${mcCertValidTo.raw ? ` (valid until <span class="mono"${mcCertValidTo.attrs ? ` ${mcCertValidTo.attrs}` : ''}>${escapeHtml(mcCertValidTo.text)}</span>)` : ''}. ${
@@ -940,8 +940,8 @@ export function renderDesktopDashboardView(state) {
         <div class="sec-body">
           <div class="svc-status-bar">
             <div class="svc-status-badges">
-              <span class="pill ${mcStatusPillClass}" id="mc-status-pill">Remote Plugin: ${escapeHtml(mcStatusText)}</span>
-              <span class="pill ${mcAgentPillClass}" id="mc-agent-pill">${escapeHtml(mcAgentLabel)}</span>
+              <span class="pill ${mcStatusPillClass}" id="mc-status-pill" data-tooltip="Local MeshCentral remote desktop plugin server status.">Remote Plugin: ${escapeHtml(mcStatusText)}</span>
+              <span class="pill ${mcAgentPillClass}" id="mc-agent-pill" data-tooltip="Status of the host desktop agent connected to MeshCentral.">${escapeHtml(mcAgentLabel)}</span>
               ${mcTlsPillHtml}
               <span class="meta mono">HTTPS :${mcPort}${mcSettings.lanOnly ? ' (LAN)' : ''}</span>
             </div>

@@ -35,10 +35,18 @@ export function renderConnectorWizardModalHtml(opts) {
   const presets = Array.isArray(opts.presets) ? opts.presets : [];
   const redirectUri = String(opts.redirectUri || '');
 
+  /** @type {Record<string, string>} */
+  const CATEGORY_LABELS = {
+    automation: 'Automation',
+    cloud: 'Cloud & Productivity',
+    custom: 'Generic Templates',
+  };
+
   /** @type {Map<string, Array<import('./presets.js').ConnectorPreset>>} */
   const groups = new Map();
   for (const p of presets) {
-    const cat = p.category || 'Other Services';
+    const rawCat = p.category || 'Other Services';
+    const cat = CATEGORY_LABELS[rawCat] || rawCat;
     const arr = groups.get(cat) || [];
     arr.push(p);
     groups.set(cat, arr);
@@ -294,9 +302,18 @@ export function renderConnectorWizardModalHtml(opts) {
               <input id="conn-wiz-oauth-token-url" type="url" data-no-autosave="true" placeholder="https://provider.example/oauth/token" />
             </div>
           </div>
-          <div class="field mt-10">
-            <label for="conn-wiz-oauth-scopes">Scopes (comma-separated)</label>
-            <input id="conn-wiz-oauth-scopes" type="text" data-no-autosave="true" placeholder="read, write" />
+          <div class="row mt-10">
+            <div class="field">
+              <label for="conn-wiz-oauth-scopes">Scopes (comma-separated)</label>
+              <input id="conn-wiz-oauth-scopes" type="text" data-no-autosave="true" placeholder="read, write" />
+            </div>
+            <div class="field">
+              <label for="conn-wiz-oauth-token-auth">Token Auth Method</label>
+              <select id="conn-wiz-oauth-token-auth" data-no-autosave="true">
+                <option value="client_secret_post">client_secret_post (default)</option>
+                <option value="client_secret_basic">client_secret_basic (Notion / Airtable)</option>
+              </select>
+            </div>
           </div>
           <div id="conn-wiz-oauth-redirect-wrap" class="field mt-10 hidden">
             <label for="conn-wiz-oauth-redirect">Redirect / Callback URI (register in your OAuth app)</label>
@@ -361,8 +378,8 @@ export function renderConnectorWizardModalHtml(opts) {
             </div>
           </div>
           <div class="field mt-10">
-            <label for="conn-wiz-rate-limit">Rate Limit (requests / minute)</label>
-            <input id="conn-wiz-rate-limit" type="number" min="1" max="6000" value="60" data-no-autosave="true" />
+            <label for="conn-wiz-rate-limit">Rate Limit (requests / minute, max 600)</label>
+            <input id="conn-wiz-rate-limit" type="number" min="1" max="600" value="60" data-no-autosave="true" />
           </div>
           <div class="toggle-list mt-10">
             <div class="toggle-field">
@@ -568,6 +585,13 @@ export function renderCredentialsProfileModalHtml(opts) {
               <label for="conn-cred-oauth-token-url">Token URL</label>
               <input id="conn-cred-oauth-token-url" type="url" data-no-autosave="true" placeholder="https://provider.example/oauth/token" />
             </div>
+          </div>
+          <div class="field mt-10">
+            <label for="conn-cred-oauth-token-auth">Token Auth Method</label>
+            <select id="conn-cred-oauth-token-auth" data-no-autosave="true">
+              <option value="client_secret_post">client_secret_post (default)</option>
+              <option value="client_secret_basic">client_secret_basic (Notion / Airtable)</option>
+            </select>
           </div>
         </div>
 
@@ -935,7 +959,7 @@ export function renderConnectorWizardScript() {
             recommended: idx === 0,
             kind: preset.kind || 'rest',
             authType: t === 'webhook' ? 'none' : t,
-            oauthGrant: (preset.defaultAuth && preset.defaultAuth.oauth2 && preset.defaultAuth.oauth2.grant) || 'authorization_code',
+            oauthGrant: (preset.oauth2 && preset.oauth2.grant) || 'authorization_code',
           }));
         } else if (wiz.customKind === 'mcp') {
           options = [
@@ -1031,15 +1055,16 @@ export function renderConnectorWizardScript() {
         if (preset && preset.graphqlPath && !val('conn-wiz-graphql-path')) {
           setVal('conn-wiz-graphql-path', preset.graphqlPath);
         }
-        if (preset && preset.defaultAuth && preset.defaultAuth.apiKey) {
-          setVal('conn-wiz-apikey-in', preset.defaultAuth.apiKey.in || 'header');
-          setVal('conn-wiz-apikey-name', preset.defaultAuth.apiKey.name || 'X-API-Key');
-          setVal('conn-wiz-apikey-prefix', preset.defaultAuth.apiKey.prefix || '');
+        if (preset && preset.apiKey) {
+          setVal('conn-wiz-apikey-in', preset.apiKey.in || 'header');
+          setVal('conn-wiz-apikey-name', preset.apiKey.name || 'X-API-Key');
+          setVal('conn-wiz-apikey-prefix', preset.apiKey.prefix || '');
         }
-        if (preset && preset.defaultAuth && preset.defaultAuth.oauth2) {
-          const o2 = preset.defaultAuth.oauth2;
+        if (preset && preset.oauth2) {
+          const o2 = preset.oauth2;
           if (!val('conn-wiz-oauth-auth-url') && o2.authorizeUrl) setVal('conn-wiz-oauth-auth-url', o2.authorizeUrl);
           if (!val('conn-wiz-oauth-token-url') && o2.tokenUrl) setVal('conn-wiz-oauth-token-url', o2.tokenUrl);
+          setVal('conn-wiz-oauth-token-auth', o2.tokenAuthMethod || 'client_secret_post');
           if (isJwt && !val('conn-wiz-jwt-scopes') && Array.isArray(o2.scopes)) {
             setVal('conn-wiz-jwt-scopes', o2.scopes.join(', '));
             syncCheckboxesFromScopes('conn-wiz-jwt', 'conn-wiz-jwt-scopes');
@@ -1274,7 +1299,7 @@ export function renderConnectorWizardScript() {
           return { type: 'none' };
         }
         if (wiz.authType === 'apiKey') {
-          const def = (preset && preset.defaultAuth && preset.defaultAuth.apiKey) || {};
+          const def = (preset && preset.apiKey) || {};
           return {
             type: 'apiKey',
             apiKey: {
@@ -1285,7 +1310,7 @@ export function renderConnectorWizardScript() {
           };
         }
         if (wiz.authType === 'oauth2') {
-          const def = (preset && preset.defaultAuth && preset.defaultAuth.oauth2) || {};
+          const def = (preset && preset.oauth2) || {};
           if (wiz.oauthGrant === 'jwt_bearer') {
             const parsedSa = parseSaJsonPreview(rawVal('conn-wiz-sa-json'));
             const scopes = val('conn-wiz-jwt-scopes').split(',').map((s) => s.trim()).filter(Boolean);
@@ -1309,7 +1334,7 @@ export function renderConnectorWizardScript() {
               tokenUrl: val('conn-wiz-oauth-token-url') || def.tokenUrl || '',
               scopes: val('conn-wiz-oauth-scopes').split(',').map((s) => s.trim()).filter(Boolean),
               usePkce: wiz.oauthGrant === 'authorization_code',
-              tokenAuthMethod: def.tokenAuthMethod || 'client_secret_post',
+              tokenAuthMethod: val('conn-wiz-oauth-token-auth') || def.tokenAuthMethod || 'client_secret_post',
             },
           };
         }
@@ -1356,7 +1381,7 @@ export function renderConnectorWizardScript() {
         const baseUrl = wiz.kind === 'webhook' || wiz.kind === 'mcp-stdio' ? '' : val('conn-wiz-base-url') || (preset && preset.baseUrl) || '';
         const allowedOrigins = val('conn-wiz-allowed-origins').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
         const pathAllowlist = val('conn-wiz-allowlist').split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
-        const rateNum = Number(val('conn-wiz-rate-limit')) || 60;
+        const rateNum = Math.min(600, Math.max(1, Number(val('conn-wiz-rate-limit')) || 60));
         const auth = buildWizardAuthObject();
         const skipping = chk('conn-wiz-skip-creds');
         const existingCredId = val('conn-wiz-existing-cred');
@@ -1452,7 +1477,8 @@ export function renderConnectorWizardScript() {
           clearWizardSecrets();
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-wizard-modal');
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
-          window.location.reload();
+          if (typeof window.lmcpRefreshView === 'function') await window.lmcpRefreshView();
+          else window.location.reload();
         } catch (err) {
           setWizErr(err && err.message ? err.message : String(err));
         } finally {
@@ -1483,6 +1509,7 @@ export function renderConnectorWizardScript() {
             if (val('conn-wiz-oauth-client-id')) setVal('conn-oauth-client-id', val('conn-wiz-oauth-client-id'));
             if (val('conn-wiz-oauth-auth-url')) setVal('conn-oauth-auth-url', val('conn-wiz-oauth-auth-url'));
             if (val('conn-wiz-oauth-token-url')) setVal('conn-oauth-token-url', val('conn-wiz-oauth-token-url'));
+            if (val('conn-wiz-oauth-token-auth')) setVal('conn-oauth-token-auth', val('conn-wiz-oauth-token-auth'));
             const sc = wiz.oauthGrant === 'jwt_bearer' ? val('conn-wiz-jwt-scopes') : val('conn-wiz-oauth-scopes');
             if (sc) setVal('conn-oauth-scopes', sc);
             if (val('conn-wiz-jwt-subject')) setVal('conn-oauth-subject', val('conn-wiz-jwt-subject'));
@@ -1564,6 +1591,11 @@ export function renderConnectorWizardScript() {
       }
 
       function openCredModalNew(copyFromConnId) {
+        const credIdEl = document.getElementById('conn-cred-id');
+        if (credIdEl instanceof HTMLInputElement) {
+          credIdEl.disabled = false;
+          credIdEl.removeAttribute('title');
+        }
         setVal('conn-cred-id', '');
         setVal('conn-cred-name', '');
         setVal('conn-cred-auth-type', 'bearer');
@@ -1575,6 +1607,7 @@ export function renderConnectorWizardScript() {
         setVal('conn-cred-oauth-client-id', '');
         setVal('conn-cred-oauth-auth-url', '');
         setVal('conn-cred-oauth-token-url', '');
+        setVal('conn-cred-oauth-token-auth', 'client_secret_post');
         setVal('conn-cred-oauth-scopes', 'https://www.googleapis.com/auth/cloud-platform');
         setVal('conn-cred-oauth-subject', '');
         setVal('conn-cred-origins', '');
@@ -1599,12 +1632,18 @@ export function renderConnectorWizardScript() {
       function openCredModalEdit(credId) {
         const profiles = getMeta().credentialProfiles || [];
         const prof = profiles.find((p) => p && p.id === credId);
+        const credIdEl = document.getElementById('conn-cred-id');
+        if (credIdEl instanceof HTMLInputElement) {
+          credIdEl.disabled = true;
+          credIdEl.setAttribute('title', 'Profile ID cannot be changed after creation.');
+        }
         setVal('conn-cred-copy-source', '');
         showEl('conn-cred-copy-section', false);
         setVal('conn-cred-id', prof ? prof.id : credId);
         setVal('conn-cred-name', prof ? prof.name || prof.id : '');
         const auth = (prof && prof.auth) || { type: 'bearer' };
         setVal('conn-cred-auth-type', auth.type || 'bearer');
+        setVal('conn-cred-basic-user', '');
         if (auth.apiKey) {
           setVal('conn-cred-apikey-in', auth.apiKey.in || 'header');
           setVal('conn-cred-apikey-name', auth.apiKey.name || 'X-API-Key');
@@ -1615,10 +1654,12 @@ export function renderConnectorWizardScript() {
           setVal('conn-cred-oauth-client-id', auth.oauth2.clientId || '');
           setVal('conn-cred-oauth-auth-url', auth.oauth2.authorizeUrl || '');
           setVal('conn-cred-oauth-token-url', auth.oauth2.tokenUrl || '');
+          setVal('conn-cred-oauth-token-auth', auth.oauth2.tokenAuthMethod || 'client_secret_post');
           setVal('conn-cred-oauth-scopes', Array.isArray(auth.oauth2.scopes) ? auth.oauth2.scopes.join(', ') : '');
           setVal('conn-cred-oauth-subject', auth.oauth2.subject || '');
         } else {
           setVal('conn-cred-oauth-grant', 'jwt_bearer');
+          setVal('conn-cred-oauth-token-auth', 'client_secret_post');
           setVal('conn-cred-oauth-scopes', '');
           setVal('conn-cred-oauth-subject', '');
         }
@@ -1723,6 +1764,7 @@ export function renderConnectorWizardScript() {
                     tokenUrl,
                     scopes,
                     usePkce: grant === 'authorization_code',
+                    tokenAuthMethod: val('conn-cred-oauth-token-auth') || 'client_secret_post',
                   },
                 };
                 const cs = rawVal('conn-cred-oauth-client-secret');
@@ -1747,7 +1789,8 @@ export function renderConnectorWizardScript() {
           clearCredModalSecrets();
           if (typeof window.lmcpCloseDialog === 'function') window.lmcpCloseDialog('conn-credentials-modal');
           window.showToast('Credential profile "' + name + '" saved', { type: 'success' });
-          window.location.reload();
+          if (typeof window.lmcpRefreshView === 'function') await window.lmcpRefreshView();
+          else window.location.reload();
         } catch (err) {
           setErr(err && err.message ? err.message : String(err));
         } finally {
@@ -1915,9 +1958,9 @@ export function renderConnectorWizardScript() {
           wiz.customKind = '';
           wiz.kind = preset.kind || 'rest';
           const types = Array.isArray(preset.authTypes) ? preset.authTypes : ['none'];
-          const defAuth = preset.defaultAuth || { type: types[0] || 'none' };
-          wiz.authType = defAuth.type || (types[0] === 'webhook' ? 'none' : types[0] || 'none');
-          wiz.oauthGrant = (defAuth.oauth2 && defAuth.oauth2.grant) || 'authorization_code';
+          const defaultType = types[0] || 'none';
+          wiz.authType = defaultType === 'webhook' ? 'none' : defaultType;
+          wiz.oauthGrant = (preset.oauth2 && preset.oauth2.grant) || 'authorization_code';
           wiz.skipStep2 = types.length <= 1;
           document.querySelectorAll('#conn-wiz-step-1 .wizard-card').forEach((c) => {
             const on = c === presetCard;
@@ -2090,6 +2133,25 @@ export function renderConnectorWizardScript() {
             return;
           }
           resetWizard();
+          if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-wizard-modal');
+        },
+        openWithPreset: (presetId) => {
+          resetWizard();
+          const pid = String(presetId || '').trim().toLowerCase();
+          const preset = (getMeta().presets || []).find((p) => p && p.id === pid);
+          if (preset) {
+            wiz.mode = 'preset';
+            wiz.presetId = pid;
+            wiz.customKind = '';
+            wiz.kind = preset.kind || 'rest';
+            const types = Array.isArray(preset.authTypes) ? preset.authTypes : ['none'];
+            const defaultType = types[0] || 'none';
+            wiz.authType = defaultType === 'webhook' ? 'none' : defaultType;
+            wiz.oauthGrant = (preset.oauth2 && preset.oauth2.grant) || 'authorization_code';
+            wiz.skipStep2 = types.length <= 1;
+            wiz.step = wiz.skipStep2 ? 3 : 2;
+            renderWizardStep(false);
+          }
           if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-wizard-modal');
         },
         resetWizard,

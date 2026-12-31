@@ -76,7 +76,7 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
       const lastTestOk = health.lastTestOk;
       const healthPill =
         lastTestOk === true
-          ? `<span class="pill ok">Healthy</span>`
+          ? `<span class="pill ok" data-tooltip="Last connectivity test succeeded.">Healthy</span>`
           : lastTestOk === false
             ? `<span class="pill err" title="${escapeHtml(String(health.lastError || 'Test failed'))}">Failing</span>`
             : `<span class="muted">Untested</span>`;
@@ -91,20 +91,24 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
       }
 
       const actionsCount = Array.isArray(c.actions) ? c.actions.length : 0;
+      const approvalTooltip =
+        approval === 'always'
+          ? 'Every request on this connection requires operator approval.'
+          : 'Requests on this connection run without approval prompts.';
 
       return `<tr>
         <td class="col-name">
           <div><strong>${escapeHtml(name)}</strong> <span class="mono muted">${escapeHtml(id)}</span></div>
-          <div class="meta mono mono-url">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}${Array.isArray(c.allowedOrigins) && c.allowedOrigins.length > 0 ? ` <span class="pill">+${c.allowedOrigins.length} origins</span>` : ''}</div>
+          <div class="meta mono mono-url">${escapeHtml(kind === 'webhook' ? String(c.webhookUrlMasked || 'Webhook') : String(c.baseUrl || ''))}${Array.isArray(c.allowedOrigins) && c.allowedOrigins.length > 0 ? ` <span class="pill" data-tooltip="Additional allowed HTTPS origins for redirects and requests.">+${c.allowedOrigins.length} origins</span>` : ''}</div>
         </td>
         <td class="nowrap muted mono">${escapeHtml(preset)} · ${escapeHtml(kind)}</td>
         <td class="mono">${escapeHtml(authLabel)}</td>
         <td class="col-badges">
           <div class="chip-wrap">
-            ${enabled ? `<span class="pill ok" data-conn-status="${escapeHtml(id)}">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}">Disabled</span>`}
-            ${approval && approval !== 'writes' ? `<span class="pill">${escapeHtml(approval)}</span>` : ''}
-            ${actionsCount > 0 ? `<span class="pill">${actionsCount} act</span>` : ''}
-            ${/** @type {any} */ (c.circuit)?.state === 'open' ? `<span class="pill err" title="Circuit breaker open — failing fast">Circuit OPEN</span>` : /** @type {any} */ (c.circuit)?.state === 'half_open' ? `<span class="pill warn" title="Circuit breaker half-open — probing">Circuit HALF-OPEN</span>` : ''}
+            ${enabled ? `<span class="pill ok" data-conn-status="${escapeHtml(id)}" data-tooltip="Connection is active and callable by MCP tools.">Enabled</span>` : `<span class="pill" data-conn-status="${escapeHtml(id)}" data-tooltip="Connection is paused and cannot be called.">Disabled</span>`}
+            ${approval && approval !== 'writes' ? `<span class="pill" data-tooltip="${approvalTooltip}">${escapeHtml(approval)}</span>` : ''}
+            ${actionsCount > 0 ? `<span class="pill" data-tooltip="${actionsCount} saved action template${actionsCount === 1 ? '' : 's'} configured.">${actionsCount} act</span>` : ''}
+            ${/** @type {any} */ (c.circuit)?.state === 'open' ? `<span class="pill err" data-tooltip="Circuit breaker open — failing fast to protect upstream.">Circuit OPEN</span>` : /** @type {any} */ (c.circuit)?.state === 'half_open' ? `<span class="pill warn" data-tooltip="Circuit breaker half-open — probing upstream recovery.">Circuit HALF-OPEN</span>` : ''}
           </div>
         </td>
         <td class="nowrap">${healthPill}</td>
@@ -121,7 +125,7 @@ function renderConnectionRowsHtml(connections, isSameMachine = true) {
                     : `<button type="button" class="btn btn-sm" disabled aria-disabled="true" data-loopback-locked="true" data-tooltip="OAuth connection must be started from the same machine.">Connect</button>`
                 : ''
             }
-            <button type="button" class="btn btn-sm" data-action="conn-open-secrets" data-conn-id="${escapeHtml(id)}" aria-label="Secrets for ${escapeHtml(name)}" data-tooltip="Update credentials">Secrets</button>
+            ${kind !== 'mcp-stdio' ? `<button type="button" class="btn btn-sm" data-action="conn-open-secrets" data-conn-id="${escapeHtml(id)}" aria-label="Secrets for ${escapeHtml(name)}" data-tooltip="Update credentials">Secrets</button>` : ''}
             ${!c.credentialId && kind !== 'webhook' && kind !== 'mcp-stdio' && authType !== 'none' ? `<button type="button" class="btn btn-sm" data-action="conn-cred-copy-from" data-conn-id="${escapeHtml(id)}" aria-label="Share auth from ${escapeHtml(name)}" data-tooltip="Copy credentials to a Shared Credential Profile">Share Auth</button>` : ''}
             <button type="button" class="btn btn-sm" data-action="conn-open-actions" data-conn-id="${escapeHtml(id)}" aria-label="Saved actions for ${escapeHtml(name)}" data-tooltip="Manage saved actions">Actions</button>
             <button type="button" class="btn btn-icon" data-action="conn-edit" data-conn-id="${escapeHtml(id)}" aria-label="Edit ${escapeHtml(name)}" data-tooltip="Edit connection">${ICONS.pencil}</button>
@@ -212,6 +216,7 @@ function renderConnectorWidgetsScript(opts) {
         if (!conn) {
           show('conn-secret-field-token', true);
           show('conn-secret-field-webhook', true);
+          show('conn-secret-field-webhook-secret', true);
           show('conn-secret-field-basic', true);
           show('conn-secret-field-oauth', true);
           show('conn-secret-field-jwt', true);
@@ -220,11 +225,12 @@ function renderConnectorWidgetsScript(opts) {
         const kind = String(conn.kind || 'rest');
         const authType = String((conn.auth && conn.auth.type) || 'none');
         const grant = String((conn.auth && conn.auth.oauth2 && conn.auth.oauth2.grant) || 'authorization_code');
-        show('conn-secret-field-token', kind !== 'webhook' && (authType === 'bearer' || authType === 'apiKey'));
+        show('conn-secret-field-token', kind !== 'webhook' && kind !== 'mcp-stdio' && (authType === 'bearer' || authType === 'apiKey'));
         show('conn-secret-field-webhook', kind === 'webhook');
-        show('conn-secret-field-basic', kind !== 'webhook' && authType === 'basic');
-        show('conn-secret-field-oauth', kind !== 'webhook' && authType === 'oauth2' && grant !== 'jwt_bearer');
-        show('conn-secret-field-jwt', kind !== 'webhook' && authType === 'oauth2' && grant === 'jwt_bearer');
+        show('conn-secret-field-webhook-secret', kind !== 'mcp-stdio');
+        show('conn-secret-field-basic', kind !== 'webhook' && kind !== 'mcp-stdio' && authType === 'basic');
+        show('conn-secret-field-oauth', kind !== 'webhook' && kind !== 'mcp-stdio' && authType === 'oauth2' && grant !== 'jwt_bearer');
+        show('conn-secret-field-jwt', kind !== 'webhook' && kind !== 'mcp-stdio' && authType === 'oauth2' && grant === 'jwt_bearer');
         const hint = document.getElementById('conn-secret-hint');
         if (hint) {
           const hasSecret = Boolean(conn.secretsConfigured && Object.keys(conn.secretsConfigured).length > 0);
@@ -258,6 +264,7 @@ function renderConnectorWidgetsScript(opts) {
           'conn-secret-id',
           'conn-secret-token',
           'conn-secret-webhook-url',
+          'conn-secret-webhook-secret',
           'conn-secret-username',
           'conn-secret-password',
           'conn-secret-client-secret',
@@ -273,7 +280,33 @@ function renderConnectorWidgetsScript(opts) {
         setModalError('conn-secrets-error', '');
       }
 
+      function renderActionsList(connId) {
+        syncConnMetaFromDom();
+        const box = document.getElementById('conn-actions-list');
+        if (!box) return;
+        const cleanId = String(connId || '').trim().toLowerCase();
+        const conn = (connState.connections || []).find((c) => c.id === cleanId);
+        const actions = conn && Array.isArray(conn.actions) ? conn.actions : [];
+        if (!cleanId) {
+          box.innerHTML = '<div class="field-desc">Enter or select a Connection ID to view its saved actions.</div>';
+          return;
+        }
+        if (actions.length === 0) {
+          box.innerHTML = '<div class="field-desc">No saved actions configured for <code>' + window.escapeHtml(cleanId) + '</code> yet.</div>';
+          return;
+        }
+        box.innerHTML = '<div class="field-desc mb-6">Click a saved action to load it into the editor:</div><div class="chip-wrap">' +
+          actions.map((a) =>
+            '<button type="button" class="btn btn-sm" data-action="conn-action-pick" data-conn-id="' +
+            window.escapeHtml(cleanId) + '" data-action-id="' + window.escapeHtml(String(a.id || '')) +
+            '"><span class="mono">' + window.escapeHtml(String(a.method || 'GET')) + ' ' +
+            window.escapeHtml(String(a.id || '')) + '</span></button>'
+          ).join('') + '</div>';
+      }
+
+      let pendingActionExtras = null;
       function clearActionFields() {
+        pendingActionExtras = null;
         [
           'conn-action-conn-id',
           'conn-action-id',
@@ -286,6 +319,7 @@ function renderConnectorWidgetsScript(opts) {
         });
         const methodEl = document.getElementById('conn-action-method');
         if (methodEl && 'value' in methodEl) methodEl.value = 'GET';
+        renderActionsList('');
         setModalError('conn-actions-error', '');
       }
 
@@ -370,19 +404,27 @@ function renderConnectorWidgetsScript(opts) {
           setVal('conn-cache-max-entries', '100');
           setVal('conn-cache-max-bytes', '262144');
           setChk('conn-cache-respect', true);
+          setChk('conn-cb-enabled', true);
           setVal('conn-cb-threshold', '5');
           setVal('conn-cb-open-ms', '30000');
           setChk('conn-idemp-auto', false);
           setVal('conn-idemp-header', 'Idempotency-Key');
+          setVal('conn-default-headers', '');
           setVal('conn-notes', '');
           setVal('conn-mcp-command', '');
           setVal('conn-mcp-args', '');
           setVal('conn-mcp-cwd', '');
+          setVal('conn-mcp-tool-prefix', '');
+          setChk('conn-mcp-expose-direct', true);
+          setVal('conn-mcp-readonly-tools', '');
+          setChk('conn-mcp-trust-annotations', false);
           setVal('conn-mcp-allowlist', '');
           setVal('conn-mcp-blocklist', '');
           setVal('conn-mcp-max-tools', '50');
           setVal('conn-mcp-timeout', '30000');
           setChk('conn-readonly', false);
+          setChk('conn-allow-remote-mcp', false);
+          setChk('conn-allow-private', false);
           setChk('conn-enabled', true);
           clearSecretFields();
           clearActionFields();
@@ -406,6 +448,7 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-base-url', conn.baseUrl || '');
         setVal('conn-graphql-path', conn.graphqlPath || '');
         setVal('conn-webhook-format', conn.webhookTemplateType || 'generic');
+        setVal('conn-credential-id', conn.credentialId || '');
         setVal('conn-auth-type', auth.type || 'none');
         setVal('conn-apikey-in', apiKeyCfg.in || 'header');
         setVal('conn-apikey-name', apiKeyCfg.name || 'X-API-Key');
@@ -430,20 +473,29 @@ function renderConnectorWidgetsScript(opts) {
         setVal('conn-cache-max-bytes', String(hc.maxEntryBytes || 262144));
         setChk('conn-cache-respect', hc.respectCacheControl !== false);
         const cb = conn.circuitBreaker || {};
+        setChk('conn-cb-enabled', cb.enabled !== false);
         setVal('conn-cb-threshold', String(cb.failureThreshold || 5));
         setVal('conn-cb-open-ms', String(cb.openDurationMs || 30000));
         const idemp = conn.idempotency || {};
         setChk('conn-idemp-auto', Boolean(idemp.autoHeader));
         setVal('conn-idemp-header', idemp.headerName || 'Idempotency-Key');
+        const dh = conn.defaultHeaders && typeof conn.defaultHeaders === 'object' ? conn.defaultHeaders : {};
+        setVal('conn-default-headers', Object.keys(dh).length > 0 ? JSON.stringify(dh, null, 2) : '');
         setVal('conn-notes', conn.notes || '');
         setVal('conn-mcp-command', conn.command || '');
         setVal('conn-mcp-args', Array.isArray(conn.args) ? conn.args.join('\\n') : '');
         setVal('conn-mcp-cwd', conn.cwd || '');
+        setVal('conn-mcp-tool-prefix', conn.toolPrefix || '');
+        setChk('conn-mcp-expose-direct', conn.exposeToolsDirectly !== false);
+        setVal('conn-mcp-readonly-tools', Array.isArray(conn.readOnlyTools) ? conn.readOnlyTools.join(', ') : '');
+        setChk('conn-mcp-trust-annotations', Boolean(conn.trustUpstreamAnnotations));
         setVal('conn-mcp-allowlist', Array.isArray(conn.allowedTools) ? conn.allowedTools.join(', ') : '');
         setVal('conn-mcp-blocklist', Array.isArray(conn.blockedTools) ? conn.blockedTools.join(', ') : '');
         setVal('conn-mcp-max-tools', String(conn.maxTools || 50));
         setVal('conn-mcp-timeout', String(conn.requestTimeoutMs || 30000));
         setChk('conn-readonly', Boolean(conn.readOnly));
+        setChk('conn-allow-remote-mcp', Boolean(conn.allowRemoteMcp));
+        setChk('conn-allow-private', Boolean(conn.allowPrivate));
         setChk('conn-enabled', conn.enabled !== false);
         clearSecretFields();
         clearActionFields();
@@ -484,19 +536,22 @@ function renderConnectorWidgetsScript(opts) {
         updateInboundWebhookUrl(preset.id || '');
         setVal('conn-graphql-path', preset.graphqlPath || '');
         setVal('conn-webhook-format', preset.webhookTemplateType || 'generic');
-        const defaultAuth = preset.defaultAuth || { type: (preset.authTypes && preset.authTypes[0]) || 'none' };
-        setVal('conn-auth-type', defaultAuth.type || 'none');
-        if (defaultAuth.type === 'apiKey' && defaultAuth.apiKey) {
-          setVal('conn-apikey-in', defaultAuth.apiKey.in || 'header');
-          setVal('conn-apikey-name', defaultAuth.apiKey.name || 'X-API-Key');
-          setVal('conn-apikey-prefix', defaultAuth.apiKey.prefix || '');
+        const defaultType = (preset.authTypes && preset.authTypes[0]) || 'none';
+        setVal('conn-auth-type', defaultType === 'webhook' ? 'none' : defaultType);
+        if (defaultType === 'apiKey' && preset.apiKey) {
+          setVal('conn-apikey-in', preset.apiKey.in || 'header');
+          setVal('conn-apikey-name', preset.apiKey.name || 'X-API-Key');
+          setVal('conn-apikey-prefix', preset.apiKey.prefix || '');
         }
-        if (defaultAuth.type === 'oauth2' && defaultAuth.oauth2) {
-          setVal('conn-oauth-grant', defaultAuth.oauth2.grant || 'authorization_code');
-          setVal('conn-oauth-auth-url', defaultAuth.oauth2.authorizeUrl || '');
-          setVal('conn-oauth-token-url', defaultAuth.oauth2.tokenUrl || '');
-          setVal('conn-oauth-scopes', Array.isArray(defaultAuth.oauth2.scopes) ? defaultAuth.oauth2.scopes.join(', ') : '');
-          setVal('conn-oauth-token-auth', defaultAuth.oauth2.tokenAuthMethod || 'client_secret_post');
+        if (defaultType === 'oauth2' && preset.oauth2) {
+          setVal('conn-oauth-grant', preset.oauth2.grant || 'authorization_code');
+          setVal('conn-oauth-auth-url', preset.oauth2.authorizeUrl || '');
+          setVal('conn-oauth-token-url', preset.oauth2.tokenUrl || '');
+          setVal('conn-oauth-scopes', Array.isArray(preset.oauth2.scopes) ? preset.oauth2.scopes.join(', ') : '');
+          setVal('conn-oauth-token-auth', preset.oauth2.tokenAuthMethod || 'client_secret_post');
+        }
+        if (preset.defaultHeaders && typeof preset.defaultHeaders === 'object' && Object.keys(preset.defaultHeaders).length > 0) {
+          setVal('conn-default-headers', JSON.stringify(preset.defaultHeaders, null, 2));
         }
         updateAuthVisibility();
         toast('Loaded preset: ' + preset.name);
@@ -517,7 +572,11 @@ function renderConnectorWidgetsScript(opts) {
         show('conn-api-fields', isApi);
         show('conn-mcp-stdio-fields', isMcpStdio);
         show('conn-mcp-filter-fields', isMcp);
+        show('conn-mcp-federation-fields', isMcp);
         show('conn-webhook-fields', kind === 'webhook');
+        show('conn-auth-unused-note', !isApi);
+        show('conn-cred-source-slot', isApi);
+        show('conn-auth-type-slot', isApi);
         show('conn-apikey-fields', isApi && authType === 'apiKey');
         show('conn-oauth-fields', isApi && authType === 'oauth2');
         const grantEl = document.getElementById('conn-oauth-grant');
@@ -534,6 +593,10 @@ function renderConnectorWidgetsScript(opts) {
         if (authEl) authEl.onchange = updateAuthVisibility;
         const grantEl = document.getElementById('conn-oauth-grant');
         if (grantEl) grantEl.onchange = updateAuthVisibility;
+        const actionConnEl = document.getElementById('conn-action-conn-id');
+        if (actionConnEl) {
+          actionConnEl.oninput = () => renderActionsList(actionConnEl.value);
+        }
         const editorModal = document.getElementById('conn-editor-modal');
         if (editorModal && !connCloseBound.has(editorModal)) {
           connCloseBound.add(editorModal);
@@ -582,6 +645,9 @@ function renderConnectorWidgetsScript(opts) {
         applyPreset: applyPresetToForm,
         clearSecretFields,
         clearActionFields,
+        renderActionsList,
+        setPendingActionExtras: (extras) => { pendingActionExtras = extras; },
+        getPendingActionExtras: () => pendingActionExtras,
         setModalError,
         activateEditorTab,
         clearEditorTabErrors,
@@ -737,7 +803,7 @@ export function renderConnectorDashboardView(state) {
           id: 'connector-add',
           title: '2. Add a Connection & Credentials',
           descriptionHtml:
-            'Pick a preset (GitHub, Google, Notion, Slack, Ollama, Home Assistant, Discord) or custom API, then save credentials in the write-only secret form.',
+            'Pick a preset (GitHub, Google, Notion, Slack, Discord, Zapier, Make, n8n, Airtable) or custom API, then save credentials in the write-only secret form.',
           links: [{ href: '#sec-connector-connections', label: 'Connections' }],
           autoDone: connections.length > 0,
         },
@@ -783,10 +849,10 @@ export function renderConnectorDashboardView(state) {
               <div class="metric">${enabledCount} / ${connections.length}</div>
               <div class="meta">Healthy: ${healthyCount} • Failing: ${failingCount} • OAuth Redirect: <span class="mono mono-url">${escapeHtml(redirectUri)}</span></div>
               <div class="controls">
-                <button type="button" class="btn primary btn-sm" data-action="conn-open-new">+ Add Connection</button>
+                <a class="btn btn-sm" href="#sec-connector-connections">Manage Connections</a>
                 <a class="btn btn-sm" href="#sec-connector-presets">Built-in Presets</a>
-                <button type="button" class="btn btn-sm" data-action="conn-open-playground">Request Playground</button>
                 <a class="btn btn-sm" href="#sec-connector-credentials">Credential Profiles</a>
+                <a class="btn btn-sm" href="#sec-connector-security">Security Settings</a>
               </div>
             </div>
             ${renderExtraToolsCardHtml(extraTools)}
@@ -953,6 +1019,18 @@ export function renderConnectorDashboardView(state) {
                           </label>
                         </div>
                         <div class="toggle-field">
+                          <label class="toggle-row" for="conn-allow-remote-mcp">
+                            <span class="toggle-title">Expose to Remote MCP Clients</span>
+                            <span class="switch"><input id="conn-allow-remote-mcp" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                          </label>
+                        </div>
+                        <div class="toggle-field">
+                          <label class="toggle-row" for="conn-allow-private">
+                            <span class="toggle-title">Allow Private / Local Targets</span>
+                            <span class="switch"><input id="conn-allow-private" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                          </label>
+                        </div>
+                        <div class="toggle-field">
                           <label class="toggle-row" for="conn-enabled">
                             <span class="toggle-title">Connection Enabled</span>
                             <span class="switch"><input id="conn-enabled" type="checkbox" role="switch" data-no-autosave="true" checked /><span class="slider"></span></span>
@@ -965,7 +1043,8 @@ export function renderConnectorDashboardView(state) {
                 {
                   id: 'conn-tab-auth',
                   label: 'Auth',
-                  bodyHtml: `<div id="conn-cred-source-slot" class="row">
+                  bodyHtml: `<div id="conn-auth-unused-note" class="field-desc hidden">Authentication fields do not apply to <code>webhook</code> or <code>mcp-stdio</code> connections. For webhook URLs or HMAC <code>webhookSecret</code>, use the <strong>Secrets</strong> modal.</div>
+                  <div id="conn-cred-source-slot" class="row">
                     <div class="field">
                       <label for="conn-credential-id">Credential Source</label>
                       <select id="conn-credential-id" data-no-autosave="true">
@@ -975,7 +1054,7 @@ export function renderConnectorDashboardView(state) {
                       <div class="field-desc">Choose a shared credential profile to reuse tokens across multiple isolated connections, or keep credentials inline.</div>
                     </div>
                   </div>
-                  <div class="row mt-10">
+                  <div id="conn-auth-type-slot" class="row mt-10">
                     <div class="field">
                       <label for="conn-auth-type">Authentication</label>
                       <select id="conn-auth-type" data-no-autosave="true">
@@ -1067,8 +1146,8 @@ export function renderConnectorDashboardView(state) {
                   label: 'Reliability',
                   bodyHtml: `<div class="row mt-10">
                     <div class="field">
-                      <label for="conn-rate-limit">Rate Limit (req / min)</label>
-                      <input id="conn-rate-limit" type="number" min="1" max="6000" data-no-autosave="true" value="60" />
+                      <label for="conn-rate-limit">Rate Limit (req / min, 1–600)</label>
+                      <input id="conn-rate-limit" type="number" min="1" max="600" data-no-autosave="true" value="60" />
                     </div>
                   </div>
                   <div id="conn-cache-slot" class="mt-12">
@@ -1102,6 +1181,12 @@ export function renderConnectorDashboardView(state) {
                   </div>
                   <div id="conn-cb-slot" class="mt-12">
                     <div class="row">
+                      <label class="switch-row">
+                        <label class="switch"><input id="conn-cb-enabled" type="checkbox" role="switch" checked data-no-autosave="true" /><span class="slider"></span></label>
+                        <span>Enable Circuit Breaker (fail fast on repeated upstream errors)</span>
+                      </label>
+                    </div>
+                    <div class="row mt-8">
                       <div class="field">
                         <label for="conn-cb-threshold">Circuit Breaker Failure Threshold (1–100)</label>
                         <input id="conn-cb-threshold" type="number" min="1" max="100" data-no-autosave="true" value="5" />
@@ -1145,6 +1230,12 @@ export function renderConnectorDashboardView(state) {
                       <textarea id="conn-allowed-origins" rows="2" data-no-autosave="true" placeholder="https://*.googleapis.com"></textarea>
                     </div>
                   </div>
+                  <div id="conn-default-headers-slot" class="row mt-10">
+                    <div class="field">
+                      <label for="conn-default-headers">Default Headers (JSON object, optional)</label>
+                      <textarea id="conn-default-headers" rows="2" data-no-autosave="true" placeholder='{"Accept": "application/json"}'></textarea>
+                    </div>
+                  </div>
                   <div id="conn-mcp-filter-fields" class="row mt-10 hidden">
                     <div class="field">
                       <label for="conn-mcp-allowlist">Allowed Tools (comma-separated, blank = all)</label>
@@ -1161,6 +1252,32 @@ export function renderConnectorDashboardView(state) {
                     <div class="field">
                       <label for="conn-mcp-timeout">Timeout (ms)</label>
                       <input id="conn-mcp-timeout" type="number" min="1000" max="300000" data-no-autosave="true" value="30000" />
+                    </div>
+                  </div>
+                  <div id="conn-mcp-federation-fields" class="row mt-10 hidden">
+                    <div class="field">
+                      <label for="conn-mcp-tool-prefix">Tool Name Prefix (optional)</label>
+                      <input id="conn-mcp-tool-prefix" type="text" maxlength="48" data-no-autosave="true" placeholder="e.g. fs_" />
+                    </div>
+                    <div class="field">
+                      <label for="conn-mcp-readonly-tools">Read-Only Tools (comma-separated)</label>
+                      <input id="conn-mcp-readonly-tools" type="text" data-no-autosave="true" placeholder="list_*, get_*" />
+                    </div>
+                    <div class="field">
+                      <div class="toggle-list">
+                        <div class="toggle-field">
+                          <label class="toggle-row" for="conn-mcp-expose-direct">
+                            <span class="toggle-title">Project Tools Directly</span>
+                            <span class="switch"><input id="conn-mcp-expose-direct" type="checkbox" role="switch" checked data-no-autosave="true" /><span class="slider"></span></span>
+                          </label>
+                        </div>
+                        <div class="toggle-field">
+                          <label class="toggle-row" for="conn-mcp-trust-annotations">
+                            <span class="toggle-title">Trust Upstream Annotations</span>
+                            <span class="switch"><input id="conn-mcp-trust-annotations" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                          </label>
+                        </div>
+                      </div>
                     </div>
                   </div>
                   <div id="conn-inbound-webhook-slot" class="mt-12">
@@ -1202,6 +1319,10 @@ export function renderConnectorDashboardView(state) {
                 <label for="conn-secret-webhook-url">Webhook URL (for webhook connections)</label>
                 <input id="conn-secret-webhook-url" type="password" autocomplete="off" data-no-autosave="true" placeholder="https://discord.com/api/webhooks/..." />
               </div>
+              <div id="conn-secret-field-webhook-secret" class="field">
+                <label for="conn-secret-webhook-secret">Inbound Webhook HMAC Secret (webhookSecret)</label>
+                <input id="conn-secret-webhook-secret" type="password" autocomplete="off" data-no-autosave="true" placeholder="Leave blank to keep existing" />
+              </div>
             </div>
             <div id="conn-secret-field-basic" class="row mt-10">
               <div class="field">
@@ -1238,6 +1359,7 @@ export function renderConnectorDashboardView(state) {
             size: 'md',
             bodyHtml: `<div id="conn-actions-panel">
             <div class="field-desc">Example: <code>list-issues</code> → <code>GET /repos/{owner}/{repo}/issues</code></div>
+            <div id="conn-actions-list" class="mt-8"></div>
             <div class="row mt-10">
               <div class="field">
                 <label for="conn-action-conn-id">Connection ID *</label>
@@ -1444,6 +1566,7 @@ export function renderConnectorDashboardView(state) {
           <span class="summary-left"><span class="chevron">▾</span>Inbound Webhook Events (${webhookEvents.length})</span>
         </summary>
         <div class="sec-body">
+          <div class="field-desc mb-10">Configure each connection&rsquo;s <code>webhookSecret</code> via <strong>Secrets</strong> in Connections to verify <code>X-Hub-Signature-256</code> / <code>X-Signature-256</code> HMAC-SHA256 signatures.</div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Inbound Webhook Events">
             <table aria-label="Inbound webhook events">
               <thead>
@@ -1494,7 +1617,7 @@ export function renderConnectorDashboardView(state) {
     </div>
 
     <div id="sec-connector-mcp" class="card section">
-      <details class="sec-details" data-section-id="sec-connector-mcp"${sectionOpenAttr(collapsed, 'sec-connector-mcp')}>
+      <details class="sec-details" data-section-id="sec-connector-mcp"${federatedServers.length > 0 ? sectionOpenAttr(collapsed, 'sec-connector-mcp') : collapsed['sec-connector-mcp'] === false ? ' open' : ''}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>External MCP Servers (${federatedServers.length})</span>
         </summary>
@@ -1616,8 +1739,8 @@ export function renderConnectorDashboardView(state) {
               <input id="set-conn-max-bytes" type="number" min="4096" max="10485760" data-autosave-key="maxResponseBytes" value="${connSettings.maxResponseBytes}" />
             </div>
             <div class="field">
-              <label for="set-conn-rate">Default Rate Limit (req/min)</label>
-              <input id="set-conn-rate" type="number" min="1" max="6000" data-autosave-key="defaultRateLimitPerMin" value="${connSettings.defaultRateLimitPerMin}" />
+              <label for="set-conn-rate">Default Rate Limit (req/min, 1–600)</label>
+              <input id="set-conn-rate" type="number" min="1" max="600" data-autosave-key="defaultRateLimitPerMin" value="${connSettings.defaultRateLimitPerMin}" />
             </div>
           </div>
           ${renderOpenApiToggleHtml({ serviceId: 'connector', enableOpenApi: Boolean(connSettings.enableOpenApi), openApiUrl })}
@@ -1668,6 +1791,8 @@ export function renderConnectorDashboardView(state) {
       'sec-overview',
       'sec-connector-telemetry',
       'sec-connector-connections',
+      'sec-connector-credentials',
+      'sec-connector-webhooks',
       'sec-connector-mcp',
       'sec-connector-presets',
       'sec-connector-security',
@@ -1693,7 +1818,40 @@ export function renderConnectorDashboardView(state) {
         if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.clearActionFields();
         const el = document.getElementById('conn-action-conn-id');
         if (el && 'value' in el) el.value = cid;
+        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.renderActionsList) {
+          window.lmcpConnectorHelpers.renderActionsList(cid);
+        }
         if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-actions-modal');
+        return;
+      }
+      if (action === 'conn-action-pick') {
+        const cid = btn.getAttribute('data-conn-id') || '';
+        const aid = btn.getAttribute('data-action-id') || '';
+        const el = document.getElementById('conn-action-conn-id');
+        if (el && 'value' in el) el.value = cid;
+        const metaEl = document.getElementById('connector-page-meta');
+        let meta = null;
+        try { meta = metaEl && metaEl.textContent ? JSON.parse(metaEl.textContent) : null; } catch {}
+        const conn = meta && Array.isArray(meta.connections) ? meta.connections.find((c) => c.id === cid) : null;
+        const act = conn && Array.isArray(conn.actions) ? conn.actions.find((a) => a.id === aid) : null;
+        if (act) {
+          const setEl = (id, v) => {
+            const input = document.getElementById(id);
+            if (input && 'value' in input) input.value = v;
+          };
+          setEl('conn-action-id', act.id || '');
+          setEl('conn-action-name', act.name || '');
+          setEl('conn-action-method', act.method || 'GET');
+          setEl('conn-action-path', act.pathTemplate || '');
+          setEl('conn-action-desc', act.description || '');
+          if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setPendingActionExtras) {
+            window.lmcpConnectorHelpers.setPendingActionExtras({
+              ...(act.defaultQuery ? { defaultQuery: act.defaultQuery } : {}),
+              ...(act.defaultHeaders ? { defaultHeaders: act.defaultHeaders } : {}),
+              ...(act.defaultBody !== undefined ? { defaultBody: act.defaultBody } : {}),
+            });
+          }
+        }
         return;
       }
       if (action === 'conn-open-playground') {
@@ -1804,6 +1962,19 @@ export function renderConnectorDashboardView(state) {
         setEl('conn-action-conn-id', cid);
         setEl('conn-action-method', method);
         setEl('conn-action-path', pathVal);
+        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.renderActionsList) {
+          window.lmcpConnectorHelpers.renderActionsList(cid);
+        }
+        if (window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.setPendingActionExtras) {
+          const extras = {};
+          const qRaw = val('conn-pg-query');
+          if (qRaw) { try { extras.defaultQuery = JSON.parse(qRaw); } catch {} }
+          const hRaw = val('conn-pg-headers');
+          if (hRaw) { try { extras.defaultHeaders = JSON.parse(hRaw); } catch {} }
+          const bRaw = val('conn-pg-body');
+          if (bRaw) { try { extras.defaultBody = JSON.parse(bRaw); } catch { extras.defaultBody = bRaw; } }
+          window.lmcpConnectorHelpers.setPendingActionExtras(Object.keys(extras).length > 0 ? extras : null);
+        }
         if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-actions-modal');
         return;
       }
@@ -1828,8 +1999,12 @@ export function renderConnectorDashboardView(state) {
       }
       if (action === 'conn-use-preset') {
         const pid = btn.getAttribute('data-preset-id') || '';
-        if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.applyPreset(pid);
-        if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
+        if (window.lmcpConnectorWizard && typeof window.lmcpConnectorWizard.openWithPreset === 'function') {
+          window.lmcpConnectorWizard.openWithPreset(pid);
+        } else {
+          if (window.lmcpConnectorHelpers) window.lmcpConnectorHelpers.applyPreset(pid);
+          if (typeof window.lmcpOpenDialog === 'function') window.lmcpOpenDialog('conn-editor-modal');
+        }
         return;
       }
       if (action === 'conn-edit') {
@@ -1941,9 +2116,24 @@ export function renderConnectorDashboardView(state) {
         }
         const rateRaw = val('conn-rate-limit');
         const rateNum = rateRaw === '' ? 60 : Number(rateRaw);
-        if (!Number.isInteger(rateNum) || rateNum < 1 || rateNum > 6000) {
-          setErr('Rate Limit must be a whole number between 1 and 6000.', 'conn-rate-limit');
+        if (!Number.isInteger(rateNum) || rateNum < 1 || rateNum > 600) {
+          setErr('Rate Limit must be a whole number between 1 and 600.', 'conn-rate-limit');
           return;
+        }
+        let defaultHeaders = {};
+        const dhRaw = val('conn-default-headers');
+        if (dhRaw) {
+          try {
+            const parsedDh = JSON.parse(dhRaw);
+            if (!parsedDh || typeof parsedDh !== 'object' || Array.isArray(parsedDh)) {
+              setErr('Default Headers must be a JSON object.', 'conn-default-headers');
+              return;
+            }
+            defaultHeaders = parsedDh;
+          } catch {
+            setErr('Default Headers JSON is invalid.', 'conn-default-headers');
+            return;
+          }
         }
         const maxToolsRaw = val('conn-mcp-max-tools');
         const maxToolsNum = maxToolsRaw === '' ? 50 : Number(maxToolsRaw);
@@ -1972,8 +2162,11 @@ export function renderConnectorDashboardView(state) {
           auth,
           pathAllowlist,
           readOnly: chk('conn-readonly'),
+          allowRemoteMcp: chk('conn-allow-remote-mcp'),
+          allowPrivate: chk('conn-allow-private'),
           requireApproval: val('conn-approval') || 'writes',
           rateLimitPerMin: rateNum,
+          defaultHeaders,
           httpCache: {
             enabled: chk('conn-cache-enabled'),
             ttlMs: Number(val('conn-cache-ttl')) || 60000,
@@ -1982,6 +2175,7 @@ export function renderConnectorDashboardView(state) {
             respectCacheControl: chk('conn-cache-respect'),
           },
           circuitBreaker: {
+            enabled: chk('conn-cb-enabled'),
             failureThreshold: Number(val('conn-cb-threshold')) || 5,
             openDurationMs: Number(val('conn-cb-open-ms')) || 30000,
           },
@@ -2000,6 +2194,10 @@ export function renderConnectorDashboardView(state) {
             : {}),
           ...(isMcp
             ? {
+                toolPrefix: val('conn-mcp-tool-prefix') || undefined,
+                exposeToolsDirectly: chk('conn-mcp-expose-direct'),
+                readOnlyTools: val('conn-mcp-readonly-tools').split(',').map((s) => s.trim()).filter(Boolean),
+                trustUpstreamAnnotations: chk('conn-mcp-trust-annotations'),
                 allowedTools: val('conn-mcp-allowlist').split(',').map((s) => s.trim()).filter(Boolean),
                 blockedTools: val('conn-mcp-blocklist').split(',').map((s) => s.trim()).filter(Boolean),
                 maxTools: maxToolsNum,
@@ -2065,6 +2263,9 @@ export function renderConnectorDashboardView(state) {
         if (user) secrets.username = user;
         if (pass) secrets.password = pass;
         if (clientSecret) secrets.clientSecret = clientSecret;
+        const whSecretEl = document.getElementById('conn-secret-webhook-secret');
+        const whSecret = whSecretEl && 'value' in whSecretEl ? String(whSecretEl.value).trim() : '';
+        if (whSecret) secrets.webhookSecret = whSecret;
         const saJsonEl = document.getElementById('conn-secret-sa-json');
         const saJson = saJsonEl && 'value' in saJsonEl ? String(saJsonEl.value).trim() : '';
         if (saJson) secrets.serviceAccountJson = saJson;
@@ -2250,7 +2451,7 @@ export function renderConnectorDashboardView(state) {
         try {
           await window.lmcpPostJson('/api/connector/credentials/delete', { id: cid });
           window.showToast('Credential profile "' + cid + '" deleted', { type: 'success' });
-          window.location.reload();
+          await refreshView();
         } catch (err) {
           window.showToast(err && err.message ? err.message : String(err), { type: 'error' });
         } finally {
@@ -2271,7 +2472,7 @@ export function renderConnectorDashboardView(state) {
           });
           if (!res.ok) throw new Error((res.data && res.data.error) || 'Webhook action failed.');
           window.showToast(action === 'conn-webhook-ack' ? 'Webhook event acknowledged.' : 'Webhook event replayed.', { type: 'ok' });
-          window.location.reload();
+          await refreshView();
         } catch (err) {
           window.showToast(err && err.message ? err.message : String(err), { type: 'error' });
         } finally {
@@ -2366,6 +2567,9 @@ export function renderConnectorDashboardView(state) {
                 method: val('conn-action-method') || 'GET',
                 pathTemplate,
                 description: val('conn-action-desc'),
+                ...(window.lmcpConnectorHelpers && window.lmcpConnectorHelpers.getPendingActionExtras && window.lmcpConnectorHelpers.getPendingActionExtras()
+                  ? window.lmcpConnectorHelpers.getPendingActionExtras()
+                  : {}),
               },
             };
         if (btn instanceof HTMLButtonElement) btn.disabled = true;

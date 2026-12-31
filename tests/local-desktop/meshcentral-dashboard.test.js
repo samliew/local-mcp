@@ -708,7 +708,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         daysRemaining: 60,
       },
     });
-    assert.match(tsCertHtml, /id="mc-tls-pill">TLS: Tailscale<\/span>/);
+    assert.match(tsCertHtml, /id="mc-tls-pill"(?:\s+[^>]*)?>TLS: Tailscale<\/span>/);
     assert.match(tsCertHtml, /Trusted Tailscale HTTPS certificate active/);
     assert.match(tsCertHtml, /sam-pc\.tail\.ts\.net/);
     assert.match(tsCertHtml, /2027-02-12/);
@@ -726,7 +726,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         daysRemaining: 8000,
       },
     });
-    assert.match(selfCertHtml, /id="mc-tls-pill">TLS: Self-Signed<\/span>/);
+    assert.match(selfCertHtml, /id="mc-tls-pill"(?:\s+[^>]*)?>TLS: Self-Signed<\/span>/);
     assert.match(selfCertHtml, /Serves the browser viewer over local HTTPS on port/);
 
     // 9. Remote power toggles (#set-mc-allow-power, #set-mc-allow-destructive-power) & remote_desktop_power blocking
@@ -839,8 +839,14 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         assert.match(rdCardChunk, /Remote Plugin not installed/);
         assert.doesNotMatch(rdCardChunk, /\b(RUNNING|ONLINE|ACTIVE|CONNECTED|CRASHED)\b/);
 
-        assert.match(deskHtml, /<span class="pill warn" id="mc-status-pill">Remote Plugin: NOT INSTALLED<\/span>/);
-        assert.match(deskHtml, /<span class="pill " id="mc-agent-pill">Remote Agent: Not Installed<\/span>/);
+        assert.match(
+          deskHtml,
+          /<span class="pill warn" id="mc-status-pill"(?:\s+[^>]*)?>Remote Plugin: NOT INSTALLED<\/span>/
+        );
+        assert.match(
+          deskHtml,
+          /<span class="pill " id="mc-agent-pill"(?:\s+[^>]*)?>Remote Agent: Not Installed<\/span>/
+        );
         assert.match(deskHtml, /<strong>Remote Plugin Not Installed:<\/strong>/);
         assert.doesNotMatch(deskHtml, /Last Plugin Error:/);
         assert.match(deskHtml, /data-action="launch-remote-desktop"[^>]*\sdisabled/);

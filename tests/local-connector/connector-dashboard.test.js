@@ -620,6 +620,44 @@ describe('Local Connector Dashboard & Secret Preservation', () => {
     assert.ok(openHtml.includes('conn-cb-threshold'));
     assert.ok(openHtml.includes('conn-idemp-auto'));
   });
+
+  it('persists notes (trimmed, max 1000 chars) and clamps rateLimitPerMin to 600', async () => {
+    const longNote = `  ${'a'.repeat(1050)}  `;
+    const res = await fetch(`${baseUrl}/api/connector/connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'notes-test',
+        name: 'Notes Test',
+        kind: 'rest',
+        baseUrl: 'https://api.example.com',
+        auth: { type: 'none' },
+        notes: longNote,
+        rateLimitPerMin: 9999,
+      }),
+    });
+    assert.equal(res.status, 200);
+    const saved = /** @type {any} */ (connectorService.getConnectionStore().get('notes-test'));
+    assert.ok(saved);
+    assert.equal(saved.notes.length, 1000);
+    assert.equal(saved.rateLimitPerMin, 600);
+
+    // Partial update without notes preserves existing notes
+    const patchRes = await fetch(`${baseUrl}/api/connector/connections`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'notes-test',
+        name: 'Notes Test Updated',
+        kind: 'rest',
+        baseUrl: 'https://api.example.com',
+        auth: { type: 'none' },
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    const updated = /** @type {any} */ (connectorService.getConnectionStore().get('notes-test'));
+    assert.equal(updated.notes.length, 1000);
+  });
 });
 
 /**
@@ -780,5 +818,78 @@ describe('LocalConnector dashboard-view branch coverage', () => {
     assert.equal(html.includes('<img src=x onerror=alert(1)>'), false);
     assert.equal(html.includes('<script>alert(2)</script>'), false);
     assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  });
+
+  it('renders fixed preset wiring, credentialId preservation, webhookSecret, 600 rpm cap, refreshSectionIds, saved actions list, and pill tooltips', () => {
+    const html = renderConnectorDashboardView({
+      services: [makeConnSvc()],
+      enabled: true,
+      state: 'running',
+      connections: [
+        {
+          id: 'cb-open',
+          name: 'Breaker Open',
+          kind: 'rest',
+          baseUrl: 'https://api.example.com',
+          allowedOrigins: ['https://cdn.example.com'],
+          auth: { type: 'none' },
+          enabled: true,
+          actions: [{ id: 'ping', method: 'GET', pathTemplate: '/ping' }],
+          circuit: { state: 'open' },
+          health: { lastTestOk: true },
+        },
+        {
+          id: 'stdio-srv',
+          name: 'Stdio Server',
+          kind: 'mcp-stdio',
+          command: 'npx',
+          enabled: true,
+        },
+      ],
+      federatedServers: [],
+    });
+
+    // No broken preset.defaultAuth references remain
+    assert.equal(html.includes('preset.defaultAuth'), false);
+    assert.ok(html.includes('preset.apiKey'));
+    assert.ok(html.includes('preset.oauth2'));
+
+    // credentialId preserved on edit
+    assert.ok(html.includes("setVal('conn-credential-id', conn.credentialId || '')"));
+
+    // webhookSecret write-only input & rate limit cap 600
+    assert.ok(html.includes('id="conn-secret-webhook-secret"'));
+    assert.equal(html.includes('max="6000"'), false);
+    assert.ok(html.includes('max="600"'));
+
+    // refreshSectionIds includes credentials & webhooks
+    assert.ok(html.includes('"sec-connector-credentials"'));
+    assert.ok(html.includes('"sec-connector-webhooks"'));
+
+    // Saved actions list + pick handler + new Advanced Editor fields
+    assert.ok(html.includes('id="conn-actions-list"'));
+    assert.ok(html.includes('conn-action-pick'));
+    assert.ok(html.includes('id="conn-allow-remote-mcp"'));
+    assert.ok(html.includes('id="conn-allow-private"'));
+    assert.ok(html.includes('id="conn-default-headers"'));
+    assert.ok(html.includes('id="conn-cb-enabled"'));
+    assert.ok(html.includes('id="conn-mcp-tool-prefix"'));
+    assert.ok(html.includes('id="conn-mcp-expose-direct"'));
+    assert.ok(html.includes('id="conn-mcp-readonly-tools"'));
+    assert.ok(html.includes('id="conn-mcp-trust-annotations"'));
+
+    // Wizard tokenAuthMethod + humanized headings + openWithPreset
+    assert.ok(html.includes('id="conn-wiz-oauth-token-auth"'));
+    assert.ok(html.includes('id="conn-cred-oauth-token-auth"'));
+    assert.ok(html.includes('Cloud &amp; Productivity'));
+    assert.ok(html.includes('openWithPreset'));
+
+    // Setup copy updated, Secrets hidden for mcp-stdio, pill tooltips added
+    assert.equal(html.includes('Ollama, Home Assistant'), false);
+    assert.equal(html.includes('aria-label="Secrets for Stdio Server"'), false);
+    assert.ok(html.includes('data-tooltip="Last connectivity test succeeded."'));
+    assert.ok(html.includes('data-tooltip="Circuit breaker open'));
+    assert.ok(html.includes('data-tooltip="Additional allowed HTTPS origins'));
+    assert.ok(html.includes('data-tooltip="1 saved action template configured."'));
   });
 });

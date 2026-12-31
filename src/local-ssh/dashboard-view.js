@@ -59,10 +59,10 @@ function renderSshHostRowsHtml(hosts) {
         </td>
         <td class="col-badges">
           <div class="chip-wrap">
-            <span class="pill ${enabled ? 'ok' : ''}">${enabled ? 'Enabled' : 'Disabled'}</span>
-            <span class="pill ${allowCmd ? 'warn' : ''}">${allowCmd ? 'AI Exec' : 'No Exec'}</span>
-            <span class="pill ${allowFiles ? 'warn' : ''}">${allowFiles ? 'AI SFTP' : 'No SFTP'}</span>
-            <span class="pill ${allowRemote ? 'ok' : ''}">${allowRemote ? 'Remote AI' : 'Local-only'}</span>
+            <span class="pill ${enabled ? 'ok' : ''}" data-tooltip="${enabled ? 'Host is enabled and available to SSH tools.' : 'Host is disabled and blocked from SSH tools.'}">${enabled ? 'Enabled' : 'Disabled'}</span>
+            <span class="pill ${allowCmd ? 'warn' : ''}" data-tooltip="${allowCmd ? 'AI clients may run remote shell commands on this host.' : 'Remote shell command execution is disabled.'}">${allowCmd ? 'AI Exec' : 'No Exec'}</span>
+            <span class="pill ${allowFiles ? 'warn' : ''}" data-tooltip="${allowFiles ? 'AI clients may read or transfer files via SFTP.' : 'SFTP file access is disabled for this host.'}">${allowFiles ? 'AI SFTP' : 'No SFTP'}</span>
+            <span class="pill ${allowRemote ? 'ok' : ''}" data-tooltip="${allowRemote ? 'Accessible to remote AI clients via tunnel or LAN.' : 'Restricted to local loopback AI clients only.'}">${allowRemote ? 'Remote AI' : 'Local-only'}</span>
           </div>
         </td>
         <td class="mono nowrap">${escapeHtml(String(h.source || 'manual'))}</td>

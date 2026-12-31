@@ -878,6 +878,15 @@ export class ConnectionStore {
         : (existing?.rateLimitPerMin ?? currentSettings.defaultRateLimitPerMin);
 
     const nowIso = new Date().toISOString();
+    const rawNotes =
+      rawInput.notes !== undefined
+        ? typeof rawInput.notes === 'string'
+          ? rawInput.notes.trim().slice(0, 1000)
+          : ''
+        : typeof (/** @type {Record<string, unknown>} */ (existing ?? {}).notes) === 'string'
+          ? String(/** @type {Record<string, unknown>} */ (existing ?? {}).notes)
+          : '';
+    const notes = rawNotes || undefined;
     /** @type {import('../shared/settings-store.js').ConnectorConnection['httpCache'] | undefined} */
     let httpCache = existing?.httpCache ? { ...existing.httpCache } : undefined;
     if (rawInput.httpCache !== undefined) {
@@ -1000,6 +1009,7 @@ export class ConnectionStore {
       ...(trustUpstreamAnnotations !== undefined ? { trustUpstreamAnnotations } : {}),
       ...(allowPrivate !== undefined ? { allowPrivate } : {}),
       ...(credentialId ? { credentialId } : {}),
+      ...(notes ? { notes } : {}),
       auth,
       secrets: mergeConnectorSecrets(
         oauthConfigChanged

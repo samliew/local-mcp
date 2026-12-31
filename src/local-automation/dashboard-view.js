@@ -191,9 +191,9 @@ function renderWorkflowRowsHtml(workflows) {
         <td class="mono nowrap">${stepCount} step${stepCount === 1 ? '' : 's'}</td>
         <td class="col-badges">
           <div class="chip-wrap">
-            <span class="pill ${writeSteps > 0 ? 'warn' : 'info'}">${writeSteps > 0 ? `${writeSteps} write` : 'Read-Only'}</span>
-            ${exposeAsTool ? `<span class="pill info">macro_${escapeHtml(id)}</span>` : ''}
-            <span class="pill ${wf.allowRemoteMcp ? 'ok' : ''}">${wf.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
+            <span class="pill ${writeSteps > 0 ? 'warn' : 'info'}" data-tooltip="${writeSteps > 0 ? `Contains ${writeSteps} write step${writeSteps === 1 ? '' : 's'} that may modify files or external state.` : 'All steps are read-only with no side effects.'}">${writeSteps > 0 ? `${writeSteps} write` : 'Read-Only'}</span>
+            ${exposeAsTool ? `<span class="pill info" data-tooltip="Exposed as MCP tool macro_${escapeHtml(id)} for AI clients.">macro_${escapeHtml(id)}</span>` : ''}
+            <span class="pill ${wf.allowRemoteMcp ? 'ok' : ''}" data-tooltip="${wf.allowRemoteMcp ? 'Accessible to remote AI clients via tunnel or LAN.' : 'Restricted to local loopback AI clients only.'}">${wf.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
           </div>
         </td>
         <td class="nowrap">${schedPill}${webhookPill}</td>
@@ -239,8 +239,8 @@ function renderScheduleRowsHtml(schedules) {
         <td class="mono nowrap">${escapeHtml(String(s.timezone || 'UTC'))}</td>
         <td class="col-badges">
           <div class="chip-wrap">
-            <span class="pill ${active ? 'ok' : ''}">${active ? 'Active' : 'Paused'}</span>
-            ${allowWrite ? '<span class="pill warn">Unattended Write</span>' : '<span class="pill info">Read-Only Guard</span>'}
+            <span class="pill ${active ? 'ok' : ''}" data-tooltip="${active ? 'Schedule is active and will run on its cron cadence.' : 'Schedule is paused or the workflow is disabled.'}">${active ? 'Active' : 'Paused'}</span>
+            ${allowWrite ? '<span class="pill warn" data-tooltip="Scheduled runs may execute write steps without interactive approval.">Unattended Write</span>' : '<span class="pill info" data-tooltip="Write steps are blocked during unattended scheduled runs.">Read-Only Guard</span>'}
           </div>
         </td>
         <td class="mono nowrap" ${nextRunTs.attrs}>${nextRunTs.text}</td>

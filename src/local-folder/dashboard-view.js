@@ -182,9 +182,9 @@ export function renderFolderDashboardView(state) {
                       (m) => `<tr>
                   <td class="mono col-name">${escapeHtml(m.name)}</td>
                   <td class="mono mono-path">${escapeHtml(m.rootPath)}</td>
-                  <td class="nowrap">${m.readOnly ? '<span class="pill warn">READ-ONLY</span>' : '<span class="pill ok">READ/WRITE</span>'}</td>
+                  <td class="nowrap">${m.readOnly ? '<span class="pill warn" data-tooltip="Mounted read-only; write and edit tools are blocked.">READ-ONLY</span>' : '<span class="pill ok" data-tooltip="Read and write file operations are allowed in this mount.">READ/WRITE</span>'}</td>
                   <td class="nowrap">
-                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp !== true ? 'true' : 'false'}" aria-pressed="${m.allowRemoteMcp === true ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}">
+                    <button type="button" class="btn btn-sm" data-action="toggle-mount-remote" data-name="${escapeHtml(m.name)}" data-allow="${m.allowRemoteMcp !== true ? 'true' : 'false'}" aria-pressed="${m.allowRemoteMcp === true ? 'true' : 'false'}" aria-label="Allow remote AI clients for ${escapeHtml(m.name)}" data-tooltip="${m.allowRemoteMcp !== true ? 'Restricted to local loopback AI clients only. Click to allow remote AI.' : 'Accessible to remote AI clients. Click to restrict to local only.'}">
                       ${m.allowRemoteMcp !== true ? '<span class="pill warn">Local-only</span>' : '<span class="pill ok">Allowed</span>'}
                     </button>
                   </td>

@@ -74,16 +74,16 @@ function renderDbConnectionRowsHtml(connections) {
         </td>
         <td class="nowrap">
           <div class="chip-wrap">
-            <span class="pill">${escapeHtml(driver)}</span>
-            ${c.ssl ? '<span class="pill info">TLS</span>' : ''}
+            <span class="pill" data-tooltip="Database driver">${escapeHtml(driver)}</span>
+            ${c.ssl ? '<span class="pill info" data-tooltip="Encrypted TLS connection enabled.">TLS</span>' : ''}
           </div>
         </td>
         <td class="col-badges">
           <div class="chip-wrap">
-            <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}">${enabled ? 'Enabled' : 'Disabled'}</span>
-            <span class="pill ${allowWrites ? 'warn' : 'info'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
-            <span class="pill ${c.allowRemoteMcp ? 'ok' : ''}">${c.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
-            ${!isFileDriver ? `<span class="pill">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
+            <span class="pill ${enabled ? 'ok' : ''}" data-conn-status="${escapeHtml(id)}" data-tooltip="${enabled ? 'Connection is enabled and available to tools.' : 'Connection is disabled and hidden from tools.'}">${enabled ? 'Enabled' : 'Disabled'}</span>
+            <span class="pill ${allowWrites ? 'warn' : 'info'}" data-tooltip="${allowWrites ? 'Read and write queries allowed; writes require interactive approval.' : 'Only read-only queries are permitted on this database.'}">${allowWrites ? 'Read + Write (Approval)' : 'Read-Only'}</span>
+            <span class="pill ${c.allowRemoteMcp ? 'ok' : ''}" data-tooltip="${c.allowRemoteMcp ? 'Accessible to remote AI clients via tunnel or LAN.' : 'Restricted to local loopback AI clients only.'}">${c.allowRemoteMcp ? 'Remote AI' : 'Local-only'}</span>
+            ${!isFileDriver ? `<span class="pill" data-tooltip="${hasSecret ? 'Password or connection string is stored in the keyring.' : 'No password or connection string is currently stored.'}">${hasSecret ? 'Secret Set' : 'No Secret'}</span>` : ''}
           </div>
         </td>
         <td class="mono nowrap">max ${Number(c.maxRows || 200)} rows / ${Math.round(Number(c.timeoutMs || 10000) / 1000)}s</td>

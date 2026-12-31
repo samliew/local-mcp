@@ -105,7 +105,7 @@ export function renderSharedDashboardView(state) {
                 (t) => `<tr>
                   <td class="mono">${escapeHtml(t.type)}</td>
                   <td class="mono">${escapeHtml(t.type === 'telegram' && t.chatId ? `chat:${t.chatId}` : t.url)}</td>
-                  <td>${t.secretConfigured ? '<span class="pill ok">SET</span>' : '<span class="muted">None</span>'}</td>
+                  <td>${t.secretConfigured ? '<span class="pill ok" data-tooltip="A signing secret or bearer token is configured for this webhook.">SET</span>' : '<span class="muted">None</span>'}</td>
                   <td class="text-right nowrap">
                     <button type="button" class="btn" data-action="test-webhook" data-webhook-id="${escapeHtml(t.id)}">Test</button>
                     <button type="button" class="btn danger" data-action="remove-webhook" data-webhook-id="${escapeHtml(t.id)}">Remove</button>
@@ -346,7 +346,7 @@ export function renderSharedDashboardView(state) {
             <div class="card overview-card ${isPaused ? 'status-err' : 'status-ok'}">
               <h2>
                 <span>Access Gateway</span>
-                <span id="overview-proxy-status"><span class="pill ${isPaused ? 'err' : 'ok'}">${isPaused ? 'STOPPED' : 'ACTIVE'}</span></span>
+                <span id="overview-proxy-status"><span class="pill ${isPaused ? 'err' : 'ok'}" data-tooltip="${isPaused ? 'Gateway is paused; incoming AI requests are rejected.' : 'Gateway is active and routing requests to enabled services.'}">${isPaused ? 'STOPPED' : 'ACTIVE'}</span></span>
               </h2>
               <div class="meta" id="overview-proxy-requests">Total requests: ${totalRequests}</div>
               <div class="controls">
@@ -358,11 +358,11 @@ export function renderSharedDashboardView(state) {
             <div class="card overview-card ${tunnelOnline ? 'status-ok' : ''}">
               <h2>
                 <span>Tailscale Funnel</span>
-                <span id="overview-tunnel-status"><span class="pill ${tunnelStatusPillClass}">${tunnelStatusLabel}</span></span>
+                <span id="overview-tunnel-status"><span class="pill ${tunnelStatusPillClass}" data-tooltip="Current public tunnel exposure status.">${tunnelStatusLabel}</span></span>
               </h2>
               <div class="meta mono" id="overview-tunnel-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</div>
               <div class="mt-6" id="overview-tunnel-health"${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? '' : ' hidden'}>
-                ${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? `<span class="pill ${tunnelHealthClass}">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
+                ${isQuickTunnel && tunnelHealthState && tunnelHealthState !== 'HEALTHY' ? `<span class="pill ${tunnelHealthClass}" data-tooltip="Live tunnel health probe reported ${escapeHtml(tunnelHealthState)}.">HEALTH: ${escapeHtml(tunnelHealthState)}</span>` : ''}
               </div>
               <div class="controls">
                 <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" aria-pressed="${tunnelOnline ? 'true' : 'false'}" aria-label="${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
@@ -446,7 +446,7 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field danger-state" id="elevated-task-field">
                   <div class="toggle-row">
                     <span class="toggle-title">Prompt-Free Elevated Worker Task</span>
-                    <span class="pill${elevatedTaskInstalled ? ' ok' : ''}" id="elevated-task-status">${elevatedTaskInstalled ? 'INSTALLED' : 'NOT INSTALLED'}</span>
+                    <span class="pill${elevatedTaskInstalled ? ' ok' : ''}" id="elevated-task-status" data-tooltip="${elevatedTaskInstalled ? 'Scheduled Task is installed for prompt-free elevated runs.' : 'No elevated worker Scheduled Task is installed on this machine.'}">${elevatedTaskInstalled ? 'INSTALLED' : 'NOT INSTALLED'}</span>
                   </div>
                   <label class="toggle-row mt-8" for="set-elevated-task-terminal">
                     <span class="muted">Allow Elevated Terminal in Task Policy</span>
@@ -527,9 +527,9 @@ export function renderSharedDashboardView(state) {
               </div>
             </div>
             <div class="row mt-8 row-wrap-10">
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested" aria-label="Webhook alert for pending approvals"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed" aria-label="Webhook alert for tunnel failures"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
-              <label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed" aria-label="Webhook alert for background jobs"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
+              <label class="pill cursor-pointer" data-tooltip="Send an alert when an AI action waits for manual approval."><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested" aria-label="Webhook alert for pending approvals"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
+              <label class="pill cursor-pointer" data-tooltip="Send an alert when Tailscale or Cloudflare tunnel health fails."><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed" aria-label="Webhook alert for tunnel failures"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
+              <label class="pill cursor-pointer" data-tooltip="Send an alert when a background job finishes."><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed" aria-label="Webhook alert for background jobs"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
               <button type="button" class="btn btn-sm" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Test Alert</button>
             </div>
             ${webhookTargetsHtml}
@@ -646,7 +646,7 @@ export function renderSharedDashboardView(state) {
                     ${state.services
                       .map(
                         (svc) =>
-                          `<label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
+                          `<label class="pill cursor-pointer" data-tooltip="Grant this bearer key access to ${escapeHtml(svc.id)}."><span class="switch switch-sm"><input type="checkbox" role="switch" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
                       )
                       .join('')}
                   </div>

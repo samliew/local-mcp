@@ -25,6 +25,7 @@ import {
  * @property {boolean} [readOnly]
  * @property {string} [requireApproval]
  * @property {{ type?: string }} [auth]
+ * @property {{ state?: string }} [circuit]
  * @property {{ lastTestOk?: boolean | null, lastError?: string | null }} [health]
  */
 
@@ -161,13 +162,25 @@ function render(st) {
 
         const actions = [testBtn, toggleBtn];
 
+        const circuitState = c.circuit?.state;
+        const stateBadges = [
+          el('span', { className: c.enabled ? 'badge ok' : 'badge warn' }, [c.enabled ? 'Enabled' : 'Disabled']),
+        ];
+        if (circuitState === 'open') {
+          stateBadges.push(
+            el('span', { className: 'badge err', title: 'Circuit breaker open — failing fast' }, ['Circuit OPEN'])
+          );
+        } else if (circuitState === 'half_open') {
+          stateBadges.push(
+            el('span', { className: 'badge warn', title: 'Circuit breaker half-open — probing' }, ['Circuit HALF-OPEN'])
+          );
+        }
+
         tbody.appendChild(
           el('tr', {}, [
             el('td', {}, [el('div', {}, [String(c.name || c.id)]), el('div', { className: 'mono conn-sub' }, [c.id])]),
             el('td', { className: 'mono' }, [`${c.kind || 'rest'} / ${authLabel}`]),
-            el('td', {}, [
-              el('span', { className: c.enabled ? 'badge ok' : 'badge warn' }, [c.enabled ? 'Enabled' : 'Disabled']),
-            ]),
+            el('td', {}, [el('div', { className: 'actions' }, stateBadges)]),
             el('td', {}, [el('span', { className: healthClass }, [healthText])]),
             el('td', {}, [el('div', { className: 'actions' }, actions)]),
           ])
