@@ -15,6 +15,7 @@ ehthumbs.db
 *.swo
 
 # Build & Runtime Artifacts
+.cache/
 build/
 dist/
 coverage/

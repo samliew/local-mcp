@@ -6,6 +6,8 @@
     "checkJs": true,
     "allowJs": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsconfig.tsbuildinfo",
     "strict": true,
     "noImplicitAny": true,
     "skipLibCheck": true,

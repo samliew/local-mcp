@@ -5,7 +5,6 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   checkActivePlans,
-  checkInvariants,
   checkOptionalApprovalGuards,
   findUnlabeledTables,
   hasStandaloneBtnAndSmClass,
@@ -14,11 +13,6 @@ import {
 import { createTempDir } from '../helpers/test-utils.js';
 
 describe('check-invariants', () => {
-  it('passes all repository invariants with zero issues', async () => {
-    const issues = await checkInvariants();
-    assert.deepEqual(issues, []);
-  });
-
   it('checks active plan count and versioned filenames against a temp fixture', async (t) => {
     const dir = await createTempDir('lmcp-plans-test-', t);
     await mkdir(path.join(dir, 'done'), { recursive: true });

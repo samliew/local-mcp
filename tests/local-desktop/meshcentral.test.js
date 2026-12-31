@@ -311,6 +311,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       let childC = /** @type {ReturnType<typeof createFakeChild> | null} */ (null);
       const restartMc = new MeshCentralManager({
         baseDir: restartCfg.meshcentralDir,
+        stopTimeoutMs: 50,
         bootstrapFn: async () => {
           mcStarts += 1;
         },
@@ -424,6 +425,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
       );
       const mcMgr = new MeshCentralManager({
         baseDir: config.meshcentralDir,
+        stopTimeoutMs: 50,
         bootstrapFn: async () => {},
         ensureDeviceGroupFn: async () => ({ created: false }),
         probeLocalNodeFn: async () => ({

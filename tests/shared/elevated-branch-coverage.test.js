@@ -203,6 +203,7 @@ describe('ElevatedHelper uncovered error and fallback branches', () => {
     await helper.disableForService('desktop');
     assert.equal(helper._enabledServices.has('desktop'), false);
 
+    fakeSock.destroyed = true;
     await helper.shutdown();
   });
 

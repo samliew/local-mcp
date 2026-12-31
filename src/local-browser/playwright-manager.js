@@ -66,6 +66,7 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {string} [playwrightExtensionToken]
  * @property {string} [playwrightOutputDir]
  * @property {boolean} [autoRestart]
+ * @property {number} [crashBackoffBaseMs]
  * @property {() => string} [getActiveToken]
  * @property {() => Promise<boolean>} [detectExtensionFn]
  */
@@ -839,6 +840,7 @@ export class PlaywrightManager extends EventEmitter {
     super();
     this.options = options;
     this.autoRestart = options.autoRestart ?? true;
+    this._crashBackoffBaseMs = options.crashBackoffBaseMs ?? 1000;
     this._getActiveToken = options.getActiveToken ?? (() => '');
     this._detectExtension = options.detectExtensionFn ?? (() => isPlaywrightExtensionInstalled());
     /** @type {import('../shared/config.js').BrowserMode} */
@@ -964,7 +966,7 @@ export class PlaywrightManager extends EventEmitter {
     }
 
     const attempt = this._recentCrashes.length;
-    const delayMs = Math.min(16_000, 1000 * 2 ** (attempt - 1));
+    const delayMs = Math.min(16_000, this._crashBackoffBaseMs * 2 ** (attempt - 1));
     this._appendLog('system', `Scheduling auto-restart #${attempt} in ${delayMs}ms (${crashReason})...`);
     this._setStatus('restarting', `Auto-restarting in ${Math.round(delayMs / 1000)}s...`);
     this.emit('restarting', { attempt, delayMs, reason: crashReason });

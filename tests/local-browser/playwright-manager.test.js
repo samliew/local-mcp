@@ -198,6 +198,7 @@ server.listen(port, '127.0.0.1');
       playwrightCmd: mockScript,
       playwrightExtraArgs: [],
       autoRestart: true,
+      crashBackoffBaseMs: 20,
     });
 
     /** @type {number[]} */

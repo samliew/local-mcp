@@ -326,6 +326,7 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
 
       const mcMgr = new MeshCentralManager({
         baseDir: config.meshcentralDir,
+        stopTimeoutMs: 50,
         bootstrapFn: async () => {},
         ensureDeviceGroupFn: async () => ({ created: false }),
         probeLocalNodeFn: async () => ({

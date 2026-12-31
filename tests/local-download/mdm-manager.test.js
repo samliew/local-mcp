@@ -361,6 +361,8 @@ describe('MdmManager', () => {
         dataDir,
         homeDir: tmpDir,
         ipcPollIntervalMs: 10,
+        orphanWaitMs: 20,
+        stopTimeoutMs: 50,
         crashBackoffBaseMs: 10,
         startupTimeoutMs: 3_000,
         resolveBinariesFn: () => ({

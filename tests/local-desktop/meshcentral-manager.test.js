@@ -111,6 +111,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
 
       const mgr = new MeshCentralManager({
         baseDir: tmpDir,
+        stopTimeoutMs: 50,
         settings: {
           enabled: true,
           port: 4430,
@@ -240,6 +241,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
 
       const mgr = new MeshCentralManager({
         baseDir: tmpDir,
+        stopTimeoutMs: 50,
         settings: { enabled: true, port: 4430, lanOnly: true },
         bootstrapFn: async () => {
           startCalls += 1;
@@ -366,6 +368,7 @@ describe('MeshCentral Phase 2: MeshCentralManager, LocalDesktopService & Orchest
 
       const mcMgr = new MeshCentralManager({
         baseDir: config.meshcentralDir,
+        stopTimeoutMs: 50,
         bootstrapFn: async () => {
           mcStartCount += 1;
         },
