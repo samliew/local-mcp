@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { computeMountHash, MountSemanticIndex, serializeVectorSidecar } from '../../src/local-folder/semantic-index.js';
 import { createFsTools } from '../../src/local-folder/tools/fs-tools.js';
-import { createTempDir } from '../helpers/test-utils.js';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 
 /** @param {import('../../src/shared/mcp-service-base.js').McpToolEntry[]} tools */
 function toolMap(tools) {
@@ -65,7 +65,7 @@ test('MountSemanticIndex watcher updates, persist flush, rebuild limits, and loa
       { type: 'delete', relPath: 'missing.md' },
     ],
   });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => !idx._pendingUpdates.has('docs') && !idx._states.get('docs')?.buildPromise, { timeoutMs: 5000 });
   await idx.flushPendingPersistence();
 
   // gitignoreChanged triggers full rebuild
@@ -75,7 +75,7 @@ test('MountSemanticIndex watcher updates, persist flush, rebuild limits, and loa
     gitignoreChanged: true,
     events: [{ type: 'update', relPath: '.gitignore' }],
   });
-  await new Promise((r) => setTimeout(r, 40));
+  await waitFor(() => !idx._pendingUpdates.has('docs') && !idx._states.get('docs')?.buildPromise, { timeoutMs: 5000 });
   await idx.flushPendingPersistence();
 
   // _loadPersistedState fallback branches (uncompressed .json, invalid version, mode mismatch, secretGuard mismatch, .vec mismatch)
