@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     name: Detect changed paths
@@ -108,39 +112,40 @@ jobs:
 
           npx --yes prettier@3.10.2 --check "${MD_FILES[@]}"
 
-  verify:
-    name: Verify (${{ matrix.os }}, Node ${{ matrix.node-version }})
+  static-checks:
+    name: Static checks (lint, format, typecheck, invariants, audit)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        node-version: [22, 24]
-
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: npm
+          node-version: 24
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-24-nm-${{ hashFiles('package-lock.json', 'scripts/patch-meshcentral.mjs') }}
 
       - name: Install dependencies
-        run: npm ci
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
 
       - name: Build assets
         run: npm run build
 
-      - name: Verify CI suite
-        run: npm run ci
+      - name: Check invariants, lint, format, and types
+        run: npm run check:invariants && npm run lint && npm run format:check && npm run typecheck
 
       - name: Verify release signing secret matches pinned public key
-        if: github.event_name == 'push' && matrix.os == 'ubuntu-latest' && matrix.node-version == 24
+        if: github.event_name == 'push'
         env:
           RELEASE_SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY_PEM }}
         run: |
@@ -173,9 +178,82 @@ jobs:
       - name: Dependency audit (high+)
         run: npm audit --omit=optional --audit-level=high
 
+  test-ubuntu:
+    name: Test + Coverage (ubuntu-latest, Node ${{ matrix.node-version }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-${{ matrix.node-version }}-nm-${{ hashFiles('package-lock.json', 'scripts/patch-meshcentral.mjs') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Build assets
+        run: npm run build
+
+      - name: Run unit tests with coverage gates
+        run: npm run test:coverage:ci
+
+  test-windows:
+    name: Test (windows-latest, Node ${{ matrix.node-version }}, shard ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
+        shard: [1, 2]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-${{ matrix.node-version }}-nm-${{ hashFiles('package-lock.json', 'scripts/patch-meshcentral.mjs') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Build assets
+        run: npm run build
+
+      - name: Run unit tests (shard ${{ matrix.shard }}/2)
+        run: npm test -- --test-shard=${{ matrix.shard }}/2
+
   ci-status:
     name: CI Status
-    needs: [changes, docs-check, verify]
+    needs: [changes, docs-check, static-checks, test-ubuntu, test-windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -186,16 +264,20 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
           DOCS_RESULT: ${{ needs.docs-check.result }}
-          VERIFY_RESULT: ${{ needs.verify.result }}
+          STATIC_RESULT: ${{ needs.static-checks.result }}
+          UBUNTU_RESULT: ${{ needs.test-ubuntu.result }}
+          WINDOWS_RESULT: ${{ needs.test-windows.result }}
         run: |
           set -euo pipefail
           if [ "$CHANGES_RESULT" != "success" ]; then
             echo "Change detection failed (${CHANGES_RESULT})."
             exit 1
           fi
-          if [ "$CODE_CHANGED" = "true" ] && [ "$VERIFY_RESULT" != "success" ]; then
-            echo "Verify matrix failed (${VERIFY_RESULT})."
-            exit 1
+          if [ "$CODE_CHANGED" = "true" ]; then
+            if [ "$STATIC_RESULT" != "success" ] || [ "$UBUNTU_RESULT" != "success" ] || [ "$WINDOWS_RESULT" != "success" ]; then
+              echo "CI checks failed (static=${STATIC_RESULT}, ubuntu=${UBUNTU_RESULT}, windows=${WINDOWS_RESULT})."
+              exit 1
+            fi
           fi
           if [ "$CODE_CHANGED" = "false" ] && [ "$DOCS_RESULT" != "success" ]; then
             echo "Docs format check failed (${DOCS_RESULT})."
