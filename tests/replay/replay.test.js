@@ -1,8 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { LocalFolderService } from '../../src/local-folder/service.js';
 import { runLlmToolLoop } from '../../src/shared/task-agent-runner.js';
 import { createTempDir, getDistinctFreePorts } from '../helpers/test-utils.js';
 import { McpTransportRecorder, TaskAgentRecorder, normalizeForReplay, parseJsonl } from './recorder.js';
@@ -262,5 +264,47 @@ describe('deterministic replay QA harness', () => {
     const [portA, portB] = await getDistinctFreePorts(2);
     assert.ok(portA > 0 && portB > 0);
     assert.notEqual(portA, portB);
+  });
+
+  it('records and replays a real LocalFolderService session against a temp mount', async (t) => {
+    const tmpDir = await createTempDir('lmcp-replay-real-folder-', t);
+    const mountDir = await createTempDir('lmcp-replay-mount-', t);
+    await writeFile(path.join(mountDir, 'README.md'), '# Replay Fixture\n', 'utf8');
+    const recordingFile = path.join(tmpDir, 'real-folder-session.jsonl');
+
+    const svc1 = new LocalFolderService({
+      initialMounts: [{ name: 'ws', rootPath: mountDir, readOnly: true, addedAt: '2026-01-01T00:00:00.000Z' }],
+    });
+    await svc1.start();
+    t.after(() => svc1.stop());
+
+    const auth = { method: /** @type {const} */ ('token'), scopes: ['folder:read'] };
+    const dispatch1 = (/** @type {Record<string, unknown>} */ req) =>
+      svc1._dispatchRpc(/** @type {any} */ (req), auth, '127.0.0.1', 'POST', '/folder/mcp');
+
+    const recorder = new McpTransportRecorder();
+    const wrapped = recorder.wrapHandler(dispatch1);
+    await wrapped({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    await wrapped({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'read_file', arguments: { path: 'ws/README.md' } },
+    });
+    await recorder.save(recordingFile);
+
+    const svc2 = new LocalFolderService({
+      initialMounts: [{ name: 'ws', rootPath: mountDir, readOnly: true, addedAt: '2026-01-02T00:00:00.000Z' }],
+    });
+    await svc2.start();
+    t.after(() => svc2.stop());
+
+    const loaded = await loadRecording(recordingFile);
+    const report = await replayMcpSession(loaded, (req) =>
+      svc2._dispatchRpc(/** @type {any} */ (req), auth, '127.0.0.1', 'POST', '/folder/mcp')
+    );
+    assert.equal(report.ok, true, JSON.stringify(report.mismatches));
+    assert.equal(report.total, 2);
+    assert.equal(report.passed, 2);
   });
 });

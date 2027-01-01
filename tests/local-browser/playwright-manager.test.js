@@ -348,6 +348,7 @@ server.listen(port, '127.0.0.1');
     };
 
     let mode = 'ok';
+    /** @type {string[]} */
     const closedTargets = [];
     /** @type {Set<import('node:stream').Duplex>} */
     const upgradedSockets = new Set();
@@ -431,9 +432,11 @@ server.listen(port, '127.0.0.1');
       return new Promise((resolve) => server.close(() => resolve(undefined)));
     });
 
-    const mgr = new PlaywrightManager({
-      headlessCdpEndpoint: `http://127.0.0.1:${port}`,
-    });
+    const mgr = new PlaywrightManager(
+      /** @type {any} */ ({
+        headlessCdpEndpoint: `http://127.0.0.1:${port}`,
+      })
+    );
 
     // 1. Happy path
     const extracted = await mgr.executeHeadlessCdpExtract({

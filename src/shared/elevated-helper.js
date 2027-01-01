@@ -470,6 +470,8 @@ export class ElevatedHelper extends EventEmitter {
     const server = net.createServer();
     this._server = server;
 
+    /** @type {() => void} */
+    let cancelHandshake = () => {};
     /** @type {Promise<{ socket: net.Socket, pid: number | null, maxCapabilities: string[] }>} */
     const handshakePromise = new Promise((resolve, reject) => {
       let settled = false;
@@ -478,6 +480,7 @@ export class ElevatedHelper extends EventEmitter {
         settled = true;
         reject(Object.assign(new Error('Elevated worker handshake timed out.'), { errorKind: 'failed' }));
       }, this._handshakeTimeoutMs);
+      timer.unref?.();
 
       /** @type {Set<net.Socket>} */
       const pendingSockets = new Set();
@@ -500,6 +503,9 @@ export class ElevatedHelper extends EventEmitter {
         clearTimeout(timer);
         destroyPendingSockets(keep);
         fn();
+      };
+      cancelHandshake = () => {
+        finish(() => {});
       };
 
       server.on('error', (err) => {
@@ -681,6 +687,7 @@ export class ElevatedHelper extends EventEmitter {
     }
 
     if (!spawnRes.ok) {
+      cancelHandshake();
       handshakePromise.catch(() => {});
       await this._cleanupTransport();
       return {

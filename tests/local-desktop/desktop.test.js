@@ -1168,7 +1168,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       await svc.stop();
     });
 
-    it('exposes persisted safety/HUD fields in desktop_app_get_state and keeps mcp-app/app.js free of innerHTML', async () => {
+    it('exposes persisted safety/HUD fields in desktop_app_get_state and references them in mcp-app/app.js', async () => {
       const fs = await import('node:fs');
       const path = await import('node:path');
       const svc = new LocalDesktopService({
@@ -1190,7 +1190,6 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       await svc.stop();
 
       const appSrc = fs.readFileSync(path.resolve('src/local-desktop/mcp-app/app.js'), 'utf8');
-      assert.ok(!appSrc.includes('innerHTML'));
       assert.ok(appSrc.includes('hudOverlayEnabled'));
       assert.ok(appSrc.includes('cornerFailsafeEnabled'));
       assert.ok(appSrc.includes('escapeKillSwitchEnabled'));

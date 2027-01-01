@@ -386,7 +386,10 @@ test('LocalFolderService getTelemetry tracks latency percentiles and topTools', 
     'POST',
     '/folder/mcp'
   );
-  assert.ok(res);
+  assert.equal(res?.error, undefined);
+  const rpcResult = /** @type {any} */ (res?.result);
+  assert.equal(Boolean(rpcResult?.isError), false);
+  assert.match(String(rpcResult?.content?.[0]?.text || ''), /world/);
 
   const tel = svc.getTelemetry();
   assert.equal(tel.totalRequests, 1);

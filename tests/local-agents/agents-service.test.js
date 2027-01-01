@@ -139,7 +139,7 @@ describe('Phase 4.1: Local Agents service', () => {
         getAllSecrets: () => [activeSecret],
       }),
       approvalQueue: /** @type {any} */ ({
-        requestApproval: async (req) => {
+        requestApproval: async (/** @type {any} */ req) => {
           approvalRequests.push(req);
           return { approved: true, reason: '' };
         },

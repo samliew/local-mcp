@@ -124,6 +124,7 @@ export class AgentDaemon {
     return redactToken(redactInlineCredentials(String(text ?? '')), tokens);
   }
 
+  /** @param {any} record */
   _persist(record) {
     record.prompt = this._scrub(record.prompt);
     record.summary = this._scrub(record.summary);

@@ -155,7 +155,7 @@ export function loadAgentProfiles(options = {}) {
       const realProfDir = fs.realpathSync(mountProfDir);
       contained = realProfDir === realRoot || realProfDir.startsWith(realRoot + path.sep);
     } catch {
-      contained = false;
+      // Ignore missing or unreadable mount profile directory.
     }
     if (contained) {
       for (const prof of loadProfilesFromDir(mountProfDir, 'mount')) {

@@ -156,7 +156,7 @@ export function renderAgentsDashboardView(state) {
       id: 'agents-latency',
       title: 'Agent Latency',
       unit: ' ms',
-      samples: Array.isArray(state.telemetry?.recentLatencyMs) ? state.telemetry.recentLatencyMs : [],
+      values: Array.isArray(state.telemetry?.recentLatencyMs) ? state.telemetry.recentLatencyMs : [],
     })}
     ${renderAuditSection({
       serviceId: 'agents',

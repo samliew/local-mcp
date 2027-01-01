@@ -136,6 +136,12 @@ export const API_DOC_CATEGORIES = [
     description:
       'Cross-service DAG workflows, macro tools, built-in cron schedules, dry-runs, and live run cancellation.',
   },
+  {
+    id: 'local-agents',
+    title: 'Local Agents',
+    description:
+      'Background AI coding-agent daemon orchestration, mount profile controls, worktree management, and settings.',
+  },
 ];
 
 /** @type {readonly ApiEndpointDoc[]} */
