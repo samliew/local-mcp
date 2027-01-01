@@ -769,6 +769,7 @@ export function startAutoRefresh(fn, intervalMs = 15_000) {
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener('beforeunload', stop);
+      window.removeEventListener('pagehide', stop);
     }
   }
 
@@ -777,6 +778,7 @@ export function startAutoRefresh(fn, intervalMs = 15_000) {
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('beforeunload', stop);
+    window.addEventListener('pagehide', stop);
   }
 
   return { stop, trigger };

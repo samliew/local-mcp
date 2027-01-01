@@ -1297,8 +1297,9 @@
             renderBrowserToolToggles();
           }
         } finally {
-          target.disabled = prevTargetDisabled;
-          for (const cb of childCbs) cb.disabled = false;
+          const isReadOnlyNow = Boolean(state?.settings?.readOnlyMode || state?.settings?.services?.browser?.readOnly);
+          target.disabled = prevTargetDisabled || isReadOnlyNow;
+          for (const cb of childCbs) cb.disabled = isReadOnlyNow;
         }
       });
     }

@@ -283,9 +283,7 @@ function renderDownloadWidgetsScript(opts) {
                 ? 'Downloader Plugin is not installed.'
                 : 'Downloader Plugin is not running.';
           tbody.innerHTML =
-            typeof window.lmcpEmptyTableRow === 'function'
-              ? window.lmcpEmptyTableRow(6, emptyMsg)
-              : '<tr><td colspan="6" class="muted">' + esc(emptyMsg) + '</td></tr>';
+            window.lmcpEmptyTableRow(6, emptyMsg);
           return;
         }
         tbody.innerHTML = list

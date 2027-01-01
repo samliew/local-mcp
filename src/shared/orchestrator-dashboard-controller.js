@@ -44,7 +44,7 @@ export function createDashboardController(orch) {
   const controller = {
     getStatusSnapshot: () => orch.getStatusSnapshot(true, true),
     getAgentsDashboardState: async () => ({
-      ...(orch.agentsService?.getDashboardState?.() ?? {
+      ...((await orch.agentsService?.getDashboardState?.()) ?? {
         enabled: false,
         state: 'stopped',
         runs: [],
@@ -55,6 +55,13 @@ export function createDashboardController(orch) {
       paused: orch.proxy.isPaused(),
       globalReadOnly: Boolean(orch.settingsStore.getReadOnly().readOnlyMode),
     }),
+    updateAgentsSettings: async (patch) => {
+      await orch.applySettings(/** @type {any} */ ({ services: { agents: patch } }));
+      if (orch.agentsService?.updateSettings) {
+        orch.agentsService.updateSettings(/** @type {any} */ (patch));
+      }
+      return { ok: true };
+    },
     getMetricsSnapshot: () => orch.getMetricsSnapshot(),
     getActiveGatewayToken: () => (orch.keyringStore.keys.length > 0 ? orch.keyringStore.getActiveSecret() : ''),
     setPaused: async (paused) => {

@@ -2984,6 +2984,22 @@ export const API_ENDPOINTS = [
     ],
   },
   {
+    id: 'agents-settings-post',
+    method: 'POST',
+    path: '/api/agents/settings',
+    category: 'local-agents',
+    summary: 'Update Local Agents service settings',
+    description:
+      'Updates Local Agents settings (readOnly, allowMountProfiles, enableOpenApi, toolsetProfile, disabledTools).',
+    requestExample: { allowMountProfiles: false, readOnly: false },
+    responseExample: { ok: true },
+    statusCodes: [
+      { code: 200, description: 'Settings updated.' },
+      { code: 400, description: 'Invalid settings payload.' },
+      { code: 501, description: 'Local Agents service is not available.' },
+    ],
+  },
+  {
     id: 'ssh-settings-post',
     method: 'POST',
     path: '/api/ssh/settings',

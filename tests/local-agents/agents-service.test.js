@@ -263,7 +263,7 @@ describe('Phase 4.1: Local Agents service', () => {
       globalReadOnly: false,
       version: '4.0.0',
     });
-    assert.match(html, /sec-agents-overview/);
+    assert.match(html, /id="sec-overview"/);
     assert.match(html, /Local Agents/);
     assert.match(html, /role="switch"/);
 

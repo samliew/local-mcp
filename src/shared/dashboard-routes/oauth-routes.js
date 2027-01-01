@@ -67,7 +67,13 @@ export async function handleOauthRoutes(ctx) {
       if (sendDashboardHtml) {
         await sendDashboardHtml(req, res, 400, html);
       } else {
-        res.writeHead(400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.writeHead(400, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy': "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        });
         res.end(html);
       }
     }
@@ -108,7 +114,13 @@ export async function handleOauthRoutes(ctx) {
       if (sendDashboardHtml) {
         await sendDashboardHtml(req, res, 400, html);
       } else {
-        res.writeHead(400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.writeHead(400, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy': "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+        });
         res.end(html);
       }
     }
