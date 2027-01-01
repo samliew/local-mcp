@@ -144,6 +144,118 @@ export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
 const MAX_INLINE_SNAPSHOT_CHARS = 60_000;
 const MAX_INLINE_LOG_CHARS = 6_000;
 
+const LANDMARK_ROLE_MAP = new Map([
+  ['nav', 'nav'],
+  ['navigation', 'nav'],
+  ['main', 'main'],
+  ['aside', 'aside'],
+  ['complementary', 'aside'],
+  ['footer', 'footer'],
+  ['contentinfo', 'footer'],
+  ['dialog', 'dialog'],
+  ['alertdialog', 'dialog'],
+]);
+
+/**
+ * Extracts a compact structural outline of remaining ARIA landmarks (`nav`, `main`, `aside`,
+ * `footer`, `dialog`) and headings (`h1`–`h3`) starting from `startLineIndex` (0-based),
+ * annotated with 1-based line numbers and approximate scroll percentage offsets.
+ *
+ * @param {string[]} allLines
+ * @param {number} startLineIndex
+ * @param {number} [maxItems]
+ * @returns {string[]}
+ */
+export function buildLandmarkOverflowSummary(allLines, startLineIndex, maxItems = 20) {
+  const totalLines = Math.max(1, allLines.length);
+  /** @type {string[]} */
+  const items = [];
+  for (let i = Math.max(0, startLineIndex); i < allLines.length && items.length < maxItems; i += 1) {
+    const line = allLines[i];
+    const roleMatch = /^\s*-\s*([A-Za-z0-9_-]+)/.exec(line);
+    if (!roleMatch) continue;
+    const rawRole = roleMatch[1].toLowerCase();
+    const quoted = /"((?:\\.|[^"\\])*)"/.exec(line);
+    const label = quoted ? quoted[1].replace(/\\"/g, '"').trim().slice(0, 48) : '';
+    const lineNum = i + 1;
+    const pct = Math.min(100, Math.round((lineNum / totalLines) * 100));
+
+    const landmark = LANDMARK_ROLE_MAP.get(rawRole);
+    if (landmark) {
+      items.push(`# - L${lineNum} (${pct}%) ${landmark}${label ? ` "${label}"` : ''}`);
+      continue;
+    }
+    if (rawRole === 'heading') {
+      const levelMatch = /\[level=([1-3])\]/i.exec(line);
+      if (levelMatch) {
+        items.push(`# - L${lineNum} (${pct}%) h${levelMatch[1]}${label ? ` "${label}"` : ''}`);
+      }
+      continue;
+    }
+    if (/^h[1-3]$/.test(rawRole)) {
+      items.push(`# - L${lineNum} (${pct}%) ${rawRole}${label ? ` "${label}"` : ''}`);
+    }
+  }
+  return items;
+}
+
+/**
+ * Truncates an ARIA snapshot to fit strictly within `maxChars`, appending a compact
+ * deterministic outline of remaining landmarks (`nav`, `main`, `aside`, `footer`, `dialog`)
+ * and headings (`h1`–`h3`) with line and scroll percentage offsets.
+ *
+ * @param {string} snapshotText
+ * @param {number} [maxChars]
+ * @returns {string}
+ */
+export function truncateSnapshotWithLandmarkSummary(snapshotText, maxChars = MAX_INLINE_SNAPSHOT_CHARS) {
+  const full = String(snapshotText ?? '');
+  const limit = Math.max(0, Math.floor(maxChars));
+  if (full.length <= limit) return full;
+  if (limit === 0) return '';
+
+  const totalChars = full.length;
+  const totalBytes = Buffer.byteLength(full, 'utf8');
+  const allLines = full.split(/\r?\n/);
+
+  /**
+   * @param {number} keptChars
+   * @param {string[]} summaryItems
+   */
+  const formatFooter = (keptChars, summaryItems) => {
+    const omittedChars = Math.max(0, totalChars - keptChars);
+    const header = `\n# ... (truncated: omitted ${omittedChars} chars of ${totalChars} chars / ${totalBytes} bytes; use browser_find to query specific elements in the full page tree)`;
+    if (summaryItems.length === 0) return header;
+    return `${header}\n# Remaining sections:\n${summaryItems.join('\n')}`;
+  };
+
+  // Start with a generous slice to estimate the kept line index and collect remaining outline items.
+  const maxFooterBudget = Math.floor(limit * 0.45);
+  const initialBodyBudget = Math.max(0, limit - maxFooterBudget);
+  const rawCut = full.slice(0, initialBodyBudget);
+  const lastNewline = rawCut.lastIndexOf('\n');
+  let body = lastNewline > 0 ? rawCut.slice(0, lastNewline) : rawCut;
+  const keptLineCount = body ? body.split(/\r?\n/).length : 0;
+
+  let summaryItems = buildLandmarkOverflowSummary(allLines, keptLineCount);
+  let footer = formatFooter(body.length, summaryItems);
+
+  // Drop trailing outline items until the footer fits within the remaining budget.
+  while (summaryItems.length > 0 && body.length + footer.length > limit) {
+    summaryItems = summaryItems.slice(0, -1);
+    footer = formatFooter(body.length, summaryItems);
+  }
+
+  // If even the bare header overflows, trim body (and finally hard-slice footer if limit is tiny).
+  if (body.length + footer.length > limit) {
+    const availForBody = Math.max(0, limit - footer.length);
+    body = availForBody > 0 ? full.slice(0, availForBody) : '';
+    footer = formatFooter(body.length, []);
+  }
+  const combined = `${body}${footer}`;
+  return combined.length <= limit ? combined : combined.slice(0, limit);
+}
+
 const SENSITIVE_HEADER_LINE_RE =
   /^(\s*(?:[-*]\s+)?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|x-session-token|sec-websocket-key)\s*:\s*)(.+)$/gim;
 const SENSITIVE_JSON_FIELD_RE =
@@ -170,9 +282,16 @@ export function redactNetworkRequestText(text) {
  *
  * @param {string} text
  * @param {string[]} [allowedRoots]
+ * @param {{ maxSnapshotChars?: number }} [options]
  * @returns {Promise<string | null>} Updated text, or `null` if unchanged.
  */
-export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_ALLOWED_OUTPUT_ROOTS()) {
+export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_ALLOWED_OUTPUT_ROOTS(), options = {}) {
+  const maxSnapshotChars =
+    typeof options.maxSnapshotChars === 'number' &&
+    Number.isFinite(options.maxSnapshotChars) &&
+    options.maxSnapshotChars > 0
+      ? Math.floor(options.maxSnapshotChars)
+      : MAX_INLINE_SNAPSHOT_CHARS;
   const hasSnapshot = text.includes('[Snapshot](') && !text.includes('```yaml');
   const hasConsole = text.includes('New console entries:') && !text.includes('```log');
   if (!hasSnapshot && !hasConsole) {
@@ -202,11 +321,8 @@ export async function inlineSavedSnapshotsInText(text, allowedRoots = DEFAULT_AL
           if (!info.isFile() || info.size === 0 || info.size > 512 * 1024) return null;
           let yaml = (await readFile(safePath, 'utf8')).trim();
           if (!yaml) return null;
-          if (yaml.length > MAX_INLINE_SNAPSHOT_CHARS) {
-            const totalChars = yaml.length;
-            const totalBytes = Buffer.byteLength(yaml, 'utf8');
-            const omittedChars = totalChars - MAX_INLINE_SNAPSHOT_CHARS;
-            yaml = `${yaml.slice(0, MAX_INLINE_SNAPSHOT_CHARS)}\n# ... (truncated: omitted ${omittedChars} chars of ${totalChars} chars / ${totalBytes} bytes; use browser_find to query specific elements in the full page tree)`;
+          if (yaml.length > maxSnapshotChars) {
+            yaml = truncateSnapshotWithLandmarkSummary(yaml, maxSnapshotChars);
           }
           return { full: item.full, yaml };
         } catch {
@@ -1183,6 +1299,8 @@ export function wrapBrowserMcpText(text, options) {
  * @property {string} [sessionNonce]
  * @property {boolean} [stripHiddenText]
  * @property {boolean} [wrapUntrusted]
+ * @property {number} [maxSnapshotChars]
+ * @property {import('./aria-resolver.js').SessionElementRefRegistry | null} [elementRefRegistry]
  */
 
 /**
@@ -1294,11 +1412,52 @@ async function transformRpcObject(obj, ctx) {
         const item = /** @type {Record<string, unknown>} */ (block);
         if (item.type !== 'text' || typeof item.text !== 'string') continue;
         const origText = item.text;
-        const inlined = await inlineSavedSnapshotsInText(origText, allowedRoots);
+        const inlined = await inlineSavedSnapshotsInText(origText, allowedRoots, {
+          maxSnapshotChars: ctx.maxSnapshotChars,
+        });
         let currentText = inlined !== null ? inlined : origText;
         if (inlined !== null) {
           item.text = inlined;
           modified = true;
+        }
+        if (ctx.elementRefRegistry) {
+          const secs = parseMcpSections(currentText);
+          const hasAnySection = secs.some((s) => s.heading !== null);
+          let frameUrl = '';
+          /** @type {string[]} */
+          const snapshotParts = [];
+          for (const sec of secs) {
+            if (!sec.heading) continue;
+            const hTrim = sec.heading.trim();
+            if (!frameUrl && /^###\s+page\s*$/i.test(hTrim)) {
+              for (const line of sec.lines) {
+                const um = /^\s*-\s*Page URL:\s*(\S+)/i.exec(line);
+                if (um?.[1]) {
+                  frameUrl = um[1];
+                  break;
+                }
+              }
+              continue;
+            }
+            if (/^###\s+(?:snapshot|page state)\b/i.test(hTrim)) {
+              const body = sec.lines
+                .filter((line) => !/^\s*-\s*\[Snapshot\]\([^)]+\)\s*$/i.test(line))
+                .join('\n')
+                .trim();
+              if (body && /\[ref=[A-Za-z0-9_-]+\]/.test(body)) {
+                snapshotParts.push(body);
+              }
+            }
+          }
+          if (snapshotParts.length > 0) {
+            ctx.elementRefRegistry.registerSnapshot(snapshotParts.join('\n'), frameUrl);
+          } else if (
+            !hasAnySection &&
+            ctx.toolName === 'browser_snapshot' &&
+            /\[ref=[A-Za-z0-9_-]+\]/.test(currentText)
+          ) {
+            ctx.elementRefRegistry.registerSnapshot(currentText, '');
+          }
         }
         if (ctx.toolName === 'browser_network_request') {
           const redacted = redactNetworkRequestText(currentText);

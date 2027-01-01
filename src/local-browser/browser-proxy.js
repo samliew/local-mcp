@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary, redactFormInputJsonText, redactInlineCredentials } from '../shared/audit-log.js';
 import { createSessionNonce } from '../shared/untrusted-content.js';
+import { SessionElementRefRegistry, STALE_ELEMENT_REF, STALE_ELEMENT_REMEDIATION_HINT } from './aria-resolver.js';
 import {
   BROWSER_APP_DECIDE_APPROVAL_TOOL,
   BROWSER_APP_GET_SCREENSHOT_TOOL,
@@ -630,6 +631,8 @@ export class AuthProxyServer {
     this._sessionMap = new Map();
     /** @type {Map<string, string>} */
     this._sessionNonces = new Map();
+    /** @type {Map<string, SessionElementRefRegistry>} */
+    this._sessionRefRegistries = new Map();
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
     /** @type {Map<string, http.ServerResponse>} */
@@ -948,6 +951,25 @@ export class AuthProxyServer {
   }
 
   /**
+   * Returns (or creates) the per-session monotonic element ref registry (bounded FIFO cap of 200 entries).
+   *
+   * @param {string} sessionKey
+   * @returns {SessionElementRefRegistry}
+   */
+  _getOrCreateRefRegistry(sessionKey) {
+    const key = sessionKey || 'default';
+    const existing = this._sessionRefRegistries.get(key);
+    if (existing) return existing;
+    const registry = new SessionElementRefRegistry();
+    if (this._sessionRefRegistries.size >= 200) {
+      const oldest = this._sessionRefRegistries.keys().next().value;
+      if (oldest !== undefined) this._sessionRefRegistries.delete(oldest);
+    }
+    this._sessionRefRegistries.set(key, registry);
+    return registry;
+  }
+
+  /**
    * Builds shared `transformMcpResponsePayload` options for `tools/list` injection and capability gating.
    * Consolidates the legacy SSE, buffered-POST SSE, and buffered-POST JSON transformation paths.
    *
@@ -966,6 +988,7 @@ export class AuthProxyServer {
     const clientSid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? '');
     const nonceKey = meta.sessionNonceKey || clientSid || this._deriveInitCacheKey(req, req.socket?.remoteAddress);
     const sessionNonce = meta.sessionNonce || this._getOrCreateSessionNonce(nonceKey);
+    const elementRefRegistry = this._getOrCreateRefRegistry(nonceKey);
     return {
       readOnlyMode: policy.readOnlyMode,
       disabledTools: policy.disabledTools,
@@ -979,6 +1002,7 @@ export class AuthProxyServer {
       supportsPdf: caps.supportsPdf,
       sessionNonce,
       stripHiddenText: Boolean(this._isStripHiddenTextEnabled()),
+      elementRefRegistry,
     };
   }
 
@@ -1403,6 +1427,50 @@ export class AuthProxyServer {
         return;
       }
 
+      const rawPolicySid = req.headers['mcp-session-id'];
+      const policySessionKey =
+        (Array.isArray(rawPolicySid) ? rawPolicySid[0] : rawPolicySid) || this._deriveInitCacheKey(req, clientIp);
+      const refRegistry = this._sessionRefRegistries.get(policySessionKey);
+      const checkStaleRefs = () => {
+        if (!refRegistry || refRegistry.generation === 0) return null;
+        for (const item of batchCallItems) {
+          const verdict = refRegistry.verifyToolCall(item.toolName, item.args);
+          if (!verdict.ok) return verdict;
+        }
+        return null;
+      };
+      const preStale = checkStaleRefs();
+      if (preStale) {
+        this._telemetry?.recordOutcome('blocked');
+        sendJson(res, 409, {
+          jsonrpc: '2.0',
+          id: rpcInfo.rpcId,
+          error: {
+            code: -32003,
+            message: `${preStale.reason} Hint: ${preStale.remediation_hint}`,
+            data: { code: STALE_ELEMENT_REF, remediation_hint: STALE_ELEMENT_REMEDIATION_HINT },
+          },
+        });
+        this._auditLog.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: parsed.endpoint,
+            path: rawUrl,
+            rpcMethod: rpcInfo.rpcMethod,
+            toolName: rpcInfo.toolName,
+            argsSummary: rpcInfo.argsSummary,
+            argsPayload: rpcInfo.argsPayload,
+            statusCode: 409,
+            durationMs: Date.now() - startedAt,
+            outcome: 'policy_blocked',
+            note: preStale.reason,
+          },
+          activeToken
+        );
+        return;
+      }
+
       if (decision.action === 'require_approval') {
         if (!this._approvalQueue) {
           this._telemetry?.recordOutcome('blocked');
@@ -1613,6 +1681,37 @@ export class AuthProxyServer {
                 durationMs: Date.now() - startedAt,
                 outcome: 'policy_blocked',
                 note: postDecision.reason ?? 'Blocked by updated policy while awaiting approval',
+              },
+              activeToken
+            );
+            return;
+          }
+          const postStale = checkStaleRefs();
+          if (postStale) {
+            this._telemetry?.recordOutcome('blocked');
+            sendJson(res, 409, {
+              jsonrpc: '2.0',
+              id: rpcInfo.rpcId,
+              error: {
+                code: -32003,
+                message: `${postStale.reason} Hint: ${postStale.remediation_hint}`,
+                data: { code: STALE_ELEMENT_REF, remediation_hint: STALE_ELEMENT_REMEDIATION_HINT },
+              },
+            });
+            this._auditLog.record(
+              {
+                clientIp,
+                httpMethod,
+                transport: parsed.endpoint,
+                path: rawUrl,
+                rpcMethod: rpcInfo.rpcMethod,
+                toolName: rpcInfo.toolName,
+                argsSummary: rpcInfo.argsSummary,
+                argsPayload: rpcInfo.argsPayload,
+                statusCode: 409,
+                durationMs: Date.now() - startedAt,
+                outcome: 'policy_blocked',
+                note: `${postStale.reason} (detected after approval wait)`,
               },
               activeToken
             );

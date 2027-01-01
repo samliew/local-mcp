@@ -581,4 +581,75 @@ describe('AuthProxyServer (policy & agent)', () => {
       auditLog.off('entry', onEntry);
     }
   });
+
+  it('rejects stale element refs with STALE_ELEMENT_REF before forwarding (including after ApprovalQueue wait)', async () => {
+    const sid = 'stale-ref-session-1';
+    const reg = fx.proxy._getOrCreateRefRegistry(sid);
+    reg.registerSnapshot('- button "Delete" [ref=e1]\n- button "Keep" [ref=e2]', 'https://app.example/a');
+    // Simulate DOM replacing e1 with a different element while e2 remains valid
+    reg.registerSnapshot('- button "Confirm Pay" [ref=e1]\n- button "Keep" [ref=e2]', 'https://app.example/a');
+
+    const hitsBefore = fx.upstreamHits.length;
+    const staleBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 301,
+      method: 'tools/call',
+      params: { name: 'browser_click', arguments: { ref: 'el-1' } },
+    });
+    const staleRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      {
+        'content-type': 'application/json',
+        'mcp-session-id': sid,
+        'content-length': String(Buffer.byteLength(staleBody)),
+      },
+      staleBody
+    );
+    assert.equal(staleRes.statusCode, 409);
+    const staleRpc = JSON.parse(staleRes.body);
+    assert.equal(staleRpc.error?.code, -32003);
+    assert.equal(staleRpc.error?.data?.code, 'STALE_ELEMENT_REF');
+    assert.ok(staleRpc.error?.data?.remediation_hint);
+    assert.equal(fx.upstreamHits.length, hitsBefore, 'Stale ref click must not reach upstream Playwright');
+
+    // Simulate DOM mutating DURING an ApprovalQueue wait
+    const prevApprovalEnabled = activePolicy.approvalEnabled;
+    const prevApprovalTools = activePolicy.approvalTools;
+    activePolicy.approvalEnabled = true;
+    activePolicy.approvalTools = ['browser_click'];
+    try {
+      const clickBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 302,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { ref: 'e2' } },
+      });
+      const pendingPromise = rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          'mcp-session-id': sid,
+          'content-length': String(Buffer.byteLength(clickBody)),
+        },
+        clickBody
+      );
+      await waitFor(() => approvalQueue.getPending().length > 0, { timeoutMs: 2000 });
+      const pending = approvalQueue.getPending()[0];
+      // Mutate snapshot so e2 is detached before operator approves
+      reg.registerSnapshot('- button "New button" [ref=e9]', 'https://app.example/a');
+      await approvalQueue.decide(pending.id, true);
+      const afterWaitRes = await pendingPromise;
+      assert.equal(afterWaitRes.statusCode, 409);
+      const afterWaitRpc = JSON.parse(afterWaitRes.body);
+      assert.equal(afterWaitRpc.error?.data?.code, 'STALE_ELEMENT_REF');
+      assert.equal(fx.upstreamHits.length, hitsBefore, 'Detached ref after approval wait must not reach upstream');
+    } finally {
+      activePolicy.approvalEnabled = prevApprovalEnabled;
+      activePolicy.approvalTools = prevApprovalTools;
+    }
+  });
 });

@@ -6,6 +6,8 @@ import {
   findNodeByRef,
   parseAriaNodes,
   resolveAriaMatch,
+  SessionElementRefRegistry,
+  STALE_ELEMENT_REF,
 } from '../../src/local-browser/aria-resolver.js';
 
 describe('ARIA semantic resolver & zero-LLM fast-path compiler', () => {
@@ -143,5 +145,76 @@ describe('aria-resolver branch coverage', () => {
     // Wait for text clause
     const waitText = compileFastPathPlan('wait for "Success"');
     assert.deepEqual(waitText?.steps, [{ tool: 'browser_wait_for', arguments: { text: 'Success' } }]);
+  });
+
+  it('tracks monotonic non-reusable element IDs backed by LRUCache and emits STALE_ELEMENT_REF on replaced/detached/evicted nodes', () => {
+    const registry = new SessionElementRefRegistry({ maxEntries: 5 });
+
+    const snap1 = [
+      '- button "Delete account" [ref=e1]',
+      '- textbox "Email" [ref=e2]',
+      '- button "Cancel" [ref=e3]',
+    ].join('\n');
+    const first = registry.registerSnapshot(snap1, 'https://app.example/settings');
+    assert.deepEqual(
+      first.map((e) => e.elementId),
+      [1, 2, 3]
+    );
+    assert.equal(registry.nextElementId, 4);
+
+    // DOM mutates: e1 is replaced with a different action, e3 is detached, e2 is unchanged
+    const snap2 = ['- button "Confirm Payment" [ref=e1]', '- textbox "Email" [ref=e2]'].join('\n');
+    const second = registry.registerSnapshot(snap2, 'https://app.example/settings');
+    const newConfirm = second.find((e) => e.name === 'Confirm Payment');
+    const emailEntry = second.find((e) => e.name === 'Email');
+    assert.equal(newConfirm?.elementId, 4, 'Replaced DOM node must receive a new monotonic ID');
+    assert.equal(emailEntry?.elementId, 2, 'Unchanged DOM node keeps its ID');
+    assert.equal(registry.nextElementId, 5);
+
+    // Old monotonic ID el-1 must NEVER bind to "Confirm Payment"
+    const staleOldId = registry.verifyToolCall('browser_click', { ref: 'el-1' });
+    assert.equal(staleOldId.ok, false);
+    if (!staleOldId.ok) {
+      assert.equal(staleOldId.code, STALE_ELEMENT_REF);
+      assert.ok(staleOldId.remediation_hint.length > 0);
+    }
+
+    // Detached raw ref e3 fails with STALE_ELEMENT_REF
+    const detached = registry.verifyToolCall('browser_click', { ref: 'e3' });
+    assert.equal(detached.ok, false);
+    if (!detached.ok) assert.equal(detached.code, STALE_ELEMENT_REF);
+
+    // New monotonic ID el-4 succeeds; old generation constraint on e1 fails
+    const freshOk = registry.verifyToolCall('browser_click', { ref: 'el-4' });
+    assert.equal(freshOk.ok, true);
+    const genMismatch = registry.verifyToolCall('browser_click', { ref: 'e1', expectedGeneration: 1 });
+    assert.equal(genMismatch.ok, false);
+
+    // browser_fill_form checks every field ref
+    const formStale = registry.verifyToolCall('browser_fill_form', {
+      fields: [
+        { ref: 'el-2', value: 'a@b.com' },
+        { ref: 'el-1', value: 'oops' },
+      ],
+    });
+    assert.equal(formStale.ok, false);
+    if (!formStale.ok) assert.equal(formStale.code, STALE_ELEMENT_REF);
+
+    // LRUCache bounds memory and monotonically increments IDs without resetting
+    const snap3 = [
+      '- button "A" [ref=e10]',
+      '- button "B" [ref=e11]',
+      '- button "C" [ref=e12]',
+      '- button "D" [ref=e13]',
+    ].join('\n');
+    const third = registry.registerSnapshot(snap3, 'https://app.example/next');
+    assert.deepEqual(
+      third.map((e) => e.elementId),
+      [5, 6, 7, 8]
+    );
+    assert.equal(registry.getById(3), null, 'Least-recently-used entry evicted once LRUCache maxEntries exceeded');
+    const evictedRef = registry.verifyRef('el-3');
+    assert.equal(evictedRef.ok, false);
+    if (!evictedRef.ok) assert.equal(evictedRef.code, STALE_ELEMENT_REF);
   });
 });

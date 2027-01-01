@@ -1,4 +1,26 @@
 // @ts-check
+import crypto from 'node:crypto';
+import { LRUCache } from 'lru-cache';
+
+/** Error code emitted when a mutating call targets a detached, evicted, or replaced element ref. */
+export const STALE_ELEMENT_REF = 'STALE_ELEMENT_REF';
+
+/** Standard remediation hint appended to `STALE_ELEMENT_REF` errors. */
+export const STALE_ELEMENT_REMEDIATION_HINT =
+  'Take a fresh browser_snapshot to obtain current element refs before retrying this action.';
+
+/** Mutating Playwright MCP tools whose element refs must be verified before dispatch. */
+export const MUTATING_REF_TOOLS = new Set([
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_select_option',
+  'click',
+  'type',
+  'fill',
+  'fill_form',
+  'select_option',
+]);
 
 /**
  * @typedef {Object} AriaNode
@@ -373,4 +395,323 @@ export function compileFastPathPlan(taskText, startUrl = null) {
   }
 
   return steps.length > 0 ? { steps } : null;
+}
+
+/**
+ * @typedef {Object} ElementRefEntry
+ * @property {number} elementId - Monotonically increasing session-scoped ID (never reused).
+ * @property {string} rawRef - Underlying Playwright ARIA ref (e.g. `e5`).
+ * @property {string} fingerprint - Deterministic SHA-256 fingerprint of `(frameUrl, role, name)`.
+ * @property {string} role
+ * @property {string} name
+ * @property {string} frameUrl
+ * @property {number} generation - Snapshot generation in which this binding was last observed.
+ * @property {boolean} stale - True once detached or replaced by a different DOM node.
+ */
+
+/**
+ * @typedef {Object} RefVerificationResult
+ * @property {true} ok
+ * @property {ElementRefEntry | null} entry
+ */
+
+/**
+ * @typedef {Object} RefVerificationError
+ * @property {false} ok
+ * @property {typeof STALE_ELEMENT_REF} code
+ * @property {string} reason
+ * @property {string} remediation_hint
+ * @property {string} ref
+ */
+
+/**
+ * Computes a deterministic 16-hex-char fingerprint binding an element ref to its
+ * frame URL, ARIA role, and accessible name.
+ *
+ * @param {Pick<AriaNode, 'role' | 'name'>} node
+ * @param {string} [frameUrl]
+ * @returns {string}
+ */
+export function computeElementFingerprint(node, frameUrl = '') {
+  const payload = `${String(frameUrl || '').trim()}|${String(node.role || '').toLowerCase()}|${String(node.name || '').trim()}`;
+  return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 16);
+}
+
+/**
+ * Parses a monotonic element ID formatted as `el-<N>` (or numeric `<N>`).
+ * Returns `null` for standard Playwright refs like `e12`.
+ *
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+export function parseMonotonicElementId(raw) {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) return raw;
+  if (typeof raw === 'string') {
+    const m = /^el-(\d+)$/i.exec(raw.trim());
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      return Number.isSafeInteger(n) && n > 0 ? n : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Per-session monotonic, non-reusable element ref registry backed by `LRUCache`.
+ * - `nextElementId` starts at `1` and never resets within a session/tab.
+ * - Detached or replaced DOM nodes mark their prior `elementId` stale instead of
+ *   silently rebinding it to a newly mounted element.
+ * - Mutating calls (`click`, `type`, `fill_form`, `select_option`) can verify refs
+ *   before dispatch and fail with `STALE_ELEMENT_REF` when stale/evicted/mismatched.
+ */
+export class SessionElementRefRegistry {
+  /**
+   * @param {{ maxEntries?: number }} [options]
+   */
+  constructor(options = {}) {
+    const maxEntries =
+      typeof options.maxEntries === 'number' && Number.isInteger(options.maxEntries) && options.maxEntries > 0
+        ? options.maxEntries
+        : 1000;
+    this.nextElementId = 1;
+    this.generation = 0;
+    /** @type {LRUCache<number, ElementRefEntry>} */
+    this._byId = new LRUCache({ max: maxEntries });
+    /** @type {LRUCache<string, number>} */
+    this._activeByRawRef = new LRUCache({ max: maxEntries });
+    /** @type {Map<string, ElementRefEntry>} */
+    this._latestByRawRef = new Map();
+  }
+
+  /**
+   * Registers all ARIA nodes from a freshly captured snapshot, advancing `generation`.
+   * Matching `(frameUrl, rawRef, fingerprint)` entries retain their monotonic `elementId`;
+   * changed or newly mounted nodes receive a brand-new monotonic `elementId` while the
+   * previous binding is permanently marked `stale`.
+   *
+   * @param {string} snapshotText
+   * @param {string} [frameUrl]
+   * @returns {ElementRefEntry[]}
+   */
+  registerSnapshot(snapshotText, frameUrl = '') {
+    const nodes = parseAriaNodes(snapshotText);
+    const normalizedFrame = String(frameUrl || '').trim();
+    this.generation += 1;
+    const gen = this.generation;
+    /** @type {Set<string>} */
+    const seenRawRefs = new Set();
+    /** @type {ElementRefEntry[]} */
+    const registered = [];
+
+    for (const node of nodes) {
+      const fingerprint = computeElementFingerprint(node, normalizedFrame);
+      const rawKey = `${normalizedFrame}|${node.ref}`;
+      seenRawRefs.add(node.ref);
+
+      const prevId = this._activeByRawRef.get(rawKey);
+      const prevEntry = prevId !== undefined ? this._byId.get(prevId) : undefined;
+      if (prevEntry && !prevEntry.stale && prevEntry.fingerprint === fingerprint) {
+        prevEntry.generation = gen;
+        this._byId.set(prevEntry.elementId, prevEntry);
+        this._activeByRawRef.set(rawKey, prevEntry.elementId);
+        this._latestByRawRef.set(node.ref, prevEntry);
+        registered.push(prevEntry);
+        continue;
+      }
+
+      // Old node under this raw ref was replaced: mark previous monotonic ID permanently stale.
+      if (prevEntry) {
+        prevEntry.stale = true;
+      }
+
+      const elementId = this.nextElementId++;
+      /** @type {ElementRefEntry} */
+      const entry = {
+        elementId,
+        rawRef: node.ref,
+        fingerprint,
+        role: node.role,
+        name: node.name,
+        frameUrl: normalizedFrame,
+        generation: gen,
+        stale: false,
+      };
+      this._byId.set(elementId, entry);
+      this._activeByRawRef.set(rawKey, elementId);
+      this._latestByRawRef.set(node.ref, entry);
+      registered.push(entry);
+    }
+
+    // Mark nodes absent from the latest snapshot as detached/stale.
+    for (const [rawRef, entry] of this._latestByRawRef.entries()) {
+      if (!seenRawRefs.has(rawRef)) {
+        entry.stale = true;
+        this._latestByRawRef.delete(rawRef);
+      }
+    }
+
+    return registered;
+  }
+
+  /**
+   * Looks up a registered entry by its monotonic `elementId` (or `el-<N>` string).
+   *
+   * @param {number | string} elementIdOrTag
+   * @returns {ElementRefEntry | null}
+   */
+  getById(elementIdOrTag) {
+    const id = parseMonotonicElementId(elementIdOrTag);
+    if (id === null) return null;
+    return this._byId.get(id) ?? null;
+  }
+
+  /**
+   * Verifies a ref for a mutating tool call against the latest snapshot binding.
+   * Accepts either a monotonic `el-<N>` / numeric ID or a raw Playwright ref (e.g. `e5`),
+   * optionally constrained by `expectedFingerprint` and/or `expectedGeneration`.
+   *
+   * @param {string | number} ref
+   * @param {{ expectedFingerprint?: string, expectedGeneration?: number }} [constraints]
+   * @returns {RefVerificationResult | RefVerificationError}
+   */
+  verifyRef(ref, constraints = {}) {
+    if (this.generation === 0) {
+      return { ok: true, entry: null };
+    }
+    const refStr = String(ref ?? '').trim();
+    if (!refStr) {
+      return { ok: true, entry: null };
+    }
+
+    const monoId = parseMonotonicElementId(ref);
+    if (monoId !== null) {
+      const entry = this._byId.get(monoId);
+      if (!entry) {
+        return {
+          ok: false,
+          code: STALE_ELEMENT_REF,
+          ref: refStr,
+          reason: `Element ref "${refStr}" is unknown or evicted from the session registry.`,
+          remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        };
+      }
+      const latest = this._latestByRawRef.get(entry.rawRef);
+      if (entry.stale || !latest || latest.elementId !== entry.elementId || latest.fingerprint !== entry.fingerprint) {
+        return {
+          ok: false,
+          code: STALE_ELEMENT_REF,
+          ref: refStr,
+          reason: `Element ref "${refStr}" (${entry.role} "${entry.name}") is detached or replaced by a newer DOM node.`,
+          remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        };
+      }
+      if (constraints.expectedFingerprint && entry.fingerprint !== constraints.expectedFingerprint) {
+        return {
+          ok: false,
+          code: STALE_ELEMENT_REF,
+          ref: refStr,
+          reason: `Element ref "${refStr}" fingerprint mismatch (DOM element changed).`,
+          remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        };
+      }
+      if (typeof constraints.expectedGeneration === 'number' && entry.generation < constraints.expectedGeneration) {
+        return {
+          ok: false,
+          code: STALE_ELEMENT_REF,
+          ref: refStr,
+          reason: `Element ref "${refStr}" generation ${entry.generation} predates expected generation ${constraints.expectedGeneration}.`,
+          remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        };
+      }
+      return { ok: true, entry };
+    }
+
+    // Raw Playwright ref (e.g. `e5`)
+    const latest = this._latestByRawRef.get(refStr);
+    if (!latest || latest.stale) {
+      return {
+        ok: false,
+        code: STALE_ELEMENT_REF,
+        ref: refStr,
+        reason: `Element ref "${refStr}" is no longer present in the latest page snapshot.`,
+        remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+      };
+    }
+    if (constraints.expectedFingerprint && latest.fingerprint !== constraints.expectedFingerprint) {
+      return {
+        ok: false,
+        code: STALE_ELEMENT_REF,
+        ref: refStr,
+        reason: `Element ref "${refStr}" now points to a different element (${latest.role} "${latest.name}").`,
+        remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+      };
+    }
+    if (typeof constraints.expectedGeneration === 'number' && latest.generation !== constraints.expectedGeneration) {
+      return {
+        ok: false,
+        code: STALE_ELEMENT_REF,
+        ref: refStr,
+        reason: `Element ref "${refStr}" generation mismatch (expected ${constraints.expectedGeneration}, current ${latest.generation}).`,
+        remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+      };
+    }
+    return { ok: true, entry: latest };
+  }
+
+  /**
+   * Verifies every ref referenced by a mutating tool call (`browser_click`, `browser_type`,
+   * `browser_fill_form`, `browser_select_option`).
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown> | null | undefined} args
+   * @returns {RefVerificationResult | RefVerificationError}
+   */
+  verifyToolCall(toolName, args) {
+    if (this.generation === 0 || !args || typeof args !== 'object') {
+      return { ok: true, entry: null };
+    }
+    const lower = String(toolName || '')
+      .trim()
+      .toLowerCase();
+    if (!MUTATING_REF_TOOLS.has(lower)) {
+      return { ok: true, entry: null };
+    }
+
+    /** @type {Array<{ ref: string | number, expectedFingerprint?: string, expectedGeneration?: number }>} */
+    const checks = [];
+    const topRef = args.elementId ?? args.ref;
+    if (typeof topRef === 'string' || typeof topRef === 'number') {
+      checks.push({
+        ref: topRef,
+        expectedFingerprint: typeof args.expectedFingerprint === 'string' ? args.expectedFingerprint : undefined,
+        expectedGeneration: typeof args.expectedGeneration === 'number' ? args.expectedGeneration : undefined,
+      });
+    }
+    if (Array.isArray(args.fields)) {
+      for (const field of args.fields) {
+        if (!field || typeof field !== 'object' || Array.isArray(field)) continue;
+        const rec = /** @type {Record<string, unknown>} */ (field);
+        const fRef = rec.elementId ?? rec.ref;
+        if (typeof fRef === 'string' || typeof fRef === 'number') {
+          checks.push({
+            ref: fRef,
+            expectedFingerprint: typeof rec.expectedFingerprint === 'string' ? rec.expectedFingerprint : undefined,
+            expectedGeneration: typeof rec.expectedGeneration === 'number' ? rec.expectedGeneration : undefined,
+          });
+        }
+      }
+    }
+
+    /** @type {ElementRefEntry | null} */
+    let lastEntry = null;
+    for (const check of checks) {
+      const verdict = this.verifyRef(check.ref, {
+        expectedFingerprint: check.expectedFingerprint,
+        expectedGeneration: check.expectedGeneration,
+      });
+      if (!verdict.ok) return verdict;
+      lastEntry = verdict.entry;
+    }
+    return { ok: true, entry: lastEntry };
+  }
 }
