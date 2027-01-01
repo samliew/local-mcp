@@ -81,7 +81,18 @@ test('spawnWithTreeTimeout runs a quick node one-liner and reports non-zero exit
         timeoutMs: 10_000,
         maxBuffer: 64 * 1024,
       }),
-    /exited with code 2/
+    /exited with code 2: boom/
+  );
+
+  await assert.rejects(
+    () =>
+      spawnWithTreeTimeout(process.execPath, ['-e', 'console.log("stdout-fail"); process.exit(4)'], {
+        cwd: process.cwd(),
+        env: buildScrubbedEnv(),
+        timeoutMs: 10_000,
+        maxBuffer: 64 * 1024,
+      }),
+    /exited with code 4: stdout-fail/
   );
 });
 
@@ -255,10 +266,16 @@ test('resolvePresetExecSpec handles Windows .ahk and .ps1 scripts with spaces an
   assert.equal(ahkSpec.bin, 'powershell.exe');
   assert.equal(ahkSpec.args[0], '-NoProfile');
   assert.equal(ahkSpec.args[2], '-Command');
+  assert.match(ahkSpec.args[3], /\$ErrorActionPreference = 'Stop'/);
   assert.match(
     ahkSpec.args[3],
-    /Start-Process -FilePath 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown\.ahk' -PassThru -Wait/
+    /Test-Path -LiteralPath 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown\.ahk'/
   );
+  assert.match(
+    ahkSpec.args[3],
+    /Start-Process -FilePath 'C:\\Google Drive\\Programs\\!SCRIPTS\\AutoHotKey\\scripts\\shutdown\.ahk' -WindowStyle Normal -PassThru -Wait/
+  );
+  assert.match(ahkSpec.args[3], /\[Console\]::Error\.WriteLine\(\$_\.Exception\.Message\); exit 1/);
 
   const ps1Spec = resolvePresetExecSpec(
     'C:\\Google Drive\\Programs\\!SCRIPTS\\deploy.ps1',

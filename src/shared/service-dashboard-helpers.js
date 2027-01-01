@@ -1293,6 +1293,16 @@ export function formatPresetCommandLine(command, args = []) {
 }
 
 /**
+ * Renders the Idiomorph-preserved inline feedback banner shown beneath the Command Presets table
+ * so operators always see clear running, success, and error feedback (including stdout/stderr).
+ *
+ * @returns {string}
+ */
+export function renderPresetRunFeedbackHtml() {
+  return '<div id="preset-run-feedback" class="preset-run-feedback hidden" role="status" aria-live="polite" data-idiomorph-ignore></div>';
+}
+
+/**
  * Generates shared client-side JavaScript implementing `handlePresetAction(action, btn)` for
  * `add-preset`, `edit-preset`, `run-preset`, and `delete-preset` actions on `/folder` and `/terminal`.
  *
@@ -1451,6 +1461,15 @@ export function renderPresetEditorClientJs(opts) {
           });
           return true;
         }
+        if (action === 'dismiss-preset-feedback') {
+          const box = document.getElementById('preset-run-feedback');
+          if (box) {
+            box.className = 'preset-run-feedback hidden';
+            box.setAttribute('role', 'status');
+            box.innerHTML = '';
+          }
+          return true;
+        }
         if (action === 'run-preset') {
           const currentPresets = readCurrentPresets();
           const idx = Number(btn.getAttribute('data-index'));
@@ -1493,22 +1512,77 @@ export function renderPresetEditorClientJs(opts) {
             });
             if (!confirmed) return true;
           }
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
+          const esc = (v) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(v) : String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+          const setFeedback = (kind, title, message, output, meta) => {
+            const box = document.getElementById('preset-run-feedback');
+            if (!box) return;
+            box.className = 'preset-run-feedback is-' + kind;
+            box.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+            const dismissHtml = kind === 'running'
+              ? ''
+              : '<button type="button" class="btn btn-sm preset-feedback-dismiss" data-action="dismiss-preset-feedback" aria-label="Dismiss preset result">&times;</button>';
+            const metaHtml = meta ? '<span class="preset-run-feedback-meta muted mono">' + esc(meta) + '</span>' : '';
+            const msgHtml = message ? '<div class="preset-run-feedback-msg">' + esc(message) + '</div>' : '';
+            const outHtml = output ? '<pre class="preset-run-output mono">' + esc(output) + '</pre>' : '';
+            box.innerHTML =
+              '<div class="preset-run-feedback-head">' +
+                '<div class="preset-run-feedback-title"><strong>' + esc(title) + '</strong>' + metaHtml + '</div>' +
+                dismissHtml +
+              '</div>' + msgHtml + outHtml;
+          };
+          const origLabel = btn instanceof HTMLButtonElement ? btn.textContent : '';
+          if (btn instanceof HTMLButtonElement) {
+            btn.disabled = true;
+            btn.textContent = 'Running…';
+          }
+          setFeedback('running', 'Running preset "' + presetName + '"…', cmdLine, '', '');
           try {
             const res = await window.lmcpPostJson(${runEndpoint}, {
               presetId: preset.id || preset.name,
               ${includeMount ? 'mount: preset.mount || undefined,' : ''}
               ...(seenParams.size > 0 ? { params: paramValues } : {}),
-            });
-            const out = String(res.result?.stdout || res.result?.stderr || '').trim().split(/\\r?\\n/).slice(-1)[0] || '';
+            }, { timeoutMs: 65000 });
+            const stdout = String(res.result?.stdout || '').trim();
+            const stderr = String(res.result?.stderr || '').trim();
+            const combinedOut = [stdout, stderr ? '[stderr]\\n' + stderr : ''].filter(Boolean).join('\\n\\n');
+            const lastLine = (stdout || stderr).split(/\\r?\\n/).slice(-1)[0] || '';
+            const nowLabel = new Date().toLocaleTimeString();
+            const metaParts = [nowLabel, res.result?.cwd ? String(res.result.cwd) : ''].filter(Boolean).join(' · ');
+            setFeedback(
+              'success',
+              'Ran preset "' + presetName + '" successfully',
+              combinedOut ? '' : 'Completed with exit code 0 (no console output).',
+              combinedOut.slice(0, 4000),
+              metaParts
+            );
             if (typeof window.showToast === 'function') {
-              window.showToast('Ran preset "' + presetName + '"' + (out ? ': ' + out.slice(0, 120) : ''), { type: 'success' });
+              window.showToast(
+                'Ran preset "' + presetName + '" successfully' + (lastLine ? ': ' + lastLine.slice(0, 120) : ''),
+                { type: 'success' }
+              );
             }
             await ${refreshFn}();
           } catch (err) {
-            if (typeof window.showToast === 'function') window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+            const errMsg = err && err.message ? err.message : String(err);
+            const errData = err && err.data && typeof err.data === 'object' ? err.data : null;
+            const errStderr = errData && typeof errData.stderr === 'string' ? errData.stderr.trim() : '';
+            const errStdout = errData && typeof errData.stdout === 'string' ? errData.stdout.trim() : '';
+            const errOut = [errStderr, errStdout ? '[stdout]\\n' + errStdout : ''].filter(Boolean).join('\\n\\n');
+            setFeedback(
+              'error',
+              'Preset "' + presetName + '" failed',
+              errMsg,
+              errOut.slice(0, 4000),
+              new Date().toLocaleTimeString()
+            );
+            if (typeof window.showToast === 'function') {
+              window.showToast('Preset "' + presetName + '" failed: ' + errMsg, { type: 'error', durationMs: 8000 });
+            }
           } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            if (btn instanceof HTMLButtonElement) {
+              btn.disabled = false;
+              btn.textContent = origLabel || 'Run';
+            }
           }
           return true;
         }

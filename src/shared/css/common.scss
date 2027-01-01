@@ -5831,3 +5831,70 @@ html:not([data-advanced='true']) [data-advanced-only='true'] {
 html[data-advanced='true'] .hub-advanced-notice {
   display: none !important;
 }
+
+.preset-run-feedback {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 13px;
+
+  &.is-running {
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.08);
+    color: var(--accent-text);
+  }
+
+  &.is-success {
+    border-color: rgba(34, 197, 94, 0.45);
+    background: rgba(34, 197, 94, 0.09);
+    color: var(--green-text-soft);
+  }
+
+  &.is-error {
+    border-color: rgba(239, 68, 68, 0.5);
+    background: rgba(239, 68, 68, 0.1);
+    color: var(--red-text-soft);
+  }
+}
+
+.preset-run-feedback-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.preset-run-feedback-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.preset-run-feedback-meta {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.preset-run-feedback-msg {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.preset-run-output {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

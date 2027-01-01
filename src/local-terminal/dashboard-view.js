@@ -10,6 +10,7 @@ import {
   renderOpenApiToggleHtml,
   renderToolsetProfileControlHtml,
   renderPresetEditorClientJs,
+  renderPresetRunFeedbackHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -335,6 +336,7 @@ export function renderTerminalDashboardView(state) {
         </summary>
         <div class="sec-body">
           ${presetsHtml}
+          ${renderPresetRunFeedbackHtml()}
           <form class="row mt-10" id="terminal-preset-form" novalidate>
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" data-no-autosave="true" />
             <input type="text" id="preset-cmd" aria-label="Preset command" placeholder="Command (e.g. npm test)" data-no-autosave="true" />

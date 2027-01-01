@@ -9,6 +9,7 @@ import {
   renderExtraToolsCardHtml,
   renderOpenApiToggleHtml,
   renderPresetEditorClientJs,
+  renderPresetRunFeedbackHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -535,6 +536,7 @@ export function renderFolderDashboardView(state) {
         </summary>
         <div class="sec-body">
           ${presetsHtml}
+          ${renderPresetRunFeedbackHtml()}
           <form class="row mt-10" id="folder-preset-form" novalidate>
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" class="max-w-160" />
             <input type="text" id="preset-cmd" class="search-input" aria-label="Preset command" placeholder="Command (e.g. npm test)" />

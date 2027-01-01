@@ -162,9 +162,8 @@ export function spawnWithTreeTimeout(bin, args, opts) {
     child.on('close', (code) => {
       if (code === 0) finish(null);
       else {
-        const err = new Error(
-          `Command exited with code ${code ?? 'unknown'}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`
-        );
+        const detail = (stderr || stdout || '').trim().slice(0, 500);
+        const err = new Error(`Command exited with code ${code ?? 'unknown'}${detail ? `: ${detail}` : ''}`);
         /** @type {Error & { stdout?: string, stderr?: string }} */ (err).stdout = stdout;
         /** @type {Error & { stdout?: string, stderr?: string }} */ (err).stderr = stderr;
         finish(err);
@@ -209,8 +208,9 @@ export function resolvePresetExecSpec(command, args, env, platform = process.pla
     if (/\.(ahk|vbs|wsf|lnk)$/i.test(command)) {
       assertNoControlChars(command, 'preset command');
       for (const a of args) assertNoControlChars(a, 'preset argument');
+      const quotedCmd = psSingleQuote(command);
       const argListPart = args.length > 0 ? ` -ArgumentList @(${args.map(psSingleQuote).join(',')})` : '';
-      const psScript = `$p = Start-Process -FilePath ${psSingleQuote(command)}${argListPart} -PassThru -Wait; if ($null -ne $p -and $null -ne $p.ExitCode) { exit $p.ExitCode }`;
+      const psScript = `$ErrorActionPreference = 'Stop'; try { if (-not (Test-Path -LiteralPath ${quotedCmd})) { throw "Preset target not found: " + ${quotedCmd} }; $p = Start-Process -FilePath ${quotedCmd}${argListPart} -WindowStyle Normal -PassThru -Wait; if ($null -ne $p -and $null -ne $p.ExitCode) { exit $p.ExitCode } } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`;
       return {
         bin: 'powershell.exe',
         args: ['-NoProfile', '-NonInteractive', '-Command', psScript],

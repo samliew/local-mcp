@@ -950,8 +950,22 @@ export class DashboardServer {
         typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599
           ? rawStatus
           : 500;
+      const rawStderr =
+        typeof (/** @type {Error & { stderr?: unknown }} */ (err).stderr) === 'string'
+          ? /** @type {Error & { stderr: string }} */ (err).stderr.trim()
+          : '';
+      const rawStdout =
+        typeof (/** @type {Error & { stdout?: unknown }} */ (err).stdout) === 'string'
+          ? /** @type {Error & { stdout: string }} */ (err).stdout.trim()
+          : '';
+      const stderr = rawStderr ? redactInlineCredentials(redactToken(rawStderr)).slice(0, 4000) : '';
+      const stdout = rawStdout ? redactInlineCredentials(redactToken(rawStdout)).slice(0, 4000) : '';
       if (!res.writableEnded && !res.destroyed) {
-        sendJson(res, status, { error: message });
+        sendJson(res, status, {
+          error: message,
+          ...(stderr ? { stderr } : {}),
+          ...(stdout ? { stdout } : {}),
+        });
       }
     }
   }

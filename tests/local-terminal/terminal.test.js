@@ -617,3 +617,33 @@ test('LocalTerminalService caps approval argsSummary at 200 chars with priority 
   assert.ok(capturedSummary.length > 0 && capturedSummary.length <= 200);
   assert.ok(capturedSummary.startsWith('{"cwd":"/tmp","command":'));
 });
+
+test('renderTerminalDashboardView renders Idiomorph-preserved preset run feedback banner with 65s timeout', () => {
+  const html = renderTerminalDashboardView({
+    services: [
+      {
+        id: 'terminal',
+        name: 'Local Terminal',
+        enabled: true,
+        state: 'running',
+        port: null,
+        routePrefix: '/terminal',
+        dashboardPath: '/terminal',
+        trayEnabled: false,
+      },
+    ],
+    readOnly: false,
+    globalReadOnly: false,
+    approvalRequired: false,
+    allowElevated: false,
+    maxSessions: 4,
+    sessions: [],
+    presets: [{ id: 'preset_0_shutdown', name: 'shutdown', command: 'echo', args: ['hi'] }],
+    disabledTools: [],
+    audit: [],
+  });
+  assert.match(html, /id="preset-run-feedback"[^>]*data-idiomorph-ignore/);
+  assert.match(html, /timeoutMs:\s*65000/);
+  assert.match(html, /dismiss-preset-feedback/);
+  assert.match(html, /Completed with exit code 0 \(no console output\)\./);
+});
