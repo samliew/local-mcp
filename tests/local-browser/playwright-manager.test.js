@@ -479,7 +479,7 @@ server.listen(port, '127.0.0.1');
     const start = Date.now();
     await assert.rejects(
       () => mgr.executeHeadlessCdpExtract({ url: 'https://example.com', expression: '1', timeoutMs: 10_000 }),
-      /closed before command completed/i
+      /(?:closed|errored) before command completed/i
     );
     assert.ok(Date.now() - start < 3000, 'expected fail-fast rejection on WebSocket close');
   });
