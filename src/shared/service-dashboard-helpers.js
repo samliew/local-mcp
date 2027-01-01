@@ -1,7 +1,7 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { formatIsoFallback, renderLocalTimestampAttrs } from './dashboard-datetime.js';
-import { ICONS, renderSwitchHtml, renderTableWrapHtml } from './dashboard-icons.js';
+import { ICONS, renderSwitchHtml, renderTableWrapHtml, renderToggleFieldHtml } from './dashboard-icons.js';
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
 
 /**
@@ -496,14 +496,14 @@ export function renderOpenApiToggleHtml(opts) {
   return `<div class="subpanel">
     <div class="subpanel-title">OpenAPI / REST Actions</div>
     <div class="toggle-list">
-      <div class="toggle-field">
-        <label class="toggle-row" for="${escapeHtml(inputId)}">
-          <span class="toggle-title">Enable OpenAPI / REST Actions</span>
-          ${renderSwitchHtml({ id: inputId, checked: enableOpenApi, attrs: attr })}
-        </label>
-        <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
-        ${urlRow}
-      </div>
+      ${renderToggleFieldHtml({
+        id: inputId,
+        label: 'Enable OpenAPI / REST Actions',
+        description: 'Lets approved apps call tools over standard HTTP endpoints.',
+        checked: Boolean(enableOpenApi),
+        attrs: attr,
+        extraHtml: urlRow,
+      })}
     </div>
   </div>`;
 }
@@ -571,7 +571,15 @@ export function renderToolTogglesHtml(
           const toolSlug = String(t.name || '').replace(/[^a-zA-Z0-9_-]/g, '-');
           const toolInputId = `tool-toggle-${escapeHtml(toolSlug)}`;
           return `<label for="${toolInputId}" class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
-            <span class="switch switch-sm"><input id="${toolInputId}" type="checkbox" role="switch" class="w-auto" aria-label="Enable ${escapeHtml(t.name)}" data-action="toggle-tool" data-group="${escapeHtml(g.key)}"${roAllowedAttr} data-tool="${escapeHtml(t.name)}" ${enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            ${renderSwitchHtml({
+              id: toolInputId,
+              size: 'sm',
+              className: 'w-auto',
+              ariaLabel: `Enable ${t.name}`,
+              attrs: `data-action="toggle-tool" data-group="${escapeHtml(g.key)}"${roAllowedAttr} data-tool="${escapeHtml(t.name)}"`,
+              checked: enabled,
+              disabled: blocked,
+            })}
             <span class="mono">${escapeHtml(t.name)}</span>
           </label>`;
         })
@@ -590,7 +598,15 @@ export function renderToolTogglesHtml(
         <div class="subpanel-title subpanel-title-toggle">
           <span>${escapeHtml(g.label)} (${items.length})</span>
           <label for="${groupInputId}" class="tool-group-toggle${allBlocked ? ' disabled' : ' cursor-pointer'}" data-tooltip="${escapeHtml(groupTooltip)}">
-            <span class="switch switch-sm"><input id="${groupInputId}" type="checkbox" role="switch" class="w-auto" aria-label="Toggle all ${escapeHtml(g.label)} tools" data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}" ${allToggleableEnabled ? 'checked' : ''} ${allBlocked ? 'disabled' : ''} /><span class="slider"></span></span>
+            ${renderSwitchHtml({
+              id: groupInputId,
+              size: 'sm',
+              className: 'w-auto',
+              ariaLabel: `Toggle all ${g.label} tools`,
+              attrs: `data-action="toggle-tool-group" data-group="${escapeHtml(g.key)}" data-indeterminate="${isPartial ? 'true' : 'false'}"`,
+              checked: allToggleableEnabled,
+              disabled: allBlocked,
+            })}
           </label>
         </div>
         <div class="tool-toggle-grid">${chips}</div>
@@ -1524,6 +1540,34 @@ export function renderPresetEditorClientJs(opts) {
         return false;
       }
   `;
+}
+
+/**
+ * Renders the standardized per-service Read-Only Mode toggle field.
+ *
+ * @param {{
+ *   id: string,
+ *   label?: string,
+ *   description?: string,
+ *   effectiveReadOnly: boolean,
+ *   globalReadOnly: boolean,
+ *   lockTitle?: string,
+ *   attrs?: string,
+ *   fieldClassName?: string,
+ * }} opts
+ * @returns {string}
+ */
+export function renderReadOnlyToggleHtml(opts) {
+  return renderToggleFieldHtml({
+    id: opts.id,
+    label: opts.label || 'Read-Only Mode',
+    description: opts.description || 'Blocks write and destructive tools for this service.',
+    checked: Boolean(opts.effectiveReadOnly),
+    disabled: Boolean(opts.globalReadOnly),
+    title: opts.globalReadOnly ? opts.lockTitle || 'Locked ON by Global Read-Only on the Shared Dashboard.' : undefined,
+    attrs: opts.attrs || 'data-autosave-key="readOnly"',
+    fieldClassName: opts.fieldClassName,
+  });
 }
 
 /**

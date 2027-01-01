@@ -2,7 +2,7 @@
 import { getVersionedAssetUrl } from './static-assets.js';
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
-import { ICONS } from './dashboard-icons.js';
+import { ICONS, renderTableWrapHtml } from './dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell, resolveServiceStatusPill } from './dashboard-shell.js';
 import {
   renderFormModalHtml,
@@ -252,7 +252,9 @@ export function renderSharedDashboardView(state) {
   const oauthClientsHtml =
     state.oauthClients.length === 0
       ? '<p class="muted">No OAuth 2.1 clients registered yet.</p>'
-      : `<div class="table-wrap" tabindex="0" role="region" aria-label="OAuth clients"><table aria-label="OAuth clients">
+      : renderTableWrapHtml({
+          label: 'OAuth clients',
+          tableHtml: `<table aria-label="OAuth clients">
           <thead><tr><th scope="col" class="col-md">Client</th><th scope="col" class="col-md">Client ID</th><th scope="col" class="nowrap">Active Tokens</th><th scope="col" class="nowrap">Last Used</th><th scope="col" class="nowrap">Actions</th></tr></thead>
           <tbody>
             ${state.oauthClients
@@ -272,7 +274,8 @@ export function renderSharedDashboardView(state) {
               })
               .join('\n')}
           </tbody>
-        </table></div>`;
+        </table>`,
+        });
 
   const initialAuditEntries = (state.audit ?? []).slice(0, 150);
   const auditRowsHtml = renderAuditRowsHtml(initialAuditEntries, 'No requests recorded yet.');
@@ -691,7 +694,9 @@ export function renderSharedDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Master keyring"><table aria-label="Master keyring">
+          ${renderTableWrapHtml({
+            label: 'Master keyring',
+            tableHtml: `<table aria-label="Master keyring">
             <thead>
               <tr><th scope="col" class="col-md">Key Name</th><th scope="col" class="col-md">Key</th><th scope="col" class="col-sm">Tool Profile</th><th scope="col" class="col-lg">Allowed Services</th><th scope="col" class="nowrap">Actions</th></tr>
             </thead>
@@ -718,7 +723,8 @@ export function renderSharedDashboardView(state) {
                 </td>
               </tr>
             </tfoot>
-          </table></div>
+          </table>`,
+          })}
           <dialog id="edit-key-dialog" class="card" aria-labelledby="edit-key-dialog-title">
             <form method="dialog" id="edit-key-form">
               <h3 id="edit-key-dialog-title">Edit Key Tool Profile</h3>
@@ -830,12 +836,13 @@ export function renderSharedDashboardView(state) {
             <a class="btn btn-sm" href="/api/audit/export?format=csv" data-tooltip="Download the audit log as CSV.">Export CSV</a>
             <button type="button" id="btn-clear-shared-audit" class="btn btn-sm danger" data-action="clear-audit" data-tooltip="Clear all entries from the audit log.">Clear Log</button>
           </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Audit Log">
-            <table class="audit-table" aria-label="Audit Log">
+          ${renderTableWrapHtml({
+            label: 'Audit Log',
+            tableHtml: `<table class="audit-table" aria-label="Audit Log">
               ${renderAuditTableHeadHtml()}
               <tbody id="shared-audit-tbody">${auditRowsHtml}</tbody>
-            </table>
-          </div>
+            </table>`,
+          })}
         </div>
       </details>
     </div>

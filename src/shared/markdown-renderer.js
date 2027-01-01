@@ -1,4 +1,5 @@
 // @ts-check
+import { renderTableWrapHtml } from './dashboard-icons.js';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { escapeHtml } from './audit-formatter.js';
@@ -422,7 +423,10 @@ export function renderMarkdownToHtml(markdown, options) {
           })
           .join('');
         blocks.push(
-          `<div class="table-wrap"><table aria-label="Data table"><thead><tr>${thHtml}</tr></thead><tbody>${tbodyHtml}</tbody></table></div>`
+          renderTableWrapHtml({
+            label: 'Data table',
+            tableHtml: `<table aria-label="Data table"><thead><tr>${thHtml}</tr></thead><tbody>${tbodyHtml}</tbody></table>`,
+          })
         );
         continue;
       }

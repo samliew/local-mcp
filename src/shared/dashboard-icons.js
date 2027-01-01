@@ -101,6 +101,7 @@ export function renderIconButton(opts) {
  *   id?: string,
  *   checked?: boolean,
  *   disabled?: boolean,
+ *   title?: string,
  *   size?: 'sm' | 'default',
  *   ariaLabel?: string,
  *   attrs?: string,
@@ -119,7 +120,70 @@ export function renderSwitchHtml(opts = {}) {
   if (opts.attrs && opts.attrs.trim()) parts.push(opts.attrs.trim());
   if (opts.checked) parts.push('checked');
   if (opts.disabled) parts.push('disabled');
+  if (opts.title) parts.push(`title="${escAttr(opts.title)}"`);
   return `<span class="${wrapCls}"><input ${parts.join(' ')} /><span class="slider"></span></span>`;
+}
+
+/**
+ * Renders a complete labelled toggle field (`.toggle-field` + `<label class="toggle-row">` + `renderSwitchHtml`).
+ *
+ * @param {{
+ *   id: string,
+ *   label?: string,
+ *   labelHtml?: string,
+ *   description?: string,
+ *   descriptionHtml?: string,
+ *   extraHtml?: string,
+ *   checked?: boolean,
+ *   disabled?: boolean,
+ *   title?: string,
+ *   size?: 'sm' | 'default',
+ *   ariaLabel?: string,
+ *   attrs?: string,
+ *   name?: string,
+ *   className?: string,
+ *   fieldClassName?: string,
+ *   rowClassName?: string,
+ *   fieldAttrs?: string,
+ * }} opts
+ * @returns {string}
+ */
+export function renderToggleFieldHtml(opts) {
+  const fieldCls = ['toggle-field', opts.fieldClassName || ''].filter(Boolean).join(' ');
+  const fieldAttrs = opts.fieldAttrs ? ` ${opts.fieldAttrs.trim()}` : '';
+  const rowCls = ['toggle-row', opts.rowClassName || ''].filter(Boolean).join(' ');
+  const labelHtml =
+    opts.labelHtml !== undefined && opts.labelHtml !== null
+      ? opts.labelHtml
+      : `<span class="toggle-title">${escAttr(opts.label || '')}</span>`;
+  const descHtml = opts.descriptionHtml
+    ? `
+        <div class="field-desc">${opts.descriptionHtml}</div>`
+    : opts.description
+      ? `
+        <div class="field-desc">${escAttr(opts.description)}</div>`
+      : '';
+  const extraHtml = opts.extraHtml
+    ? `
+        ${opts.extraHtml}`
+    : '';
+  const switchHtml = renderSwitchHtml({
+    id: opts.id,
+    name: opts.name,
+    className: opts.className,
+    checked: opts.checked,
+    disabled: opts.disabled,
+    title: opts.title,
+    size: opts.size,
+    ariaLabel: opts.ariaLabel,
+    attrs: opts.attrs,
+  });
+  return `<div class="${escAttr(fieldCls)}"${fieldAttrs}>
+        <label class="${escAttr(rowCls)}" for="${escAttr(opts.id)}">
+          ${labelHtml}
+          ${switchHtml}
+        </label>${descHtml}${extraHtml}
+      </div>`;
 }
 
 /**
