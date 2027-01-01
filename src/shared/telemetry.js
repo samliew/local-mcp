@@ -36,7 +36,10 @@
  * @property {number} llmCacheReadTokens
  * @property {number} llmCacheWriteTokens
  * @property {number} snapshotDiffHits
+ * @property {number} snapshotDiffMisses
  * @property {number} snapshotCharsSaved
+ * @property {number} charsSaved
+ * @property {number} diffHitRate
  * @property {Array<{ tool: string, count: number }>} topTools
  */
 
@@ -94,6 +97,7 @@ export class TelemetryTracker {
     this._llmCacheReadTokens = 0;
     this._llmCacheWriteTokens = 0;
     this._snapshotDiffHits = 0;
+    this._snapshotDiffMisses = 0;
     this._snapshotCharsSaved = 0;
   }
 
@@ -248,6 +252,13 @@ export class TelemetryTracker {
   }
 
   /**
+   * Records a snapshot diff miss (e.g. missing baseline, navigation, or >60% change fallback).
+   */
+  recordSnapshotDiffMiss() {
+    this._snapshotDiffMisses++;
+  }
+
+  /**
    * Returns a snapshot of performance metrics for the local dashboard.
    *
    * @returns {TelemetrySnapshot}
@@ -301,7 +312,13 @@ export class TelemetryTracker {
       llmCacheReadTokens: this._llmCacheReadTokens,
       llmCacheWriteTokens: this._llmCacheWriteTokens,
       snapshotDiffHits: this._snapshotDiffHits,
+      snapshotDiffMisses: this._snapshotDiffMisses,
       snapshotCharsSaved: this._snapshotCharsSaved,
+      charsSaved: this._snapshotCharsSaved,
+      diffHitRate:
+        this._snapshotDiffHits + this._snapshotDiffMisses > 0
+          ? Math.round((this._snapshotDiffHits / (this._snapshotDiffHits + this._snapshotDiffMisses)) * 100)
+          : 0,
       topTools,
     };
   }

@@ -25,7 +25,7 @@ import {
   BROWSER_SCROLL_CAPTURE_TOOL,
   MCP_APP_INSPECTOR_URI,
 } from './browser-agent.js';
-import { transformMcpResponsePayload } from './mcp-transform.js';
+import { DIFF_CAPABLE_MUTATING_TOOLS, SnapshotBaselineCache, transformMcpResponsePayload } from './mcp-transform.js';
 import {
   buildBrowserScopeKey,
   evaluateToolCallPolicyAsync,
@@ -638,6 +638,8 @@ export class AuthProxyServer {
     this._sessionRefRegistries = new Map();
     /** @type {Map<string, Set<number>>} */
     this._sessionOwnedTabs = new Map();
+    /** @type {SnapshotBaselineCache} */
+    this._snapshotBaselineCache = new SnapshotBaselineCache();
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
     /** @type {Map<string, http.ServerResponse>} */
@@ -1031,7 +1033,7 @@ export class AuthProxyServer {
    *
    * @param {http.IncomingMessage} req
    * @param {{ readOnlyMode: boolean, disabledTools?: string[] }} policy
-   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string }} meta
+   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string, diffMode?: import('./mcp-transform.js').SnapshotDiffMode, tabId?: string | number }} meta
    * @returns {Promise<import('./mcp-transform.js').TransformMcpContext>}
    */
   async _buildTransformOptions(req, policy, meta) {
@@ -1063,6 +1065,13 @@ export class AuthProxyServer {
       elementRefRegistry,
       restrictToOwnedTabs,
       ownedTabIndices,
+      diffMode: meta.diffMode,
+      snapshotCache:
+        meta.toolName && (DIFF_CAPABLE_MUTATING_TOOLS.has(meta.toolName) || meta.toolName === 'browser_snapshot')
+          ? this._snapshotBaselineCache
+          : null,
+      snapshotCacheKey: SnapshotBaselineCache.buildKey(nonceKey, meta.tabId ?? '0'),
+      telemetry: this._telemetry,
     };
   }
 
@@ -1830,6 +1839,45 @@ export class AuthProxyServer {
       }
     }
 
+    // Strip synthetic `diff_mode` (and `tab_id`) from upstream Playwright MCP arguments before forwarding.
+    /** @type {import('./mcp-transform.js').SnapshotDiffMode | undefined} */
+    let requestDiffMode;
+    /** @type {string | number} */
+    let requestTabId = '0';
+    if (
+      httpMethod === 'POST' &&
+      !batchInfo.isBatch &&
+      bodyBuf &&
+      bodyText &&
+      rpcInfo.rpcMethod === 'tools/call' &&
+      rpcInfo.toolName &&
+      (DIFF_CAPABLE_MUTATING_TOOLS.has(rpcInfo.toolName) || rpcInfo.toolName === 'browser_snapshot')
+    ) {
+      try {
+        const rpcObj = JSON.parse(bodyText);
+        const args = rpcObj?.params?.arguments;
+        if (args && typeof args === 'object' && !Array.isArray(args)) {
+          let stripped = false;
+          if (args.diff_mode === 'auto' || args.diff_mode === 'full' || args.diff_mode === 'diff') {
+            requestDiffMode = args.diff_mode;
+          }
+          if (Object.prototype.hasOwnProperty.call(args, 'diff_mode')) {
+            delete args.diff_mode;
+            stripped = true;
+          }
+          if (typeof args.tab_id === 'string' || typeof args.tab_id === 'number') {
+            requestTabId = args.tab_id;
+          }
+          if (stripped) {
+            bodyText = JSON.stringify(rpcObj);
+            bodyBuf = Buffer.from(bodyText, 'utf8');
+          }
+        }
+      } catch {
+        // Leave body unchanged if malformed.
+      }
+    }
+
     // Strip capabilities.roots on initialize so @playwright/mcp does not stall 60s on roots/list,
     // and cache initialize payload for transparent stale-session auto-recovery.
     if (httpMethod === 'POST' && batchInfo.hasInitialize && bodyBuf && bodyText) {
@@ -2118,6 +2166,8 @@ export class AuthProxyServer {
           rawUrl,
           activeToken,
           startedAt,
+          requestDiffMode,
+          requestTabId,
         });
       } finally {
         markDone();
@@ -2518,7 +2568,9 @@ export class AuthProxyServer {
    *   httpMethod: string,
    *   rawUrl: string,
    *   activeToken: string,
-   *   startedAt: number
+   *   startedAt: number,
+   *   requestDiffMode?: import('./mcp-transform.js').SnapshotDiffMode,
+   *   requestTabId?: string | number
    * }} ctx
    * @returns {Promise<void>}
    */
@@ -2605,6 +2657,8 @@ export class AuthProxyServer {
                   includeExtraTools: Boolean(batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'),
                   sessionNonceKey,
                   sessionNonce: sseSessionNonce,
+                  diffMode: ctx.requestDiffMode,
+                  tabId: ctx.requestTabId,
                 });
                 const decoder = new StringDecoder('utf8');
                 let rem = '';
@@ -2971,6 +3025,8 @@ export class AuthProxyServer {
         includeExtraTools: Boolean(batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'),
         sessionNonceKey,
         sessionNonce: freshInitNonce,
+        diffMode: ctx.requestDiffMode,
+        tabId: ctx.requestTabId,
       });
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, txOpts);
       if (transformed.modified) {
@@ -3095,7 +3151,9 @@ export class AuthProxyServer {
    *   httpMethod: string,
    *   rawUrl: string,
    *   activeToken: string,
-   *   startedAt: number
+   *   startedAt: number,
+   *   requestDiffMode?: import('./mcp-transform.js').SnapshotDiffMode,
+   *   requestTabId?: string | number
    * }} ctx
    * @returns {Promise<boolean>} True if handled locally.
    */

@@ -8,12 +8,14 @@ import { createTempDir } from '../helpers/test-utils.js';
 import sharp from 'sharp';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
+  computePostActionSnapshotDiff,
   DEFAULT_ALLOWED_OUTPUT_ROOTS,
   filterTabsForOwnership,
   inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
   resolveSafePathWithinRoots,
   ScreenshotGallery,
+  SnapshotBaselineCache,
   stripHiddenTextFromHtml,
   stripHiddenTextFromSnapshot,
   transformMcpResponsePayload,
@@ -735,5 +737,140 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.doesNotMatch(filtered, /Personal Bank|bank\.private\.example|Internal Admin|chrome:\/\/settings/);
     assert.match(filtered, /- 2: \[Agent Tab\]\(https:\/\/docs\.example\.com\)/);
     assert.match(filtered, /2 non-agent tab\(s\) hidden/);
+  });
+
+  it('computes incremental post-action DOM diffs (auto, full, diff), unchanged short-circuit, navigation/threshold fallback, and telemetry', async () => {
+    const cache = new SnapshotBaselineCache();
+    const tel = new TelemetryTracker(50);
+    const key = SnapshotBaselineCache.buildKey('sess-1', '0');
+
+    const baseSnap = [
+      '### Page',
+      '- Page URL: https://app.example/dashboard',
+      '- Page Title: Dashboard',
+      '### Snapshot',
+      '```yaml',
+      '- heading "Dashboard" [level=1]',
+      '- button "Refresh" [ref=e1]',
+      '- listitem "Order 1" [ref=e2]',
+      '- listitem "Order 2" [ref=e3]',
+      '- listitem "Order 3" [ref=e4]',
+      '- listitem "Order 4" [ref=e5]',
+      '- listitem "Order 5" [ref=e6]',
+      '- listitem "Order 6" [ref=e7]',
+      '- listitem "Order 7" [ref=e8]',
+      '- listitem "Order 8" [ref=e9]',
+      '```',
+    ].join('\n');
+
+    // 1. browser_snapshot always returns full snapshot and seeds baseline
+    const seedRes = await transformMcpResponsePayload(
+      JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: baseSnap }] } }),
+      'application/json',
+      {
+        readOnlyMode: false,
+        rpcMethod: 'tools/call',
+        toolName: 'browser_snapshot',
+        screenshotOptions: { enabled: false, format: /** @type {'jpeg'} */ ('jpeg'), maxWidth: 1280, quality: 80 },
+        gallery: null,
+        snapshotCache: cache,
+        snapshotCacheKey: key,
+        telemetry: tel,
+      }
+    );
+    assert.match(JSON.parse(seedRes.text).result.content[0].text, /Order 8/);
+    assert.equal(cache.size, 1);
+
+    // 2. Identical post-action snapshot short-circuits to compact "No visible DOM changes" (<150 chars)
+    const unchanged = computePostActionSnapshotDiff(baseSnap, {
+      toolName: 'browser_click',
+      diffMode: 'auto',
+      cache,
+      cacheKey: key,
+    });
+    assert.equal(unchanged.mode, 'unchanged');
+    assert.match(unchanged.text, /No visible DOM changes/);
+    assert.ok(unchanged.charsSaved > 0);
+    const snapSection = unchanged.text.slice(unchanged.text.indexOf('### Snapshot'));
+    assert.ok(snapSection.length < 150, `Expected compact unchanged snapshot <150 chars, got ${snapSection.length}`);
+    tel.recordSnapshotDiff(unchanged.charsSaved);
+
+    // 3. Small modal/toast addition returns compact delta with added/removed lines
+    const toastSnap = baseSnap.replace(/\n```$/, '\n- alert "Saved successfully" [ref=e10]\n```');
+    const partial = computePostActionSnapshotDiff(toastSnap, {
+      toolName: 'browser_click',
+      diffMode: 'auto',
+      cache,
+      cacheKey: key,
+    });
+    assert.equal(partial.mode, 'diff');
+    assert.equal(partial.delta?.urlChanged, false);
+    assert.equal(partial.delta?.titleChanged, false);
+    assert.deepEqual(partial.delta?.added, ['- alert "Saved successfully" [ref=e10]']);
+    assert.deepEqual(partial.delta?.removed, []);
+    assert.match(partial.text, /\+ - alert "Saved successfully"/);
+    assert.doesNotMatch(partial.text, /Order 4/);
+    tel.recordSnapshotDiff(partial.charsSaved);
+
+    // 4. Explicit `full` mode returns full snapshot and refreshes baseline
+    const fullRes = computePostActionSnapshotDiff(baseSnap, {
+      toolName: 'browser_click',
+      diffMode: 'full',
+      cache,
+      cacheKey: key,
+    });
+    assert.equal(fullRes.mode, 'full');
+    assert.match(fullRes.text, /Order 8/);
+
+    // 5. Cross-page navigation (origin+path changed) falls back to full in `auto`, emits delta in `diff`
+    const navSnap = baseSnap.replace('https://app.example/dashboard', 'https://app.example/settings');
+    const autoNav = computePostActionSnapshotDiff(navSnap, {
+      toolName: 'browser_click',
+      diffMode: 'auto',
+      cache,
+      cacheKey: key,
+    });
+    assert.equal(autoNav.mode, 'full');
+    tel.recordSnapshotDiffMiss();
+
+    const explicitDiffNav = computePostActionSnapshotDiff(
+      baseSnap.replace('https://app.example/dashboard', 'https://app.example/billing'),
+      {
+        toolName: 'browser_click',
+        diffMode: 'diff',
+        cache,
+        cacheKey: key,
+      }
+    );
+    assert.equal(explicitDiffNav.mode, 'diff');
+    assert.equal(explicitDiffNav.delta?.urlChanged, true);
+
+    // 6. >60% line replacement falls back to full in `auto`
+    const bigChangeSnap = [
+      '### Page',
+      '- Page URL: https://app.example/billing',
+      '- Page Title: Billing',
+      '### Snapshot',
+      '```yaml',
+      ...Array.from({ length: 10 }, (_, i) => `- row "Completely New Row ${i + 1}" [ref=n${i}]`),
+      '```',
+    ].join('\n');
+    const bigAuto = computePostActionSnapshotDiff(bigChangeSnap, {
+      toolName: 'browser_click',
+      diffMode: 'auto',
+      cache,
+      cacheKey: key,
+    });
+    assert.equal(bigAuto.mode, 'full');
+    assert.match(bigAuto.text, /Completely New Row 10/);
+    tel.recordSnapshotDiffMiss();
+
+    // 7. Telemetry reports charsSaved & diffHitRate accurately
+    const tSnap = tel.getSnapshot();
+    assert.equal(tSnap.snapshotDiffHits, 2);
+    assert.equal(tSnap.snapshotDiffMisses, 2);
+    assert.equal(tSnap.diffHitRate, 50);
+    assert.ok(tSnap.charsSaved > 0);
+    assert.equal(tSnap.charsSaved, tSnap.snapshotCharsSaved);
   });
 });

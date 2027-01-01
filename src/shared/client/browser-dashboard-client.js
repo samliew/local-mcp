@@ -973,7 +973,14 @@
       ' (' +
       fmtBytes(tel.screenshotBytesSaved) +
       (tel.screenshotCompressionPct ? ', ' + tel.screenshotCompressionPct + '%' : '') +
-      ')';
+      ')' +
+      ' • Diffs: ' +
+      (tel.snapshotDiffHits || 0) +
+      ' (' +
+      (tel.diffHitRate || 0) +
+      '%, ' +
+      (tel.charsSaved || tel.snapshotCharsSaved || 0) +
+      ' chars)';
     $('tel-agent').textContent = (tel.agentRuns || 0) + ' runs';
     $('tel-agent-detail').textContent =
       'Fast: ' +

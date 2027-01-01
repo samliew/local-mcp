@@ -748,4 +748,26 @@ describe('AuthProxyServer (policy & agent)', () => {
       fx.proxy._getBrowserMode = prevMode;
     }
   });
+
+  it('strips diff_mode before forwarding to upstream Playwright MCP', async () => {
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 501,
+      method: 'tools/call',
+      params: { name: 'browser_click', arguments: { ref: 'e1', diff_mode: 'diff' } },
+    });
+    const res = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) },
+      body
+    );
+    assert.equal(res.statusCode, 200);
+    const lastHit = fx.upstreamHits[fx.upstreamHits.length - 1];
+    assert.ok(lastHit);
+    const forwarded = JSON.parse(lastHit.body);
+    assert.equal(Object.prototype.hasOwnProperty.call(forwarded.params.arguments, 'diff_mode'), false);
+    assert.equal(forwarded.params.arguments.ref, 'e1');
+  });
 });

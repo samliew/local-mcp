@@ -5,6 +5,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { diffLines } from 'diff';
+import { LRUCache } from 'lru-cache';
 /** @type {Promise<typeof import('sharp')> | null} */
 let _sharpModPromise = null;
 async function loadSharp() {
@@ -143,6 +145,380 @@ export async function resolveSafePathWithinRoots(rawFilePath, allowedRoots) {
 
 const MAX_INLINE_SNAPSHOT_CHARS = 60_000;
 const MAX_INLINE_LOG_CHARS = 6_000;
+
+/**
+ * Mutating browser tools that support incremental post-action DOM diffs (`diff_mode`).
+ */
+export const DIFF_CAPABLE_MUTATING_TOOLS = new Set([
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_select_option',
+  'browser_press_key',
+  'browser_scroll_capture',
+]);
+
+/** @type {Promise<{ h64ToString: (s: string) => string } | null> | null} */
+let _xxhashPromise = null;
+/** @type {{ h64ToString: (s: string) => string } | null} */
+let _xxhashInstance = null;
+
+/**
+ * Lazily initializes `xxhash-wasm` once for fast snapshot hashing.
+ * Falls back cleanly to SHA-256 hex digest if unavailable or before resolution.
+ *
+ * @returns {Promise<{ h64ToString: (s: string) => string } | null>}
+ */
+export async function initSnapshotHasher() {
+  if (_xxhashInstance) return _xxhashInstance;
+  if (!_xxhashPromise) {
+    _xxhashPromise = import('xxhash-wasm')
+      .then((m) => (m.default ?? m)())
+      .then((inst) => {
+        _xxhashInstance = inst;
+        return inst;
+      })
+      .catch(() => {
+        _xxhashPromise = null;
+        return null;
+      });
+  }
+  return _xxhashPromise;
+}
+
+/**
+ * Computes a fast content hash for a snapshot string using `xxhash-wasm` when ready
+ * (or deterministic SHA-256 prefix synchronously before WASM initialization).
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function hashSnapshotText(text) {
+  const s = String(text ?? '');
+  if (_xxhashInstance && typeof _xxhashInstance.h64ToString === 'function') {
+    return `xx:${_xxhashInstance.h64ToString(s)}`;
+  }
+  return `sh:${crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)}`;
+}
+
+/**
+ * @typedef {'auto' | 'full' | 'diff'} SnapshotDiffMode
+ */
+
+/**
+ * @typedef {Object} SnapshotBaselineEntry
+ * @property {string} url
+ * @property {string} originPath
+ * @property {string} title
+ * @property {string} hash
+ * @property {string[]} lines
+ * @property {number} timestamp
+ */
+
+/**
+ * Bounded per-`${session_id}:${tab_id}` ARIA snapshot baseline cache backed by `LRUCache`.
+ */
+export class SnapshotBaselineCache {
+  /**
+   * @param {{ maxEntries?: number, ttlMs?: number }} [options]
+   */
+  constructor(options = {}) {
+    const max =
+      typeof options.maxEntries === 'number' && Number.isInteger(options.maxEntries) && options.maxEntries > 0
+        ? options.maxEntries
+        : 200;
+    const ttl =
+      typeof options.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+        ? options.ttlMs
+        : 30 * 60_000;
+    /** @type {LRUCache<string, SnapshotBaselineEntry>} */
+    this._cache = new LRUCache({ max, ttl });
+  }
+
+  /**
+   * @param {string} sessionId
+   * @param {string | number} [tabId]
+   * @returns {string}
+   */
+  static buildKey(sessionId, tabId = '0') {
+    return `${sessionId || 'default'}:${String(tabId ?? '0')}`;
+  }
+
+  /**
+   * @param {string} key
+   * @returns {SnapshotBaselineEntry | null}
+   */
+  get(key) {
+    return this._cache.get(key) ?? null;
+  }
+
+  /**
+   * @param {string} key
+   * @param {SnapshotBaselineEntry} entry
+   */
+  set(key, entry) {
+    this._cache.set(key, entry);
+  }
+
+  /**
+   * @param {string} key
+   */
+  delete(key) {
+    this._cache.delete(key);
+  }
+
+  get size() {
+    return this._cache.size;
+  }
+}
+
+/**
+ * Normalizes a URL to `origin + pathname` for cross-page navigation detection.
+ *
+ * @param {string} url
+ * @returns {string}
+ */
+function normalizeOriginPath(url) {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url.trim());
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.trim();
+  }
+}
+
+/**
+ * Extracts normalized snapshot body, page URL/title metadata, and event/modal notices
+ * from a Playwright MCP response text block.
+ *
+ * @param {string} text
+ * @param {string | null} toolName
+ * @returns {{
+ *   hasSnapshot: boolean,
+ *   url: string,
+ *   originPath: string,
+ *   title: string,
+ *   snapshotBody: string,
+ *   lines: string[],
+ *   notices: string[],
+ *   sections: Array<{ heading: string | null, lines: string[] }>,
+ *   snapshotSectionIndex: number,
+ *   prefixLines: string[],
+ * }}
+ */
+function extractSnapshotSectionsMeta(text, toolName) {
+  const sections = parseMcpSections(text);
+  const hasAnySection = sections.some((s) => s.heading !== null);
+  let url = '';
+  let title = '';
+  /** @type {string[]} */
+  const notices = [];
+  let snapshotSectionIndex = -1;
+  /** @type {string[]} */
+  let prefixLines = [];
+  let snapshotBody = '';
+
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i];
+    if (!sec.heading) continue;
+    const hTrim = sec.heading.trim();
+    if (/^###\s+page\s*$/i.test(hTrim)) {
+      for (const line of sec.lines) {
+        const um = /^\s*-\s*Page URL:\s*(\S+)/i.exec(line);
+        if (um?.[1] && !url) url = um[1].trim();
+        const tm = /^\s*-\s*Page Title:\s*(.*)$/i.exec(line);
+        if (tm && !title) title = tm[1].trim();
+      }
+      continue;
+    }
+    if (/^###\s+(?:events|modal state)\b/i.test(hTrim)) {
+      for (const line of sec.lines) {
+        const t = line.trim();
+        if (t && !t.startsWith('```')) notices.push(t.slice(0, 120));
+      }
+      continue;
+    }
+    if (snapshotSectionIndex === -1 && /^###\s+(?:snapshot|page state)\b/i.test(hTrim)) {
+      const lines = sec.lines;
+      let p = 0;
+      while (p < lines.length && (/^\s*-\s*\[Snapshot\]\([^)]+\)\s*$/i.test(lines[p]) || !lines[p].trim())) {
+        p += 1;
+      }
+      const body = lines.slice(p).join('\n').trim();
+      if (body && (/\[ref=[A-Za-z0-9_-]+\]/.test(body) || /^```yaml\b/i.test(body))) {
+        snapshotSectionIndex = i;
+        prefixLines = lines.slice(0, p);
+        snapshotBody = body;
+      }
+    }
+  }
+
+  if (snapshotSectionIndex === -1 && !hasAnySection && toolName === 'browser_snapshot' && text.trim()) {
+    snapshotBody = text.trim();
+  }
+
+  const lines = snapshotBody
+    ? snapshotBody
+        .replace(/^```yaml\s*\r?\n?/i, '')
+        .replace(/\r?\n?```\s*$/, '')
+        .split(/\r?\n/)
+        .map((l) => l.trimEnd())
+        .filter((l) => l.trim().length > 0)
+    : [];
+
+  return {
+    hasSnapshot: Boolean(snapshotBody),
+    url,
+    originPath: normalizeOriginPath(url),
+    title,
+    snapshotBody,
+    lines,
+    notices: notices.slice(0, 6),
+    sections,
+    snapshotSectionIndex,
+    prefixLines,
+  };
+}
+
+/**
+ * Computes an incremental post-action DOM diff between a stored baseline and a new snapshot.
+ * - `full`: always emits the full snapshot and refreshes baseline.
+ * - `diff`: emits a structured delta (`urlChanged`, `titleChanged`, `added`, `removed`, `notices`) when a baseline exists.
+ * - `auto`: emits delta when origin+path is unchanged and changed lines are `<= 60%` of baseline;
+ *   returns compact `"No visible DOM changes"` (<150 chars) when identical; falls back to full otherwise.
+ *
+ * @param {string} rawText
+ * @param {{
+ *   toolName: string | null,
+ *   diffMode?: SnapshotDiffMode,
+ *   cache: SnapshotBaselineCache,
+ *   cacheKey: string,
+ *   maxAutoChangeRatio?: number,
+ * }} options
+ * @returns {{
+ *   text: string,
+ *   mode: 'unchanged' | 'diff' | 'full' | 'none',
+ *   charsSaved: number,
+ *   delta?: { urlChanged: boolean, titleChanged: boolean, added: string[], removed: string[], notices: string[] },
+ * }}
+ */
+export function computePostActionSnapshotDiff(rawText, options) {
+  const { toolName, cache, cacheKey } = options;
+  const maxRatio = options.maxAutoChangeRatio ?? 0.6;
+  const effectiveMode = options.diffMode ?? (toolName && DIFF_CAPABLE_MUTATING_TOOLS.has(toolName) ? 'auto' : 'full');
+
+  const meta = extractSnapshotSectionsMeta(rawText, toolName);
+  if (!meta.hasSnapshot) {
+    return { text: rawText, mode: 'none', charsSaved: 0 };
+  }
+
+  const hash = hashSnapshotText(meta.lines.join('\n'));
+  const baseline = cache.get(cacheKey);
+  /** @type {SnapshotBaselineEntry} */
+  const nextEntry = {
+    url: meta.url || baseline?.url || '',
+    originPath: meta.originPath || baseline?.originPath || '',
+    title: meta.title || baseline?.title || '',
+    hash,
+    lines: meta.lines,
+    timestamp: Date.now(),
+  };
+
+  // Update baseline on every snapshot capture (full, browser_snapshot, or post-action).
+  cache.set(cacheKey, nextEntry);
+
+  if (effectiveMode === 'full' || !baseline) {
+    return { text: rawText, mode: 'full', charsSaved: 0 };
+  }
+
+  const urlChanged = Boolean(baseline.url && meta.url && baseline.url !== meta.url);
+  const originPathChanged = Boolean(baseline.originPath && meta.originPath && baseline.originPath !== meta.originPath);
+  const titleChanged = Boolean(meta.title && baseline.title !== meta.title);
+
+  // Fast-path: identical hash and unchanged URL/title -> compact response (<150 chars).
+  if (baseline.hash === hash && !urlChanged && !titleChanged) {
+    const unchangedText = 'No visible DOM changes';
+    const replaced = replaceSnapshotSectionBody(meta, unchangedText);
+    const charsSaved = Math.max(0, rawText.length - replaced.length);
+    return {
+      text: replaced,
+      mode: 'unchanged',
+      charsSaved,
+      delta: { urlChanged: false, titleChanged: false, added: [], removed: [], notices: meta.notices },
+    };
+  }
+
+  // `auto` falls back to full snapshot on cross-page navigation.
+  if (effectiveMode === 'auto' && originPathChanged) {
+    return { text: rawText, mode: 'full', charsSaved: 0 };
+  }
+
+  const parts = diffLines(`${baseline.lines.join('\n')}\n`, `${meta.lines.join('\n')}\n`);
+  /** @type {string[]} */
+  const added = [];
+  /** @type {string[]} */
+  const removed = [];
+  for (const part of parts) {
+    const pLines = part.value.split('\n').filter((l) => l.length > 0);
+    if (part.added) added.push(...pLines);
+    else if (part.removed) removed.push(...pLines);
+  }
+
+  const changeRatio = (added.length + removed.length) / Math.max(1, baseline.lines.length);
+  if (effectiveMode === 'auto' && changeRatio > maxRatio) {
+    return { text: rawText, mode: 'full', charsSaved: 0 };
+  }
+
+  const delta = {
+    urlChanged,
+    titleChanged,
+    added,
+    removed,
+    notices: meta.notices,
+  };
+  const deltaLines = [
+    `# DOM delta (urlChanged=${urlChanged}, titleChanged=${titleChanged}, +${added.length}/-${removed.length})`,
+    ...removed.map((l) => `- ${l}`),
+    ...added.map((l) => `+ ${l}`),
+    ...(meta.notices.length > 0 ? [`# notices: ${meta.notices.join(' | ')}`] : []),
+  ];
+  const replaced = replaceSnapshotSectionBody(meta, deltaLines.join('\n'));
+  const charsSaved = Math.max(0, rawText.length - replaced.length);
+  return {
+    text: replaced,
+    mode: 'diff',
+    charsSaved,
+    delta,
+  };
+}
+
+/**
+ * Replaces the snapshot section body (or returns `replacement` directly for sectionless snapshots).
+ *
+ * @param {ReturnType<typeof extractSnapshotSectionsMeta>} meta
+ * @param {string} replacement
+ * @returns {string}
+ */
+function replaceSnapshotSectionBody(meta, replacement) {
+  if (meta.snapshotSectionIndex === -1) {
+    return replacement;
+  }
+  /** @type {string[]} */
+  const out = [];
+  for (let i = 0; i < meta.sections.length; i += 1) {
+    const sec = meta.sections[i];
+    if (i === meta.snapshotSectionIndex) {
+      const prefix = meta.prefixLines.length > 0 ? `${meta.prefixLines.join('\n')}\n` : '';
+      out.push(`${sec.heading}\n${prefix}${replacement}`);
+    } else if (sec.heading) {
+      out.push(sec.lines.length > 0 ? `${sec.heading}\n${sec.lines.join('\n')}` : sec.heading);
+    } else if (sec.lines.some((l) => l.trim().length > 0)) {
+      out.push(sec.lines.join('\n'));
+    }
+  }
+  return out.join('\n');
+}
 
 const LANDMARK_ROLE_MAP = new Map([
   ['nav', 'nav'],
@@ -1303,6 +1679,10 @@ export function wrapBrowserMcpText(text, options) {
  * @property {import('./aria-resolver.js').SessionElementRefRegistry | null} [elementRefRegistry]
  * @property {boolean} [restrictToOwnedTabs]
  * @property {Set<number> | null} [ownedTabIndices]
+ * @property {SnapshotDiffMode} [diffMode]
+ * @property {SnapshotBaselineCache | null} [snapshotCache]
+ * @property {string} [snapshotCacheKey]
+ * @property {import('../shared/telemetry.js').TelemetryTracker | null} [telemetry]
  */
 
 /**
@@ -1526,6 +1906,27 @@ async function transformRpcObject(obj, ctx) {
             currentText = redacted;
             item.text = redacted;
             modified = true;
+          }
+        }
+        if (ctx.snapshotCache && ctx.snapshotCacheKey) {
+          await initSnapshotHasher();
+          const diffRes = computePostActionSnapshotDiff(currentText, {
+            toolName: ctx.toolName,
+            diffMode: ctx.diffMode,
+            cache: ctx.snapshotCache,
+            cacheKey: ctx.snapshotCacheKey,
+          });
+          if (diffRes.mode === 'diff' || diffRes.mode === 'unchanged') {
+            ctx.telemetry?.recordSnapshotDiff(diffRes.charsSaved);
+            if (diffRes.text !== currentText) {
+              currentText = diffRes.text;
+              item.text = diffRes.text;
+              modified = true;
+            }
+          } else if (diffRes.mode === 'full' && ctx.diffMode !== 'full') {
+            if (ctx.toolName && DIFF_CAPABLE_MUTATING_TOOLS.has(ctx.toolName)) {
+              ctx.telemetry?.recordSnapshotDiffMiss();
+            }
           }
         }
         if (ctx.wrapUntrusted !== false && (ctx.sessionNonce || UNTRUSTED_BROWSER_TOOLS.has(ctx.toolName ?? ''))) {
