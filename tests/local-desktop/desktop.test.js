@@ -5,6 +5,7 @@ import { describe, it, test } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import sharp from 'sharp';
+import { resolveDisplayTarget } from '../../src/local-desktop/capture-helpers.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import {
   buildCaptureOverlaySvg,
@@ -1198,3 +1199,44 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
     });
   });
 }
+
+test('Phase 3: resolveDisplayTarget resolves primary, cursor, internal, external, auto, name, and negative offsets', () => {
+  const displays = [
+    {
+      id: 'disp-0',
+      name: 'Built-in Retina eDP-1',
+      primary: true,
+      left: 0,
+      top: 0,
+      width: 1440,
+      height: 900,
+      scaleFactor: 2,
+    },
+    {
+      id: 'disp-1',
+      name: 'Dell HDMI-1',
+      primary: false,
+      left: -1920,
+      top: 0,
+      width: 1920,
+      height: 1080,
+      scaleFactor: 1,
+    },
+  ];
+  assert.equal(resolveDisplayTarget(displays, 'primary')?.displayIndex, 0);
+  assert.equal(resolveDisplayTarget(displays, 'internal')?.displayIndex, 0);
+  assert.equal(resolveDisplayTarget(displays, 'external')?.displayIndex, 1);
+  assert.equal(resolveDisplayTarget(displays, 'cursor', { x: -500, y: 200 })?.displayIndex, 1);
+  assert.equal(
+    resolveDisplayTarget(
+      displays,
+      'auto',
+      { x: 100, y: 100 },
+      { activeWindowBounds: { left: -1200, top: 100, width: 600, height: 400 } }
+    )?.displayIndex,
+    1
+  );
+  assert.equal(resolveDisplayTarget(displays, 'dell')?.displayIndex, 1);
+  assert.equal(resolveDisplayTarget(displays, undefined, null, { displayIndex: 1 })?.displayId, 'disp-1');
+  assert.equal(resolveDisplayTarget([], 'primary'), null);
+});

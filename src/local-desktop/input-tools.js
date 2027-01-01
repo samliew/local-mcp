@@ -65,7 +65,24 @@ const desktopKeyboardSchema = z.object({
     .array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd']))
     .max(4)
     .optional(),
+  x: z.number().finite().optional(),
+  y: z.number().finite().optional(),
+  coordinate_space: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
+  display_bounds: displayBoundsSchema.optional(),
+  clear_first: z.boolean().optional(),
+  submit: z.boolean().optional(),
+  input_method: z.enum(['auto', 'keystrokes', 'paste']).optional(),
+  preserve_clipboard: z.boolean().optional(),
 });
+
+const desktopWaitSchema = z
+  .object({
+    seconds: z.number().finite().min(0.1).max(30).default(1),
+    return_screenshot: z.boolean().default(true),
+    display_index: z.number().int().min(0).optional(),
+    monitor: z.string().min(1).max(64).optional(),
+  })
+  .strict();
 
 const batchStepSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -390,6 +407,14 @@ export function createDesktopInputTools(options) {
           delayMs: typeof args.delay_ms === 'number' ? args.delay_ms : undefined,
           key: typeof args.key === 'string' ? args.key : undefined,
           modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : undefined,
+          x: typeof args.x === 'number' ? args.x : undefined,
+          y: typeof args.y === 'number' ? args.y : undefined,
+          coordinateSpace: /** @type {any} */ (args.coordinate_space),
+          displayBounds: /** @type {any} */ (args.display_bounds),
+          clearFirst: args.clear_first === true,
+          submit: args.submit === true,
+          inputMethod: /** @type {any} */ (args.input_method),
+          preserveClipboard: typeof args.preserve_clipboard === 'boolean' ? args.preserve_clipboard : undefined,
           signal: ctx?.signal,
         });
       },
@@ -486,7 +511,18 @@ export function createDesktopInputTools(options) {
                   }
                   results.push({ index: i, kind: 'mouse', ok: true, result: res });
                 } else if (step.kind === 'keyboard') {
-                  const res = await batchApi.keyboard({ ...step, signal: ctx?.signal });
+                  const res = await batchApi.keyboard({
+                    ...step,
+                    delayMs: step.delay_ms ?? step.delayMs,
+                    coordinateSpace: step.coordinate_space ?? step.coordinateSpace,
+                    displayBounds: step.display_bounds ?? step.displayBounds,
+                    clearFirst: step.clear_first === true || step.clearFirst === true,
+                    submit: step.submit === true,
+                    inputMethod: step.input_method ?? step.inputMethod,
+                    preserveClipboard:
+                      typeof step.preserve_clipboard === 'boolean' ? step.preserve_clipboard : step.preserveClipboard,
+                    signal: ctx?.signal,
+                  });
                   results.push({ index: i, kind: 'keyboard', ok: true, result: res });
                 }
               } catch (err) {
@@ -668,6 +704,93 @@ export function createDesktopInputTools(options) {
             source: 'desktop-ui-tree',
           });
         }
+        return payload;
+      },
+    },
+    {
+      name: 'desktop_wait',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      readOnlyAllowed: true,
+      description:
+        'Wait for a bounded duration in ESC-interruptible slices and optionally capture a deduplicated screenshot.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: desktopWaitSchema,
+      inputSchema: zodToToolInputSchema(desktopWaitSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          waitedMs: { type: 'integer' },
+          interrupted: { type: 'boolean' },
+          reason: { type: 'string' },
+          unchanged: { type: 'boolean' },
+          screenshot: { type: 'object' },
+        },
+        required: ['ok', 'waitedMs', 'interrupted'],
+      },
+      handler: async (args, ctx) => {
+        const adapter = getAdapter();
+        const totalMs = Math.round(Math.min(30, Math.max(0.1, Number(args.seconds ?? 1))) * 1000);
+        const sliceMs = 200;
+        const startedAt = Date.now();
+        let interrupted = false;
+        /** @type {string | undefined} */
+        let reason;
+
+        while (Date.now() - startedAt < totalMs) {
+          if (ctx?.signal?.aborted) {
+            interrupted = true;
+            reason = 'aborted';
+            break;
+          }
+          try {
+            await adapter.checkEscapeKillSwitch();
+          } catch (err) {
+            interrupted = true;
+            reason = err instanceof Error ? err.message : String(err);
+            break;
+          }
+          const remaining = totalMs - (Date.now() - startedAt);
+          if (remaining <= 0) break;
+          try {
+            await sleepAbortable(Math.min(sliceMs, remaining), ctx?.signal);
+          } catch {
+            interrupted = true;
+            reason = 'aborted';
+            break;
+          }
+        }
+
+        const waitedMs = Date.now() - startedAt;
+        /** @type {Record<string, unknown>} */
+        const payload = {
+          ok: !interrupted,
+          waitedMs,
+          interrupted,
+          ...(reason ? { reason } : {}),
+        };
+
+        if (!interrupted && args.return_screenshot !== false && typeof captureScreen === 'function') {
+          try {
+            /** @type {Record<string, unknown>} */
+            const shotArgs = { skip_unchanged: true };
+            if (typeof args.display_index === 'number') shotArgs.display_index = args.display_index;
+            if (typeof args.monitor === 'string' && args.monitor) shotArgs.monitor = args.monitor;
+            const shot = await captureScreen(shotArgs, ctx);
+            if (shot && typeof shot === 'object') {
+              if (shot.__imageBlock) {
+                payload.__imageBlock = shot.__imageBlock;
+              }
+              const { __imageBlock: _omit, ...meta } = shot;
+              payload.screenshot = meta;
+              if (meta.unchanged === true) payload.unchanged = true;
+            }
+          } catch (err) {
+            payload.screenshotError = err instanceof Error ? err.message : String(err);
+          }
+        }
+
         return payload;
       },
     },

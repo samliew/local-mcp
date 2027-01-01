@@ -21,6 +21,7 @@ import {
   computeCaptureViewport,
   computeFrameHash,
   physicalToImagePoint,
+  resolveDisplayTarget,
 } from './capture-helpers.js';
 import { findMatchingUiNodes, invalidateUiTreeCache, queryOsUiTree } from './ui-tree.js';
 import {
@@ -878,6 +879,11 @@ export function createDesktopTools(providers = {}) {
         type: 'object',
         properties: {
           screen: { type: 'string', description: 'Optional display ID from screen_displays.' },
+          display_index: { type: 'integer', description: 'Optional 0-based display index.' },
+          monitor: {
+            type: 'string',
+            description: 'Semantic monitor selector (auto, primary, external, internal, cursor, or display name).',
+          },
           format: { type: 'string', enum: ['jpeg', 'png', 'webp'] },
           max_width: { type: 'number' },
           quality: { type: 'number' },
@@ -913,6 +919,8 @@ export function createDesktopTools(providers = {}) {
       },
       zodSchema: z.object({
         screen: z.string().min(1).max(64).optional(),
+        display_index: z.number().int().min(0).optional(),
+        monitor: z.string().min(1).max(64).optional(),
         format: z.enum(['jpeg', 'png', 'webp']).optional(),
         max_width: z.number().finite().min(320).max(3840).optional(),
         quality: z.number().finite().min(20).max(100).optional(),
@@ -936,6 +944,8 @@ export function createDesktopTools(providers = {}) {
           height: { type: 'integer' },
           imageWidth: { type: 'integer' },
           imageHeight: { type: 'integer' },
+          displayIndex: { type: 'integer' },
+          displayName: { type: 'string' },
           displayBounds: { type: 'object' },
           viewport: { type: 'object' },
           scaleFactor: { type: 'number' },
@@ -953,9 +963,6 @@ export function createDesktopTools(providers = {}) {
           throw new Error('Screen capture is disabled in Local Desktop settings.');
         }
         const scr = await getScreen();
-        const rawBuf = await scr.capture(
-          args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
-        );
         const fmt = args.format === 'png' ? 'png' : args.format === 'webp' ? 'webp' : 'jpeg';
         const maxWidth = Math.min(3840, Math.max(320, Number(args.max_width) || sec.maxImageWidth || 1280));
         const quality = Math.min(100, Math.max(20, Number(args.quality) || sec.imageQuality || 80));
@@ -964,31 +971,54 @@ export function createDesktopTools(providers = {}) {
         let displayBounds;
         /** @type {number | undefined} */
         let scaleFactor;
+        /** @type {number | undefined} */
+        let displayIndex;
+        /** @type {string | undefined} */
+        let displayName;
+        let resolvedScreen = args.screen;
+
         try {
           const displays = await scr.listDisplays();
           if (Array.isArray(displays) && displays.length > 0) {
-            const matched =
+            let cursorPos = null;
+            const getCursor = providers.getCursorPosition ?? (() => ctx.inputAdapter?.getCursorPosition?.());
+            if ((args.monitor === 'cursor' || args.monitor === 'auto') && typeof getCursor === 'function') {
+              try {
+                cursorPos = await getCursor();
+              } catch {
+                cursorPos = null;
+              }
+            }
+            const target =
               args.screen !== undefined
-                ? (displays.find((d) => String(/** @type {any} */ (d)?.id ?? '') === String(args.screen)) ??
-                  displays[0])
-                : displays[0];
-            const m = /** @type {Record<string, unknown>} */ (matched || {});
-            const dw = Number(m.width ?? 0);
-            const dh = Number(m.height ?? 0);
-            if (dw > 0 && dh > 0) {
-              displayBounds = {
-                left: Number(m.left ?? m.x ?? 0) || 0,
-                top: Number(m.top ?? m.y ?? 0) || 0,
-                width: dw,
-                height: dh,
-              };
-              const sf = Number(m.dpiScale ?? m.scaleFactor ?? 1);
-              if (Number.isFinite(sf) && sf > 0) scaleFactor = sf;
+                ? resolveDisplayTarget(/** @type {any[]} */ (displays), String(args.screen), cursorPos)
+                : resolveDisplayTarget(
+                    /** @type {any[]} */ (displays),
+                    typeof args.monitor === 'string' ? args.monitor : undefined,
+                    cursorPos,
+                    { displayIndex: typeof args.display_index === 'number' ? args.display_index : undefined }
+                  );
+            if (target) {
+              displayIndex = target.displayIndex;
+              displayName = target.displayName;
+              displayBounds = target.bounds;
+              scaleFactor = target.scaleFactor;
+              if (
+                resolvedScreen === undefined &&
+                (args.monitor !== undefined || args.display_index !== undefined) &&
+                target.displayId !== undefined
+              ) {
+                resolvedScreen = target.displayId;
+              }
             }
           }
         } catch {
           // Optional display bounds enrichment; never fail screen_capture.
         }
+
+        const rawBuf = await scr.capture(
+          resolvedScreen !== undefined ? { screen: resolvedScreen, format: 'png' } : { format: 'png' }
+        );
 
         const rawMeta = await (await loadSharp())(rawBuf).metadata();
         const rawWidth = Math.max(1, Number(rawMeta.width) || 1);
@@ -1056,6 +1086,8 @@ export function createDesktopTools(providers = {}) {
             height: prevFrame.height,
             imageWidth: prevFrame.width,
             imageHeight: prevFrame.height,
+            ...(displayIndex !== undefined ? { displayIndex } : {}),
+            ...(displayName !== undefined ? { displayName } : {}),
             ...(displayBounds ? { displayBounds } : {}),
             viewport,
             ...(scaleFactor !== undefined ? { scaleFactor } : {}),

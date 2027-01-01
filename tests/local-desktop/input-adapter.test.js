@@ -962,4 +962,91 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     escDown = true;
     await assert.rejects(() => adapter._checkTakeover(200, 200), /USER_ESCAPED/);
   });
+
+  it('supports compound click-and-type, clear_first, submit, terminal Ctrl+Shift+V paste, and clipboard restore in finally', async () => {
+    /** @type {string[]} */
+    const ops = [];
+    let clipVal = 'original-clipboard';
+    const backend = {
+      name: 'mock-paste',
+      async getCursorPosition() {
+        return { x: 10, y: 10, virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 } };
+      },
+      async mouseMove(/** @type {number} */ x, /** @type {number} */ y) {
+        ops.push(`move:${x},${y}`);
+      },
+      async mouseButton(/** @type {string} */ b, /** @type {string} */ p) {
+        ops.push(`btn:${b}:${p}`);
+      },
+      async mouseScroll() {},
+      async keyboardKey(/** @type {string} */ k, /** @type {string} */ p) {
+        ops.push(`key:${k}:${p}`);
+      },
+      async keyboardType(/** @type {string} */ txt) {
+        ops.push(`type:${txt}`);
+      },
+      async isEscapeKeyDown() {
+        return false;
+      },
+    };
+
+    // Windows terminal -> Ctrl+Shift+V + clipboard restored
+    const winAdapter = new DesktopInputAdapter({
+      platform: 'win32',
+      backend,
+      pasteSettleMs: 5,
+      clipboard: {
+        readText: async () => clipVal,
+        writeText: async (v) => {
+          ops.push(`clip:${v}`);
+          clipVal = v;
+        },
+      },
+      getActiveWindow: async () => ({ processName: 'WindowsTerminal.exe', title: 'PowerShell' }),
+    });
+
+    const res = await winAdapter.keyboard({
+      action: 'type',
+      x: 200,
+      y: 300,
+      clearFirst: true,
+      submit: true,
+      inputMethod: 'auto',
+      preserveClipboard: true,
+      text: '你好世界 — Unicode payload exceeding paste threshold!',
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.methodUsed, 'paste');
+    assert.equal(res.cleared, true);
+    assert.equal(res.submitted, true);
+    assert.equal(clipVal, 'original-clipboard', 'clipboard must be restored in finally');
+    assert.ok(ops.includes('move:200,300'));
+    assert.ok(ops.includes('key:ctrl:down'));
+    assert.ok(ops.includes('key:shift:down'));
+    assert.ok(ops.includes('key:v:down'));
+    assert.ok(ops.includes('key:enter:down'));
+
+    // macOS -> Cmd+V
+    ops.length = 0;
+    const macAdapter = new DesktopInputAdapter({
+      platform: 'darwin',
+      backend,
+      pasteSettleMs: 0,
+      clipboard: {
+        readText: async () => 'mac-prev',
+        writeText: async (v) => {
+          ops.push(`clip:${v}`);
+        },
+      },
+      getActiveWindow: async () => ({ processName: 'Safari', title: 'Docs' }),
+    });
+    const macRes = await macAdapter.keyboard({
+      action: 'type',
+      inputMethod: 'paste',
+      text: 'hello',
+    });
+    assert.equal(macRes.methodUsed, 'paste');
+    assert.ok(ops.includes('key:cmd:down'));
+    assert.ok(ops.includes('clip:mac-prev'));
+  });
 });

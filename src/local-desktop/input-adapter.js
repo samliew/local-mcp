@@ -10,6 +10,43 @@ export const DEFAULT_MAX_ACTIONS_PER_MINUTE = 300;
 export const DEFAULT_CODRIVE_RESUME_IDLE_SECS = 15;
 export const DEFAULT_CODRIVE_MAX_PAUSE_SECS = 60;
 export const DEFAULT_CODRIVE_POLL_MS = 250;
+export const DEFAULT_PASTE_SETTLE_MS = 120;
+export const AUTO_PASTE_LENGTH_THRESHOLD = 40;
+export const TERMINAL_PROCESS_ALLOWLIST = new Set([
+  'windowsterminal',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'mintty',
+  'alacritty',
+  'kitty',
+  'wezterm',
+  'konsole',
+  'gnome-terminal',
+  'xterm',
+  'tilix',
+  'iterm2',
+  'terminal',
+]);
+
+/**
+ * Checks whether an active window metadata object matches a known terminal emulator.
+ *
+ * @param {{ processName?: string, title?: string } | null | undefined} win
+ * @returns {boolean}
+ */
+export function isTerminalActiveWindow(win) {
+  if (!win || typeof win !== 'object') return false;
+  const rawProc = String(win.processName ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.exe$/i, '');
+  if (rawProc && TERMINAL_PROCESS_ALLOWLIST.has(rawProc)) return true;
+  for (const name of TERMINAL_PROCESS_ALLOWLIST) {
+    if (rawProc && (rawProc === name || rawProc.includes(name))) return true;
+  }
+  return false;
+}
 export const MAX_SCROLL_NOTCHES = 20;
 export const MAX_TYPE_CHARS = 2_000;
 export const MAX_TYPE_DELAY_MS = 100;
@@ -264,6 +301,9 @@ export class DesktopInputAdapter {
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   takeoverDeadbandPx?: number,
    *   dragStepDelayMs?: number,
+   *   pasteSettleMs?: number,
+   *   clipboard?: { readText: () => Promise<string>, writeText: (text: string) => Promise<void> } | null,
+   *   getActiveWindow?: (() => Promise<{ processName?: string, title?: string } | null>) | null,
    * }} [options]
    */
   constructor(options = {}) {
@@ -271,6 +311,9 @@ export class DesktopInputAdapter {
     this._elevatedHelper = options.elevatedHelper ?? null;
     this._takeoverDeadbandPx = options.takeoverDeadbandPx ?? TAKEOVER_DEADBAND_PX;
     this._dragStepDelayMs = options.dragStepDelayMs ?? 12;
+    this._pasteSettleMs = options.pasteSettleMs ?? DEFAULT_PASTE_SETTLE_MS;
+    this._clipboard = options.clipboard ?? null;
+    this._getActiveWindow = options.getActiveWindow ?? null;
 
     if (options.backend) {
       this._backend = options.backend;
@@ -311,6 +354,17 @@ export class DesktopInputAdapter {
     };
     /** @type {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean, setState?: (state: 'idle' | 'active' | 'paused' | 'aborted' | 'done', details?: Record<string, unknown>) => void } | null} */
     this._hudController = null;
+  }
+
+  /**
+   * @param {{
+   *   clipboard?: { readText: () => Promise<string>, writeText: (text: string) => Promise<void> } | null,
+   *   getActiveWindow?: (() => Promise<{ processName?: string, title?: string } | null>) | null,
+   * }} helpers
+   */
+  setPasteHelpers(helpers) {
+    if (helpers.clipboard !== undefined) this._clipboard = helpers.clipboard;
+    if (helpers.getActiveWindow !== undefined) this._getActiveWindow = helpers.getActiveWindow;
   }
 
   /** @param {import('./capture-helpers.js').CaptureViewport | null} viewport */
@@ -885,6 +939,14 @@ export class DesktopInputAdapter {
    *   delayMs?: number,
    *   key?: string,
    *   modifiers?: string[],
+   *   x?: number,
+   *   y?: number,
+   *   coordinateSpace?: 'screen' | 'display' | 'normalized' | 'normalized_1000' | 'image',
+   *   displayBounds?: { left: number, top: number, width: number, height: number },
+   *   clearFirst?: boolean,
+   *   submit?: boolean,
+   *   inputMethod?: 'auto' | 'keystrokes' | 'paste',
+   *   preserveClipboard?: boolean,
    *   allowElevated?: boolean,
    *   signal?: AbortSignal,
    * }} params
@@ -927,9 +989,113 @@ export class DesktopInputAdapter {
         if (text.length > MAX_TYPE_CHARS) {
           throw new Error(`Text exceeds maximum length of ${MAX_TYPE_CHARS} characters.`);
         }
-        const delayMs = Math.max(0, Math.min(MAX_TYPE_DELAY_MS, Number(params.delayMs ?? DEFAULT_TYPE_DELAY_MS)));
-        await this._dispatchType(text, delayMs, localAc.signal);
-        return { ok: true, action: 'type', charCount: text.length, elevated: this.isElevated };
+        // Optional click-before-type targeting
+        if (typeof params.x === 'number' && typeof params.y === 'number') {
+          await this._mouseUnlocked({
+            action: 'click',
+            x: params.x,
+            y: params.y,
+            button: 'left',
+            coordinateSpace: params.coordinateSpace ?? 'screen',
+            displayBounds: params.displayBounds,
+            signal: localAc.signal,
+          });
+        }
+        // Optional select-all + backspace clear
+        if (params.clearFirst) {
+          await this.checkEscapeKillSwitch();
+          const selectMod = this._platform === 'darwin' ? 'cmd' : 'ctrl';
+          await this._dispatchKey(selectMod, 'down');
+          this._heldKeys.add(selectMod);
+          await this._dispatchKey('a', 'down');
+          await this._dispatchKey('a', 'up');
+          await this._dispatchKey(selectMod, 'up');
+          this._heldKeys.delete(selectMod);
+          await this._dispatchKey('backspace', 'down');
+          await this._dispatchKey('backspace', 'up');
+        }
+
+        const requestedMethod = params.inputMethod ?? 'keystrokes';
+        const wantsPaste =
+          requestedMethod === 'paste' ||
+          (requestedMethod === 'auto' && (text.length > AUTO_PASTE_LENGTH_THRESHOLD || /[^\x20-\x7E]/.test(text)));
+
+        let methodUsed = 'keystrokes';
+        if (wantsPaste && !this._clipboard) {
+          if (requestedMethod === 'paste') {
+            throw new Error('CLIPBOARD_UNAVAILABLE: Paste input method requires a clipboard provider.');
+          }
+        }
+
+        if (wantsPaste && this._clipboard) {
+          methodUsed = 'paste';
+          const preserveClipboard = params.preserveClipboard !== false;
+          /** @type {string | null} */
+          let previousClipboard = null;
+          let hadPrevious = false;
+          if (preserveClipboard) {
+            try {
+              previousClipboard = await this._clipboard.readText();
+              hadPrevious = true;
+            } catch {
+              hadPrevious = false;
+            }
+          }
+          await this._clipboard.writeText(text);
+          try {
+            await this.checkEscapeKillSwitch();
+            let activeWin = null;
+            if (typeof this._getActiveWindow === 'function') {
+              try {
+                activeWin = await this._getActiveWindow();
+              } catch {
+                activeWin = null;
+              }
+            }
+            const pasteMods =
+              this._platform === 'darwin' ? ['cmd'] : isTerminalActiveWindow(activeWin) ? ['ctrl', 'shift'] : ['ctrl'];
+            for (const mod of pasteMods) {
+              await this._dispatchKey(mod, 'down');
+              this._heldKeys.add(mod);
+            }
+            await this._dispatchKey('v', 'down');
+            await this._dispatchKey('v', 'up');
+            for (let i = pasteMods.length - 1; i >= 0; i -= 1) {
+              await this._dispatchKey(pasteMods[i], 'up');
+              this._heldKeys.delete(pasteMods[i]);
+            }
+            if (this._pasteSettleMs > 0) {
+              await sleepAbortable(this._pasteSettleMs, localAc.signal);
+            }
+          } finally {
+            if (preserveClipboard && hadPrevious && previousClipboard !== null) {
+              try {
+                await this._clipboard.writeText(previousClipboard);
+              } catch {
+                // Best-effort clipboard restore; never throw over a completed paste.
+              }
+            }
+          }
+        } else {
+          const delayMs = Math.max(0, Math.min(MAX_TYPE_DELAY_MS, Number(params.delayMs ?? DEFAULT_TYPE_DELAY_MS)));
+          await this._dispatchType(text, delayMs, localAc.signal);
+        }
+
+        if (params.submit) {
+          await this.checkEscapeKillSwitch();
+          await this._dispatchKey('enter', 'down');
+          await this._dispatchKey('enter', 'up');
+        }
+
+        return {
+          ok: true,
+          action: 'type',
+          charCount: text.length,
+          methodUsed,
+          cleared: Boolean(params.clearFirst),
+          submitted: Boolean(params.submit),
+          elevated: this.isElevated,
+        };
       }
 
       if (params.action === 'hotkey') {

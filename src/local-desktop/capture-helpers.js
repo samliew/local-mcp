@@ -234,3 +234,133 @@ export function buildCaptureOverlaySvg(opts) {
   parts.push('</svg>');
   return Buffer.from(parts.join(''), 'utf8');
 }
+
+const INTERNAL_DISPLAY_RE = /\b(edp|lvds|built-?in|internal|laptop|retina|lcd)\b/i;
+const EXTERNAL_DISPLAY_RE = /\b(hdmi|dp|displayport|usb-?c|dvi|vga|thunderbolt|external)\b/i;
+
+/**
+ * Resolves a semantic monitor selector (`'auto'`, `'primary'`, `'external'`, `'internal'`, `'cursor'`,
+ * or an exact/substring display name/id) or numeric `displayIndex` against a display list.
+ *
+ * @param {Array<Record<string, unknown>>} displays
+ * @param {string | undefined} selector
+ * @param {{ x: number, y: number } | null} [cursorPos]
+ * @param {{ displayIndex?: number, activeWindowBounds?: CaptureRegion | null }} [opts]
+ * @returns {{
+ *   displayIndex: number,
+ *   displayId: string | undefined,
+ *   displayName: string,
+ *   bounds: CaptureRegion | undefined,
+ *   scaleFactor: number | undefined,
+ * } | null}
+ */
+export function resolveDisplayTarget(displays, selector, cursorPos = null, opts = {}) {
+  if (!Array.isArray(displays) || displays.length === 0) return null;
+
+  const toMeta = (/** @type {number} */ idx) => {
+    const d = /** @type {Record<string, unknown>} */ (displays[idx] || {});
+    const w = Number(d.width ?? 0);
+    const h = Number(d.height ?? 0);
+    const bounds =
+      w > 0 && h > 0
+        ? {
+            left: Number(d.left ?? d.x ?? 0) || 0,
+            top: Number(d.top ?? d.y ?? 0) || 0,
+            width: w,
+            height: h,
+          }
+        : undefined;
+    const sf = Number(d.dpiScale ?? d.scaleFactor ?? 1);
+    return {
+      displayIndex: idx,
+      displayId: d.id !== undefined ? String(d.id) : undefined,
+      displayName: String(d.name ?? d.label ?? d.id ?? `display-${idx}`),
+      bounds,
+      scaleFactor: Number.isFinite(sf) && sf > 0 ? sf : undefined,
+    };
+  };
+
+  const findContainingPoint = (/** @type {number} */ px, /** @type {number} */ py) => {
+    for (let i = 0; i < displays.length; i += 1) {
+      const m = toMeta(i);
+      if (
+        m.bounds &&
+        px >= m.bounds.left &&
+        px < m.bounds.left + m.bounds.width &&
+        py >= m.bounds.top &&
+        py < m.bounds.top + m.bounds.height
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  const findPrimaryIdx = () => {
+    const idx = displays.findIndex((d) => d?.primary === true || d?.isPrimary === true);
+    return idx >= 0 ? idx : 0;
+  };
+
+  if (typeof opts.displayIndex === 'number' && Number.isInteger(opts.displayIndex)) {
+    const clamped = Math.max(0, Math.min(displays.length - 1, opts.displayIndex));
+    return toMeta(clamped);
+  }
+
+  const raw = typeof selector === 'string' ? selector.trim() : '';
+  const lower = raw.toLowerCase();
+  if (!lower || lower === 'primary') {
+    return toMeta(findPrimaryIdx());
+  }
+
+  if (lower === 'cursor') {
+    if (cursorPos && Number.isFinite(cursorPos.x) && Number.isFinite(cursorPos.y)) {
+      const hit = findContainingPoint(cursorPos.x, cursorPos.y);
+      if (hit >= 0) return toMeta(hit);
+    }
+    return toMeta(findPrimaryIdx());
+  }
+
+  if (lower === 'auto') {
+    const aw = opts.activeWindowBounds;
+    if (aw && aw.width > 0 && aw.height > 0) {
+      const hit = findContainingPoint(aw.left + aw.width / 2, aw.top + aw.height / 2);
+      if (hit >= 0) return toMeta(hit);
+    }
+    if (cursorPos && Number.isFinite(cursorPos.x) && Number.isFinite(cursorPos.y)) {
+      const hit = findContainingPoint(cursorPos.x, cursorPos.y);
+      if (hit >= 0) return toMeta(hit);
+    }
+    return toMeta(findPrimaryIdx());
+  }
+
+  if (lower === 'internal') {
+    const byName = displays.findIndex((d) => INTERNAL_DISPLAY_RE.test(String(d?.name ?? d?.label ?? d?.id ?? '')));
+    if (byName >= 0) return toMeta(byName);
+    return toMeta(findPrimaryIdx());
+  }
+
+  if (lower === 'external') {
+    const byName = displays.findIndex((d) => EXTERNAL_DISPLAY_RE.test(String(d?.name ?? d?.label ?? d?.id ?? '')));
+    if (byName >= 0) return toMeta(byName);
+    const primaryIdx = findPrimaryIdx();
+    const nonPrimary = displays.findIndex((_d, i) => i !== primaryIdx);
+    if (nonPrimary >= 0) return toMeta(nonPrimary);
+    return toMeta(primaryIdx);
+  }
+
+  const exactIdx = displays.findIndex((d) => {
+    const n = String(d?.name ?? '').toLowerCase();
+    const id = String(d?.id ?? '').toLowerCase();
+    return n === lower || id === lower;
+  });
+  if (exactIdx >= 0) return toMeta(exactIdx);
+
+  const subIdx = displays.findIndex((d) => {
+    const n = String(d?.name ?? d?.label ?? '').toLowerCase();
+    const id = String(d?.id ?? '').toLowerCase();
+    return n.includes(lower) || id.includes(lower);
+  });
+  if (subIdx >= 0) return toMeta(subIdx);
+
+  return toMeta(findPrimaryIdx());
+}

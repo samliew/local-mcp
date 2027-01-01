@@ -670,4 +670,43 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.equal(approvals[0].args.value, undefined, 'approval preview must not expose plaintext value');
     assert.match(String(approvals[0].args.warning), /PASSWORD\/SECURE FIELD/);
   });
+
+  it('supports desktop_wait with ESC interruption and deduplicated screenshot capture', async () => {
+    let escDown = false;
+    const mock = createMockBackend();
+    const adapter = new DesktopInputAdapter({
+      backend: {
+        ...mock.backend,
+        isEscapeKeyDown: async () => escDown,
+      },
+    });
+    const tools = createDesktopInputTools({
+      getAdapter: () => adapter,
+      captureScreen: async () => ({
+        width: 1280,
+        height: 720,
+        format: 'jpeg',
+        bytes: 0,
+        unchanged: true,
+      }),
+    });
+    const waitTool = tools.find((t) => t.name === 'desktop_wait');
+    assert.ok(waitTool);
+    assert.equal(waitTool.readOnlyAllowed, true);
+
+    const okRes = /** @type {Record<string, any>} */ (
+      await waitTool.handler({ seconds: 0.1, return_screenshot: true, monitor: 'primary' }, {})
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.interrupted, false);
+    assert.equal(okRes.unchanged, true);
+
+    escDown = true;
+    const escRes = /** @type {Record<string, any>} */ (
+      await waitTool.handler({ seconds: 0.5, return_screenshot: true }, {})
+    );
+    assert.equal(escRes.ok, false);
+    assert.equal(escRes.interrupted, true);
+    assert.match(String(escRes.reason), /USER_ESCAPED/);
+  });
 });
