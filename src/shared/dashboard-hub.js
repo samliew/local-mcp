@@ -234,6 +234,7 @@ export function renderDeveloperHubView(state) {
         id="hub-tab-api"
         class="hub-tab${activeTab === 'api' ? ' active' : ''}"
         data-hub-tab="api"
+        data-advanced-only="true"
         aria-selected="${activeTab === 'api' ? 'true' : 'false'}"
         aria-controls="hub-panel-api"
         tabindex="${activeTab === 'api' ? '0' : '-1'}"
@@ -244,6 +245,7 @@ export function renderDeveloperHubView(state) {
         id="hub-tab-playground"
         class="hub-tab${activeTab === 'playground' ? ' active' : ''}"
         data-hub-tab="playground"
+        data-advanced-only="true"
         aria-selected="${activeTab === 'playground' ? 'true' : 'false'}"
         aria-controls="hub-panel-playground"
         tabindex="${activeTab === 'playground' ? '0' : '-1'}"
@@ -304,6 +306,10 @@ export function renderDeveloperHubView(state) {
       role="tabpanel"
       aria-labelledby="hub-tab-api"
     >
+      <div class="hub-advanced-notice" role="status">
+        <span>API Reference is an Advanced Mode tab. Enable Advanced Mode to keep it visible in the tab bar.</span>
+        <button type="button" class="btn btn-sm primary" data-action="enable-advanced-mode">Enable Advanced Mode</button>
+      </div>
       ${apiParts.bodyHtml}
     </div>
 
@@ -313,6 +319,10 @@ export function renderDeveloperHubView(state) {
       role="tabpanel"
       aria-labelledby="hub-tab-playground"
     >
+      <div class="hub-advanced-notice" role="status">
+        <span>Tool Playground is an Advanced Mode tab. Enable Advanced Mode to keep it visible in the tab bar.</span>
+        <button type="button" class="btn btn-sm primary" data-action="enable-advanced-mode">Enable Advanced Mode</button>
+      </div>
       ${playgroundParts.bodyHtml}
     </div>
 
@@ -505,16 +515,18 @@ export function renderDeveloperHubView(state) {
       activateTab(btn.getAttribute('data-hub-tab') || 'docs', true);
     });
     btn.addEventListener('keydown', (ev) => {
-      const idx = tabs.indexOf(btn);
-      if (idx < 0) return;
+      const isAdv = document.documentElement.dataset.advanced === 'true';
+      const visibleTabs = tabs.filter((t) => isAdv || t.getAttribute('data-advanced-only') !== 'true');
+      const idx = visibleTabs.indexOf(btn);
+      if (idx < 0 || visibleTabs.length === 0) return;
       let nextIdx = -1;
-      if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
-      else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % visibleTabs.length;
+      else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
       else if (ev.key === 'Home') nextIdx = 0;
-      else if (ev.key === 'End') nextIdx = tabs.length - 1;
+      else if (ev.key === 'End') nextIdx = visibleTabs.length - 1;
       if (nextIdx >= 0) {
         ev.preventDefault();
-        const nextBtn = tabs[nextIdx];
+        const nextBtn = visibleTabs[nextIdx];
         if (nextBtn instanceof HTMLElement) {
           nextBtn.focus();
           activateTab(nextBtn.getAttribute('data-hub-tab') || 'docs', true);

@@ -563,6 +563,14 @@
       renderOAuthClients(st.oauthClients);
     }
     if (st.settings && typeof st.settings === 'object') {
+      const advEl = document.getElementById('set-dashboard-advanced-mode');
+      if (
+        advEl instanceof HTMLInputElement &&
+        document.activeElement !== advEl &&
+        typeof st.settings.dashboardAdvancedMode === 'boolean'
+      ) {
+        advEl.checked = st.settings.dashboardAdvancedMode;
+      }
       const nEl = document.getElementById('set-shared-notify');
       if (nEl instanceof HTMLInputElement && document.activeElement !== nEl)
         nEl.checked = st.settings.notifyEnabled !== false;
@@ -1323,6 +1331,11 @@
         await window.lmcpPostJson('/api/tunnel/provider', { provider: el.value });
         window.showToast('Tunnel switched to ' + el.value);
         await refreshSharedView();
+      } else if (el.id === 'set-dashboard-advanced-mode' && el instanceof HTMLInputElement) {
+        const next = el.checked;
+        if (typeof window.lmcpSetAdvancedMode === 'function') {
+          await window.lmcpSetAdvancedMode(next, { persist: true, toast: true });
+        }
       } else if (el.id === 'set-startup' && el instanceof HTMLInputElement) {
         const next = el.checked;
         const prevDisabled = el.disabled;
@@ -2093,6 +2106,13 @@
 
   window.addEventListener('lmcp:reconnected', () => {
     void refreshSharedView();
+  });
+
+  window.addEventListener('lmcp:advanced-mode-changed', (ev) => {
+    const advEl = document.getElementById('set-dashboard-advanced-mode');
+    if (advEl instanceof HTMLInputElement && ev && ev.detail && typeof ev.detail.enabled === 'boolean') {
+      advEl.checked = ev.detail.enabled;
+    }
   });
 
   window.addEventListener('lmcp:state', (ev) => {

@@ -81,6 +81,7 @@ export function renderSharedDashboardView(state) {
   const notifyEnabled = state.settings?.notifyEnabled !== false;
   const trayEnabled = state.settings?.trayEnabled !== false;
   const autoOpenDashboard = Boolean(state.settings?.autoOpenDashboard);
+  const dashboardAdvancedMode = Boolean(state.settings?.dashboardAdvancedMode);
   const dashboardLanEnabled = Boolean(state.settings?.dashboardLanEnabled);
   const dashboardLanAllowlist = state.settings?.dashboardLanAllowlist ?? '';
   const dashboardLanUrls = Array.isArray(state.dashboardLanUrls) ? state.dashboardLanUrls : [];
@@ -390,12 +391,12 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" aria-pressed="${tunnelOnline ? 'true' : 'false'}" aria-label="${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
                   ${ICONS.shield}<span>${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}</span>
                 </button>
-                <button type="button" class="btn" id="btn-regenerate-tunnel" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
+                <button type="button" class="btn" id="btn-regenerate-tunnel" data-advanced-only="true" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
                   ${ICONS.refresh}<span class="btn-label-hide-sm">Regenerate</span>
                 </button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card" data-advanced-only="true">
               <h2>Master Controls</h2>
               <div class="controls">
                 <button type="button" class="btn danger" id="btn-restart-daemon" data-action="restart-daemon" data-tooltip="Rebuild assets and restart Local MCP in the background.">
@@ -415,7 +416,7 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn btn-danger-hover" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart All</span></button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card" data-advanced-only="true">
               <h2>Task Agent</h2>
               <div class="metric" id="agent-status">—</div>
               <div class="meta" id="agent-meta">Scanning local &amp; cloud AI providers...</div>
@@ -456,6 +457,13 @@ export function renderSharedDashboardView(state) {
           <div class="settings-grid">
             <div class="field">
               <div class="toggle-list">
+                <div class="toggle-field" id="advanced-mode-toggle-field">
+                  <label class="toggle-row" for="set-dashboard-advanced-mode">
+                    <span class="toggle-title">Advanced Mode</span>
+                    <span class="switch"><input id="set-dashboard-advanced-mode" type="checkbox" role="switch"${dashboardAdvancedMode ? ' checked' : ''} /><span class="slider"></span></span>
+                  </label>
+                  <div class="field-desc">Show power-user sections, telemetry charts, audit logs, per-tool toggles, and developer tabs across the dashboard.</div>
+                </div>
                 <div class="toggle-field" id="startup-toggle-field">
                   <label class="toggle-row" for="set-startup">
                     <span class="toggle-title">Launch at Windows Startup</span>
@@ -465,7 +473,7 @@ export function renderSharedDashboardView(state) {
                 </div>${
                   isWindows
                     ? `
-                <div class="toggle-field danger-state" id="elevated-task-field">
+                <div class="toggle-field danger-state" id="elevated-task-field" data-advanced-only="true">
                   <div class="toggle-row">
                     <span class="toggle-title">Prompt-Free Elevated Worker Task</span>
                     <span class="pill${elevatedTaskInstalled ? ' ok' : ''}" id="elevated-task-status" data-tooltip="${elevatedTaskInstalled ? 'Scheduled Task is installed for prompt-free elevated runs.' : 'No elevated worker Scheduled Task is installed on this machine.'}">${elevatedTaskInstalled ? 'INSTALLED' : 'NOT INSTALLED'}</span>
@@ -513,12 +521,12 @@ export function renderSharedDashboardView(state) {
                 </div>
               </div>
             </div>
-            <div class="field">
+            <div class="field" data-advanced-only="true">
               <label for="set-shared-retention">Audit Log Retention (Days)</label>
               <input id="set-shared-retention" type="number" min="1" max="365" data-shared-setting="auditRetentionDays" value="${escapeHtml(String(auditRetentionDays))}" />
               <div class="field-desc mt-6">Daily JSONL audit log files older than this many days are automatically pruned (1–365).</div>
             </div>
-            <div class="field">
+            <div class="field" data-advanced-only="true">
               <div class="toggle-list">
                 <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-shared-lan">
@@ -530,14 +538,14 @@ export function renderSharedDashboardView(state) {
                 </div>
               </div>
             </div>
-            <div class="field">
+            <div class="field" data-advanced-only="true">
               <label for="set-shared-lan-allowlist">Allowed Local Network IPs (Optional)</label>
               <input id="set-shared-lan-allowlist" type="text" placeholder="192.168.4.0/24, 192.168.4.50" data-shared-setting="dashboardLanAllowlist" value="${escapeHtml(dashboardLanAllowlist)}" />
               <div class="field-desc mt-6">Comma-separated IP addresses or ranges allowed when local network access is ON. Leave blank to allow all private network devices. This computer is always allowed.</div>
             </div>
           </div>
 
-          <div class="subpanel mt-14" id="sec-shared-webhooks">
+          <div class="subpanel mt-14" id="sec-shared-webhooks" data-advanced-only="true">
             <div class="subpanel-title">Alert Webhooks (ntfy / Discord / Telegram / Generic)</div>
             <div class="toggle-list mt-6">
               <div class="toggle-field">
@@ -573,7 +581,7 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
-    <div class="card section" id="sec-shared-providers">
+    <div class="card section" id="sec-shared-providers" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-shared-providers"${secOpen('sec-shared-providers')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>AI Providers</span>
@@ -664,7 +672,7 @@ export function renderSharedDashboardView(state) {
           </div>`,
     })}
 
-    <div class="card section" id="sec-oauth-clients">
+    <div class="card section" id="sec-oauth-clients" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-oauth-clients"${secOpen('sec-oauth-clients')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span><span>OAuth Clients (<span id="oauth-clients-count">${state.oauthClients.length}</span>)</span></span>
@@ -675,7 +683,7 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
-    <div class="card section" id="sec-keyring">
+    <div class="card section" id="sec-keyring" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-keyring"${secOpen('sec-keyring')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Master Keyring</span>
@@ -728,7 +736,7 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
-    <div class="card section" id="sec-shared-telemetry">
+    <div class="card section" id="sec-shared-telemetry" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-shared-telemetry"${secOpen('sec-shared-telemetry')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Telemetry &amp; Tool Rollups</span>
@@ -793,7 +801,7 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
-    <div class="card section" id="sec-shared-audit">
+    <div class="card section" id="sec-shared-audit" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-shared-audit"${secOpen('sec-shared-audit')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
@@ -831,7 +839,7 @@ export function renderSharedDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-settings-io" class="card section">
+    <div id="sec-settings-io" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-settings-io"${secOpen('sec-settings-io')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Export / Import Settings</span>
