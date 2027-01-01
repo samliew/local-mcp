@@ -26,6 +26,7 @@ GH_TOKEN="<pat>" python3 .agents/skills/github-ci-triage/scripts/gh-api-push.py 
 
 - Always pass `User-Agent: Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)` on custom API calls.
 - Exclude gitignored build artefacts (e.g. `src/shared/css/dist/common.css`). Include git-tracked rebuilt `src/*/mcp-app/*.html` bundles when `mcp-app/` changes.
+- **Replaying multiple local commits:** Iterate `git rev-list --reverse <base>..HEAD`, inspect each commit's `git diff-tree --no-commit-id --name-status -r <sha>` (handling `R`/`C` as delete old + add new and `D` as `sha: None`), read file bytes via `git show <sha>:<path>`, chain `base_sha`/`base_tree` per commit, then `PATCH git/refs/heads/<branch>` once at the end.
 
 ## CI Triage Steps
 

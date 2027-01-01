@@ -395,7 +395,7 @@ export function renderSharedDashboardView(state) {
                 <button type="button" class="btn ${tunnelOnline ? 'btn-danger-hover' : 'primary'}" id="btn-funnel" data-action="toggle-funnel" data-enabled="${tunnelOnline ? 'false' : 'true'}" aria-pressed="${tunnelOnline ? 'true' : 'false'}" aria-label="${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}" data-tooltip="Enable or disable public internet exposure via Tailscale Funnel.">
                   ${ICONS.shield}<span>${tunnelOnline ? 'Disable Public Access' : 'Enable Public Access'}</span>
                 </button>
-                <button type="button" class="btn" id="btn-regenerate-tunnel" data-advanced-only="true" data-action="regenerate-tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
+                <button type="button" class="btn" id="btn-regenerate-tunnel" data-advanced-only="true" data-action="regenerate-tunnel" aria-label="Regenerate Quick Tunnel"${isQuickTunnel && tunnelOnline ? '' : ' hidden'} data-tooltip="Stop the current Quick Tunnel and issue a new trycloudflare.com URL.">
                   ${ICONS.refresh}<span class="btn-label-hide-sm">Regenerate</span>
                 </button>
               </div>
@@ -416,8 +416,8 @@ export function renderSharedDashboardView(state) {
               <div class="metric" id="overview-services-count">${activeServicesCount} / ${state.services.length}</div>
               <div class="meta" id="overview-services-meta">${enabledServicesCount} enabled</div>
               <div class="controls">
-                <button type="button" class="btn" data-action="restart-all" data-mode="quick" data-tooltip="Reload all enabled MCP services without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload All</span></button>
-                <button type="button" class="btn btn-danger-hover" data-action="restart-all" data-mode="full" data-tooltip="Fully stop and restart all enabled MCP service processes.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart All</span></button>
+                <button type="button" class="btn" data-action="restart-all" data-mode="quick" aria-label="Reload All Services" data-tooltip="Reload all enabled MCP services without restarting the daemon.">${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload All</span></button>
+                <button type="button" class="btn btn-danger-hover" data-action="restart-all" data-mode="full" aria-label="Restart All Services" data-tooltip="Fully stop and restart all enabled MCP service processes.">${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart All</span></button>
               </div>
             </div>
             <div class="card overview-card" data-advanced-only="true">

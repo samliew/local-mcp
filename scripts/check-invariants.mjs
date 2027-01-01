@@ -592,7 +592,7 @@ export async function checkInvariants() {
     }
   }
 
-  // 9-service catalog parity across common.scss, self-repair, workflow targets, and client-config-generator
+  // Service catalog parity across common.scss, self-repair, workflow targets, and client-config-generator
   const { SERVICE_IDS, SELF_REPAIR_SERVICE_IDS, WORKFLOW_TARGET_SERVICE_IDS } =
     await import('../src/shared/service-catalog.js');
   const { SUPPORTED_SERVICES } = await import('../src/shared/client-config-generator.js');
@@ -1063,7 +1063,189 @@ export async function checkInvariants() {
   }
   issues.push(...checkUntrustedContentWiring(untrustedFiles));
 
+  // Enforce shared SSR UI/a11y helpers and client button-lock conventions
+  for (const rel of srcJsFiles) {
+    if (rel.startsWith('src/shared/dist/')) continue;
+    const content = await readFile(path.join(ROOT, rel), 'utf8');
+
+    if (rel !== 'src/shared/dashboard-icons.js' && !rel.startsWith('src/shared/client/')) {
+      for (const hit of findRawSsrSwitches(content)) {
+        issues.push({
+          file: rel,
+          line: hit.line,
+          rule: 'no-raw-ssr-switch',
+          message: 'Raw SSR `.switch` markup detected outside `dashboard-icons.js`.',
+          fix: 'Use `renderSwitchHtml()`, `renderToggleFieldHtml()`, or `renderReadOnlyToggleHtml()` from `src/shared/dashboard-icons.js`.',
+        });
+      }
+    }
+
+    if (rel !== 'src/shared/dashboard-icons.js' && rel !== 'src/shared/api-docs-catalog.js') {
+      for (const hit of findInaccessibleTableWraps(content)) {
+        issues.push({
+          file: rel,
+          line: hit.line,
+          rule: 'table-wrap-a11y',
+          message: `Scrollable \`.table-wrap\` missing ${hit.missing.join(', ')}.`,
+          fix: 'Use `renderTableWrapHtml()` or add `tabindex="0" role="region" aria-label="..."` on the `.table-wrap` container.',
+        });
+      }
+    }
+
+    for (const hit of findNestedLabels(content)) {
+      issues.push({
+        file: rel,
+        line: hit.line,
+        rule: 'no-nested-label',
+        message: 'Nested `<label>` element detected inside another `<label>`.',
+        fix: 'Use `<div class="toggle-row">` or `renderToggleFieldHtml()` instead of nesting `<label>` elements.',
+      });
+    }
+
+    if (
+      (rel.startsWith('src/shared/client/') && rel !== 'src/shared/client/dashboard-shell-client.js') ||
+      rel === 'src/shared/dashboard-hub.js' ||
+      /^src\/local-[^/]+\/dashboard-view\.js$/.test(rel)
+    ) {
+      for (const hit of findManualPrevDisabled(content)) {
+        issues.push({
+          file: rel,
+          line: hit.line,
+          rule: 'no-manual-prev-disabled',
+          message: 'Manual `prevDisabled = ...disabled` boilerplate detected.',
+          fix: 'Use `window.lmcpWithButtonLock(el, async () => ...)` instead of saving/restoring `.disabled` manually.',
+        });
+      }
+    }
+
+    if (rel !== 'src/shared/dashboard-icons.js') {
+      for (const hit of findUnlabeledHideSmButtons(content)) {
+        issues.push({
+          file: rel,
+          line: hit.line,
+          rule: 'btn-label-hide-sm-aria-label',
+          message: 'Button with `.btn-label-hide-sm` is missing an explicit `aria-label`.',
+          fix: 'Add `aria-label="..."` to the `<button>` so mobile icon-only buttons stay accessible.',
+        });
+      }
+    }
+  }
+
   return issues;
+}
+
+/**
+ * Finds raw `<label|span class="...switch...">` markup in SSR JS modules.
+ *
+ * @param {string} content
+ * @returns {Array<{ line: number, match: string }>}
+ */
+export function findRawSsrSwitches(content) {
+  /** @type {Array<{ line: number, match: string }>} */
+  const hits = [];
+  const lines = String(content || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (isCommentLine(trimmed)) continue;
+    const m = lines[i].match(/<(?:label|span)\b[^>]*\bclass\s*=\s*(?:"[^"]*\bswitch\b[^"]*"|'[^']*\bswitch\b[^']*')/i);
+    if (m) hits.push({ line: i + 1, match: m[0] });
+  }
+  return hits;
+}
+
+/**
+ * Finds `<div ... class="...table-wrap...">` elements missing `tabindex="0"`, `role="region"`, or `aria-label=`.
+ *
+ * @param {string} content
+ * @returns {Array<{ line: number, missing: string[] }>}
+ */
+export function findInaccessibleTableWraps(content) {
+  /** @type {Array<{ line: number, missing: string[] }>} */
+  const hits = [];
+  const text = String(content || '');
+  const re = /<div\b([^>]*\bclass\s*=\s*(?:"[^"]*\btable-wrap\b[^"]*"|'[^']*\btable-wrap\b[^']*')[^>]*)>/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const attrs = m[1];
+    const lineStart = text.lastIndexOf('\n', m.index) + 1;
+    if (isCommentLine(text.slice(lineStart, m.index).trim())) continue;
+    const missing = [];
+    if (!/\btabindex\s*=\s*["']0["']/i.test(attrs)) missing.push('tabindex="0"');
+    if (!/\brole\s*=\s*["']region["']/i.test(attrs)) missing.push('role="region"');
+    if (!/\baria-label\s*=/i.test(attrs)) missing.push('aria-label');
+    if (missing.length > 0) {
+      const line = text.slice(0, m.index).split(/\r?\n/).length;
+      hits.push({ line, missing });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Finds nested `<label>` elements within the same template/string literal (without crossing backticks).
+ *
+ * @param {string} content
+ * @returns {Array<{ line: number }>}
+ */
+export function findNestedLabels(content) {
+  /** @type {Array<{ line: number }>} */
+  const hits = [];
+  const text = String(content || '');
+  const re = /<label\b[^>]*>(?:(?!<\/label>|`)[\s\S])*?<label\b/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const lineStart = text.lastIndexOf('\n', m.index) + 1;
+    if (isCommentLine(text.slice(lineStart, m.index).trim())) continue;
+    const line = text.slice(0, m.index).split(/\r?\n/).length;
+    hits.push({ line });
+  }
+  return hits;
+}
+
+/**
+ * Finds manual `const prevDisabled = ... .disabled` boilerplate in client scripts.
+ *
+ * @param {string} content
+ * @returns {Array<{ line: number }>}
+ */
+export function findManualPrevDisabled(content) {
+  /** @type {Array<{ line: number }>} */
+  const hits = [];
+  const lines = String(content || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (isCommentLine(trimmed)) continue;
+    if (/\b(?:const|let|var)\s+prevDisabled\s*=[^;\n]*\.disabled\b/.test(trimmed)) {
+      hits.push({ line: i + 1 });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Finds `<button ...>...btn-label-hide-sm...</button>` tags missing `aria-label=`.
+ *
+ * @param {string} content
+ * @returns {Array<{ line: number }>}
+ */
+export function findUnlabeledHideSmButtons(content) {
+  /** @type {Array<{ line: number }>} */
+  const hits = [];
+  const text = String(content || '');
+  const re = /<button\b((?:[^>"'`]|"[^"]*"|'[^']*'|\$\{[^}]*\})*)>([\s\S]*?)<\/button>/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const openAttrs = m[1];
+    const body = m[2];
+    if (!/\bbtn-label-hide-sm\b/.test(body)) continue;
+    const lineStart = text.lastIndexOf('\n', m.index) + 1;
+    if (isCommentLine(text.slice(lineStart, m.index).trim())) continue;
+    if (!/\baria-label\s*=/i.test(openAttrs)) {
+      const line = text.slice(0, m.index).split(/\r?\n/).length;
+      hits.push({ line });
+    }
+  }
+  return hits;
 }
 
 /**

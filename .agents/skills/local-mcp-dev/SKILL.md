@@ -23,14 +23,15 @@ Guide development, pre-push verification, documentation sync, and commit workflo
    - **New Service:** Wire `orchestrator.js` (`globalReadOnly`), `dashboard-routes/` + `api-docs-catalog.js`, `#sec-overview` + explicit `renderToolTogglesHtml` groups, `remote-exposure.js` + `SettingsStore.getPublic()` secret redaction, `AGENTS.md`, and `tests/local-<service>/*.test.js` in `package.json`.
    - Sync `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) in lockstep.
 3. **Full local verification:** Run `node .agents/skills/local-mcp-dev/scripts/ship-check.mjs --full-ci` on Node 22+ and resolve every failure before pushing.
-4. **Commit with 5-digit sequential prefix:** Run `next-commit-prefix.mjs` (or verify remote `HEAD` via API), increment `00XXX`, and push to `origin/main` (use `.agents/skills/github-ci-triage/scripts/gh-api-push.py` in sandboxed environments).
+4. **Commit with 5-digit sequential prefix:** Run `next-commit-prefix.mjs` (or verify remote `HEAD` via API), increment `00XXX`, and push to `origin/main` (use `.agents/skills/github-ci-triage/scripts/gh-api-push.py` in sandboxed environments, or replay multiple local commits via `git rev-list --reverse <base>..HEAD` over the Git Data API).
 5. **Verify GitHub Actions:** Poll the CI matrix (`ubuntu-latest` + `windows-latest`, Node 22 & 24) until all 4 jobs pass.
 
 ## Gotchas
 
 - **Linux `DISPLAY` isolation:** Clear `DISPLAY` and `WAYLAND_DISPLAY` in `try/finally` for non-interactive `sudo -n` / `manual_elevation_required` tests so Linux hosts do not fall through to `pkexec`.
 - **Encode recurring audit bugs as invariants:** Prefer adding a static/DOM check in `scripts/check-invariants.mjs` or `tests/` over adding prose to rules/skills.
-- **Coverage gates (75/75/75):** Tests run via `scripts/run-tests.mjs` (`--test-coverage-include=src/**`, avoiding Node 22's 2 MiB JSON truncation). Leave headroom for ±0.2% Node 24 branch jitter.
+- **Attribute-order-independent SSR tests:** When testing HTML emitted by shared builders (`renderSwitchHtml`, `renderTableWrapHtml`, etc.), assert individual attributes (`includes('id="x"')`, `includes('role="switch"')`) rather than exact attribute-order regexes.
+- **Coverage gates (80/80/80):** Tests run via `scripts/run-tests.mjs` (`--test-coverage-include=src/**`, avoiding Node 22's 2 MiB JSON truncation). Leave headroom for ±0.2% Node 24 branch jitter.
 
 ## Bundled Scripts
 

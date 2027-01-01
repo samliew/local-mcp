@@ -7,6 +7,11 @@ import {
   checkActivePlans,
   checkOptionalApprovalGuards,
   checkUntrustedContentWiring,
+  findInaccessibleTableWraps,
+  findManualPrevDisabled,
+  findNestedLabels,
+  findRawSsrSwitches,
+  findUnlabeledHideSmButtons,
   findUnlabeledTables,
   hasStandaloneBtnAndSmClass,
   isEdgeTestFilename,
@@ -143,5 +148,38 @@ describe('check-invariants', () => {
     ]);
     assert.equal(badIssues.length, 2);
     assert.ok(badIssues.every((i) => i.rule === 'untrusted-content-wrapping-required'));
+  });
+
+  it('detects raw SSR switch markup, inaccessible table-wraps, nested labels, manual prevDisabled, and unlabeled hide-sm buttons', () => {
+    assert.equal(findRawSsrSwitches('<span class="switch"><input type="checkbox" /></span>').length, 1);
+    assert.equal(findRawSsrSwitches('<label class="switch switch-sm"></label>').length, 1);
+    assert.equal(findRawSsrSwitches('renderSwitchHtml({ id: "x" })').length, 0);
+
+    const badWrap = findInaccessibleTableWraps('<div class="table-wrap svc-table"><table></table></div>');
+    assert.equal(badWrap.length, 1);
+    assert.deepEqual(badWrap[0].missing, ['tabindex="0"', 'role="region"', 'aria-label']);
+    assert.equal(
+      findInaccessibleTableWraps('<div class="table-wrap" tabindex="0" role="region" aria-label="Rows"></div>').length,
+      0
+    );
+
+    assert.equal(findNestedLabels('<label class="toggle-row"><label class="switch"></label></label>').length, 1);
+    assert.equal(findNestedLabels('<div class="toggle-row"><label class="switch"></label></div>').length, 0);
+
+    assert.equal(findManualPrevDisabled('const prevDisabled = btn.disabled;').length, 1);
+    assert.equal(findManualPrevDisabled('const prevDisabled = [...disabledProviders];').length, 0);
+
+    assert.equal(
+      findUnlabeledHideSmButtons(
+        '<button type="button" class="btn"><span class="btn-label-hide-sm">Reload</span></button>'
+      ).length,
+      1
+    );
+    assert.equal(
+      findUnlabeledHideSmButtons(
+        '<button type="button" class="btn" aria-label="Reload"><span class="btn-label-hide-sm">Reload</span></button>'
+      ).length,
+      0
+    );
   });
 });

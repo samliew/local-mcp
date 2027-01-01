@@ -755,9 +755,9 @@ export function renderServiceStatusCardHtml(opts) {
               <h2>Service Status</h2>
               <div class="metric"${metricIdAttr} aria-label="Service Status: ${escapeHtml(opts.statusLabel)}">${escapeHtml(opts.statusLabel)}</div>${detailHtml}
               <div class="controls">${toggleHtml}
-                <button type="button"${reloadIdAttr} class="btn" data-action="restart-service" data-service="${sid}" data-mode="quick" data-tooltip="${escapeHtml(reloadTip)}"${disabledRestartAttr}>${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
-                <button type="button"${restartIdAttr} class="btn btn-danger-hover" data-action="restart-service" data-service="${sid}" data-mode="full" data-tooltip="${escapeHtml(restartTip)}"${disabledRestartAttr}>${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
-                <button type="button"${repairIdAttr} class="btn${opts.hasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${sid}" data-tooltip="${escapeHtml(repairTip)}">${ICONS.wrench}<span class="btn-label-hide-sm">${escapeHtml(repairLabel)}</span></button>${opts.extraButtonsHtml ? `\n                ${opts.extraButtonsHtml}` : ''}
+                <button type="button"${reloadIdAttr} class="btn" data-action="restart-service" data-service="${sid}" data-mode="quick" aria-label="${escapeHtml(`Reload ${label}`)}" data-tooltip="${escapeHtml(reloadTip)}"${disabledRestartAttr}>${ICONS.rotateCw}<span class="btn-label-hide-sm">Reload</span></button>
+                <button type="button"${restartIdAttr} class="btn btn-danger-hover" data-action="restart-service" data-service="${sid}" data-mode="full" aria-label="${escapeHtml(`Restart ${label}`)}" data-tooltip="${escapeHtml(restartTip)}"${disabledRestartAttr}>${ICONS.refreshCcw}<span class="btn-label-hide-sm">Restart</span></button>
+                <button type="button"${repairIdAttr} class="btn${opts.hasIssue ? ' warn' : ''}" data-action="self-repair-service" data-service="${sid}" aria-label="${escapeHtml(`${repairLabel} ${label}`)}" data-tooltip="${escapeHtml(repairTip)}">${ICONS.wrench}<span class="btn-label-hide-sm">${escapeHtml(repairLabel)}</span></button>${opts.extraButtonsHtml ? `\n                ${opts.extraButtonsHtml}` : ''}
               </div>
             </div>`;
 }

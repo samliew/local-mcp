@@ -1,6 +1,6 @@
 # Local MCP Agent Guide
 
-**`local-mcp`** — Node.js 22+ ESM multi-service MCP gateway (`Local Browser`, `Local Folder`, `Local Terminal`, `Local Desktop`, `Local Download`, `Local Connector`, `Local DB`, `Local Automation`, `Local SSH`) with OAuth 2.1 / Master Keyring auth, Tailscale/Cloudflare tunnels, LLM task agents, Antigravity MCP App panels, and a loopback-only dashboard (`127.0.0.1:8933`).
+**`local-mcp`** — Node.js 22+ ESM multi-service MCP gateway (`Local Browser`, `Local Folder`, `Local Terminal`, `Local Desktop`, `Local Download`, `Local Connector`, `Local DB`, `Local Automation`, `Local SSH`, `Local Agents`) with OAuth 2.1 / Master Keyring auth, Tailscale/Cloudflare tunnels, LLM task agents, Antigravity MCP App panels, and a loopback-only dashboard (`127.0.0.1:8933`).
 
 ## Commands
 
@@ -31,14 +31,14 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 
 - `bin/local-mcp.js` — CLI entrypoint
 - `src/shared/` — Orchestrator, gateway, OAuth, dashboard server/shell, LLM providers, security guards
-- `src/local-{browser,folder,terminal,desktop,download,connector,db,automation,ssh}/` — Per-service tools, managers, views, `mcp-app/` panels
+- `src/local-{browser,folder,terminal,desktop,download,connector,db,automation,ssh,agents}/` — Per-service tools, managers, views, `mcp-app/` panels
 - `scripts/` — `build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `context-budget-report.mjs`, `typecheck.mjs`, `find-symbol.mjs`, setup scripts
 - `tests/` — Native `node:test` suites (`npm run test:coverage:ci` gates: 80/80/80)
 - `.github/workflows/` — `ci.yml` (`ubuntu-latest` + `windows-latest`, Node 22 & 24), `pages.yml`, `release.yml`
 
 ## Non-Negotiable Rules (Not Caught by CI)
 
-Automated static rules (doc budgets, security, UI/dashboard parity, `no-cross-service-import`, `no-edge-test-files`, `no-raw-mkdtemp`, `no-versioned-plan-filename`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`, `validate-outbound-url-checked`, `.bat`, and MCP tool contracts) are enforced by `npm run check:invariants`.
+Automated static rules (doc budgets, security, UI/dashboard parity, `no-raw-ssr-switch`, `table-wrap-a11y`, `no-nested-label`, `no-manual-prev-disabled`, `btn-label-hide-sm-aria-label`, `no-cross-service-import`, `no-edge-test-files`, `no-raw-mkdtemp`, `no-versioned-plan-filename`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`, `validate-outbound-url-checked`, `.bat`, and MCP tool contracts) are enforced by `npm run check:invariants`.
 
 - **Anti-bloat rule**: Any addition to `AGENTS.md`, `spec/rules.md`, or `.agents/skills/*/SKILL.md` must trim or graduate equal prose elsewhere.
 - **Scope & native-first**: Modify only repo files (and `~/.local-mcp/` via CLI). Prefer native Node APIs over new deps.
