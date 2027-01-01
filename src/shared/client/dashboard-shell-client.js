@@ -3563,7 +3563,8 @@
         if (!(child instanceof HTMLElement)) continue;
         if (!child.id) continue;
         if (child.classList.contains('hidden') || child.style.display === 'none') continue;
-        if (document.documentElement.dataset.advanced !== 'true' && child.closest('[data-advanced-only="true"]')) continue;
+        if (document.documentElement.dataset.advanced !== 'true' && child.closest('[data-advanced-only="true"]'))
+          continue;
         if (child.classList.contains('banner') || child.classList.contains('banner-card')) continue;
         const isSection =
           child.classList.contains('section') ||
@@ -3826,7 +3827,9 @@
       await window.lmcpPostJson('/api/settings', { dashboardAdvancedMode: target });
       if (!silent && typeof window.showToast === 'function') {
         window.showToast(
-          target ? 'Advanced Mode enabled — showing all controls and developer tools.' : 'Simple Mode enabled — showing essential controls.',
+          target
+            ? 'Advanced Mode enabled — showing all controls and developer tools.'
+            : 'Simple Mode enabled — showing essential controls.',
           { type: 'success' }
         );
       }
@@ -3843,7 +3846,10 @@
   };
 
   document.addEventListener('click', (ev) => {
-    const target = ev.target instanceof Element ? ev.target.closest('#lmcp-advanced-toggle, [data-action="enable-advanced-mode"]') : null;
+    const target =
+      ev.target instanceof Element
+        ? ev.target.closest('#lmcp-advanced-toggle, [data-action="enable-advanced-mode"]')
+        : null;
     if (!target) return;
     if (target.id === 'lmcp-advanced-toggle') {
       void window.lmcpSetAdvancedMode(!isAdvancedActive());
@@ -3861,7 +3867,6 @@
     }
   });
 })();
-
 
 (function () {
   let editorPromise = null;
