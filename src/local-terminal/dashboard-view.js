@@ -1,7 +1,7 @@
 // @ts-check
 import { getVersionedAssetUrl } from '../shared/static-assets.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
-import { ICONS, renderTableWrapHtml } from '../shared/dashboard-icons.js';
+import { ICONS, renderTableWrapHtml, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import {
   formatPresetCommandLine,
   renderAuditSection,
@@ -264,7 +264,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-term-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-term-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-term-readonly', attrs: `data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''} ${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''}` })}
                   </label>
                   <div class="field-desc">Blocks creating terminals or running commands.</div>
                 </div>
@@ -275,7 +275,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field${state.approvalRequired ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-term-approval">
                     <span class="toggle-title">Skip Approval Prompts${state.approvalRequired ? '' : ' (ON — Auto-Run)'}</span>
-                    <span class="switch"><input id="set-term-approval" type="checkbox" role="switch" data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-term-approval', attrs: `data-no-autosave="true" ${state.approvalRequired ? '' : 'checked'}` })}
                   </label>
                   <div class="field-desc">When off (default), asks for your approval in the dashboard before creating terminal sessions or running commands.</div>
                 </div>
@@ -286,7 +286,7 @@ export function renderTerminalDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-term-persist">
                     <span class="toggle-title">Persist Sessions Across Restarts</span>
-                    <span class="switch"><input id="set-term-persist" type="checkbox" role="switch" data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-term-persist', attrs: `data-autosave-key="persistSessionsAcrossRestarts" ${state.persistSessionsAcrossRestarts ? 'checked' : ''}` })}
                   </label>
                   <div id="term-persist-desc" class="field-desc">Keep non-elevated shells alive in a detached supervisor across daemon restarts and updates.</div>
                   ${

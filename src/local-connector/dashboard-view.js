@@ -1015,25 +1015,25 @@ export function renderConnectorDashboardView(state) {
                         <div class="toggle-field">
                           <label class="toggle-row" for="conn-readonly">
                             <span class="toggle-title">Connection Read-Only</span>
-                            <span class="switch"><input id="conn-readonly" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                            ${renderSwitchHtml({ id: 'conn-readonly', attrs: 'data-no-autosave="true"' })}
                           </label>
                         </div>
                         <div class="toggle-field">
                           <label class="toggle-row" for="conn-allow-remote-mcp">
                             <span class="toggle-title">Expose to Remote MCP Clients</span>
-                            <span class="switch"><input id="conn-allow-remote-mcp" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                            ${renderSwitchHtml({ id: 'conn-allow-remote-mcp', attrs: 'data-no-autosave="true"' })}
                           </label>
                         </div>
                         <div class="toggle-field">
                           <label class="toggle-row" for="conn-allow-private">
                             <span class="toggle-title">Allow Private / Local Targets</span>
-                            <span class="switch"><input id="conn-allow-private" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                            ${renderSwitchHtml({ id: 'conn-allow-private', attrs: 'data-no-autosave="true"' })}
                           </label>
                         </div>
                         <div class="toggle-field">
                           <label class="toggle-row" for="conn-enabled">
                             <span class="toggle-title">Connection Enabled</span>
-                            <span class="switch"><input id="conn-enabled" type="checkbox" role="switch" data-no-autosave="true" checked /><span class="slider"></span></span>
+                            ${renderSwitchHtml({ id: 'conn-enabled', checked: true, attrs: 'data-no-autosave="true"' })}
                           </label>
                         </div>
                       </div>
@@ -1276,13 +1276,13 @@ export function renderConnectorDashboardView(state) {
                         <div class="toggle-field">
                           <label class="toggle-row" for="conn-mcp-expose-direct">
                             <span class="toggle-title">Project Tools Directly</span>
-                            <span class="switch"><input id="conn-mcp-expose-direct" type="checkbox" role="switch" checked data-no-autosave="true" /><span class="slider"></span></span>
+                            ${renderSwitchHtml({ id: 'conn-mcp-expose-direct', checked: true, attrs: 'data-no-autosave="true"' })}
                           </label>
                         </div>
                         <div class="toggle-field">
                           <label class="toggle-row" for="conn-mcp-trust-annotations">
                             <span class="toggle-title">Trust Upstream Annotations</span>
-                            <span class="switch"><input id="conn-mcp-trust-annotations" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                            ${renderSwitchHtml({ id: 'conn-mcp-trust-annotations', attrs: 'data-no-autosave="true"' })}
                           </label>
                         </div>
                       </div>
@@ -1475,7 +1475,7 @@ export function renderConnectorDashboardView(state) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="conn-pg-bypass-cache">
                       <span class="toggle-title">Bypass HTTP Cache</span>
-                      <span class="switch"><input id="conn-pg-bypass-cache" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'conn-pg-bypass-cache', attrs: 'data-no-autosave="true"' })}
                     </label>
                   </div>
                 </div>
@@ -1732,7 +1732,7 @@ export function renderConnectorDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-conn-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-conn-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-conn-readonly', attrs: `data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''} ${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''}` })}
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks POST/PUT/PATCH/DELETE, GraphQL mutations, and webhooks while allowing GET and GraphQL queries.</div>
                 </div>

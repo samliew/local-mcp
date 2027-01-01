@@ -9,7 +9,7 @@
  *   `renderOpenApiToggleHtml`, `renderToolTogglesHtml`, `renderExtraToolsCardHtml`,
  *   `renderAuditSection`, `renderServiceClientScript`, `lmcpConfirm`, and `lmcpPostJson`.
  */
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -549,7 +549,7 @@ export function renderDbDashboardView(data) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="db-allow-mounted-files">
                       <span class="toggle-title">Allow Mounted Parquet / CSV / JSON Files</span>
-                      <span class="switch"><input id="db-allow-mounted-files" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'db-allow-mounted-files', attrs: 'data-no-autosave="true"' })}
                     </label>
                     <div class="field-desc">Permits static single-quoted read_parquet / read_csv_auto / read_json_auto paths inside Local Folder mounts.</div>
                   </div>
@@ -597,7 +597,7 @@ export function renderDbDashboardView(data) {
                     <div class="toggle-field">
                       <label class="toggle-row" for="db-ssl">
                         <span class="toggle-title">Require TLS / SSL</span>
-                        <span class="switch"><input id="db-ssl" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                        ${renderSwitchHtml({ id: 'db-ssl', attrs: 'data-no-autosave="true"' })}
                       </label>
                     </div>
                   </div>
@@ -630,13 +630,13 @@ export function renderDbDashboardView(data) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="db-allow-writes">
                       <span class="toggle-title">Allow Approval-Gated Writes</span>
-                      <span class="switch"><input id="db-allow-writes" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'db-allow-writes', attrs: 'data-no-autosave="true"' })}
                     </label>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="db-allow-remote">
                       <span class="toggle-title">Allow Remote AI clients (Tailscale / Cloudflare Tunnel)</span>
-                      <span class="switch"><input id="db-allow-remote" type="checkbox" role="switch" data-no-autosave="true" aria-label="Allow remote AI clients for this database" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'db-allow-remote', ariaLabel: 'Allow remote AI clients for this database', attrs: 'data-no-autosave="true"' })}
                     </label>
                   </div>
                 </div>
@@ -689,7 +689,7 @@ export function renderDbDashboardView(data) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-db-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-db-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-db-readonly', attrs: `data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''} ${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''}` })}
                   </label>
                   <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks SQL write tools across all database connections while keeping schema inspection and bounded SELECT queries available.</div>
                 </div>

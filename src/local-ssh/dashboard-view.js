@@ -2,7 +2,7 @@
 /**
  * Loopback / LAN operator dashboard view for `Local SSH` (`/ssh`).
  */
-import { ICONS, renderTableWrapHtml } from '../shared/dashboard-icons.js';
+import { ICONS, renderTableWrapHtml, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -262,19 +262,19 @@ export function renderSshDashboardHtml(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-host-allow-cmd">
                   <span class="toggle-title">Allow AI Commands</span>
-                  <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-cmd" data-no-autosave="true" /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ id: 'ssh-host-allow-cmd', attrs: 'data-no-autosave="true"' })}
                 </label>
               </div>
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-host-allow-files">
                   <span class="toggle-title">Allow AI SFTP</span>
-                  <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-files" data-no-autosave="true" /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ id: 'ssh-host-allow-files', attrs: 'data-no-autosave="true"' })}
                 </label>
               </div>
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-host-allow-remote">
                   <span class="toggle-title">Allow Remote MCP (Tailscale / Cloudflare Tunnel)</span>
-                  <span class="switch"><input type="checkbox" role="switch" id="ssh-host-allow-remote" data-no-autosave="true" /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ id: 'ssh-host-allow-remote', attrs: 'data-no-autosave="true"' })}
                 </label>
               </div>
             </div>`,
@@ -319,7 +319,7 @@ export function renderSshDashboardHtml(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-secret-clear-password">
                   <span class="toggle-title">Clear stored password</span>
-                  <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-password" data-no-autosave="true" /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ size: 'sm', id: 'ssh-secret-clear-password', attrs: 'data-no-autosave="true"' })}
                 </label>
               </div>
             </div>
@@ -331,7 +331,7 @@ export function renderSshDashboardHtml(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-secret-clear-privatekey">
                   <span class="toggle-title">Clear stored private key</span>
-                  <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-privatekey" data-no-autosave="true" /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ size: 'sm', id: 'ssh-secret-clear-privatekey', attrs: 'data-no-autosave="true"' })}
                 </label>
               </div>
             </div>
@@ -343,7 +343,7 @@ export function renderSshDashboardHtml(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="ssh-secret-clear-passphrase">
                   <span class="toggle-title">Clear stored passphrase</span>
-                  <span class="switch switch-sm"><input type="checkbox" role="switch" id="ssh-secret-clear-passphrase" data-no-autosave="true" /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ size: 'sm', id: 'ssh-secret-clear-passphrase', attrs: 'data-no-autosave="true"' })}
                 </label>
               </div>
             </div>`,
@@ -362,7 +362,7 @@ export function renderSshDashboardHtml(state) {
             <span>Target Hosts</span>
             ${
               hosts.some((h) => h && h.enabled !== false)
-                ? `<label class="tool-group-toggle field-desc" for="ssh-batch-toggle-all"><span>Select All</span><span class="switch switch-sm"><input id="ssh-batch-toggle-all" type="checkbox" role="switch" aria-label="Toggle all SSH hosts" /><span class="slider"></span></span></label>`
+                ? `<label class="tool-group-toggle field-desc" for="ssh-batch-toggle-all"><span>Select All</span>${renderSwitchHtml({ size: 'sm', id: 'ssh-batch-toggle-all', ariaLabel: 'Toggle all SSH hosts' })}</label>`
                 : ''
             }
           </div>
@@ -402,21 +402,21 @@ export function renderSshDashboardHtml(state) {
             <div class="toggle-field">
               <label class="toggle-row" for="set-ssh-readonly">
                 <span class="toggle-title">Read-Only Mode</span>
-                <span class="switch"><input id="set-ssh-readonly" type="checkbox" role="switch" data-autosave-key="readOnly"${effectiveReadOnly ? ' checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                ${renderSwitchHtml({ id: 'set-ssh-readonly', attrs: `data-autosave-key="readOnly" ${effectiveReadOnly ? ' checked' : ''} ${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''}` })}
               </label>
               <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks remote SSH command execution and SFTP uploads while keeping host listing and read-only inspection available.</div>
             </div>
             <div class="toggle-field${sshCfg.allowAiCommands ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-cmd">
                 <span class="toggle-title">Global Allow AI Commands</span>
-                <span class="switch"><input type="checkbox" role="switch" id="ssh-global-allow-cmd"${sshCfg.allowAiCommands ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true" /><span class="slider"></span></span>
+                ${renderSwitchHtml({ id: 'ssh-global-allow-cmd', attrs: `${sshCfg.allowAiCommands ? ' checked' : ''} ${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiCommands" data-no-autosave="true"` })}
               </label>
               <div class="field-desc">Allows AI clients to run SSH commands on hosts that also have per-host AI Commands enabled.</div>
             </div>
             <div class="toggle-field${sshCfg.allowAiFiles ? ' danger-state' : ''}">
               <label class="toggle-row" for="ssh-global-allow-files">
                 <span class="toggle-title">Global Allow AI SFTP File Transfers</span>
-                <span class="switch"><input type="checkbox" role="switch" id="ssh-global-allow-files"${sshCfg.allowAiFiles ? ' checked' : ''}${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true" /><span class="slider"></span></span>
+                ${renderSwitchHtml({ id: 'ssh-global-allow-files', attrs: `${sshCfg.allowAiFiles ? ' checked' : ''} ${effectiveReadOnly ? ` disabled title="${escapeHtml(roLockTitle)}"` : ''} data-ssh-setting="allowAiFiles" data-no-autosave="true"` })}
               </label>
               <div class="field-desc">Allows AI clients to read, download, or upload files over SFTP on hosts that also have per-host AI SFTP enabled.</div>
             </div>

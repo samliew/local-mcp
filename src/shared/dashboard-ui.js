@@ -1,6 +1,6 @@
 // @ts-check
 import { getVersionedAssetUrl } from './static-assets.js';
-import { ICONS } from './dashboard-icons.js';
+import { ICONS, renderSwitchHtml } from './dashboard-icons.js';
 import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 import {
   renderAuditSection,
@@ -262,28 +262,28 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-readonly">
                       <span class="toggle-title">Read-Only Mode</span>
-                      <span class="switch"><input id="set-readonly" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-readonly' })}
                     </label>
                     <div class="field-desc">Blocks clicks, typing, uploads, and page scripts.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-ssrf">
                       <span class="toggle-title">Block Internal Network URLs</span>
-                      <span class="switch"><input id="set-ssrf" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-ssrf' })}
                     </label>
                     <div class="field-desc">Blocks opening localhost, private network addresses, Tailscale links, and local files.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-approval">
                       <span class="toggle-title">Require Approval for High-Risk Actions</span>
-                      <span class="switch"><input id="set-approval" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-approval' })}
                     </label>
                     <div class="field-desc">Pauses high-risk actions until you approve or deny them in this dashboard.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-browser-openapi">
                       <span class="toggle-title">Enable OpenAPI / REST Actions</span>
-                      <span class="switch"><input id="set-browser-openapi" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-browser-openapi' })}
                     </label>
                     <div class="field-desc">Lets approved apps call tools over standard HTTP endpoints.</div>
                     <div id="browser-openapi-url-row" class="mt-6 row-inline" hidden>
@@ -295,42 +295,42 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-block-ads">
                       <span class="toggle-title">Block Ads &amp; Trackers</span>
-                      <span class="switch"><input id="set-block-ads" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-block-ads' })}
                     </label>
                     <div class="field-desc">Filters common ad/analytics hosts in managed browser contexts (Bridge-attached tabs untouched).</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-block-heavy">
                       <span class="toggle-title">Block Heavy Resources in Text Mode</span>
-                      <span class="switch"><input id="set-block-heavy" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-block-heavy' })}
                     </label>
                     <div class="field-desc">Drops images, media, and fonts during text-only extraction runs.</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-cap-eval">
                       <span class="toggle-title">Allow JavaScript Evaluation (<code>eval</code>)</span>
-                      <span class="switch"><input id="set-cap-eval" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-cap-eval' })}
                     </label>
                     <div class="field-desc">Enables <code>browser_evaluate</code> and <code>browser_run_code_unsafe</code> (OFF by default).</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-cap-storage-write">
                       <span class="toggle-title">Allow Storage Writes (<code>storageWrite</code>)</span>
-                      <span class="switch"><input id="set-cap-storage-write" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-cap-storage-write' })}
                     </label>
                     <div class="field-desc">Allows mutating cookies, localStorage, or sessionStorage (OFF by default).</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-cap-upload">
                       <span class="toggle-title">Allow File Uploads (<code>upload</code>)</span>
-                      <span class="switch"><input id="set-cap-upload" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-cap-upload' })}
                     </label>
                     <div class="field-desc">Enables <code>browser_file_upload</code> and <code>browser_drop</code> (OFF by default).</div>
                   </div>
                   <div class="toggle-field danger-state">
                     <label class="toggle-row" for="set-cap-all-tabs">
                       <span class="toggle-title">Allow Pre-Existing User Tabs (<code>allTabs</code>)</span>
-                      <span class="switch"><input id="set-cap-all-tabs" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-cap-all-tabs' })}
                     </label>
                     <div class="field-desc">In Bridge mode, lets agents view/control tabs they did not open (OFF by default).</div>
                   </div>
@@ -357,14 +357,14 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-shot-opt">
                       <span class="toggle-title">Compress Screenshots</span>
-                      <span class="switch"><input id="set-shot-opt" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-shot-opt' })}
                     </label>
                     <div class="field-desc">Resizes and compresses screenshots to reduce bandwidth and speed up responses.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-session-rec">
                       <span class="toggle-title">Auto-Recover Expired Sessions</span>
-                      <span class="switch"><input id="set-session-rec" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-session-rec' })}
                     </label>
                     <div class="field-desc">Automatically reconnects and retries if a session with an AI service expires.</div>
                   </div>
@@ -375,7 +375,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-autorestart">
                       <span class="toggle-title">Auto-Restart Browser Engine</span>
-                      <span class="switch"><input id="set-autorestart" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-autorestart' })}
                     </label>
                     <div class="field-desc">Automatically restarts the browser engine if it crashes.</div>
                   </div>
@@ -408,28 +408,28 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-ignore-roots">
                       <span class="toggle-title">Ignore Client Roots (--ignore-roots)</span>
-                      <span class="switch"><input id="set-pw-ignore-roots" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-pw-ignore-roots' })}
                     </label>
                     <div class="field-desc">Prevents @playwright/mcp from stalling 60s waiting on unanswered roots/list requests from cloud clients.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-block-sw">
                       <span class="toggle-title">Block Service Workers</span>
-                      <span class="switch"><input id="set-pw-block-sw" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-pw-block-sw' })}
                     </label>
                     <div class="field-desc">Passes <code>--block-service-workers</code> to prevent page service workers from caching or intercepting network requests.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-background">
                       <span class="toggle-title">Background Tabs (--background)</span>
-                      <span class="switch"><input id="set-pw-background" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-pw-background' })}
                     </label>
                     <div class="field-desc">In extension mode, keeps controlled tabs from activating or stealing window focus.</div>
                   </div>
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-pw-no-tab-group">
                       <span class="toggle-title">Disable Tab Grouping (--no-tab-group)</span>
-                      <span class="switch"><input id="set-pw-no-tab-group" type="checkbox" role="switch" /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-pw-no-tab-group' })}
                     </label>
                     <div class="field-desc">In extension mode, prevents Chrome from grouping controlled tabs into a named tab group.</div>
                   </div>
@@ -526,7 +526,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <button type="button" id="btn-pw-cdp-save" class="btn" aria-label="Save CDP endpoint">Save CDP</button>
                   <label class="toggle-row inline-label-row" for="pw-allow-remote-cdp">
                     <span class="toggle-title">Allow remote CDP</span>
-                    <span class="switch"><input id="pw-allow-remote-cdp" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'pw-allow-remote-cdp', attrs: 'data-no-autosave="true"' })}
                   </label>
                 </div>
                 <div class="field-desc" id="pw-cdp-hint" hidden></div>

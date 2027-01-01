@@ -1,6 +1,6 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -804,7 +804,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-desk-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-readonly', attrs: `data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''} ${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''}` })}
                   </label>
                   <div class="field-desc">Blocks writing to the system clipboard.</div>
                 </div>
@@ -815,7 +815,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-screen">
                     <span class="toggle-title">Allow Screen Capture</span>
-                    <span class="switch"><input id="set-desk-screen" type="checkbox" role="switch" data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-screen', attrs: `data-autosave-key="allowScreenCapture" ${state.allowScreenCapture ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Lets AI services take screenshots and read text from your screen.</div>
                 </div>
@@ -826,7 +826,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-clip-write">
                     <span class="toggle-title">Allow Clipboard Write</span>
-                    <span class="switch"><input id="set-desk-clip-write" type="checkbox" role="switch" data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-clip-write', attrs: `data-autosave-key="allowClipboardWrite" ${state.allowClipboardWrite ? 'checked' : ''} ${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''}` })}
                   </label>
                   <div class="field-desc">Lets AI services update your system clipboard.</div>
                 </div>
@@ -837,7 +837,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-input">
                     <span class="toggle-title">Allow Desktop Input</span>
-                    <span class="switch"><input id="set-desk-input" type="checkbox" role="switch" data-autosave-key="allowDesktopInput" ${state.allowDesktopInput ? 'checked' : ''}${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-input', attrs: `data-autosave-key="allowDesktopInput" ${state.allowDesktopInput ? 'checked' : ''} ${effectiveRo ? ' disabled title="Blocked while Read-Only Mode is ON."' : ''}` })}
                   </label>
                   <div class="field-desc">Enables native mouse, keyboard, and batched input tools${state.inputBackend ? ` via ${escapeHtml(state.inputBackend)}` : ''}.</div>
                 </div>
@@ -850,7 +850,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-hud">
                     <span class="toggle-title">Live HUD Overlay${!isWin ? ' <span class="lock-hint">Windows only</span>' : ''}</span>
-                    <span class="switch"><input id="set-desk-hud" type="checkbox" role="switch" data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''}${!isWin ? ' disabled title="Windows only: click-through overlay is only supported on Windows."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-hud', attrs: `data-autosave-key="hudOverlayEnabled" ${state.hudOverlayEnabled !== false ? 'checked' : ''} ${!isWin ? ' disabled title="Windows only: click-through overlay is only supported on Windows."' : ''}` })}
                   </label>
                   <div class="field-desc">Shows a click-through blue border &amp; "PRESS ESC TO STOP" banner during desktop automation on Windows.${!isWin ? ' Not supported on this platform.' : ''}</div>
                 </div>
@@ -861,7 +861,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-esc">
                     <span class="toggle-title">ESC Kill-Switch</span>
-                    <span class="switch"><input id="set-desk-esc" type="checkbox" role="switch" data-autosave-key="escapeKillSwitchEnabled" ${state.escapeKillSwitchEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-esc', attrs: `data-autosave-key="escapeKillSwitchEnabled" ${state.escapeKillSwitchEnabled !== false ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Halts automation immediately when Escape is pressed (Windows, macOS, and Linux X11).</div>
                 </div>
@@ -872,7 +872,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-corner">
                     <span class="toggle-title">Top-Left (0, 0) Failsafe</span>
-                    <span class="switch"><input id="set-desk-corner" type="checkbox" role="switch" data-autosave-key="cornerFailsafeEnabled" ${state.cornerFailsafeEnabled !== false ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-corner', attrs: `data-autosave-key="cornerFailsafeEnabled" ${state.cornerFailsafeEnabled !== false ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Aborts mouse injection if the cursor sits in the top-left corner.</div>
                 </div>
@@ -883,7 +883,7 @@ export function renderDesktopDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-desk-altf4">
                     <span class="toggle-title">Block Alt+F4 Hotkey</span>
-                    <span class="switch"><input id="set-desk-altf4" type="checkbox" role="switch" data-autosave-key="blockAltF4" ${state.blockAltF4 ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-desk-altf4', attrs: `data-autosave-key="blockAltF4" ${state.blockAltF4 ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Blocks Alt+F4 in addition to Win+L and Ctrl+Alt+Del.</div>
                 </div>
@@ -1047,7 +1047,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-mc-interactive">
                       <span class="toggle-title">Interactive Control</span>
-                      <span class="switch"><input id="set-mc-interactive" type="checkbox" role="switch" data-autosave-key="meshcentral.interactiveControl" ${mcSettings.interactiveControl ? 'checked' : ''} /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-mc-interactive', attrs: `data-autosave-key="meshcentral.interactiveControl" ${mcSettings.interactiveControl ? 'checked' : ''}` })}
                     </label>
                     <div class="field-desc">Allows mouse and keyboard control by default (turn OFF for view-only sessions).</div>
                   </div>
@@ -1058,7 +1058,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field">
                     <label class="toggle-row" for="set-mc-files">
                       <span class="toggle-title">Enable File Sharing</span>
-                      <span class="switch"><input id="set-mc-files" type="checkbox" role="switch" data-autosave-key="meshcentral.allowFileSharing" ${mcSettings.allowFileSharing ? 'checked' : ''} /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-mc-files', attrs: `data-autosave-key="meshcentral.allowFileSharing" ${mcSettings.allowFileSharing ? 'checked' : ''}` })}
                     </label>
                     <div class="field-desc">Allows file transfers alongside remote desktop. Terminal access is always disabled for guest shares.</div>
                   </div>
@@ -1071,7 +1071,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field${mcSettings.allowPowerActions ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-allow-power">
                       <span class="toggle-title">Allow Remote Power Actions (Sleep)</span>
-                      <span class="switch"><input id="set-mc-allow-power" type="checkbox" role="switch" data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''} /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-mc-allow-power', attrs: `data-no-autosave="true" ${mcSettings.allowPowerActions ? 'checked' : ''}` })}
                     </label>
                     <div class="field-desc">Lets AI services request putting this computer to sleep. Requires your approval before running.</div>
                   </div>
@@ -1082,7 +1082,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-allow-destructive-power">
                       <span class="toggle-title">Allow Reboot / Shutdown</span>
-                      <span class="switch"><input id="set-mc-allow-destructive-power" type="checkbox" role="switch" data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''}${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''} /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-mc-allow-destructive-power', attrs: `data-no-autosave="true" ${mcSettings.allowPowerActions && mcSettings.allowDestructivePower ? 'checked' : ''} ${!mcSettings.allowPowerActions ? ' disabled title="Enable Allow Remote Power Actions (Sleep) first."' : ''}` })}
                     </label>
                     <div class="field-desc">Lets AI services request restarting or shutting down this computer. Requires your approval before running.</div>
                   </div>
@@ -1100,7 +1100,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field${mcSettings.enabled ? ' danger-state' : ''}">
                     <label class="toggle-row" for="set-mc-enabled">
                       <span class="toggle-title">Enable Remote Plugin</span>
-                      <span class="switch"><input id="set-mc-enabled" type="checkbox" role="switch" data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''} /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-mc-enabled', attrs: `data-no-autosave="true" data-mc-server-field="enabled" ${mcSettings.enabled ? 'checked' : ''}` })}
                     </label>
                     <div class="field-desc">Starts the Remote Plugin in the background when Local MCP starts.</div>
                   </div>
@@ -1111,7 +1111,7 @@ export function renderDesktopDashboardView(state) {
                   <div class="toggle-field${mcSettings.lanOnly ? '' : ' danger-state'}">
                     <label class="toggle-row" for="set-mc-lan-only">
                       <span class="toggle-title">LAN-Only Mode</span>
-                      <span class="switch"><input id="set-mc-lan-only" type="checkbox" role="switch" data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''} /><span class="slider"></span></span>
+                      ${renderSwitchHtml({ id: 'set-mc-lan-only', attrs: `data-no-autosave="true" data-mc-server-field="lanOnly" ${mcSettings.lanOnly ? 'checked' : ''}` })}
                     </label>
                     <div class="field-desc">Keeps the Remote Plugin on your local network only.</div>
                   </div>

@@ -1,4 +1,5 @@
 // @ts-check
+import { renderSwitchHtml } from '../shared/dashboard-icons.js';
 /**
  * Guided Setup Wizard (`#conn-wizard-modal`) and upgraded Shared Credential Profile modal
  * (`#conn-credentials-modal`) for the Local Connector dashboard (`/connector`).
@@ -193,10 +194,7 @@ export function renderConnectorWizardModalHtml(opts) {
                 <label class="toggle-title" for="conn-wiz-save-shared">Also save as a reusable Shared Credential Profile</label>
                 <div class="field-desc">Reuse these credentials across multiple connections without re-uploading.</div>
               </div>
-              <label class="switch" for="conn-wiz-save-shared">
-                <input id="conn-wiz-save-shared" type="checkbox" role="switch" data-no-autosave="true" />
-                <span class="slider"></span>
-              </label>
+              ${renderSwitchHtml({ id: 'conn-wiz-save-shared', attrs: 'data-no-autosave="true"' })}
             </div>
           </div>
         </div>
@@ -336,10 +334,7 @@ export function renderConnectorWizardModalHtml(opts) {
               <label class="toggle-title" for="conn-wiz-skip-creds">Skip credentials for now</label>
               <div class="field-desc">Create the connection shell now and add secrets later.</div>
             </div>
-            <label class="switch" for="conn-wiz-skip-creds">
-              <input id="conn-wiz-skip-creds" type="checkbox" role="switch" data-no-autosave="true" />
-              <span class="slider"></span>
-            </label>
+            ${renderSwitchHtml({ id: 'conn-wiz-skip-creds', attrs: 'data-no-autosave="true"' })}
           </div>
         </div>
       </div>
@@ -388,10 +383,7 @@ export function renderConnectorWizardModalHtml(opts) {
                   <label class="toggle-title" for="conn-wiz-allow-remote-mcp">Expose to Remote MCP Clients</label>
                   <div class="field-desc">Allow remote or tunnelled AI clients to invoke this connection (off by default).</div>
                 </div>
-                <label class="switch" for="conn-wiz-allow-remote-mcp">
-                  <input id="conn-wiz-allow-remote-mcp" type="checkbox" role="switch" data-no-autosave="true" />
-                  <span class="slider"></span>
-                </label>
+                ${renderSwitchHtml({ id: 'conn-wiz-allow-remote-mcp', attrs: 'data-no-autosave="true"' })}
               </div>
             </div>
           </div>
@@ -469,10 +461,7 @@ export function renderCredentialsProfileModalHtml(opts) {
               <label class="toggle-title" for="conn-cred-copy-bind">Link source connection to this shared profile</label>
               <div class="field-desc">Updates the source connection to reference this profile and clears its redundant inline secret.</div>
             </div>
-            <label class="switch" for="conn-cred-copy-bind">
-              <input id="conn-cred-copy-bind" type="checkbox" role="switch" checked data-no-autosave="true" />
-              <span class="slider"></span>
-            </label>
+            ${renderSwitchHtml({ id: 'conn-cred-copy-bind', checked: true, attrs: 'data-no-autosave="true"' })}
           </div>
         </div>
       </div>

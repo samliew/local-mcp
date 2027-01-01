@@ -9,7 +9,7 @@
  * - Double-escaped regexes inside template-literal `<script>` blocks.
  * - Client-hydrated download table & log viewer re-hydrate cleanly on `lmcp:view-refreshed`.
  */
-import { ICONS, renderIconButton } from '../shared/dashboard-icons.js';
+import { ICONS, renderIconButton, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import {
   buildServiceNavItems,
   COPY_ICON_SVG,
@@ -796,7 +796,7 @@ export function renderDownloadDashboardView(state) {
             <input id="dl-add-url" type="text" placeholder="https://example.com/archive.zip or magnet:?xt=..." aria-label="Download URL" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
             <input id="dl-add-name" type="text" placeholder="Optional filename" aria-label="Optional filename" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
             <label class="inline-toggle" for="dl-add-later">
-              <span class="switch switch-sm"><input id="dl-add-later" type="checkbox" role="switch" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} /><span class="slider"></span></span>
+              ${renderSwitchHtml({ size: 'sm', id: 'dl-add-later', attrs: `data-no-autosave="true" ${effectiveRo || !mdmRunning ? ' disabled' : ''}` })}
               <span>Queue Later</span>
             </label>
             <button type="button" class="btn primary" data-action="add-download"${effectiveRo || !mdmRunning ? ' disabled' : ''} data-tooltip="Check link and add to the Downloader Plugin.">Add</button>
@@ -847,21 +847,21 @@ export function renderDownloadDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-dl-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-readonly', attrs: `data-autosave-key="readOnly" ${effectiveRo ? 'checked' : ''} ${state.globalReadOnly ? ' disabled title="Locked ON by Global Read-Only."' : ''}` })}
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks adding, resuming, deleting, or changing downloads (pause kill switches stay enabled).</div>
                 </div>
                 <div class="toggle-field${dlSettings.blockInternalUrls ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-dl-ssrf">
                     <span class="toggle-title">Block Internal Network URLs${dlSettings.blockInternalUrls ? '' : ' (OFF — Risk)'}</span>
-                    <span class="switch"><input id="set-dl-ssrf" type="checkbox" role="switch" data-autosave-key="blockInternalUrls" ${dlSettings.blockInternalUrls ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-ssrf', attrs: `data-autosave-key="blockInternalUrls" ${dlSettings.blockInternalUrls ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Blocks downloads from localhost, private networks, and local IP addresses.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-redact">
                     <span class="toggle-title">Hide URL Secrets in Audit Logs</span>
-                    <span class="switch"><input id="set-dl-redact" type="checkbox" role="switch" data-autosave-key="redactUrlsInAudit" ${dlSettings.redactUrlsInAudit ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-redact', attrs: `data-autosave-key="redactUrlsInAudit" ${dlSettings.redactUrlsInAudit ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Removes download tokens and login details from URLs in audit logs and approval prompts.</div>
                 </div>
@@ -873,21 +873,21 @@ export function renderDownloadDashboardView(state) {
                 <div class="toggle-field${dlSettings.allowFtp ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-ftp">
                     <span class="toggle-title">Allow FTP / FTPS</span>
-                    <span class="switch"><input id="set-dl-ftp" type="checkbox" role="switch" data-autosave-key="allowFtp" ${dlSettings.allowFtp ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-ftp', attrs: `data-autosave-key="allowFtp" ${dlSettings.allowFtp ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Allows public <span class="mono">ftp://</span> and <span class="mono">ftps://</span> download links.</div>
                 </div>
                 <div class="toggle-field${dlSettings.allowTorrents ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-torrents">
                     <span class="toggle-title">Allow Torrent &amp; Magnet Links</span>
-                    <span class="switch"><input id="set-dl-torrents" type="checkbox" role="switch" data-autosave-key="allowTorrents" ${dlSettings.allowTorrents ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-torrents', attrs: `data-autosave-key="allowTorrents" ${dlSettings.allowTorrents ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Allows inspecting torrent files and adding <span class="mono">magnet:</span> links (requires approval).</div>
                 </div>
                 <div class="toggle-field${dlSettings.requireApprovalForAdd ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-dl-approval-add">
                     <span class="toggle-title">Require Download Approval${dlSettings.requireApprovalForAdd ? '' : ' (OFF — Auto-Add)'}</span>
-                    <span class="switch"><input id="set-dl-approval-add" type="checkbox" role="switch" data-autosave-key="requireApprovalForAdd" ${dlSettings.requireApprovalForAdd ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-approval-add', attrs: `data-autosave-key="requireApprovalForAdd" ${dlSettings.requireApprovalForAdd ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Asks for your approval in the dashboard before starting any new download from AI services.</div>
                 </div>
@@ -899,28 +899,28 @@ export function renderDownloadDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-media-inspect">
                     <span class="toggle-title">Allow Video &amp; Audio Inspection</span>
-                    <span class="switch"><input id="set-dl-media-inspect" type="checkbox" role="switch" data-autosave-key="allowMediaInspect" ${dlSettings.allowMediaInspect ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-media-inspect', attrs: `data-autosave-key="allowMediaInspect" ${dlSettings.allowMediaInspect ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Lets AI services check video and playlist details before downloading.</div>
                 </div>
                 <div class="toggle-field${dlSettings.allowMediaDownload ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-media-dl">
                     <span class="toggle-title">Allow Video &amp; Audio Downloads</span>
-                    <span class="switch"><input id="set-dl-media-dl" type="checkbox" role="switch" data-autosave-key="allowMediaDownload" ${dlSettings.allowMediaDownload ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-media-dl', attrs: `data-autosave-key="allowMediaDownload" ${dlSettings.allowMediaDownload ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Lets AI services download video, audio, and subtitles.</div>
                 </div>
                 <div class="toggle-field${dlSettings.allowArchiveExtract ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-archive">
                     <span class="toggle-title">Allow Safe Archive Extraction</span>
-                    <span class="switch"><input id="set-dl-archive" type="checkbox" role="switch" data-autosave-key="allowArchiveExtract" ${dlSettings.allowArchiveExtract ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-archive', attrs: `data-autosave-key="allowArchiveExtract" ${dlSettings.allowArchiveExtract ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Lets AI services unpack zip and archive files with safety checks (requires approval).</div>
                 </div>
                 <div class="toggle-field${dlSettings.allowCustomHeaders ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-dl-headers">
                     <span class="toggle-title">Allow Custom Request Headers</span>
-                    <span class="switch"><input id="set-dl-headers" type="checkbox" role="switch" data-autosave-key="allowCustomHeaders" ${dlSettings.allowCustomHeaders ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-headers', attrs: `data-autosave-key="allowCustomHeaders" ${dlSettings.allowCustomHeaders ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Allows custom <span class="mono">referer</span> and <span class="mono">user_agent</span> headers on new downloads.</div>
                 </div>
@@ -1010,7 +1010,7 @@ export function renderDownloadDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-dl-autostart">
                     <span class="toggle-title">Auto-Start Plugin</span>
-                    <span class="switch"><input id="set-dl-autostart" type="checkbox" role="switch" data-autosave-key="autoStartSidecar" ${dlSettings.autoStartSidecar ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dl-autostart', attrs: `data-autosave-key="autoStartSidecar" ${dlSettings.autoStartSidecar ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Starts the Downloader Plugin automatically in the background when Local Download starts.</div>
                 </div>

@@ -1,4 +1,5 @@
 // @ts-check
+import { renderSwitchHtml } from './dashboard-icons.js';
 import { renderApiDocsParts } from './dashboard-api-docs.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import { renderPlaygroundParts } from './dashboard-playground.js';
@@ -419,17 +420,11 @@ export function renderDeveloperHubView(state) {
           <div class="hub-update-toggles">
             <label class="toggle-row" for="toggle-update-check-enabled">
               <span>Check for updates on startup</span>
-              <span class="switch">
-                <input type="checkbox" role="switch" id="toggle-update-check-enabled" data-no-autosave="true"${updateCheckEnabled ? ' checked' : ''}${canRunMaintenance ? '' : ' disabled data-loopback-locked="true"'} />
-                <span class="slider"></span>
-              </span>
+              ${renderSwitchHtml({ id: 'toggle-update-check-enabled', attrs: `data-no-autosave="true" ${updateCheckEnabled ? ' checked' : ''} ${canRunMaintenance ? '' : ' disabled data-loopback-locked="true"'}` })}
             </label>
             <label class="toggle-row" for="toggle-auto-update-enabled">
               <span>Auto-install updates (checks every 6 hours while idle and restarts automatically)</span>
-              <span class="switch">
-                <input type="checkbox" role="switch" id="toggle-auto-update-enabled" data-no-autosave="true"${autoUpdateEnabled ? ' checked' : ''}${canRunMaintenance ? '' : ' disabled data-loopback-locked="true"'} />
-                <span class="slider"></span>
-              </span>
+              ${renderSwitchHtml({ id: 'toggle-auto-update-enabled', attrs: `data-no-autosave="true" ${autoUpdateEnabled ? ' checked' : ''} ${canRunMaintenance ? '' : ' disabled data-loopback-locked="true"'}` })}
             </label>
           </div>
         </section>

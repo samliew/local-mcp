@@ -2,7 +2,7 @@
 import { getVersionedAssetUrl } from './static-assets.js';
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
-import { ICONS, renderTableWrapHtml } from './dashboard-icons.js';
+import { ICONS, renderTableWrapHtml, renderSwitchHtml } from './dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell, resolveServiceStatusPill } from './dashboard-shell.js';
 import {
   renderFormModalHtml,
@@ -464,14 +464,14 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field" id="advanced-mode-toggle-field">
                   <label class="toggle-row" for="set-dashboard-advanced-mode">
                     <span class="toggle-title">Advanced Mode</span>
-                    <span class="switch"><input id="set-dashboard-advanced-mode" type="checkbox" role="switch"${dashboardAdvancedMode ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-dashboard-advanced-mode', attrs: `${dashboardAdvancedMode ? ' checked' : ''}` })}
                   </label>
                   <div class="field-desc">Show power-user sections, telemetry charts, audit logs, per-tool toggles, and developer tabs across the dashboard.</div>
                 </div>
                 <div class="toggle-field" id="startup-toggle-field">
                   <label class="toggle-row" for="set-startup">
                     <span class="toggle-title">Launch at Windows Startup</span>
-                    <span class="switch"><input id="set-startup" type="checkbox" role="switch"${startupEnabled ? ' checked' : ''}${startupSupported ? '' : ' disabled'} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-startup', attrs: `${startupEnabled ? ' checked' : ''} ${startupSupported ? '' : ' disabled'}` })}
                   </label>
                   <div class="field-desc" id="set-startup-desc">${startupSupported ? 'Runs <code>start --daemon</code> (with Tailscale Funnel ON) hidden on Windows login via Startup folder VBS.' : 'Windows login autostart is only supported on Windows (win32).'}</div>
                 </div>${
@@ -484,7 +484,7 @@ export function renderSharedDashboardView(state) {
                   </div>
                   <label class="toggle-row mt-8" for="set-elevated-task-terminal">
                     <span class="muted">Allow Elevated Terminal in Task Policy</span>
-                    <span class="switch"><input id="set-elevated-task-terminal" type="checkbox" role="switch" data-no-autosave="true" data-loopback-locked="${isSameMachine ? 'false' : 'true'}"${elevatedTaskTerminal ? ' checked' : ''}${readOnlyMode || !isSameMachine ? ' disabled' : ''}${readOnlyMode ? ' title="Blocked while Global Read-Only Mode is ON."' : !isSameMachine ? ' title="Loopback only: open this dashboard on localhost."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-elevated-task-terminal', attrs: `data-no-autosave="true" data-loopback-locked="${isSameMachine ? 'false' : 'true'}" ${elevatedTaskTerminal ? ' checked' : ''} ${readOnlyMode || !isSameMachine ? ' disabled' : ''} ${readOnlyMode ? ' title="Blocked while Global Read-Only Mode is ON."' : !isSameMachine ? ' title="Loopback only: open this dashboard on localhost."' : ''}` })}
                   </label>
                   ${
                     isSameMachine
@@ -501,7 +501,7 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-notify">
                     <span class="toggle-title">Desktop Toast Notifications</span>
-                    <span class="switch"><input id="set-shared-notify" type="checkbox" role="switch" data-shared-setting="notifyEnabled"${notifyEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-shared-notify', attrs: `data-shared-setting="notifyEnabled" ${notifyEnabled ? ' checked' : ''}` })}
                   </label>
                   <div class="field-desc">Shows OS desktop alerts for pending approvals and rate-limit lockouts.</div>
                 </div>
@@ -512,14 +512,14 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-tray">
                     <span class="toggle-title">System Tray Icon</span>
-                    <span class="switch"><input id="set-shared-tray" type="checkbox" role="switch" data-shared-setting="trayEnabled"${trayEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-shared-tray', attrs: `data-shared-setting="trayEnabled" ${trayEnabled ? ' checked' : ''}` })}
                   </label>
                   <div class="field-desc">Shows system tray icons with quick status and pause/resume controls for active services.</div>
                 </div>
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-shared-auto-open">
                     <span class="toggle-title">Auto-Open Dashboard on Start</span>
-                    <span class="switch"><input id="set-shared-auto-open" type="checkbox" role="switch" data-shared-setting="autoOpenDashboard"${autoOpenDashboard ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-shared-auto-open', attrs: `data-shared-setting="autoOpenDashboard" ${autoOpenDashboard ? ' checked' : ''}` })}
                   </label>
                   <div class="field-desc">Automatically opens the loopback dashboard in your default browser when the daemon starts.</div>
                 </div>
@@ -535,7 +535,7 @@ export function renderSharedDashboardView(state) {
                 <div class="toggle-field danger-state">
                   <label class="toggle-row" for="set-shared-lan">
                     <span class="toggle-title">Allow Local Network (LAN) Access</span>
-                    <span class="switch"><input id="set-shared-lan" type="checkbox" role="switch" data-shared-setting="dashboardLanEnabled"${dashboardLanEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-shared-lan', attrs: `data-shared-setting="dashboardLanEnabled" ${dashboardLanEnabled ? ' checked' : ''}` })}
                   </label>
                   <div class="field-desc">Lets other devices on your local network open this dashboard and run maintenance actions (self-repair, sidecar/dependency installs, and updates) without signing in. Keep OFF on untrusted networks.</div>
                   <div id="shared-lan-urls" class="field-desc mono mt-6${dashboardLanEnabled ? '' : ' hidden'}">${dashboardLanEnabled ? (dashboardLanUrls.length > 0 ? 'LAN URL(s): ' + dashboardLanUrls.map((u) => escapeHtml(u)).join(', ') : 'LAN enabled (no local network IP detected).') : ''}</div>
@@ -555,15 +555,15 @@ export function renderSharedDashboardView(state) {
               <div class="toggle-field">
                 <label class="toggle-row" for="set-webhooks-enabled">
                   <span class="toggle-title">Enable Outbound Webhook Alerts</span>
-                  <span class="switch"><input id="set-webhooks-enabled" type="checkbox" role="switch" data-action="toggle-webhooks-enabled"${webhooksEnabled ? ' checked' : ''} /><span class="slider"></span></span>
+                  ${renderSwitchHtml({ id: 'set-webhooks-enabled', attrs: `data-action="toggle-webhooks-enabled" ${webhooksEnabled ? ' checked' : ''}` })}
                 </label>
                 <div class="field-desc">Sends safety-checked alerts when approvals are pending, tunnels fail, or background jobs finish.</div>
               </div>
             </div>
             <div class="row mt-8 row-wrap-10">
-              <label class="pill cursor-pointer" data-tooltip="Send an alert when an AI action waits for manual approval."><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="approval_requested" aria-label="Webhook alert for pending approvals"${webhookEvents.has('approval_requested') ? ' checked' : ''} /><span class="slider"></span></span> Pending Approvals</label>
-              <label class="pill cursor-pointer" data-tooltip="Send an alert when Tailscale or Cloudflare tunnel health fails."><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="tunnel_failed" aria-label="Webhook alert for tunnel failures"${webhookEvents.has('tunnel_failed') ? ' checked' : ''} /><span class="slider"></span></span> Tunnel Failures</label>
-              <label class="pill cursor-pointer" data-tooltip="Send an alert when a background job finishes."><span class="switch switch-sm"><input type="checkbox" role="switch" class="w-auto webhook-event-cb" data-action="toggle-webhook-event" value="job_completed" aria-label="Webhook alert for background jobs"${webhookEvents.has('job_completed') ? ' checked' : ''} /><span class="slider"></span></span> Background Jobs</label>
+              <label class="pill cursor-pointer" data-tooltip="Send an alert when an AI action waits for manual approval.">${renderSwitchHtml({ size: 'sm', className: 'w-auto webhook-event-cb', ariaLabel: 'Webhook alert for pending approvals', attrs: `data-action="toggle-webhook-event" value="approval_requested" ${webhookEvents.has('approval_requested') ? ' checked' : ''}` })} Pending Approvals</label>
+              <label class="pill cursor-pointer" data-tooltip="Send an alert when Tailscale or Cloudflare tunnel health fails.">${renderSwitchHtml({ size: 'sm', className: 'w-auto webhook-event-cb', ariaLabel: 'Webhook alert for tunnel failures', attrs: `data-action="toggle-webhook-event" value="tunnel_failed" ${webhookEvents.has('tunnel_failed') ? ' checked' : ''}` })} Tunnel Failures</label>
+              <label class="pill cursor-pointer" data-tooltip="Send an alert when a background job finishes.">${renderSwitchHtml({ size: 'sm', className: 'w-auto webhook-event-cb', ariaLabel: 'Webhook alert for background jobs', attrs: `data-action="toggle-webhook-event" value="job_completed" ${webhookEvents.has('job_completed') ? ' checked' : ''}` })} Background Jobs</label>
               <button type="button" class="btn btn-sm" id="btn-test-webhooks" data-action="test-webhook" data-tooltip="Send a test alert to all enabled webhook targets.">Test Alert</button>
             </div>
             ${webhookTargetsHtml}
@@ -713,7 +713,7 @@ export function renderSharedDashboardView(state) {
                     ${state.services
                       .map(
                         (svc) =>
-                          `<label class="pill cursor-pointer" data-tooltip="Grant this bearer key access to ${escapeHtml(svc.id)}."><span class="switch switch-sm"><input type="checkbox" role="switch" class="new-key-svc w-auto" value="${escapeHtml(svc.id)}" checked /><span class="slider"></span></span> ${escapeHtml(svc.id)}</label>`
+                          `<label class="pill cursor-pointer" data-tooltip="Grant this bearer key access to ${escapeHtml(svc.id)}.">${renderSwitchHtml({ size: 'sm', className: 'new-key-svc w-auto', checked: true, attrs: `value="${escapeHtml(svc.id)}"` })} ${escapeHtml(svc.id)}</label>`
                       )
                       .join('')}
                   </div>
@@ -732,7 +732,7 @@ export function renderSharedDashboardView(state) {
               <div class="mb-8"><label for="edit-key-name">Key Name</label><input type="text" id="edit-key-name" class="w-full" /></div>
               <div class="mb-8"><label for="edit-key-tool-profile">Tool Profile</label><select id="edit-key-tool-profile" class="w-full">${toolProfileOptionsHtml}</select></div>
               <div class="mb-8"><label for="edit-key-allowed-tools">Allowed Tools (comma-separated, optional)</label><input type="text" id="edit-key-allowed-tools" class="w-full" placeholder="e.g. read_file, edit_file" /></div>
-              <div class="mb-12"><label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" id="edit-key-dynamic" class="w-auto" /><span class="slider"></span></span> Dynamic tools</label></div>
+              <div class="mb-12"><label class="pill cursor-pointer">${renderSwitchHtml({ size: 'sm', id: 'edit-key-dynamic', className: 'w-auto' })} Dynamic tools</label></div>
               <div class="row">
                 <button type="button" class="btn" data-action="save-edit-key">Save</button>
                 <button type="button" class="btn" data-action="cancel-edit-key">Cancel</button>
@@ -860,7 +860,7 @@ export function renderSharedDashboardView(state) {
             <div class="toggle-field">
               <label class="toggle-row" for="export-include-secrets">
                 <span class="toggle-title">Include secrets &amp; API keys</span>
-                <span class="switch"><input type="checkbox" role="switch" id="export-include-secrets" checked /><span class="slider"></span></span>
+                ${renderSwitchHtml({ id: 'export-include-secrets', checked: true })}
               </label>
             </div>
           </div>

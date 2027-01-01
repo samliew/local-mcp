@@ -1,6 +1,6 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
-import { renderTableWrapHtml } from '../shared/dashboard-icons.js';
+import { renderTableWrapHtml, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   formatPresetCommandLine,
@@ -427,7 +427,7 @@ export function renderFolderDashboardView(state) {
           ${mountsHtml}
           <form class="row mt-10" id="folder-mount-form" novalidate>
             <input type="text" id="manual-mount-path" class="search-input" aria-label="Folder path to mount" placeholder="C:\\Projects\\my-app or /path/to/repo" />
-            <label for="manual-mount-ro" class="inline-toggle"><span class="switch switch-sm"><input type="checkbox" role="switch" id="manual-mount-ro" /><span class="slider"></span></span><span>Read-Only</span></label>
+            <label for="manual-mount-ro" class="inline-toggle">${renderSwitchHtml({ size: 'sm', id: 'manual-mount-ro' })}<span>Read-Only</span></label>
             <button type="button" class="btn" data-action="add-mount" data-tooltip="Mount the entered folder path into Local Folder.">Mount</button>
             ${state.isLoopback === false || state.isSameMachine === false ? '' : '<button type="button" class="btn primary" data-action="pick-folder" data-tooltip="Open the system folder picker dialog to mount a directory.">Browse…</button>'}
           </form>
@@ -481,7 +481,7 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field">
                   <label class="toggle-row" for="set-folder-readonly">
                     <span class="toggle-title">Read-Only Mode</span>
-                    <span class="switch"><input id="set-folder-readonly" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly || state.globalReadOnly ? 'checked' : ''}${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-folder-readonly', attrs: `data-action="toggle-security-switch" data-key="readOnly" ${state.readOnly || state.globalReadOnly ? 'checked' : ''} ${state.globalReadOnly ? ' disabled title="Global Read-Only is ON; turn it OFF on the Shared Dashboard first."' : ''}` })}
                   </label>
                   <div class="field-desc">${state.globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks creating, editing, or deleting files and running commands.</div>
                 </div>
@@ -492,14 +492,14 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field${secretGuardEnabled ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-folder-secret-guard">
                     <span class="toggle-title">Secret Guard${secretGuardEnabled ? '' : ' (OFF — Risk)'}</span>
-                    <span class="switch"><input id="set-folder-secret-guard" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-folder-secret-guard', attrs: `data-action="toggle-security-switch" data-key="secretGuardEnabled" ${secretGuardEnabled ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Blocks reading .env files, private keys, and other sensitive files.</div>
                 </div>
                 <div class="toggle-field${state.requireWriteApproval ? '' : ' danger-state'}">
                   <label class="toggle-row" for="set-folder-write-approval">
                     <span class="toggle-title">Require Approval for File Writes</span>
-                    <span class="switch"><input id="set-folder-write-approval" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-folder-write-approval', attrs: `data-action="toggle-security-switch" data-key="requireWriteApproval" ${state.requireWriteApproval ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Prompts in the dashboard with a side-by-side diff preview before applying write_file, edit_file, or apply_patch.</div>
                 </div>
@@ -510,7 +510,7 @@ export function renderFolderDashboardView(state) {
                 <div class="toggle-field${state.shellEnabled ? ' danger-state' : ''}">
                   <label class="toggle-row" for="set-folder-shell">
                     <span class="toggle-title">Shell Execution${state.shellEnabled ? ' (ON — High Risk)' : ''}</span>
-                    <span class="switch"><input id="set-folder-shell" type="checkbox" role="switch" data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''} /><span class="slider"></span></span>
+                    ${renderSwitchHtml({ id: 'set-folder-shell', attrs: `data-action="toggle-security-switch" data-key="shellEnabled" ${state.shellEnabled ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Allows running shell commands and background jobs inside allowed folders.</div>
                 </div>

@@ -11,7 +11,7 @@ import { getVersionedAssetUrl } from '../shared/static-assets.js';
  *   `renderAuditSection`, `renderServiceClientScript`, `lmcpConfirm`, and `lmcpPostJson`.
  */
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -630,7 +630,7 @@ export function renderAutomationDashboardView(data) {
             <div class="toggle-field">
               <label class="toggle-row" for="set-automation-readonly">
                 <span class="toggle-title">Read-Only Mode</span>
-                <span class="switch"><input id="set-automation-readonly" type="checkbox" role="switch" data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''}${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''} /><span class="slider"></span></span>
+                ${renderSwitchHtml({ id: 'set-automation-readonly', attrs: `data-autosave-key="readOnly" ${effectiveReadOnly ? 'checked' : ''} ${globalReadOnly ? ' disabled title="Locked ON by Global Read-Only on the Shared Dashboard."' : ''}` })}
               </label>
               <div class="field-desc">${globalReadOnly ? 'Locked ON by Global Read-Only on the Shared Dashboard. ' : ''}Blocks all workflow write steps and unattended scheduled writes while keeping read-only workflows and dry-runs available.</div>
             </div>
