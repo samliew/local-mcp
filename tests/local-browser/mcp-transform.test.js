@@ -10,6 +10,7 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   computePostActionSnapshotDiff,
   DEFAULT_ALLOWED_OUTPUT_ROOTS,
+  filterSnapshotToViewport,
   filterTabsForOwnership,
   inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
@@ -872,5 +873,89 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     assert.equal(tSnap.diffHitRate, 50);
     assert.ok(tSnap.charsSaved > 0);
     assert.equal(tSnap.charsSaved, tSnap.snapshotCharsSaved);
+  });
+
+  it('filterSnapshotToViewport filters off-viewport subtrees, cuts long pages by >=50%, and keeps landmarks/refs', async () => {
+    // 1. Explicit bounds drop offscreen & y > viewportHeight subtrees
+    const bounded = [
+      '- navigation "Top Nav" [ref=e1] y=0',
+      '  - link "Home" [ref=e2] y=20',
+      '- main "Article" [ref=e3] y=100',
+      '  - heading "Title" [ref=e4] y=120',
+      '  - button "Read More" [ref=e5] y=1800',
+      '    - generic "Nested Offscreen" [ref=e6]',
+      '- contentinfo "Footer" [offscreen] [ref=e7]',
+      '  - link "Privacy" [ref=e8]',
+    ].join('\n');
+    const filteredBounds = filterSnapshotToViewport(bounded, { viewportHeight: 900 });
+    assert.match(filteredBounds, /\[ref=e1\]/);
+    assert.match(filteredBounds, /\[ref=e2\]/);
+    assert.match(filteredBounds, /\[ref=e4\]/);
+    assert.ok(!filteredBounds.includes('Read More'));
+    assert.ok(!filteredBounds.includes('Nested Offscreen'));
+    assert.ok(!filteredBounds.includes('Privacy'));
+    assert.match(filteredBounds, /viewport_only: omitted/);
+
+    // 2. Long scrollable plain snapshot reduced by >= 50% while retaining landmark headers
+    const longLines = [
+      '### Page',
+      '- Page URL: https://docs.example.com/guide',
+      '### Snapshot',
+      '```yaml',
+      '- navigation "Sidebar" [ref=n1]',
+      '- main "Guide Content" [ref=m1]',
+      ...Array.from(
+        { length: 120 },
+        (_, i) => `  - paragraph "Documentation paragraph number ${i + 1}" [ref=p${i + 1}]`
+      ),
+      '- contentinfo "Footer" [ref=f1]',
+      '```',
+    ].join('\n');
+    const filteredLong = filterSnapshotToViewport(longLines);
+    assert.ok(
+      filteredLong.length <= longLines.length * 0.5,
+      `expected >=50% reduction, got ${filteredLong.length}/${longLines.length}`
+    );
+    assert.match(filteredLong, /navigation "Sidebar" \[ref=n1\]/);
+    assert.match(filteredLong, /main "Guide Content" \[ref=m1\]/);
+    assert.match(filteredLong, /paragraph number 1" \[ref=p1\]/);
+    assert.match(filteredLong, /contentinfo "Footer" \[ref=f1\]/);
+
+    // 3. transformMcpResponsePayload injects viewport_only schema on browser_snapshot & filters output
+    const listRpc = {
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        tools: [{ name: 'browser_snapshot', description: 'Snap', inputSchema: { type: 'object', properties: {} } }],
+      },
+    };
+    const listTx = await transformMcpResponsePayload(JSON.stringify(listRpc), 'application/json', {
+      readOnlyMode: true,
+      rpcMethod: 'tools/list',
+      toolName: null,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+      extraTools: [{ name: 'browser_read_article', inputSchema: { type: 'object', properties: {} } }],
+    });
+    const listParsed = JSON.parse(listTx.text);
+    const snapTool = listParsed.result.tools.find((/** @type {any} */ t) => t.name === 'browser_snapshot');
+    assert.equal(snapTool.inputSchema.properties.viewport_only.type, 'boolean');
+
+    const callRpc = {
+      jsonrpc: '2.0',
+      id: 2,
+      result: { content: [{ type: 'text', text: longLines }] },
+    };
+    const callTx = await transformMcpResponsePayload(JSON.stringify(callRpc), 'application/json', {
+      readOnlyMode: true,
+      rpcMethod: 'tools/call',
+      toolName: 'browser_snapshot',
+      viewportOnly: true,
+      screenshotOptions: { enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 },
+      gallery: null,
+    });
+    const callText = JSON.parse(callTx.text).result.content[0].text;
+    assert.match(callText, /viewport_only: omitted/);
+    assert.ok(callText.length < longLines.length * 0.65);
   });
 });

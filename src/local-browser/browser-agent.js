@@ -12,10 +12,12 @@ import { isVisionCapableModel } from '../shared/llm-providers.js';
 import { resolveTaskAgentSettings } from '../shared/settings-store.js';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
+  filterSnapshotToViewport,
   inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
   stripHiddenTextFromHtml,
 } from './mcp-transform.js';
+import { createSessionNonce, wrapUntrustedContent } from '../shared/untrusted-content.js';
 import {
   buildBrowserScopeKey,
   evaluateToolCallPolicyAsync,
@@ -228,6 +230,87 @@ export async function convertHtmlForExtract(html, pageUrl, format, maxChars, opt
     truncated: md.length > limit,
   };
 }
+
+const ARTICLE_CHROME_SELECTOR =
+  'nav, aside, footer, header[role="banner"], [role="navigation"], [role="complementary"], [role="contentinfo"], script, style, noscript, iframe, svg, .ad, .ads, .advertisement, .sidebar, .cookie-banner, .cookie-consent, #cookie-banner, [id*="cookie" i], [class*="cookie-banner" i], [class*="ad-container" i], [aria-label*="cookie" i], [aria-label*="advertisement" i]';
+
+/**
+ * Extracts the primary `<article>` / `<main>` content from raw HTML using `linkedom`,
+ * stripping chrome (`nav`, `aside`, `footer`, ads, cookie banners, hidden nodes) and
+ * returning clean Markdown (default) or plain text bounded deterministically by `maxChars`.
+ *
+ * @param {string} html
+ * @param {string} pageUrl
+ * @param {{ format?: 'markdown' | 'text', maxChars?: number, stripHiddenText?: boolean }} [options]
+ * @returns {Promise<{ title: string, url: string, format: 'markdown' | 'text', content: string, truncated: boolean, totalChars: number }>}
+ */
+export async function extractArticleFromHtml(html, pageUrl, options = {}) {
+  const [{ parseHTML }, { default: TurndownService }] = await Promise.all([import('linkedom'), import('turndown')]);
+  const gfmMod = _require('turndown-plugin-gfm');
+  const format = options.format === 'text' ? 'text' : 'markdown';
+  const maxChars =
+    typeof options.maxChars === 'number' && Number.isFinite(options.maxChars)
+      ? Math.min(50_000, Math.max(100, Math.floor(options.maxChars)))
+      : 8000;
+
+  const rawHtml = html || '<html><body></body></html>';
+  const sanitizedHtml = options.stripHiddenText !== false ? stripHiddenTextFromHtml(rawHtml) : rawHtml;
+  const { document } = parseHTML(sanitizedHtml);
+  const title = (document.title || '').trim();
+
+  // Strip navigation chrome, sidebars, footers, ads, cookie banners, and scripts.
+  for (const el of Array.from(document.querySelectorAll(ARTICLE_CHROME_SELECTOR))) {
+    el.remove();
+  }
+
+  // Pick primary article/main container (longest text wins on multi-column layouts).
+  /** @param {string} sel */
+  const pickLongest = (sel) => {
+    const candidates = Array.from(document.querySelectorAll(sel));
+    /** @type {Element | null} */
+    let best = null;
+    let bestLen = 0;
+    for (const node of candidates) {
+      const len = (node.textContent || '').trim().length;
+      if (len > bestLen) {
+        best = node;
+        bestLen = len;
+      }
+    }
+    return best;
+  };
+  const primary = pickLongest('article') || pickLongest('main, [role="main"]') || document.body;
+  const innerHtml = primary?.innerHTML || '';
+
+  /** @type {string} */
+  let fullContent;
+  if (format === 'text') {
+    fullContent = (primary?.textContent || '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+  } else {
+    const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
+    const gfm = gfmMod?.gfm ?? gfmMod?.default?.gfm;
+    if (typeof gfm === 'function') td.use(gfm);
+    fullContent = td
+      .turndown(innerHtml)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  const totalChars = fullContent.length;
+  const truncated = totalChars > maxChars;
+  return {
+    title,
+    url: pageUrl || '',
+    format,
+    content: truncated ? fullContent.slice(0, maxChars) : fullContent,
+    truncated,
+    totalChars,
+  };
+}
 /**
  * Computes a compact unified diff between consecutive compacted ARIA snapshots
  * to reduce multi-step LLM input tokens while preserving full-snapshot fallbacks.
@@ -280,6 +363,7 @@ const SYNTHETIC_TOOL_NAMES = new Set([
   'browser_batch_steps',
   'browser_inspect_page',
   'browser_extract',
+  'browser_read_article',
   'browser_scroll_capture',
   'browser_open_monitor',
   'browser_app_get_state',
@@ -517,6 +601,11 @@ export const BROWSER_INSPECT_PAGE_TOOL = {
     properties: {
       url: { type: 'string', description: 'Optional URL to navigate to before inspecting.' },
       includeSnapshot: { type: 'boolean', description: 'Include ARIA snapshot (default: true).' },
+      viewport_only: {
+        type: 'boolean',
+        description:
+          'When true, filters the ARIA snapshot to nodes intersecting the current viewport plus landmark ancestors (default: false).',
+      },
       includeScreenshot: { type: 'boolean', description: 'Include optimized viewport screenshot (default: true).' },
       includeConsole: { type: 'boolean', description: 'Include console messages (default: true).' },
       includeNetwork: { type: 'boolean', description: 'Include network requests (default: true).' },
@@ -578,6 +667,41 @@ export const BROWSER_EXTRACT_TOOL = {
         minimum: 0,
         maximum: 3,
         description: 'Max recursion depth for Shadow DOM and same-origin iframe traversal (default: 3).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Token-efficient main-article reader tool (`browser_read_article`).
+ * Strips page chrome via `linkedom` and returns Markdown or plain text wrapped in `<untrusted-page-content>`.
+ */
+export const BROWSER_READ_ARTICLE_TOOL = {
+  name: 'browser_read_article',
+  title: 'Read Main Article (Markdown / Text)',
+  description:
+    'Extract the primary <article> or <main> content from the current (or given) page, stripping nav, aside, footer, ads, cookie banners, and hidden nodes. Returns clean Markdown or plain text wrapped in <untrusted-page-content> (safe in Read-Only Mode).',
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'Optional URL to navigate to before reading.' },
+      format: {
+        type: 'string',
+        enum: ['markdown', 'text'],
+        description: 'Output format: "markdown" (default) or "text".',
+      },
+      max_chars: {
+        type: 'integer',
+        minimum: 100,
+        maximum: 50000,
+        description: 'Maximum characters of extracted article content to return (default: 8000).',
       },
     },
     additionalProperties: false,
@@ -2544,6 +2668,7 @@ export class BrowserTaskAgent {
     const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
     const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
     const includeSnapshot = args.includeSnapshot !== false;
+    const viewportOnly = args.viewport_only === true;
     const includeScreenshot = args.includeScreenshot !== false;
     const includeConsole = args.includeConsole !== false;
     const includeNetwork = args.includeNetwork !== false;
@@ -2624,7 +2749,14 @@ export class BrowserTaskAgent {
       {
         status,
         ...(url ? { url } : {}),
-        ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
+        ...(snapRes
+          ? {
+              snapshot: compactAriaSnapshot(
+                viewportOnly ? filterSnapshotToViewport(snapRes.text) : snapRes.text,
+                12_000
+              ),
+            }
+          : {}),
         ...(consoleRes ? { console: consoleRes.text.slice(0, 6000) } : {}),
         ...(networkRes ? { network: networkRes.text.slice(0, 6000) } : {}),
         blockedRequests,
@@ -3082,6 +3214,167 @@ export class BrowserTaskAgent {
       isError: false,
       content: [{ type: 'text', text: cleanText }],
       structuredContent: { kind: 'extract', format, status: 'completed', summary: cleanText.slice(0, 500) },
+    };
+  }
+
+  /**
+   * Runs `browser_read_article`: optional navigate + chrome-stripped `<article>`/`<main>` extraction
+   * returned as Markdown or plain text wrapped in `<untrusted-page-content>`.
+   *
+   * @param {AgentRunContext} ctx
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async runReadArticle(ctx) {
+    const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
+    const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
+    const format = args.format === 'text' ? 'text' : 'markdown';
+    const maxChars =
+      typeof args.max_chars === 'number' && Number.isFinite(args.max_chars)
+        ? Math.min(50_000, Math.max(100, Math.round(args.max_chars)))
+        : 8000;
+
+    if (ctx.signal?.aborted || this._isPaused()) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: this._isPaused() ? 'Proxy paused by operator.' : 'Aborted by client.' }],
+      };
+    }
+
+    if (url) {
+      const navRes = await this._executeGuardedTool({
+        toolName: 'browser_navigate',
+        rawArgs: { url },
+        secrets: {},
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        upstreamCall: ctx.upstreamCall,
+        signal: ctx.signal,
+      });
+      if (!navRes.ok) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: navRes.text || `Navigation to ${redactSecretsInText(url, {}, ctx.activeToken)} failed.`,
+            },
+          ],
+        };
+      }
+    }
+
+    if (ctx.signal?.aborted || this._isPaused()) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: this._isPaused() ? 'Proxy paused by operator.' : 'Aborted by client.' }],
+      };
+    }
+
+    const policy = this._getEffectivePolicy();
+    if (
+      Array.isArray(policy.disabledTools) &&
+      policy.disabledTools.some((t) => {
+        const lower = String(t).toLowerCase();
+        return lower === 'browser_read_article' || lower === 'browser_evaluate';
+      })
+    ) {
+      return { isError: true, content: [{ type: 'text', text: 'browser_read_article is disabled by policy.' }] };
+    }
+
+    const evalStartedAt = Date.now();
+    /** @type {Record<string, unknown>} */
+    let up;
+    try {
+      up = await ctx.upstreamCall({
+        jsonrpc: '2.0',
+        id: this._nextId(),
+        method: 'tools/call',
+        params: {
+          name: 'browser_evaluate',
+          arguments: {
+            function: '() => ({ url: location.href, title: document.title, html: document.documentElement.outerHTML })',
+          },
+        },
+      });
+    } catch (err) {
+      const msg = redactSecretsInText(err instanceof Error ? err.message : String(err), {}, ctx.activeToken);
+      this._auditLog.record(
+        {
+          clientIp: ctx.clientIp,
+          httpMethod: 'POST',
+          transport: 'synthetic',
+          path: '/mcp',
+          rpcMethod: 'tools/call',
+          toolName: 'browser_read_article',
+          argsSummary: 'browser_read_article HTML capture',
+          statusCode: 502,
+          durationMs: Date.now() - evalStartedAt,
+          outcome: 'error',
+          note: `browser_read_article error: ${msg}`,
+        },
+        ctx.activeToken
+      );
+      return { isError: true, content: [{ type: 'text', text: `browser_read_article failed: ${msg}` }] };
+    }
+    this._telemetry?.recordRequest(Date.now() - evalStartedAt, 'browser_read_article');
+    const htmlRes = extractMcpToolResult(up);
+    if (htmlRes.isError) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: redactSecretsInText(htmlRes.text, {}, ctx.activeToken) || 'Failed to read article HTML.',
+          },
+        ],
+      };
+    }
+
+    const cleanRaw = redactSecretsInText(htmlRes.text, {}, ctx.activeToken);
+    /** @type {{ url?: string, title?: string, html?: string }} */
+    let pageData = { url: url || '', title: '', html: cleanRaw };
+    const resultSection = /###\s*Result\s*\n([\s\S]*?)(?:\n###\s|$)/i.exec(cleanRaw);
+    const jsonCandidate = (resultSection ? resultSection[1] : cleanRaw).trim();
+    const firstBrace = jsonCandidate.indexOf('{');
+    const lastBrace = jsonCandidate.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        const parsed = JSON.parse(jsonCandidate.slice(firstBrace, lastBrace + 1));
+        if (parsed && typeof parsed === 'object' && typeof parsed.html === 'string') {
+          pageData = parsed;
+        }
+      } catch {
+        // Fallback to raw HTML string
+      }
+    }
+
+    const stripHiddenText = this._getSettings().stripHiddenText !== false;
+    const article = await extractArticleFromHtml(
+      pageData.html || '',
+      typeof pageData.url === 'string' && pageData.url ? pageData.url : url || '',
+      { format, maxChars, stripHiddenText }
+    );
+    const safeContent = redactSecretsInText(article.content, {}, ctx.activeToken);
+    const nonce = createSessionNonce();
+    const wrappedContent = wrapUntrustedContent(safeContent, {
+      source: 'browser_read_article',
+      nonce,
+      url: article.url || undefined,
+    });
+
+    const structured = {
+      kind: 'article',
+      url: article.url,
+      title: article.title,
+      format: article.format,
+      content: wrappedContent,
+      truncated: article.truncated,
+      totalChars: article.totalChars,
+    };
+    return {
+      isError: false,
+      content: [{ type: 'text', text: wrappedContent }],
+      structuredContent: structured,
     };
   }
 

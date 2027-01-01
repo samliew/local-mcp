@@ -215,6 +215,7 @@
     browser_network_requests: 'Lists recent web requests made by the page along with their status codes.',
     browser_open_monitor: 'Opens the live Browser Monitor panel inside the chat.',
     browser_pdf_save: 'Saves the current web page as a PDF file.',
+    browser_read_article: 'Extracts the main article from the page as clean Markdown or plain text.',
     browser_press_key: 'Presses a keyboard key or shortcut such as Enter, Escape, or Tab.',
     browser_resize: 'Changes the browser window width and height.',
     browser_run_code: 'Runs a short Playwright script directly against the active browser page.',

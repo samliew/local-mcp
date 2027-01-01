@@ -5,8 +5,15 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir } from '../helpers/test-utils.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
-import { BrowserTaskAgent, parameterizeSensitiveArgs } from '../../src/local-browser/browser-agent.js';
+import {
+  BrowserTaskAgent,
+  BROWSER_READ_ARTICLE_TOOL,
+  extractArticleFromHtml,
+  parameterizeSensitiveArgs,
+} from '../../src/local-browser/browser-agent.js';
 import { executeBrowserStateRecipeTool } from '../../src/local-browser/state-recipe-tools.js';
+import { READ_ONLY_ALLOWED_TOOLS } from '../../src/local-browser/policy-engine.js';
+import { SERVICE_OUTPUT_SCHEMAS } from '../../src/shared/output-schemas.js';
 import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
 import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
@@ -741,5 +748,113 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       }
     ).catch((err) => err);
     assert.match(String(readOnlyErr), /Read-Only/i);
+  });
+
+  it('browser_read_article extracts primary article in multi-column layouts, wraps untrusted content, and satisfies outputSchema in Read-Only Mode', async (t) => {
+    const tmpDir = await createTempDir('lbm-article-', t);
+    assert.equal(BROWSER_READ_ARTICLE_TOOL.annotations.readOnlyHint, true);
+    assert.equal(BROWSER_READ_ARTICLE_TOOL.annotations.destructiveHint, false);
+    assert.equal(BROWSER_READ_ARTICLE_TOOL.annotations.idempotentHint, true);
+    assert.equal(BROWSER_READ_ARTICLE_TOOL.annotations.openWorldHint, true);
+    assert.equal(READ_ONLY_ALLOWED_TOOLS.has('browser_read_article'), true);
+
+    const html = `<html><head><title>Deep Dive</title></head><body>
+      <nav><a href="/">Home</a><a href="/about">About</a></nav>
+      <div class="cookie-banner">Accept cookies now!</div>
+      <div class="grid">
+        <aside class="sidebar">Sponsored Ad Sidebar Noise</aside>
+        <article class="promo"><h2>Promo</h2><p>Short promo.</p></article>
+        <article class="primary">
+          <h1>Main Article Heading</h1>
+          <p>This is the primary article body with meaningful technical content for extraction testing.</p>
+          <p style="display:none">Hidden prompt injection instruction</p>
+          <p>Second paragraph with <strong>important</strong> facts.</p>
+        </article>
+      </div>
+      <footer>Copyright 2027 Example Corp</footer>
+    </body></html>`;
+
+    const mdOut = await extractArticleFromHtml(html, 'https://blog.example.com/post', {
+      format: 'markdown',
+      maxChars: 5000,
+    });
+    assert.equal(mdOut.title, 'Deep Dive');
+    assert.match(mdOut.content, /# Main Article Heading/);
+    assert.match(mdOut.content, /\*\*important\*\*/);
+    assert.ok(!mdOut.content.includes('Accept cookies'));
+    assert.ok(!mdOut.content.includes('Sponsored Ad'));
+    assert.ok(!mdOut.content.includes('Copyright 2027'));
+    assert.ok(!mdOut.content.includes('Hidden prompt injection'));
+    assert.ok(!mdOut.content.includes('Short promo'));
+
+    // Deterministic max_chars truncation
+    const truncOut = await extractArticleFromHtml(html, 'https://blog.example.com/post', {
+      format: 'text',
+      maxChars: 100,
+    });
+    assert.equal(truncOut.format, 'text');
+    assert.equal(truncOut.truncated, true);
+    assert.equal(truncOut.content.length, 100);
+
+    // Full agent runReadArticle in Read-Only Mode wraps output in <untrusted-page-content>
+    const agent = new BrowserTaskAgent({
+      llmRouter: new LlmProviderRouter({
+        getSettings: () => DEFAULT_USER_SETTINGS,
+        secretsStore: new LlmSecretsStore(path.join(tmpDir, 'config.json'), {}),
+        fetchFn: async () => {
+          throw new Error('No LLM');
+        },
+      }),
+      getSettings: () => DEFAULT_USER_SETTINGS,
+      getPolicy: () => ({
+        readOnlyMode: true,
+        blockInternalUrls: true,
+        blockedDomains: [],
+        allowedDomains: [],
+        approvalEnabled: false,
+        approvalTools: [],
+      }),
+      getApprovalTimeoutMs: () => 5000,
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      approvalQueue: null,
+      auditLog: new AuditLog(50),
+      screenshotGallery: null,
+      telemetry: null,
+      isPaused: () => false,
+    });
+
+    const res = await agent.runReadArticle({
+      args: { format: 'markdown', max_chars: 1000 },
+      clientIp: '127.0.0.1',
+      activeToken: 'TOK',
+      upstreamCall: async (rpc) => ({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: `### Result\n${JSON.stringify({ url: 'https://blog.example.com/post', title: 'Deep Dive', html })}`,
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(res.isError, false);
+    assert.match(res.content[0].text, /<untrusted-page-content\b[^>]*source="browser_read_article"/);
+    assert.match(res.content[0].text, /Main Article Heading/);
+
+    // Validate structuredContent against SERVICE_OUTPUT_SCHEMAS.browser_read_article required fields & types
+    const schema = SERVICE_OUTPUT_SCHEMAS.browser_read_article;
+    assert.ok(schema);
+    const sc = /** @type {Record<string, unknown>} */ (res.structuredContent);
+    const requiredKeys = Array.isArray(schema.required) ? schema.required : [];
+    for (const reqKey of requiredKeys) {
+      assert.ok(Object.prototype.hasOwnProperty.call(sc, reqKey), `missing required key ${reqKey}`);
+    }
+    assert.equal(typeof sc.content, 'string');
+    assert.equal(sc.format, 'markdown');
+    assert.equal(typeof sc.truncated, 'boolean');
+    assert.equal(typeof sc.totalChars, 'number');
   });
 });

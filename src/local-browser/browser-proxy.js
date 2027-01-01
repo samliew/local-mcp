@@ -21,6 +21,7 @@ import {
   BROWSER_EXTRACT_TOOL,
   BROWSER_INSPECT_PAGE_TOOL,
   BROWSER_OPEN_MONITOR_TOOL,
+  BROWSER_READ_ARTICLE_TOOL,
   BROWSER_RUN_TASK_TOOL,
   BROWSER_SCROLL_CAPTURE_TOOL,
   MCP_APP_INSPECTOR_URI,
@@ -125,6 +126,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
   'browser_batch_steps',
   'browser_inspect_page',
   'browser_extract',
+  'browser_read_article',
   'browser_scroll_capture',
 ]);
 
@@ -1035,7 +1037,7 @@ export class AuthProxyServer {
    *
    * @param {http.IncomingMessage} req
    * @param {{ readOnlyMode: boolean, disabledTools?: string[] }} policy
-   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string, diffMode?: import('./mcp-transform.js').SnapshotDiffMode, tabId?: string | number }} meta
+   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string, diffMode?: import('./mcp-transform.js').SnapshotDiffMode, viewportOnly?: boolean, tabId?: string | number }} meta
    * @returns {Promise<import('./mcp-transform.js').TransformMcpContext>}
    */
   async _buildTransformOptions(req, policy, meta) {
@@ -1068,6 +1070,7 @@ export class AuthProxyServer {
       restrictToOwnedTabs,
       ownedTabIndices,
       diffMode: meta.diffMode,
+      viewportOnly: meta.viewportOnly,
       snapshotCache:
         meta.toolName && (DIFF_CAPABLE_MUTATING_TOOLS.has(meta.toolName) || meta.toolName === 'browser_snapshot')
           ? this._snapshotBaselineCache
@@ -1097,6 +1100,7 @@ export class AuthProxyServer {
         BROWSER_BATCH_STEPS_TOOL,
         BROWSER_INSPECT_PAGE_TOOL,
         BROWSER_EXTRACT_TOOL,
+        BROWSER_READ_ARTICLE_TOOL,
         BROWSER_SCROLL_CAPTURE_TOOL
       );
       if (this._llmRouter && this._isAgentEnabled()) {
@@ -1841,9 +1845,10 @@ export class AuthProxyServer {
       }
     }
 
-    // Strip synthetic `diff_mode` (and `tab_id`) from upstream Playwright MCP arguments before forwarding.
+    // Strip synthetic `diff_mode` and `viewport_only` (and inspect `tab_id`) from upstream Playwright MCP args before forwarding.
     /** @type {import('./mcp-transform.js').SnapshotDiffMode | undefined} */
     let requestDiffMode;
+    let requestViewportOnly = false;
     /** @type {string | number} */
     let requestTabId = '0';
     if (
@@ -1865,6 +1870,13 @@ export class AuthProxyServer {
           }
           if (Object.prototype.hasOwnProperty.call(args, 'diff_mode')) {
             delete args.diff_mode;
+            stripped = true;
+          }
+          if (args.viewport_only === true && rpcInfo.toolName === 'browser_snapshot') {
+            requestViewportOnly = true;
+          }
+          if (Object.prototype.hasOwnProperty.call(args, 'viewport_only')) {
+            delete args.viewport_only;
             stripped = true;
           }
           if (typeof args.tab_id === 'string' || typeof args.tab_id === 'number') {
@@ -2169,6 +2181,7 @@ export class AuthProxyServer {
           activeToken,
           startedAt,
           requestDiffMode,
+          requestViewportOnly,
           requestTabId,
         });
       } finally {
@@ -2572,6 +2585,7 @@ export class AuthProxyServer {
    *   activeToken: string,
    *   startedAt: number,
    *   requestDiffMode?: import('./mcp-transform.js').SnapshotDiffMode,
+   *   requestViewportOnly?: boolean,
    *   requestTabId?: string | number
    * }} ctx
    * @returns {Promise<void>}
@@ -2660,6 +2674,7 @@ export class AuthProxyServer {
                   sessionNonceKey,
                   sessionNonce: sseSessionNonce,
                   diffMode: ctx.requestDiffMode,
+                  viewportOnly: ctx.requestViewportOnly,
                   tabId: ctx.requestTabId,
                 });
                 const decoder = new StringDecoder('utf8');
@@ -3028,6 +3043,7 @@ export class AuthProxyServer {
         sessionNonceKey,
         sessionNonce: freshInitNonce,
         diffMode: ctx.requestDiffMode,
+        viewportOnly: ctx.requestViewportOnly,
         tabId: ctx.requestTabId,
       });
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, txOpts);
@@ -3477,6 +3493,7 @@ export class AuthProxyServer {
       { tool: BROWSER_BATCH_STEPS_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
       { tool: BROWSER_INSPECT_PAGE_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
       { tool: BROWSER_EXTRACT_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
+      { tool: BROWSER_READ_ARTICLE_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
       { tool: BROWSER_SCROLL_CAPTURE_TOOL, category: 'combo', ready: hasAgent, offReason: 'Browser agent unavailable' },
       {
         tool: BROWSER_RUN_TASK_TOOL,
@@ -3552,7 +3569,7 @@ export class AuthProxyServer {
    *   res: http.ServerResponse,
    *   sseTargetRes?: http.ServerResponse | null,
    *   rpcReq: Record<string, unknown>,
-   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_inspect_page' | 'browser_extract' | 'browser_scroll_capture' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only',
+   *   syntheticToolName: 'browser_run_task' | 'browser_batch_steps' | 'browser_inspect_page' | 'browser_extract' | 'browser_read_article' | 'browser_scroll_capture' | 'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only',
    *   clientSessionId: string | null,
    *   mappedSessionId: string | null,
    *   legacySseSessionId?: string | null,
@@ -4010,9 +4027,11 @@ export class AuthProxyServer {
             ? browserAgent.runInspectPage(runCtx)
             : syntheticToolName === 'browser_extract'
               ? browserAgent.runExtract(runCtx)
-              : syntheticToolName === 'browser_scroll_capture'
-                ? browserAgent.runScrollCapture(runCtx)
-                : browserAgent.runTask(runCtx)
+              : syntheticToolName === 'browser_read_article'
+                ? browserAgent.runReadArticle(runCtx)
+                : syntheticToolName === 'browser_scroll_capture'
+                  ? browserAgent.runScrollCapture(runCtx)
+                  : browserAgent.runTask(runCtx)
       );
 
       const targetStream = sseTargetRes ?? res;

@@ -632,6 +632,106 @@ export function truncateSnapshotWithLandmarkSummary(snapshotText, maxChars = MAX
   return combined.length <= limit ? combined : combined.slice(0, limit);
 }
 
+const VIEWPORT_LANDMARK_RE =
+  /^\s*-\s*(?:navigation|banner|main|region|article|dialog|form|search|header|contentinfo|complementary|heading)\b/i;
+const VIEWPORT_OFFSCREEN_RE = /(?:\[offscreen\]|\[viewport=false\]|inViewport\s*:\s*false)/i;
+const VIEWPORT_Y_BOUND_RE = /\by\s*[:=]\s*(-?\d+(?:\.\d+)?)\b/i;
+
+/**
+ * Filters an ARIA accessibility snapshot to nodes intersecting the current viewport
+ * while preserving landmark ancestors and monotonic element `[ref=...]` markers.
+ *
+ * When nodes carry explicit viewport metadata (`inViewport: false`, `[offscreen]`,
+ * or `y=<px>` beyond `viewportHeight`), those subtrees are dropped. For plain
+ * `@playwright/mcp` YAML trees without bounding coordinates, retains landmark
+ * ancestors plus top-of-document nodes up to the viewport budget (`>= 50%` reduction
+ * on long scrollable pages).
+ *
+ * @param {string} snapshotText
+ * @param {{ viewportHeight?: number, maxLines?: number, maxChars?: number }} [opts]
+ * @returns {string}
+ */
+export function filterSnapshotToViewport(snapshotText, opts = {}) {
+  const full = String(snapshotText ?? '');
+  if (!full.trim()) return full;
+  const viewportHeight = typeof opts.viewportHeight === 'number' && opts.viewportHeight > 0 ? opts.viewportHeight : 900;
+  const maxLines = typeof opts.maxLines === 'number' && opts.maxLines > 0 ? Math.floor(opts.maxLines) : 40;
+  const maxChars = typeof opts.maxChars === 'number' && opts.maxChars > 0 ? Math.floor(opts.maxChars) : 4000;
+
+  const lines = full.split(/\r?\n/);
+  const hasExplicitBounds = lines.some((l) => VIEWPORT_OFFSCREEN_RE.test(l) || VIEWPORT_Y_BOUND_RE.test(l));
+
+  /** @type {string[]} */
+  const kept = [];
+  let omitted = 0;
+  let skippedIndent = /** @type {number | null} */ (null);
+  let charsUsed = 0;
+  const lineBudget = hasExplicitBounds
+    ? lines.length
+    : Math.min(maxLines, Math.max(12, Math.floor(lines.length * 0.35)));
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (kept.length > 0 && kept[kept.length - 1] !== '') kept.push('');
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (skippedIndent !== null) {
+      if (indent > skippedIndent) {
+        omitted += 1;
+        continue;
+      }
+      skippedIndent = null;
+    }
+
+    // Check explicit offscreen markers / y-coordinate bounds
+    if (VIEWPORT_OFFSCREEN_RE.test(line)) {
+      skippedIndent = indent;
+      omitted += 1;
+      continue;
+    }
+    const yMatch = VIEWPORT_Y_BOUND_RE.exec(line);
+    if (yMatch && Number(yMatch[1]) > viewportHeight) {
+      skippedIndent = indent;
+      omitted += 1;
+      continue;
+    }
+
+    const isLandmark = VIEWPORT_LANDMARK_RE.test(line);
+    const isMetaHeader = /^###\s+/.test(trimmed) || /^-\s*Page (?:URL|Title):/i.test(trimmed) || /^```/.test(trimmed);
+
+    if (isMetaHeader) {
+      kept.push(line);
+      charsUsed += line.length + 1;
+      continue;
+    }
+
+    if (!hasExplicitBounds && kept.length >= lineBudget && !isLandmark) {
+      omitted += 1;
+      continue;
+    }
+
+    if (!hasExplicitBounds && charsUsed + line.length + 1 > maxChars && !isLandmark) {
+      omitted += 1;
+      continue;
+    }
+
+    if (isLandmark && kept.length >= lineBudget && charsUsed + line.length + 1 > maxChars + 600) {
+      omitted += 1;
+      continue;
+    }
+
+    kept.push(line);
+    charsUsed += line.length + 1;
+  }
+
+  if (omitted === 0) return full;
+  const footer = `\n# [viewport_only: omitted ${omitted} off-viewport line${omitted === 1 ? '' : 's'}; call without viewport_only for full tree]`;
+  return `${kept.join('\n').trimEnd()}${footer}`;
+}
+
 const SENSITIVE_HEADER_LINE_RE =
   /^(\s*(?:[-*]\s+)?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token|x-session-token|sec-websocket-key)\s*:\s*)(.+)$/gim;
 const SENSITIVE_JSON_FIELD_RE =
@@ -1018,6 +1118,7 @@ export const UNTRUSTED_BROWSER_TOOLS = new Set([
   'browser_find',
   'browser_wait_for',
   'browser_extract',
+  'browser_read_article',
   'browser_scroll_capture',
   'browser_tabs',
   'browser_take_screenshot',
@@ -1243,6 +1344,7 @@ const ARBITRARY_PAGE_OUTPUT_TOOLS = new Set([
   'browser_evaluate',
   'browser_run_code',
   'browser_extract',
+  'browser_read_article',
   'browser_network_request',
   'browser_network_requests',
   'browser_console_messages',
@@ -1680,6 +1782,7 @@ export function wrapBrowserMcpText(text, options) {
  * @property {boolean} [restrictToOwnedTabs]
  * @property {Set<number> | null} [ownedTabIndices]
  * @property {SnapshotDiffMode} [diffMode]
+ * @property {boolean} [viewportOnly]
  * @property {SnapshotBaselineCache | null} [snapshotCache]
  * @property {string} [snapshotCacheKey]
  * @property {import('../shared/telemetry.js').TelemetryTracker | null} [telemetry]
@@ -1831,6 +1934,29 @@ async function transformRpcObject(obj, ctx) {
       existingNames.add(extraName);
       modified = true;
     }
+    // Expose synthetic `viewport_only` option on `browser_snapshot` schema.
+    for (const tool of resObj.tools) {
+      if (!tool || typeof tool !== 'object') continue;
+      const tRec = /** @type {Record<string, unknown>} */ (tool);
+      if (tRec.name === 'browser_snapshot' && tRec.inputSchema && typeof tRec.inputSchema === 'object') {
+        const schema = /** @type {Record<string, unknown>} */ (tRec.inputSchema);
+        const props =
+          schema.properties && typeof schema.properties === 'object'
+            ? /** @type {Record<string, unknown>} */ (schema.properties)
+            : {};
+        if (!Object.prototype.hasOwnProperty.call(props, 'viewport_only')) {
+          schema.properties = {
+            ...props,
+            viewport_only: {
+              type: 'boolean',
+              description:
+                'When true, filters the accessibility snapshot to viewport-visible nodes plus landmark ancestors.',
+            },
+          };
+          modified = true;
+        }
+      }
+    }
   }
 
   // 2. Snapshot file inlining + Screenshot optimization + live gallery capture on MCP content blocks
@@ -1927,6 +2053,14 @@ async function transformRpcObject(obj, ctx) {
             if (ctx.toolName && DIFF_CAPABLE_MUTATING_TOOLS.has(ctx.toolName)) {
               ctx.telemetry?.recordSnapshotDiffMiss();
             }
+          }
+        }
+        if (ctx.viewportOnly && ctx.toolName === 'browser_snapshot') {
+          const vpText = filterSnapshotToViewport(currentText);
+          if (vpText !== currentText) {
+            currentText = vpText;
+            item.text = vpText;
+            modified = true;
           }
         }
         if (ctx.wrapUntrusted !== false && (ctx.sessionNonce || UNTRUSTED_BROWSER_TOOLS.has(ctx.toolName ?? ''))) {

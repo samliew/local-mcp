@@ -243,6 +243,19 @@ export const SERVICE_OUTPUT_SCHEMAS = {
       links: { type: 'array' },
     },
   },
+  browser_read_article: {
+    type: 'object',
+    properties: {
+      kind: { type: 'string' },
+      url: { type: 'string' },
+      title: { type: 'string' },
+      format: { type: 'string', enum: ['markdown', 'text'] },
+      content: { type: 'string' },
+      truncated: { type: 'boolean' },
+      totalChars: { type: 'integer' },
+    },
+    required: ['content', 'format', 'truncated'],
+  },
   browser_scroll_capture: {
     type: 'object',
     properties: {

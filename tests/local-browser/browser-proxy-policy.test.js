@@ -467,9 +467,9 @@ describe('AuthProxyServer (policy & agent)', () => {
         const abortedRpc = JSON.parse(abortedRes.body);
         assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
 
-        // Verify getSyntheticToolsStatus reports all 19 synthetic tools accurately
+        // Verify getSyntheticToolsStatus reports all 20 synthetic tools accurately
         const statusAll = slowProxy.getSyntheticToolsStatus(true);
-        assert.equal(statusAll.length, 19);
+        assert.equal(statusAll.length, 20);
         assert.equal(
           statusAll.every((t) => t.injected === true),
           true
@@ -769,5 +769,26 @@ describe('AuthProxyServer (policy & agent)', () => {
     const forwarded = JSON.parse(lastHit.body);
     assert.equal(Object.prototype.hasOwnProperty.call(forwarded.params.arguments, 'diff_mode'), false);
     assert.equal(forwarded.params.arguments.ref, 'e1');
+  });
+
+  it('strips viewport_only before forwarding browser_snapshot to upstream Playwright MCP', async () => {
+    const body = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 502,
+      method: 'tools/call',
+      params: { name: 'browser_snapshot', arguments: { viewport_only: true } },
+    });
+    const res = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) },
+      body
+    );
+    assert.equal(res.statusCode, 200);
+    const lastHit = fx.upstreamHits[fx.upstreamHits.length - 1];
+    assert.ok(lastHit);
+    const forwarded = JSON.parse(lastHit.body);
+    assert.equal(Object.prototype.hasOwnProperty.call(forwarded.params.arguments, 'viewport_only'), false);
   });
 });
