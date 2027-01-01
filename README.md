@@ -125,7 +125,7 @@ Cross-cutting:
 | Group | Tools |
 | --- | --- |
 | System & batch | `clipboard_read`, `clipboard_write`, `screen_displays`, `screen_capture`, `screen_ocr`, `active_window`, `window_list`, `window_focus`, `window_resize`, `desktop_snapshot`, `window_batch_manage` |
-| Native input (opt-in) | `desktop_cursor_position`, `desktop_mouse`, `desktop_keyboard`, `desktop_input_batch` (gated by `allowDesktopInput` + optional Elevated Access; supports `image` & `normalized_1000` coordinate spaces, pre-flight batch validation, `postScreenshot`, `ESC` kill-switch, `(0, 0)` corner failsafe, rolling rate limit, and opt-in Win32 live HUD overlay) |
+| Native input & co-driving (opt-in) | `desktop_cursor_position`, `desktop_mouse`, `desktop_keyboard` (with compound click-and-type, `clear_first`, `submit`, and clipboard-preserving paste), `desktop_input_batch`, `desktop_act_element` (ephemeral UI tree refs), `desktop_wait`, `desktop_hud` (4-state co-driving pause/resume HUD), semantic `monitor` selectors on `screen_capture`, and opt-in Linux Wayland (`ydotool`/`wtype` + RAM-backed `grim`/`spectacle`) |
 | Remote Desktop (MeshCentral) | `remote_desktop_status`, `remote_desktop_devices`, `remote_desktop_inspect_host`, `remote_desktop_events`, `remote_desktop_share_create` (ApprovalQueue gated, 60m `desktop,files`, shell disabled), `remote_desktop_share_list` (metadata only), `remote_desktop_share_revoke` & `remote_desktop_revoke_all` (allowed in Read-Only mode), `remote_desktop_handoff` (ApprovalQueue gated), `remote_desktop_toast`, `remote_desktop_message`, `remote_desktop_open_url` (SSRF + ApprovalQueue gated), `remote_desktop_power` (opt-in OFF by default, ApprovalQueue gated) |
 | MCP App Panel | `desktop_open_panel`, `desktop_app_get_state` |
 | 🤖 Task agent | `desktop_analyze_screen`, `desktop_watch_screen`, `desktop_run_task` (opt-in vision-action loop, ApprovalQueue gated), `clipboard_transform`, `remote_desktop_guided_handoff` (ApprovalQueue gated), `remote_desktop_diagnose` |
@@ -304,7 +304,7 @@ Run `node bin/local-mcp.js help` for the full list.
 | `client-config` | Generate or print MCP client JSON configs (Claude Desktop, Cursor, Windsurf, VS Code, Antigravity, generic). |
 | `start` (default) | Launch Playwright, gateway, dashboard, and Funnel. |
 | `status` | Show live status. |
-| `doctor` | Diagnose environment, Playwright, sharp, Tailscale, ports. |
+| `doctor` | Diagnose environment, Playwright, sharp, Tailscale, ports (`--json` emits `environment`, `readyTier`, and `recommendations`; see [`AGENT_SETUP.md`](./AGENT_SETUP.md)). |
 | `token` / `rotate-token` | Print or rotate the secret token. |
 | `stop` | Stop gracefully and remove only our Funnel mount. |
 | `restart` | Stop, rebuild assets, and restart the background daemon. |

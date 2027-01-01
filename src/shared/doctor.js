@@ -38,6 +38,217 @@ import { TailscaleManager } from './tailscale-manager.js';
  * @property {string} detail
  */
 
+/**
+ * @typedef {'blocked' | 'degraded' | 'full'} DoctorReadyTier
+ */
+
+/**
+ * @typedef {Object} DoctorEnvironment
+ * @property {NodeJS.Platform} platform
+ * @property {string} arch
+ * @property {string} nodeVersion
+ * @property {string | null} distro
+ * @property {'apt' | 'dnf' | 'pacman' | 'zypper' | 'brew' | 'winget' | null} packageManager
+ * @property {'win32' | 'darwin' | 'wayland' | 'x11' | 'headless'} displayServer
+ */
+
+/**
+ * @typedef {Object} DoctorRecommendation
+ * @property {'required' | 'recommended' | 'info'} severity
+ * @property {string} checkId
+ * @property {string} summary
+ * @property {string} command
+ */
+
+/**
+ * Checks whether an executable binary exists on PATH (zero-spawn).
+ *
+ * @param {string} bin
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {NodeJS.Platform} [platform]
+ * @returns {boolean}
+ */
+function hasBinaryOnPath(bin, env = process.env, platform = process.platform) {
+  const pathVal = env.PATH || env.Path || '';
+  if (!pathVal) return false;
+  const sep = platform === 'win32' ? ';' : ':';
+  const exts = platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of pathVal.split(sep)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      if (existsSync(path.join(dir, `${bin}${ext}`))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects host environment details (OS, arch, Node version, Linux distro, package manager, display server).
+ *
+ * @param {{
+ *   platform?: NodeJS.Platform,
+ *   arch?: string,
+ *   nodeVersion?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   whichFn?: (bin: string) => boolean,
+ *   readOsReleaseFn?: () => Promise<string | null>,
+ * }} [deps]
+ * @returns {Promise<DoctorEnvironment>}
+ */
+export async function detectDoctorEnvironment(deps = {}) {
+  const platform = deps.platform ?? process.platform;
+  const arch = deps.arch ?? process.arch;
+  const nodeVersion = deps.nodeVersion ?? process.versions.node;
+  const env = deps.env ?? process.env;
+  const which = deps.whichFn ?? ((/** @type {string} */ b) => hasBinaryOnPath(b, env, platform));
+
+  /** @type {string | null} */
+  let distro = null;
+  if (platform === 'linux') {
+    const rawOs = deps.readOsReleaseFn
+      ? await deps.readOsReleaseFn().catch(() => null)
+      : await readFile('/etc/os-release', 'utf8').catch(() => null);
+    if (typeof rawOs === 'string' && rawOs.length > 0) {
+      const pretty = /^PRETTY_NAME="?([^"\r\n]+)"?/m.exec(rawOs)?.[1];
+      const id = /^ID="?([^"\r\n]+)"?/m.exec(rawOs)?.[1];
+      distro = pretty || id || null;
+    }
+  }
+
+  /** @type {DoctorEnvironment['packageManager']} */
+  let packageManager = null;
+  if (platform === 'win32') {
+    if (which('winget')) packageManager = 'winget';
+  } else if (platform === 'darwin') {
+    if (which('brew')) packageManager = 'brew';
+  } else if (platform === 'linux') {
+    if (which('apt-get') || which('apt')) packageManager = 'apt';
+    else if (which('dnf')) packageManager = 'dnf';
+    else if (which('pacman')) packageManager = 'pacman';
+    else if (which('zypper')) packageManager = 'zypper';
+  }
+
+  /** @type {DoctorEnvironment['displayServer']} */
+  let displayServer = 'headless';
+  if (platform === 'win32') displayServer = 'win32';
+  else if (platform === 'darwin') displayServer = 'darwin';
+  else if (platform === 'linux') {
+    if (env.WAYLAND_DISPLAY) displayServer = 'wayland';
+    else if (env.DISPLAY) displayServer = 'x11';
+  }
+
+  return { platform, arch, nodeVersion, distro, packageManager, displayServer };
+}
+
+/**
+ * Builds deterministic, host-specific remediation recommendations from doctor checks.
+ *
+ * @param {DoctorCheck[]} checks
+ * @param {DoctorEnvironment} envInfo
+ * @returns {DoctorRecommendation[]}
+ */
+function buildDoctorRecommendations(checks, envInfo) {
+  /** @type {DoctorRecommendation[]} */
+  const recs = [];
+  const pkgInstall = (/** @type {string} */ pkgs) => {
+    if (envInfo.packageManager === 'apt') return `sudo apt-get install -y ${pkgs}`;
+    if (envInfo.packageManager === 'dnf') return `sudo dnf install -y ${pkgs}`;
+    if (envInfo.packageManager === 'pacman') return `sudo pacman -S --needed ${pkgs}`;
+    if (envInfo.packageManager === 'zypper') return `sudo zypper install -y ${pkgs}`;
+    if (envInfo.packageManager === 'brew') return `brew install ${pkgs}`;
+    if (envInfo.packageManager === 'winget') return `winget install ${pkgs}`;
+    return `Install ${pkgs} using your system package manager`;
+  };
+
+  for (const c of checks) {
+    if (c.status === 'pass') continue;
+    if (c.name === 'Node.js runtime') {
+      recs.push({
+        severity: 'required',
+        checkId: 'node-runtime',
+        summary: 'Upgrade Node.js to v22.13 or newer.',
+        command:
+          envInfo.packageManager === 'winget'
+            ? 'winget install OpenJS.NodeJS.LTS'
+            : envInfo.packageManager === 'brew'
+              ? 'brew install node@22'
+              : 'https://nodejs.org/',
+      });
+    } else if (c.name === 'Local @playwright/mcp') {
+      recs.push({
+        severity: 'recommended',
+        checkId: 'playwright-mcp',
+        summary: 'Install pinned @playwright/mcp locally for faster browser startup.',
+        command: 'npm install @playwright/mcp',
+      });
+    } else if (c.name === 'sharp screenshot optimizer') {
+      recs.push({
+        severity: 'recommended',
+        checkId: 'sharp',
+        summary: 'Rebuild sharp native binaries for optimized screenshot compression.',
+        command: 'npm rebuild sharp',
+      });
+    } else if (c.name === 'Master Keyring') {
+      recs.push({
+        severity: c.status === 'fail' ? 'required' : 'recommended',
+        checkId: 'master-keyring',
+        summary: 'Re-initialize or repair the Local MCP master keyring.',
+        command: 'local-mcp doctor --fix',
+      });
+    } else if (c.name === 'Tailscale Funnel') {
+      recs.push({
+        severity: c.status === 'fail' ? 'required' : 'info',
+        checkId: 'tailscale-funnel',
+        summary: 'Verify Tailscale CLI login and Funnel port assignment.',
+        command: 'tailscale status',
+      });
+    } else if (c.name.includes('port (127.0.0.1:')) {
+      recs.push({
+        severity: 'recommended',
+        checkId: 'port-conflict',
+        summary: `Resolve loopback port conflict for ${c.name}.`,
+        command: 'local-mcp status',
+      });
+    } else if (c.name === 'Task Agent LLM Runners') {
+      recs.push({
+        severity: 'info',
+        checkId: 'task-agent-llm',
+        summary: 'Configure a local LLM runner (Ollama/LM Studio) or cloud API key for autonomous task tools.',
+        command: 'local-mcp init',
+      });
+    } else if (c.name === 'MeshCentral Remote Desktop') {
+      recs.push({
+        severity: c.status === 'fail' ? 'required' : 'recommended',
+        checkId: 'meshcentral',
+        summary: 'Bootstrap or repair MeshCentral remote desktop configuration.',
+        command: 'npm run setup:meshcentral',
+      });
+    } else if (c.name === 'Local Download (MDM)') {
+      recs.push({
+        severity: 'info',
+        checkId: 'local-download-mdm',
+        summary: 'Install Mister Download Manager sidecar binaries for Local Download.',
+        command: 'npm run setup:mdm',
+      });
+    } else if (c.name === 'Wayland Desktop Helpers') {
+      recs.push({
+        severity: 'recommended',
+        checkId: 'wayland-helpers',
+        summary: 'Install ydotool and grim (or spectacle on KDE) to enable opt-in Wayland desktop input & capture.',
+        command: pkgInstall('ydotool grim'),
+      });
+    } else if (c.name === 'Automation Workflows (snake_case)') {
+      recs.push({
+        severity: 'recommended',
+        checkId: 'workflows-snake-case',
+        summary: 'Migrate legacy camelCase workflow step arguments to snake_case.',
+        command: 'local-mcp doctor --json',
+      });
+    }
+  }
+  return recs;
+}
+
 const CAMEL_CASE_ARG_RE = /^[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*$/;
 
 /**
@@ -105,19 +316,37 @@ function isPortOpen(port) {
  *   isPortOpenFn?: (port: number) => Promise<boolean>,
  *   meshcentralEntry?: string,
  *   findMeshAgentBinaryFn?: (opts: { installersDir: string }) => Promise<string | null>,
+ *   platform?: NodeJS.Platform,
+ *   arch?: string,
+ *   nodeVersion?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   whichFn?: (bin: string) => boolean,
+ *   readOsReleaseFn?: () => Promise<string | null>,
  * }} [deps]
- * @returns {Promise<{ ok: boolean, checks: DoctorCheck[] }>}
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   readyTier: DoctorReadyTier,
+ *   environment: DoctorEnvironment,
+ *   checks: DoctorCheck[],
+ *   recommendations: DoctorRecommendation[],
+ * }>}
  */
 export async function runDoctor(config, deps = {}) {
+  const environment = await detectDoctorEnvironment(deps);
+  const which =
+    deps.whichFn ?? ((/** @type {string} */ b) => hasBinaryOnPath(b, deps.env ?? process.env, environment.platform));
   /** @type {DoctorCheck[]} */
   const checks = [];
 
   // 1. Node.js runtime
-  const major = Number(process.versions.node.split('.')[0]);
+  const [majorStr, minorStr] = String(environment.nodeVersion).split('.');
+  const major = Number(majorStr);
+  const minor = Number(minorStr ?? 0);
+  const nodeOk = major > 22 || (major === 22 && minor >= 13);
   checks.push({
     name: 'Node.js runtime',
-    status: major >= 22 ? 'pass' : 'fail',
-    detail: `v${process.versions.node} (requires >=22.0.0)`,
+    status: nodeOk ? 'pass' : 'fail',
+    detail: `v${environment.nodeVersion} (requires >=22.13.0)`,
   });
 
   // 2. Local pinned @playwright/mcp binary
@@ -515,8 +744,30 @@ export async function runDoctor(config, deps = {}) {
     }
   }
 
+  // 11. Linux Wayland desktop helpers (optional, only on Wayland sessions when Desktop is enabled)
+  if (environment.displayServer === 'wayland' && desktopEnabled) {
+    const hasYdotool = which('ydotool');
+    const hasWtype = which('wtype');
+    const hasGrim = which('grim');
+    const hasSpectacle = which('spectacle');
+    const inputReady = hasYdotool || hasWtype;
+    const captureReady = hasGrim || hasSpectacle;
+    checks.push({
+      name: 'Wayland Desktop Helpers',
+      status: inputReady && captureReady ? 'pass' : 'warn',
+      detail:
+        inputReady && captureReady
+          ? `input=${hasYdotool ? 'ydotool' : 'wtype'}, capture=${hasGrim ? 'grim' : 'spectacle'}`
+          : `Missing optional Wayland helpers (input=${hasYdotool ? 'ydotool' : hasWtype ? 'wtype' : 'none'}, capture=${hasGrim ? 'grim' : hasSpectacle ? 'spectacle' : 'none'})`,
+    });
+  }
+
   const ok = checks.every((c) => c.status !== 'fail');
-  return { ok, checks };
+  const hasWarn = checks.some((c) => c.status === 'warn');
+  /** @type {DoctorReadyTier} */
+  const readyTier = !ok ? 'blocked' : hasWarn ? 'degraded' : 'full';
+  const recommendations = buildDoctorRecommendations(checks, environment);
+  return { ok, readyTier, environment, checks, recommendations };
 }
 
 /**

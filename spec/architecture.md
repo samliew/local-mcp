@@ -74,3 +74,11 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
 | `grant` | A time-boxed authorization token minted after user approval (`ApprovalQueue`) and re-validated via `requireApprovalAndRevalidate()` before mutating operations execute. |
 | `task_agent` | An in-process LLM-driven loop (`*_run_task` tools) orchestrated by `TaskAgentRunner` using configured LLM providers and bounded tool execution. |
 | `subagent_run` | An external coding-CLI execution (e.g., Claude Code, Codex) managed by `local-agents` with process tracking, redacted logs, and kill-switch cancellation. |
+
+## Local Desktop Co-Driving, Semantic Actions & Tiered Diagnostics
+
+- **Co-Driving & 4-State HUD (`src/local-desktop/hud-overlay.js`, `src/local-desktop/hud-worker.js`, `src/local-desktop/input-adapter.js`):** Human pointer movement pauses agent batches instead of aborting immediately when `coDrivePauseOnHuman` is enabled, resuming after `coDriveResumeIdleSecs` or yielding `USER_TOOK_OVER` after `coDriveMaxPauseSecs`. `desktop_hud` exposes live 4-state (`active`, `paused`, `aborted`, `done`) control and status.
+- **Ephemeral UI Element Actions (`src/local-desktop/ui-tree.js`, `src/local-desktop/input-tools.js`):** `desktop_ui_tree` issues 15-second `snapshot_id` + `element_id` refs consumed by `desktop_act_element` across Win32 UIA, macOS AX, and Linux AT-SPI, blocking password fields and wrapping `post_tree` via `untrusted-content.js`.
+- **Compound Paste, Semantic Monitors & `desktop_wait` (`src/local-desktop/capture-helpers.js`, `src/local-desktop/input-adapter.js`):** `desktop_keyboard` supports click-and-type, `clear_first`, `submit`, and clipboard-preserving paste with terminal `Ctrl+Shift+V` routing; `screen_capture` supports semantic `monitor` aliases; `desktop_wait` sleeps in ESC-interruptible 200 ms slices with frame deduplication.
+- **Opt-In Linux Wayland (`src/local-desktop/input-wayland.js`, `src/local-desktop/tools.js`):** Gated by `allowWaylandInput` (default `false`), supporting `ydotool` / `wtype` input and `/dev/shm` `0600` RAM-backed `grim` / `spectacle` capture.
+- **Tiered `doctor --json` & `AGENT_SETUP.md` (`src/shared/doctor.js`, `AGENT_SETUP.md`):** Emits `environment`, `readyTier` (`blocked` / `degraded` / `full`), and host-specific `recommendations`.

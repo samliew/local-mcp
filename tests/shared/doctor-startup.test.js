@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { parseConfig } from '../../src/shared/config.js';
 import { detectWindowsDarkTheme } from '../../src/shared/desktop-tray.js';
-import { formatDoctorReport, runDoctor } from '../../src/shared/doctor.js';
+import { detectDoctorEnvironment, formatDoctorReport, runDoctor } from '../../src/shared/doctor.js';
 import {
   buildElevatedWorkerTaskInstallScript,
   buildStartupVbsContent,
@@ -853,3 +853,125 @@ describe('Doctor diagnostics branch coverage', () => {
     });
   });
 }
+
+describe('Phase 5: tiered doctor --json (environment, readyTier, recommendations)', () => {
+  it('detectDoctorEnvironment detects platform, packageManager, distro, and displayServer', async () => {
+    const linuxWayland = await detectDoctorEnvironment({
+      platform: 'linux',
+      arch: 'x64',
+      nodeVersion: '22.24.0',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      whichFn: (bin) => bin === 'apt-get',
+      readOsReleaseFn: async () => 'ID=ubuntu\nPRETTY_NAME="Ubuntu 24.04 LTS"\n',
+    });
+    assert.equal(linuxWayland.platform, 'linux');
+    assert.equal(linuxWayland.distro, 'Ubuntu 24.04 LTS');
+    assert.equal(linuxWayland.packageManager, 'apt');
+    assert.equal(linuxWayland.displayServer, 'wayland');
+
+    const mac = await detectDoctorEnvironment({
+      platform: 'darwin',
+      arch: 'arm64',
+      nodeVersion: '22.24.0',
+      env: {},
+      whichFn: (bin) => bin === 'brew',
+    });
+    assert.equal(mac.packageManager, 'brew');
+    assert.equal(mac.displayServer, 'darwin');
+    assert.equal(mac.distro, null);
+
+    const win = await detectDoctorEnvironment({
+      platform: 'win32',
+      arch: 'x64',
+      nodeVersion: '22.24.0',
+      env: {},
+      whichFn: (bin) => bin === 'winget',
+    });
+    assert.equal(win.packageManager, 'winget');
+    assert.equal(win.displayServer, 'win32');
+  });
+
+  it('runDoctor returns blocked, degraded, and full readyTier with host-specific recommendations', async () => {
+    const dir = await createTempDir('doctor-tiers');
+    const baseConfig = parseConfig(['--data-dir', dir]);
+    baseConfig.services = {
+      ...baseConfig.services,
+      desktop: {
+        ...baseConfig.services?.desktop,
+        enabled: true,
+        meshcentral: { ...baseConfig.services?.desktop?.meshcentral, enabled: false },
+      },
+      download: { ...baseConfig.services?.download, enabled: false },
+    };
+    const okTailscale = /** @type {any} */ ({
+      getStatus: async () => ({
+        available: true,
+        active: true,
+        dnsName: 'box.ts.net',
+        httpsPort: 443,
+        funnelPath: '/',
+        existingMounts: [],
+      }),
+    });
+    const okRouter = /** @type {any} */ ({
+      probeAll: async () => ({
+        available: true,
+        agentEnabled: true,
+        activeProvider: 'ollama',
+        activeModel: 'qwen',
+        localRunners: [{ name: 'ollama', online: true, enabled: true, selectedModel: 'qwen' }],
+        cloudProviders: [],
+      }),
+    });
+
+    // 1. Blocked tier (Node < 22.13)
+    const blocked = await runDoctor(baseConfig, {
+      tailscaleManager: okTailscale,
+      llmRouter: okRouter,
+      isPortOpenFn: async () => false,
+      platform: 'win32',
+      nodeVersion: '20.11.0',
+      whichFn: (b) => b === 'winget',
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.readyTier, 'blocked');
+    assert.ok(
+      blocked.recommendations.some(
+        (r) => r.checkId === 'node-runtime' && r.severity === 'required' && r.command.includes('winget')
+      )
+    );
+
+    // 2. Degraded tier (Linux Wayland missing ydotool/grim)
+    const degraded = await runDoctor(baseConfig, {
+      tailscaleManager: okTailscale,
+      llmRouter: okRouter,
+      isPortOpenFn: async () => false,
+      platform: 'linux',
+      nodeVersion: '22.24.0',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      whichFn: (b) => b === 'dnf',
+      readOsReleaseFn: async () => 'PRETTY_NAME="Fedora 41"\n',
+    });
+    assert.equal(degraded.ok, true);
+    assert.equal(degraded.readyTier, 'degraded');
+    assert.equal(degraded.environment.displayServer, 'wayland');
+    assert.ok(
+      degraded.recommendations.some((r) => r.checkId === 'wayland-helpers' && r.command.includes('dnf install'))
+    );
+
+    // 3. Full tier (all checks pass on Wayland with helpers present)
+    const full = await runDoctor(baseConfig, {
+      tailscaleManager: okTailscale,
+      llmRouter: okRouter,
+      isPortOpenFn: async () => false,
+      platform: 'linux',
+      nodeVersion: '22.24.0',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      whichFn: (b) => b === 'apt-get' || b === 'ydotool' || b === 'grim',
+      readOsReleaseFn: async () => 'ID=ubuntu\n',
+    });
+    assert.equal(full.ok, true);
+    assert.equal(full.readyTier, 'full');
+    assert.equal(full.recommendations.length, 0);
+  });
+});

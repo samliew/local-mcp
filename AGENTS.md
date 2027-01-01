@@ -48,3 +48,4 @@ Automated static rules (doc budgets, security, UI/dashboard parity, `no-raw-ssr-
 - **Visual & deterministic test hygiene**: Run headless Playwright checks (`1440px` + `390px`) after CSS or view edits. Read JSDoc/constructor contracts before mocking, use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`, and leave headroom for ±0.2% Node 24 branch jitter.
 - **Zero incomplete items**: Always run full `npm run ci` and resolve every failure before finishing a multi-phase plan, then archive completed plans to `spec/done/`.
 - **Commits & push**: Use the next 5-digit prefix (`next-commit-prefix.mjs`). Sub-agents never commit. Push verified changes to `origin main` unless told otherwise, then poll CI until all 4 matrix jobs pass.
+- **Desktop:** `desktop_ui_tree`+`desktop_act_element` -> region -> `normalized_1000`; co-drive + `desktop_hud(done)`. Setup: `AGENT_SETUP.md`.

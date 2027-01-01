@@ -303,6 +303,39 @@ export const SERVICE_OUTPUT_SCHEMAS = {
       steps: { type: 'array' },
     },
   },
+  // local-desktop co-driving & semantic tools
+  desktop_hud: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      action: { type: 'string' },
+      state: { type: 'string' },
+      enabled: { type: 'boolean' },
+      active: { type: 'boolean' },
+    },
+    required: ['ok', 'action'],
+  },
+  desktop_act_element: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      snapshot_id: { type: 'string' },
+      element_id: { type: 'string' },
+      action: { type: 'string' },
+      backend: { type: 'string' },
+    },
+    required: ['ok', 'snapshot_id', 'element_id', 'action'],
+  },
+  desktop_wait: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      waited_ms: { type: 'number' },
+      interrupted: { type: 'boolean' },
+      unchanged: { type: 'boolean' },
+    },
+    required: ['ok', 'waited_ms'],
+  },
 };
 
 /**
