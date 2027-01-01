@@ -262,8 +262,12 @@ describe('Phase 4.1: Local Agents service', () => {
     );
     assert.equal(afterCancel.status, 'cancelled');
 
-    // 8. Dashboard SSR view
+    // 8. updateSettings supports allowRepoProfiles alias & toolsetProfile and reflects in getDashboardState()
+    svc.updateSettings({ allowRepoProfiles: true, toolsetProfile: 'compact' });
     const state = await svc.getDashboardState();
+    assert.equal(state.allowMountProfiles, true);
+    assert.equal(state.toolsetProfile, 'compact');
+    svc.updateSettings({ allowMountProfiles: false, toolsetProfile: 'full' });
     const html = renderAgentsDashboardView({
       ...state,
       services: [{ id: 'agents', name: 'Local Agents', enabled: true, running: true, dashboardPath: '/agents' }],

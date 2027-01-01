@@ -480,7 +480,6 @@ export class ElevatedHelper extends EventEmitter {
         settled = true;
         reject(Object.assign(new Error('Elevated worker handshake timed out.'), { errorKind: 'failed' }));
       }, this._handshakeTimeoutMs);
-      timer.unref?.();
 
       /** @type {Set<net.Socket>} */
       const pendingSockets = new Set();
@@ -641,13 +640,19 @@ export class ElevatedHelper extends EventEmitter {
       });
     });
 
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(pipeName, () => {
-        server.removeListener('error', reject);
-        resolve(undefined);
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(pipeName, () => {
+          server.removeListener('error', reject);
+          resolve(undefined);
+        });
       });
-    });
+    } catch (listenErr) {
+      cancelHandshake();
+      handshakePromise.catch(() => {});
+      throw listenErr;
+    }
 
     // Launch worker process
     /** @type {{ ok: boolean, pid?: number | null, errorKind?: import('./elevation.js').ElevationErrorKind, stderr?: string }} */

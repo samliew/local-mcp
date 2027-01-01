@@ -576,6 +576,7 @@ export async function loadServiceInternal(orch, serviceId) {
         mountManager: orch.folderService?.mounts ?? null,
         approvalQueue: orch.approvalQueue,
         allowRepoProfiles: Boolean(agentsSettings.allowRepoProfiles),
+        toolsetProfile: agentsSettings.toolsetProfile === 'compact' ? 'compact' : 'full',
         maxConcurrentRuns: typeof agentsSettings.maxConcurrentRuns === 'number' ? agentsSettings.maxConcurrentRuns : 2,
         isGlobalReadOnly: () => orch.settingsStore.getReadOnly().readOnlyMode,
       });

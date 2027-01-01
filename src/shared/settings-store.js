@@ -738,6 +738,7 @@ export const DEFAULT_AGENTS_SETTINGS = {
   trayEnabled: false,
   readOnly: false,
   disabledTools: /** @type {string[]} */ ([]),
+  toolsetProfile: /** @type {'full' | 'compact'} */ ('full'),
   enableOpenApi: false,
   maxConcurrentRuns: 2,
   allowRepoProfiles: false,

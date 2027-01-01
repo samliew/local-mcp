@@ -1804,12 +1804,12 @@ export function createFsTools() {
                 results.push({ op: 'delete', mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
               } else {
                 await mkdir(path.dirname(item.absPath), { recursive: true });
-                await writeFileNoFollow(item.absPath, item.afterContent ?? '');
                 applied.push({
                   absPath: item.absPath,
                   existedBefore: item.existedBefore,
                   beforeContent: item.beforeContent,
                 });
+                await writeFileNoFollow(item.absPath, item.afterContent ?? '');
                 const snap = ctx.snapshots.record({
                   tool: 'apply_patch',
                   mountName: item.mount.name,

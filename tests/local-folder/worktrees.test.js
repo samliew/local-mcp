@@ -131,10 +131,26 @@ describe('Phase 2.1: Ephemeral Isolated Git Worktree Mode', () => {
     fs.mkdirSync(orphanDir, { recursive: true });
     const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
     fs.utimesSync(orphanDir, oldTime, oldTime);
+    // Simulate case-normalised Windows key for an active mixed-case worktree directory.
+    const mixedDir = path.join(dataDir, 'worktrees', 'RepoMixed', 'SessUpper');
+    fs.mkdirSync(mixedDir, { recursive: true });
+    fs.utimesSync(mixedDir, oldTime, oldTime);
+    const mixedAlias = 'wt-RepoMixed-SessUpper';
+    /** @type {any} */ (wtMgr)._worktrees.set(/** @type {any} */ (wtMgr)._key(mixedAlias), {
+      worktree_id: mixedAlias,
+      mount: 'RepoMixed',
+      session: 'SessUpper',
+      path: mixedDir,
+      branch: 'wt/mixed',
+      createdAt: oldTime.toISOString(),
+    });
     const pruneRes = await wtMgr.pruneOrphanedWorktrees({ maxAgeMs: 60 * 60 * 1000 });
     assert.equal(pruneRes.removed.length, 1);
     assert.equal(fs.existsSync(orphanDir), false);
     assert.equal(fs.existsSync(wtA.path), true);
+    assert.equal(fs.existsSync(mixedDir), true);
+    /** @type {any} */ (wtMgr)._worktrees.delete(/** @type {any} */ (wtMgr)._key(mixedAlias));
+    fs.rmSync(path.join(dataDir, 'worktrees', 'RepoMixed'), { recursive: true, force: true });
 
     // Removing worktree cleans up disk & mount registration without merging into primary.
     const rmRes = /** @type {any} */ (

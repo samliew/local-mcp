@@ -484,7 +484,7 @@ export class WorktreeManager {
           if (!sEntry.isDirectory() || sEntry.isSymbolicLink()) continue;
           const sessionDirPath = path.join(mountDirPath, sEntry.name);
           const alias = `wt-${mEntry.name}-${sEntry.name}`;
-          if (this._worktrees.has(alias)) continue;
+          if (this._worktrees.has(this._key(alias))) continue;
           try {
             const st = await fsp.stat(sessionDirPath);
             if (maxAgeMs <= 0 || nowMs - st.mtimeMs >= maxAgeMs) {
