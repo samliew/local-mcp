@@ -43,6 +43,8 @@ export const DEFAULT_SCRYPT_PARAMS = Object.freeze({
  * @property {string} appVersion
  * @property {Record<string, unknown>} settings
  * @property {Record<string, string>} [knownHostKeys]
+ * @property {unknown[]} [browserRecipes]
+ * @property {Array<{ id: string, data: Record<string, unknown> }>} [browserRecipeFiles]
  */
 
 /**
@@ -387,6 +389,9 @@ export function buildBackupInspectManifest(payload, opts = {}) {
       connectorConnections: Array.isArray(services.connector?.connections) ? services.connector.connections.length : 0,
       automationWorkflows: Array.isArray(services.automation?.workflows) ? services.automation.workflows.length : 0,
       sshHosts: Array.isArray(services.ssh?.hosts) ? services.ssh.hosts.length : 0,
+      browserRecipes:
+        (Array.isArray(payload.browserRecipes) ? payload.browserRecipes.length : 0) +
+        (Array.isArray(payload.browserRecipeFiles) ? payload.browserRecipeFiles.length : 0),
       reversibleSecrets: secrets.length,
     },
     secrets: secrets.map((s) => ({

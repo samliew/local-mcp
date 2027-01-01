@@ -548,6 +548,12 @@ export function renderDashboardHtml(navItems, opts = {}) {
                   <option value="off">Off (Fastest, No Delays)</option>
                 </select>
                 <div class="field-desc">Applies human-like typing cadence, click aim delays, and notch-based wheel scrolling to browser_run_task, browser_batch_steps, and browser_scroll_capture.</div>
+              </div>
+              <div class="mt-10" id="browser-recent-traces-wrap">
+                <div class="subpanel-title">Recent Task Traces (Learn Once, Replay Deterministically)</div>
+                <div class="field-desc">Export completed <code>browser_run_task</code> traces as parameterized <code>browser_batch_steps</code> recipes or <code>Local Automation</code> YAML DAG workflows.</div>
+                <div id="browser-recent-traces" class="mt-8"><span class="meta">No completed task traces captured yet.</span></div>
+                <pre id="browser-trace-export-preview" class="mono mt-8" hidden></pre>
               </div>`,
     })}
 

@@ -116,12 +116,21 @@ export async function handleSettingsRoutes(ctx) {
       : /** @type {Record<string, unknown>} */ (snapshot.settings ?? {});
     const appVersion = String(snapshot.version || '0.0.0');
     const knownHostKeys = /** @type {Record<string, any>} */ (settings)?.services?.ssh?.knownHostKeys;
+    const recipeBackup = controller.exportBrowserRecipesForBackup
+      ? await controller.exportBrowserRecipesForBackup()
+      : null;
     const envelope = await encryptBackupBundle(
       {
         exportedAt: new Date().toISOString(),
         appVersion,
         settings,
         ...(knownHostKeys && typeof knownHostKeys === 'object' ? { knownHostKeys } : {}),
+        ...(recipeBackup && recipeBackup.browserRecipes.length > 0
+          ? { browserRecipes: recipeBackup.browserRecipes }
+          : {}),
+        ...(recipeBackup && recipeBackup.browserRecipeFiles.length > 0
+          ? { browserRecipeFiles: recipeBackup.browserRecipeFiles }
+          : {}),
       },
       passphrase
     );
@@ -184,6 +193,16 @@ export async function handleSettingsRoutes(ctx) {
       /** @type {Record<string, unknown> | undefined} */ (decrypted.knownHostKeys)
     );
     const status = await handler(nextSettings);
+    if (
+      controller.restoreBrowserRecipesFromBackup &&
+      (mode === 'replace' || Array.isArray(decrypted.browserRecipes) || Array.isArray(decrypted.browserRecipeFiles))
+    ) {
+      await controller.restoreBrowserRecipesFromBackup({
+        browserRecipes: decrypted.browserRecipes,
+        browserRecipeFiles: decrypted.browserRecipeFiles,
+        mode,
+      });
+    }
     broadcastState(status);
     sendJson(res, 200, { ok: true, mode, status });
     return true;

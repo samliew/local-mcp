@@ -25,6 +25,9 @@ import {
 /**
  * @typedef {Object} StructuredToolData
  * @property {string} [kind]
+ * @property {string} [traceId]
+ * @property {string} [task]
+ * @property {string | null} [startUrl]
  * @property {string} [status]
  * @property {string} [summary]
  * @property {string} [finalUrl]
@@ -32,6 +35,7 @@ import {
  * @property {string} [model]
  * @property {number} [durationMs]
  * @property {StepTraceItem[]} [steps]
+ * @property {Array<Record<string, unknown>>} [capturedSteps]
  * @property {unknown} [extractedData]
  * @property {string} [dashboardUrl]
  * @property {string} [activeTab]
@@ -49,6 +53,7 @@ import {
  * @property {number} [blockedRequests]
  * @property {Array<Record<string, unknown>>} [pendingApprovals]
  * @property {Array<{ id: string, timestamp: string, toolName: string, mimeType: string, optimizedBytes: number }>} [screenshots]
+ * @property {Array<{ traceId: string, task: string, startUrl?: string | null, status: string, steps: Array<Record<string, unknown>> }>} [recentTraces]
  */
 
 const app = new App(
@@ -182,6 +187,17 @@ function renderTrace(data) {
     dataCard.classList.add('hidden');
   }
 
+  const exportCard = $('trace-export-actions');
+  const exportPre = $('trace-export-pre');
+  if (exportCard) {
+    const hasSteps = Boolean(resolveExportableTrace());
+    exportCard.classList.toggle('hidden', !hasSteps);
+    if (exportPre && !hasSteps) {
+      exportPre.classList.add('hidden');
+      exportPre.textContent = '';
+    }
+  }
+
   if (data.activeTab === 'gallery') {
     selectTab('shots');
   } else if (data.activeTab === 'approvals') {
@@ -274,6 +290,10 @@ function renderServerState(state) {
   }
 
   renderScreenshotList(Array.isArray(state.screenshots) ? state.screenshots : []);
+  const exportCard = $('trace-export-actions');
+  if (exportCard) {
+    exportCard.classList.toggle('hidden', !resolveExportableTrace());
+  }
 }
 
 const ALLOWED_SCREENSHOT_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp);base64,/i;
@@ -477,6 +497,109 @@ $('tab-btn-shots')?.addEventListener('click', () => selectTab('shots'));
 $('tab-btn-status')?.addEventListener('click', () => selectTab('status'));
 $('btn-refresh')?.addEventListener('click', () => {
   void refreshServerState();
+});
+
+/**
+ * Returns the active exportable completed trace from either the current tool result or server state.
+ *
+ * @returns {{ traceId: string, task: string, startUrl: string | null, steps: Array<Record<string, unknown>> } | null}
+ */
+function resolveExportableTrace() {
+  if (
+    currentResultData &&
+    currentResultData.status === 'completed' &&
+    Array.isArray(currentResultData.capturedSteps) &&
+    currentResultData.capturedSteps.length > 0
+  ) {
+    return {
+      traceId: currentResultData.traceId || 'trace',
+      task: currentResultData.task || currentResultData.summary || 'browser-recipe',
+      startUrl: currentResultData.startUrl ?? null,
+      steps: currentResultData.capturedSteps,
+    };
+  }
+  const latest = Array.isArray(currentServerState?.recentTraces)
+    ? currentServerState.recentTraces.find(
+        (t) => t.status === 'completed' && Array.isArray(t.steps) && t.steps.length > 0
+      )
+    : null;
+  if (latest) {
+    return {
+      traceId: latest.traceId,
+      task: latest.task || latest.traceId,
+      startUrl: latest.startUrl ?? null,
+      steps: latest.steps,
+    };
+  }
+  return null;
+}
+
+/**
+ * Formats a captured trace as a minimal `Local Automation` YAML workflow preview without `.innerHTML`.
+ *
+ * @param {{ traceId: string, task: string, steps: Array<Record<string, unknown>> }} trace
+ * @returns {string}
+ */
+function formatTraceAsAutomationYaml(trace) {
+  const id =
+    String(trace.task || trace.traceId)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'browser-workflow';
+  const lines = [
+    `id: ${JSON.stringify(id)}`,
+    `name: ${JSON.stringify(trace.task || id)}`,
+    'enabled: true',
+    'exposeAsTool: false',
+    'steps:',
+  ];
+  trace.steps.slice(0, 20).forEach((s, idx) => {
+    const stepId = `step_${idx + 1}`;
+    const args = s.arguments && typeof s.arguments === 'object' ? s.arguments : {};
+    lines.push(`  - id: ${stepId}`);
+    lines.push('    service: browser');
+    lines.push(`    tool: ${JSON.stringify(String(s.tool || ''))}`);
+    lines.push(`    args: ${JSON.stringify(args)}`);
+    if (idx > 0) {
+      lines.push(`    dependsOn: [step_${idx}]`);
+    }
+    lines.push('    onError: fail');
+    lines.push('    retries: 0');
+    lines.push('    timeoutMs: 30000');
+  });
+  return lines.join('\n');
+}
+
+$('btn-export-recipe')?.addEventListener('click', () => {
+  const trace = resolveExportableTrace();
+  const exportPre = $('trace-export-pre');
+  if (!trace || !exportPre) return;
+  const payload = {
+    id: trace.traceId,
+    task: trace.task,
+    startUrl: trace.startUrl,
+    steps: trace.steps.map((s) => ({
+      tool: s.tool,
+      args: s.arguments && typeof s.arguments === 'object' ? s.arguments : {},
+      ...(s.match ? { match: s.match } : {}),
+      ...(s.cssFallback ? { cssFallback: s.cssFallback } : {}),
+      ...(s.urlPattern ? { urlPattern: s.urlPattern } : {}),
+      ...(s.waitMs ? { waitMs: s.waitMs } : {}),
+    })),
+  };
+  exportPre.textContent = JSON.stringify(payload, null, 2);
+  exportPre.classList.remove('hidden');
+  setStatusBadge('Recipe JSON ready', 'ok');
+});
+
+$('btn-export-yaml')?.addEventListener('click', () => {
+  const trace = resolveExportableTrace();
+  const exportPre = $('trace-export-pre');
+  if (!trace || !exportPre) return;
+  exportPre.textContent = formatTraceAsAutomationYaml(trace);
+  exportPre.classList.remove('hidden');
+  setStatusBadge('Automation YAML ready', 'ok');
 });
 
 $('btn-toggle-readonly')?.addEventListener('click', () => {

@@ -1,7 +1,15 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createTempDir } from '../helpers/test-utils.js';
+import {
+  RecipeStore,
+  exportTraceAsRecipe,
+  readExportedBrowserRecipeFiles,
+  restoreExportedBrowserRecipeFiles,
+} from '../../src/local-browser/recipe-store.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
 import {
   BACKUP_FORMAT,
@@ -431,5 +439,56 @@ describe('prepareBackupRestoreSettings merge vs replace & crypto edge cases', ()
     assert.equal(merged.sshSecrets.host1.privateKey, 'PEM_KEY');
     assert.equal(merged.sshSecrets.host1.passphrase, 'pass');
     assert.equal(merged.sshSecrets.host1.password, 'new-password');
+  });
+
+  it('round-trips browser recipes and browser-recipes/*.json through encrypted backup bundles', async (t) => {
+    const srcDir = await createTempDir('lmcp-bak-src-', t);
+    const dstDir = await createTempDir('lmcp-bak-dst-', t);
+
+    const srcStore = new RecipeStore(path.join(srcDir, 'recipes.json'));
+    await srcStore.load();
+    await exportTraceAsRecipe(
+      {
+        task: 'Open docs',
+        startUrl: 'https://docs.example.com',
+        steps: [{ tool: 'browser_navigate', arguments: { url: 'https://docs.example.com' } }],
+      },
+      { name: 'open-docs', recipeStore: srcStore, recipesDir: srcDir }
+    );
+
+    const browserRecipes = srcStore.exportAll();
+    const browserRecipeFiles = await readExportedBrowserRecipeFiles(srcDir);
+    assert.equal(browserRecipes.length, 1);
+    assert.equal(browserRecipeFiles.length, 1);
+
+    const bundle = await encryptBackupBundle(
+      {
+        exportedAt: new Date().toISOString(),
+        appVersion: '3.4.0',
+        settings: { services: {} },
+        browserRecipes,
+        browserRecipeFiles,
+      },
+      'backup-passphrase-1234',
+      { scryptParams: { N: 16384, r: 8, p: 1, keyLen: 32 } }
+    );
+    const decrypted = await decryptBackupBundle(bundle, 'backup-passphrase-1234');
+    const manifest = buildBackupInspectManifest(decrypted, { includeValues: false });
+    assert.equal(manifest.counts.browserRecipes, 2);
+
+    const dstStore = new RecipeStore(path.join(dstDir, 'recipes.json'));
+    await dstStore.load();
+    const importedStoreCount = await dstStore.importAll(decrypted.browserRecipes);
+    const importedFilesCount = await restoreExportedBrowserRecipeFiles(dstDir, [
+      ...(decrypted.browserRecipeFiles ?? []),
+      { id: 'bad-creds', data: { steps: [{ tool: 'browser_navigate', arguments: { url: 'https://u:p@ex.com' } }] } },
+    ]);
+    assert.equal(importedStoreCount, 1);
+    assert.equal(importedFilesCount, 1);
+    assert.equal((await readExportedBrowserRecipeFiles(dstDir)).length, 1);
+
+    // Replace mode clears previous recipe JSON files before restoring
+    await restoreExportedBrowserRecipeFiles(dstDir, [], { replace: true });
+    assert.equal((await readExportedBrowserRecipeFiles(dstDir)).length, 0);
   });
 });

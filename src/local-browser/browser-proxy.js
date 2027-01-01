@@ -178,6 +178,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {(name: string, state: { cookies: unknown[], origins: unknown[] }) => Promise<boolean>} [onApplyStorageState]
  * @property {() => Promise<{ cookies: unknown[], origins: unknown[] }>} [onCaptureStorageState]
  * @property {(recipe: import('./recipe-store.js').SemanticRecipe, params: Record<string, unknown>) => Promise<unknown>} [onRunRecipe]
+ * @property {(recipe: import('./recipe-store.js').SemanticRecipe, error: Error, params: Record<string, unknown>) => Promise<Record<string, unknown>>} [onSelfHealRecipe]
  */
 
 /** @type {import('./policy-engine.js').ToolPolicyConfig} */
@@ -582,6 +583,7 @@ export class AuthProxyServer {
     this._onApplyStorageState = options.onApplyStorageState;
     this._onCaptureStorageState = options.onCaptureStorageState;
     this._onRunRecipe = options.onRunRecipe;
+    this._onSelfHealRecipe = options.onSelfHealRecipe;
     this._internalHeaderSecret = options.internalHeaderSecret || crypto.randomBytes(24).toString('hex');
 
     /** @type {http.Server | null} */
@@ -3357,6 +3359,7 @@ export class AuthProxyServer {
       ),
     }));
     const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
+    const recentTraces = this._browserAgent?.getRecentTraces?.() ?? [];
 
     const statePayload = {
       isLocalhost: Boolean(isLocalhost),
@@ -3369,6 +3372,7 @@ export class AuthProxyServer {
       blockedRequests: rateSummary?.totalBlockedResponses ?? 0,
       pendingApprovals,
       screenshots,
+      recentTraces,
     };
 
     if (toolName === 'browser_app_decide_approval') {
@@ -3693,6 +3697,7 @@ export class AuthProxyServer {
         onApplyStorageState: this._onApplyStorageState,
         onCaptureStorageState: this._onCaptureStorageState,
         onRunRecipe: this._onRunRecipe,
+        onSelfHealRecipe: this._onSelfHealRecipe,
       });
       return {
         isError: false,

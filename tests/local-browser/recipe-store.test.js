@@ -4,7 +4,14 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it, after, before } from 'node:test';
 import { createTempDir } from '../helpers/test-utils.js';
-import { RecipeStore, buildRecipeKey, normalizeRecipeDomain } from '../../src/local-browser/recipe-store.js';
+import {
+  RecipeStore,
+  buildRecipeKey,
+  exportTraceAsAutomationYaml,
+  exportTraceAsRecipe,
+  normalizeRecipeDomain,
+} from '../../src/local-browser/recipe-store.js';
+import { parseWorkflowDocument, validateWorkflowDefinition } from '../../src/local-automation/schema.js';
 
 describe('RecipeStore — secret-free self-healing semantic recipe cache', () => {
   it('persists, reloads, enforces LRU cap, and refuses to save raw secret values', async (t) => {
@@ -256,5 +263,98 @@ describe('RecipeStore branch coverage', () => {
     // clear()
     await store.clear();
     assert.deepEqual(store.list(), []);
+  });
+
+  it('exports traces to parameterized recipes and valid Automation YAML, and round-trips exportAll/importAll', async (t) => {
+    const dir = await createTempDir('lbm-export-', t);
+    const store = new RecipeStore(path.join(dir, 'recipes.json'));
+    await store.load();
+
+    const trace = {
+      traceId: 'tr_abc123',
+      task: 'Search docs for {{query}}',
+      startUrl: 'https://docs.example.com/start',
+      status: 'completed',
+      createdAt: new Date().toISOString(),
+      steps: [
+        {
+          tool: 'browser_navigate',
+          arguments: { url: 'https://docs.example.com/start' },
+          urlPattern: 'https://docs.example.com/start*',
+        },
+        {
+          tool: 'browser_type',
+          arguments: { text: '{{query}}' },
+          match: { role: 'textbox', text: 'Search' },
+          waitMs: 1500,
+        },
+        {
+          tool: 'browser_type',
+          arguments: { text: '{{api_token}}' },
+          match: { role: 'textbox', text: 'API Token' },
+          waitMs: 1500,
+        },
+      ],
+    };
+
+    const exported = await exportTraceAsRecipe(trace, {
+      name: 'Search Docs Recipe',
+      defaultParams: { query: 'getting-started' },
+      recipeStore: store,
+      recipesDir: dir,
+    });
+    assert.equal(exported.id, 'search-docs-recipe');
+    assert.equal(exported.savedToStore, true);
+    assert.ok(exported.filePath && exported.filePath.includes(path.join('browser-recipes', 'search-docs-recipe.json')));
+    assert.equal(
+      /** @type {Record<string, unknown>} */ (exported.batchSteps[1].args).text,
+      '{{query:getting-started}}'
+    );
+    assert.equal(/** @type {Record<string, unknown>} */ (exported.batchSteps[2].args).text, '{{api_token}}');
+    const diskJson = JSON.parse(await readFile(exported.filePath, 'utf8'));
+    assert.equal(diskJson.id, 'search-docs-recipe');
+    assert.equal(diskJson.steps.length, 3);
+
+    // Refuses raw secrets & inline credentials
+    await assert.rejects(
+      () =>
+        exportTraceAsRecipe(
+          {
+            ...trace,
+            steps: [{ tool: 'browser_type', arguments: { text: 'TopSecret99!' } }],
+          },
+          { secrets: { token: 'TopSecret99!' } }
+        ),
+      /raw secret/i
+    );
+    await assert.rejects(
+      () =>
+        exportTraceAsRecipe({
+          ...trace,
+          steps: [{ tool: 'browser_navigate', arguments: { url: 'https://user:pass@example.com/' } }],
+        }),
+      /inline credentials/i
+    );
+
+    // Automation YAML validates against Local Automation schema
+    const yamlOut = exportTraceAsAutomationYaml(trace, { id: 'search-docs-wf', name: 'Search Docs' });
+    const parsed = parseWorkflowDocument(yamlOut.yaml);
+    const validated = validateWorkflowDefinition(parsed);
+    assert.equal(validated.id, 'search-docs-wf');
+    assert.equal(validated.steps.length, 3);
+    assert.deepEqual(validated.steps[1].dependsOn, ['step_1']);
+
+    // Backup/restore round-trip skips malformed and credential-bearing entries
+    const backup = store.exportAll();
+    assert.equal(backup.length, 1);
+    const restoredStore = new RecipeStore(path.join(dir, 'restored.json'));
+    const importedCount = await restoredStore.importAll([
+      ...backup,
+      { key: 'bad::missing-steps' },
+      { key: 'bad::creds', steps: [{ tool: 'browser_navigate', arguments: { url: 'https://a:b@example.com' } }] },
+    ]);
+    assert.equal(importedCount, 1);
+    assert.equal(restoredStore.list().length, 1);
+    assert.equal(restoredStore.list()[0].key, backup[0].key);
   });
 });

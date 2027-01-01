@@ -247,12 +247,19 @@ async function main() {
       }
       const exportedSettings = /** @type {Record<string, any>} */ (store.exportSettings(true));
       const knownHostKeys = exportedSettings?.services?.ssh?.knownHostKeys;
+      const { RecipeStore, readExportedBrowserRecipeFiles } = await import('../src/local-browser/recipe-store.js');
+      const recipeStore = new RecipeStore(config.recipesFile);
+      await recipeStore.load();
+      const browserRecipes = recipeStore.exportAll();
+      const browserRecipeFiles = await readExportedBrowserRecipeFiles(config.dataDir);
       const envelope = await encryptBackupBundle(
         {
           exportedAt: new Date().toISOString(),
           appVersion: pkgVersion,
           settings: exportedSettings,
           ...(knownHostKeys && typeof knownHostKeys === 'object' ? { knownHostKeys } : {}),
+          ...(browserRecipes.length > 0 ? { browserRecipes } : {}),
+          ...(browserRecipeFiles.length > 0 ? { browserRecipeFiles } : {}),
         },
         passphrase
       );
@@ -307,6 +314,24 @@ async function main() {
         /** @type {Record<string, unknown> | undefined} */ (decrypted.knownHostKeys)
       );
       await store.update(nextSettings);
+      if (
+        mode === 'replace' ||
+        Array.isArray(decrypted.browserRecipes) ||
+        Array.isArray(decrypted.browserRecipeFiles)
+      ) {
+        const { RecipeStore, restoreExportedBrowserRecipeFiles } = await import('../src/local-browser/recipe-store.js');
+        const recipeStore = new RecipeStore(config.recipesFile);
+        await recipeStore.load();
+        if (mode === 'replace' && Array.isArray(decrypted.browserRecipes)) {
+          await recipeStore.clear();
+        }
+        if (Array.isArray(decrypted.browserRecipes)) {
+          await recipeStore.importAll(decrypted.browserRecipes);
+        }
+        await restoreExportedBrowserRecipeFiles(config.dataDir, decrypted.browserRecipeFiles, {
+          replace: mode === 'replace',
+        });
+      }
       console.log(`Restored encrypted backup from ${filePath}`);
       return;
     }

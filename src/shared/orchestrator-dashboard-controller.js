@@ -15,6 +15,12 @@ import {
   writeStorageState,
 } from '../local-browser/profile-manager.js';
 import { launchLocalChromeForCdp } from '../local-browser/playwright-manager.js';
+import {
+  exportTraceAsAutomationYaml,
+  exportTraceAsRecipe,
+  readExportedBrowserRecipeFiles,
+  restoreExportedBrowserRecipeFiles,
+} from '../local-browser/recipe-store.js';
 import { validateMountPathSafety } from './path-safety.js';
 import { runWithConcurrency } from './mcp-service-base.js';
 import { SERVICE_IDS } from './service-catalog.js';
@@ -1624,6 +1630,64 @@ export function createDashboardController(orch) {
       }
       const states = await listStorageStates(orch.config.dataDir, targetEngine);
       return { ok: true, engine: targetEngine, name: stateName, deleted, states };
+    },
+    listBrowserTraces: () => {
+      const traces = orch.browserAgent?.getRecentTraces?.() ?? [];
+      return { count: traces.length, traces };
+    },
+    exportBrowserTraceAsRecipe: async ({ traceId, name, defaultParams, isLoopback }) => {
+      if (!isLoopback) {
+        const err = new Error('Exporting browser recipes to disk is restricted to loopback requests.');
+        /** @type {any} */ (err).statusCode = 403;
+        throw err;
+      }
+      const settings = orch.settingsStore.getReadOnly();
+      if (settings.readOnlyMode || settings.services?.browser?.readOnly) {
+        const err = new Error('Read-Only Mode is active. Saving exported browser recipes is blocked.');
+        /** @type {any} */ (err).statusCode = 403;
+        throw err;
+      }
+      const trace = orch.browserAgent?.getTrace?.(traceId) ?? null;
+      if (!trace) {
+        const err = new Error(`Browser trace "${traceId}" not found.`);
+        /** @type {any} */ (err).statusCode = 404;
+        throw err;
+      }
+      const exported = await exportTraceAsRecipe(trace, {
+        name,
+        defaultParams,
+        recipeStore: orch.recipeStore,
+        recipesDir: orch.config.dataDir,
+      });
+      return { ok: true, ...exported };
+    },
+    exportBrowserTraceAsAutomationYaml: ({ traceId, id, name, description }) => {
+      const trace = orch.browserAgent?.getTrace?.(traceId) ?? null;
+      if (!trace) {
+        const err = new Error(`Browser trace "${traceId}" not found.`);
+        /** @type {any} */ (err).statusCode = 404;
+        throw err;
+      }
+      const exported = exportTraceAsAutomationYaml(trace, { id, name, description });
+      return Promise.resolve({ ok: true, ...exported });
+    },
+    exportBrowserRecipesForBackup: async () => {
+      const browserRecipes = orch.recipeStore?.exportAll?.() ?? [];
+      const browserRecipeFiles = await readExportedBrowserRecipeFiles(orch.config.dataDir);
+      return { browserRecipes, browserRecipeFiles };
+    },
+    restoreBrowserRecipesFromBackup: async ({ browserRecipes, browserRecipeFiles, mode }) => {
+      if (orch.recipeStore) {
+        if (mode === 'replace' && Array.isArray(browserRecipes)) {
+          await orch.recipeStore.clear();
+        }
+        if (Array.isArray(browserRecipes)) {
+          await orch.recipeStore.importAll(browserRecipes);
+        }
+      }
+      await restoreExportedBrowserRecipeFiles(orch.config.dataDir, browserRecipeFiles, {
+        replace: mode === 'replace',
+      });
     },
     installMdmSidecar: async ({ isLoopback, version } = {}) => {
       if (!isLoopback) {

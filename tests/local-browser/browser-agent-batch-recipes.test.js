@@ -5,7 +5,8 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createTempDir } from '../helpers/test-utils.js';
 import { AuditLog } from '../../src/shared/audit-log.js';
-import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
+import { BrowserTaskAgent, parameterizeSensitiveArgs } from '../../src/local-browser/browser-agent.js';
+import { executeBrowserStateRecipeTool } from '../../src/local-browser/state-recipe-tools.js';
 import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
 import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
 import { ScreenshotGallery } from '../../src/local-browser/mcp-transform.js';
@@ -578,5 +579,167 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
     } finally {
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+  });
+
+  it('parameterizes sensitive args, caps recent traces, and replays exported trace with zero LLM calls', async (t) => {
+    const tmpDir = await createTempDir('lbm-trace-replay-', t);
+    const recipeStore = new RecipeStore(path.join(tmpDir, 'recipes.json'));
+    await recipeStore.load();
+
+    // Known secret (raw + URL-encoded) and sensitive field parameterization
+    const p1 = parameterizeSensitiveArgs(
+      'browser_type',
+      { text: 'hunter2/abc', url: 'https://ex.com?k=hunter2%2Fabc' },
+      { my_secret: 'hunter2/abc' },
+      { role: 'textbox', name: 'Note' }
+    );
+    assert.equal(p1.text, '{{my_secret}}');
+    assert.equal(p1.url, 'https://ex.com?k={{my_secret}}');
+
+    const p2 = parameterizeSensitiveArgs(
+      'browser_type',
+      { text: 'PlainPassword123!' },
+      {},
+      { role: 'textbox', name: 'User Password' }
+    );
+    assert.equal(p2.text, '{{user_password}}');
+
+    const p3 = parameterizeSensitiveArgs(
+      'browser_fill_form',
+      {
+        fields: [
+          { name: 'Email', value: 'alice@example.com' },
+          { name: 'API Key', value: 'sk-live-secret' },
+        ],
+      },
+      {},
+      null
+    );
+    assert.equal(/** @type {any[]} */ (p3.fields)[0].value, 'alice@example.com');
+    assert.equal(/** @type {any[]} */ (p3.fields)[1].value, '{{api_key}}');
+
+    let llmCalls = 0;
+    const router = new LlmProviderRouter({
+      getSettings: () => DEFAULT_USER_SETTINGS,
+      secretsStore: new LlmSecretsStore(path.join(tmpDir, 'config.json'), {}),
+      fetchFn: async () => {
+        llmCalls += 1;
+        throw new Error('Zero-LLM replay must not invoke LLM');
+      },
+    });
+    const agent = new BrowserTaskAgent({
+      llmRouter: router,
+      getSettings: () => DEFAULT_USER_SETTINGS,
+      getPolicy: () => ({
+        readOnlyMode: false,
+        blockInternalUrls: true,
+        blockedDomains: [],
+        allowedDomains: [],
+        approvalEnabled: false,
+        approvalTools: [],
+      }),
+      getApprovalTimeoutMs: () => 5000,
+      getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),
+      approvalQueue: null,
+      auditLog: new AuditLog(50),
+      screenshotGallery: null,
+      telemetry: null,
+      recipeStore,
+      isPaused: () => false,
+    });
+
+    // Bounded FIFO cap of 20 recent traces
+    for (let i = 0; i < 25; i += 1) {
+      agent._recordTrace({
+        traceId: `tr_${i}`,
+        task: `Task ${i}`,
+        startUrl: 'https://example.com',
+        status: 'completed',
+        createdAt: new Date().toISOString(),
+        steps: [{ tool: 'browser_navigate', arguments: { url: 'https://example.com' } }],
+      });
+    }
+    assert.equal(agent.getRecentTraces().length, 20);
+    assert.equal(agent.getTrace('tr_0'), null);
+    assert.ok(agent.getTrace('tr_24'));
+
+    // Zero-LLM replay of trace steps via runBatchSteps
+    const replaySteps = agent.getTrace('tr_24')?.steps ?? [];
+    const replayRes = await agent.runBatchSteps({
+      args: { steps: replaySteps, stopOnError: true },
+      clientIp: '127.0.0.1',
+      activeToken: 'TOK',
+      upstreamCall: async (rpc) => ({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { content: [{ type: 'text', text: 'Navigated OK' }] },
+      }),
+    });
+    assert.equal(replayRes.isError, false);
+    assert.equal(llmCalls, 0);
+
+    // browser_recipe_run self_heal_on_failure respects Read-Only & ApprovalQueue
+    await recipeStore.saveRecipe('https://example.com', 'click submit', [
+      { tool: 'browser_click', arguments: {}, match: { role: 'button', text: 'Submit' } },
+    ]);
+    const savedKey = recipeStore.list()[0].key;
+    let healCalls = 0;
+    const approvalSummaries = /** @type {string[]} */ ([]);
+
+    const denied = await executeBrowserStateRecipeTool(
+      'browser_recipe_run',
+      { key: savedKey, self_heal_on_failure: true },
+      {
+        dataDir: tmpDir,
+        readOnly: false,
+        recipeStore,
+        requestApproval: async (_t, summary) => {
+          approvalSummaries.push(summary);
+          return { approved: approvalSummaries.length === 1, reason: 'Denied self-heal' };
+        },
+        onRunRecipe: async () => {
+          throw new Error('Locator not found');
+        },
+        onSelfHealRecipe: async () => {
+          healCalls += 1;
+          return { healed: true, proposedSteps: [] };
+        },
+      }
+    ).catch((err) => err);
+    assert.ok(denied instanceof Error);
+    assert.equal(healCalls, 0);
+    assert.ok(approvalSummaries.some((s) => /Self-heal/i.test(s)));
+
+    const healedOut = await executeBrowserStateRecipeTool(
+      'browser_recipe_run',
+      { key: savedKey, self_heal_on_failure: true },
+      {
+        dataDir: tmpDir,
+        readOnly: false,
+        recipeStore,
+        requestApproval: async () => ({ approved: true }),
+        onRunRecipe: async () => {
+          throw new Error('Locator not found');
+        },
+        onSelfHealRecipe: async () => {
+          healCalls += 1;
+          return { healed: true, proposedSteps: [{ tool: 'browser_click', arguments: {} }] };
+        },
+      }
+    );
+    assert.equal(healCalls, 1);
+    assert.equal(healedOut.ok, false);
+    assert.equal(/** @type {any} */ (healedOut.selfHealProposal).healed, true);
+
+    const readOnlyErr = await executeBrowserStateRecipeTool(
+      'browser_recipe_run',
+      { key: savedKey, self_heal_on_failure: true },
+      {
+        dataDir: tmpDir,
+        readOnly: true,
+        recipeStore,
+      }
+    ).catch((err) => err);
+    assert.match(String(readOnlyErr), /Read-Only/i);
   });
 });

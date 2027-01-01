@@ -166,6 +166,11 @@ export const BROWSER_STATE_RECIPE_TOOL_DEFS = [
       properties: {
         key: { type: 'string', description: 'Recipe key returned by browser_recipe_list.' },
         params: { type: 'object', description: 'Optional template placeholder values.' },
+        self_heal_on_failure: {
+          type: 'boolean',
+          description:
+            'When true, invokes a scoped repair run if a locator fails and proposes an updated recipe diff (gated by Read-Only Mode and ApprovalQueue).',
+        },
       },
       required: ['key'],
     },
@@ -219,6 +224,7 @@ export const BROWSER_STATE_RECIPE_TOOL_NAMES = new Set(BROWSER_STATE_RECIPE_TOOL
  *   onApplyStorageState?: (name: string, state: { cookies: unknown[], origins: unknown[] }) => Promise<boolean>,
  *   onCaptureStorageState?: () => Promise<{ cookies: unknown[], origins: unknown[] }>,
  *   onRunRecipe?: (recipe: import('./recipe-store.js').SemanticRecipe, params: Record<string, unknown>) => Promise<unknown>,
+ *   onSelfHealRecipe?: (recipe: import('./recipe-store.js').SemanticRecipe, error: Error, params: Record<string, unknown>) => Promise<Record<string, unknown>>,
  * }} deps
  * @returns {Promise<Record<string, unknown>>}
  */
@@ -420,8 +426,27 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       args.params && typeof args.params === 'object' && !Array.isArray(args.params)
         ? /** @type {Record<string, unknown>} */ (args.params)
         : {};
-    const result = deps.onRunRecipe ? await deps.onRunRecipe(recipe, params) : { simulated: true };
-    return { ok: true, key: recipe.key, stepCount: recipe.steps.length, result };
+    const selfHeal = args.self_heal_on_failure === true;
+    try {
+      const result = deps.onRunRecipe ? await deps.onRunRecipe(recipe, params) : { simulated: true };
+      return { ok: true, key: recipe.key, stepCount: recipe.steps.length, result };
+    } catch (err) {
+      if (!selfHeal || !deps.onSelfHealRecipe) {
+        throw err;
+      }
+      if (getReadOnly()) {
+        throw new Error('Read-Only Mode is active. Recipe self-healing is blocked.');
+      }
+      await requireApprovalAndRevalidate({
+        ctx: { requestApproval: deps.requestApproval },
+        toolName: 'browser_recipe_run',
+        summary: `Self-heal failed locator in recipe "${key}"`,
+        getReadOnly,
+      });
+      const healErr = err instanceof Error ? err : new Error(String(err));
+      const proposal = await deps.onSelfHealRecipe(recipe, healErr, params);
+      return { ok: false, key: recipe.key, stepCount: recipe.steps.length, selfHealProposal: proposal };
+    }
   }
 
   if (toolName === 'browser_recipe_delete') {

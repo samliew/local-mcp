@@ -1,5 +1,6 @@
 // @ts-check
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,121 @@ import { formatAuditArgs } from '../shared/audit-log.js';
 import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
+const MAX_RECENT_TRACES = 20;
+const SENSITIVE_FIELD_RE =
+  /(?:^|[^a-z0-9])(password|passwd|passcode|otp|totp|pin|token|secret|cvv|cvc|api[ _-]?key|ssn)(?:[^a-z0-9]|$)/i;
+
+/**
+ * Derives a safe `snake_case` placeholder parameter name from a field label/name.
+ *
+ * @param {string} rawLabel
+ * @param {string} fallback
+ * @returns {string}
+ */
+function deriveParamName(rawLabel, fallback = 'secret_value') {
+  const cleaned = String(rawLabel || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  return cleaned || fallback;
+}
+
+/**
+ * Replaces raw secret values (and URL-encoded variants) plus sensitive form field values
+ * with `{{param_name}}` placeholders so traces and recipes never persist plaintext secrets.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown>} rawArgs
+ * @param {Record<string, string>} secrets
+ * @param {{ role?: string, name?: string } | null} [matchedNode]
+ * @returns {Record<string, unknown>}
+ */
+export function parameterizeSensitiveArgs(toolName, rawArgs, secrets = {}, matchedNode = null) {
+  const secretEntries = Object.entries(secrets).filter(([, v]) => typeof v === 'string' && v.length >= 2);
+
+  /** @param {unknown} val @returns {unknown} */
+  const replaceKnownSecrets = (val) => {
+    if (typeof val === 'string') {
+      let out = val;
+      for (const [key, secretVal] of secretEntries) {
+        if (out.includes(secretVal)) {
+          out = out.split(secretVal).join(`{{${key}}}`);
+        }
+        try {
+          const encoded = encodeURIComponent(secretVal);
+          if (encoded !== secretVal && out.includes(encoded)) {
+            out = out.split(encoded).join(`{{${key}}}`);
+          }
+        } catch {
+          // Ignore encoding errors
+        }
+      }
+      return out;
+    }
+    if (Array.isArray(val)) return val.map(replaceKnownSecrets);
+    if (val && typeof val === 'object') {
+      /** @type {Record<string, unknown>} */
+      const obj = {};
+      for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (val))) {
+        obj[k] = replaceKnownSecrets(v);
+      }
+      return obj;
+    }
+    return val;
+  };
+
+  const out = /** @type {Record<string, unknown>} */ (replaceKnownSecrets(structuredClone(rawArgs ?? {})));
+  const isAlreadyPlaceholder = (/** @type {unknown} */ v) =>
+    typeof v === 'string' && /^\{\{[a-zA-Z0-9_.:-]+\}\}$/.test(v.trim());
+
+  const contextLabel = `${String(matchedNode?.name ?? '')} ${String(out.name ?? '')} ${String(out.element ?? '')} ${String(out.selector ?? '')}`;
+  if ((toolName === 'browser_type' || toolName === 'browser_fill') && SENSITIVE_FIELD_RE.test(contextLabel)) {
+    const paramName = deriveParamName(String(matchedNode?.name || out.name || out.element || ''), 'password');
+    if (typeof out.text === 'string' && out.text.length > 0 && !isAlreadyPlaceholder(out.text)) {
+      out.text = `{{${paramName}}}`;
+    }
+    if (typeof out.value === 'string' && out.value.length > 0 && !isAlreadyPlaceholder(out.value)) {
+      out.value = `{{${paramName}}}`;
+    }
+  }
+
+  if (toolName === 'browser_fill_form' && Array.isArray(out.fields)) {
+    out.fields = out.fields.map((field) => {
+      if (!field || typeof field !== 'object') return field;
+      const f = /** @type {Record<string, unknown>} */ ({ ...field });
+      const fLabel = `${String(f.name ?? '')} ${String(f.selector ?? '')} ${String(f.label ?? '')}`;
+      if (
+        SENSITIVE_FIELD_RE.test(fLabel) &&
+        typeof f.value === 'string' &&
+        f.value.length > 0 &&
+        !isAlreadyPlaceholder(f.value)
+      ) {
+        f.value = `{{${deriveParamName(String(f.name || f.label || ''), 'password')}}}`;
+      }
+      return f;
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Builds a coarse URL pattern (origin + pathname) for trace metadata without query secrets.
+ *
+ * @param {unknown} rawUrl
+ * @returns {string | undefined}
+ */
+function buildUrlPattern(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return `${parsed.origin}${parsed.pathname}*`;
+  } catch {
+    return undefined;
+  }
+}
 
 /** @type {Promise<any> | null} */
 let _xxhashPromise = null;
@@ -1009,6 +1125,93 @@ export class BrowserTaskAgent {
     this._toolsCache = null;
     /** @type {string | null} */
     this._lastScrollFrameHash = null;
+    /** @type {import('./recipe-store.js').CapturedTaskTrace[]} */
+    this._recentTraces = [];
+  }
+
+  /**
+   * Returns a snapshot of recent captured `browser_run_task` traces (most recent first).
+   *
+   * @returns {import('./recipe-store.js').CapturedTaskTrace[]}
+   */
+  getRecentTraces() {
+    return structuredClone([...this._recentTraces].reverse());
+  }
+
+  /**
+   * Looks up a captured task trace by `traceId`.
+   *
+   * @param {string} traceId
+   * @returns {import('./recipe-store.js').CapturedTaskTrace | null}
+   */
+  getTrace(traceId) {
+    const found = this._recentTraces.find((t) => t.traceId === traceId);
+    return found ? structuredClone(found) : null;
+  }
+
+  /**
+   * Records a sanitized, parameterized trace in the bounded FIFO ring buffer.
+   *
+   * @param {import('./recipe-store.js').CapturedTaskTrace} entry
+   */
+  _recordTrace(entry) {
+    this._recentTraces.push(structuredClone(entry));
+    if (this._recentTraces.length > MAX_RECENT_TRACES) {
+      this._recentTraces.splice(0, this._recentTraces.length - MAX_RECENT_TRACES);
+    }
+  }
+
+  /**
+   * Runs a strictly scoped repair pass (`maxSteps: 4`) for a failed recipe locator and
+   * proposes an updated recipe diff. Enforces Read-Only Mode before executing any action.
+   *
+   * @param {{
+   *   recipe: import('./recipe-store.js').SemanticRecipe,
+   *   errorMessage: string,
+   *   params?: Record<string, unknown>,
+   *   clientIp: string,
+   *   activeToken: string,
+   *   upstreamCall: (rpcPayload: Record<string, unknown>) => Promise<Record<string, unknown>>,
+   *   signal?: AbortSignal,
+   * }} opts
+   * @returns {Promise<{ healed: boolean, status: string, summary: string, originalStepCount: number, proposedSteps: import('./recipe-store.js').RecordedRecipeStep[] }>}
+   */
+  async healFailedRecipeStep(opts) {
+    const policy = this._getPolicy();
+    if (policy.readOnlyMode) {
+      throw new Error('Read-Only Mode is active. Recipe self-healing is blocked.');
+    }
+    const repairTask = [
+      `Repair the failed step in saved browser recipe "${opts.recipe.taskNormalized}" on domain "${opts.recipe.domain}".`,
+      `Error encountered: ${truncateText(opts.errorMessage || 'locator failed', 240)}`,
+      `Original steps JSON: ${truncateText(JSON.stringify(opts.recipe.steps), 1800)}`,
+      'Locate the updated interactive element and complete the same task cleanly.',
+    ].join('\n');
+    const healRes = await this.runTask({
+      args: {
+        task: repairTask,
+        maxSteps: 4,
+        _skipFastPath: true,
+        secrets: {},
+      },
+      clientIp: opts.clientIp,
+      activeToken: opts.activeToken,
+      upstreamCall: opts.upstreamCall,
+      signal: opts.signal,
+    });
+    const sc = /** @type {Record<string, unknown>} */ (healRes.structuredContent ?? {});
+    const status = typeof sc.status === 'string' ? sc.status : 'error';
+    const summary = typeof sc.summary === 'string' ? sc.summary : 'Repair attempt completed.';
+    const proposedSteps = Array.isArray(sc.capturedSteps)
+      ? /** @type {import('./recipe-store.js').RecordedRecipeStep[]} */ (sc.capturedSteps)
+      : [];
+    return {
+      healed: status === 'completed' && proposedSteps.length > 0,
+      status,
+      summary,
+      originalStepCount: opts.recipe.steps.length,
+      proposedSteps,
+    };
   }
 
   /**
@@ -3236,6 +3439,9 @@ export class BrowserTaskAgent {
 
     /** @type {TaskStepTrace[]} */
     const trace = [];
+    /** @type {import('./recipe-store.js').RecordedRecipeStep[]} */
+    const recordedRecipeSteps = [];
+    const traceId = `tr_${crypto.randomBytes(6).toString('hex')}`;
     let lastSnapshot = '';
     let lastSentSnapshot = '';
     let lastSnapshotUrl = '';
@@ -3277,8 +3483,21 @@ export class BrowserTaskAgent {
         }
       }
 
+      const capturedStepsSafe = recordedRecipeSteps.length > 0 ? structuredClone(recordedRecipeSteps) : [];
+      if (capturedStepsSafe.length > 0) {
+        this._recordTrace({
+          traceId,
+          task: safeTask,
+          startUrl: startUrl ?? null,
+          status,
+          createdAt: new Date().toISOString(),
+          steps: capturedStepsSafe,
+        });
+      }
+
       const payload = redactSecretsInValue(
         {
+          traceId,
           status,
           summary,
           provider: lastProvider || null,
@@ -3306,11 +3525,15 @@ export class BrowserTaskAgent {
         structuredContent: redactSecretsInValue(
           {
             kind: 'browser_task',
+            traceId,
             status: payload.status,
             summary: payload.summary,
             provider: payload.provider,
             model: payload.model,
             steps: payload.trace,
+            ...(capturedStepsSafe.length > 0
+              ? { capturedSteps: capturedStepsSafe, task: safeTask, startUrl: startUrl ?? null }
+              : {}),
             ...(payloadRec.extractedData !== undefined ? { extractedData: payloadRec.extractedData } : {}),
             ...(payloadRec.finalUrl ? { finalUrl: payloadRec.finalUrl } : {}),
           },
@@ -3326,8 +3549,6 @@ export class BrowserTaskAgent {
       /** @type {string[]} */
       const priorDeterministicNotes = [];
       let navigatedStartUrlAlready = false;
-      /** @type {import('./recipe-store.js').RecordedRecipeStep[]} */
-      const recordedRecipeSteps = [];
 
       const humanCfg = this._resolveHumanizeConfig(args);
       let llmInteractiveCount = 0;
@@ -3521,7 +3742,13 @@ export class BrowserTaskAgent {
       ]);
 
       if (startUrl && !navigatedStartUrlAlready) {
-        recordedRecipeSteps.push({ tool: 'browser_navigate', arguments: { url: startUrl } });
+        const safeNavArgs = parameterizeSensitiveArgs('browser_navigate', { url: startUrl }, secrets);
+        const urlPattern = buildUrlPattern(safeNavArgs.url);
+        recordedRecipeSteps.push({
+          tool: 'browser_navigate',
+          arguments: safeNavArgs,
+          ...(urlPattern ? { urlPattern } : {}),
+        });
       }
 
       if (navRes) {
@@ -3901,22 +4128,25 @@ export class BrowserTaskAgent {
           const latencyMs = Date.now() - execStart;
           const obsSummary = truncateText(execRes.text, MAX_OBSERVATION_CHARS);
 
-          if (
-            execRes.ok &&
-            call.name !== 'browser_snapshot' &&
-            call.name !== 'browser_take_screenshot' &&
-            call.name !== 'browser_fill_form'
-          ) {
+          if (execRes.ok && call.name !== 'browser_snapshot' && call.name !== 'browser_take_screenshot') {
             const rawRef = typeof call.arguments.ref === 'string' ? call.arguments.ref : '';
             const matchedNode = rawRef ? findNodeByRef(snapshotBeforeAction, rawRef) : null;
             if (!rawRef || (matchedNode && matchedNode.name)) {
-              /** @type {Record<string, unknown>} */
-              const cleanArgs = { ...call.arguments };
-              delete cleanArgs.ref;
+              const rawCleanArgs = { ...call.arguments };
+              delete rawCleanArgs.ref;
+              const safeArgs = parameterizeSensitiveArgs(call.name, rawCleanArgs, secrets, matchedNode);
+              const cssFallback =
+                typeof rawCleanArgs.selector === 'string' && rawCleanArgs.selector.trim()
+                  ? rawCleanArgs.selector.trim()
+                  : undefined;
+              const urlPattern =
+                call.name === 'browser_navigate' ? buildUrlPattern(safeArgs.url) : buildUrlPattern(lastSnapshotUrl);
               recordedRecipeSteps.push({
                 tool: call.name,
-                arguments: cleanArgs,
+                arguments: safeArgs,
                 ...(matchedNode ? { match: { role: matchedNode.role, text: matchedNode.name }, waitMs: 1500 } : {}),
+                ...(cssFallback ? { cssFallback } : {}),
+                ...(urlPattern ? { urlPattern } : {}),
               });
             }
           }

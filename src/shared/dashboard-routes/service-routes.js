@@ -527,6 +527,76 @@ export function registerDashboardServiceRoutes(deps) {
     }
   });
 
+  on('GET', '/api/browser/traces', async ({ req, res }) => {
+    if (!controller.listBrowserTraces) {
+      sendJson(res, 501, { error: 'Browser trace listing is not enabled.' });
+      return;
+    }
+    await sendCompressedJson(req, res, 200, await controller.listBrowserTraces());
+  });
+
+  on('POST', '/api/browser/traces/export-recipe', async ({ req, res }) => {
+    if (!controller.exportBrowserTraceAsRecipe) {
+      sendJson(res, 501, { error: 'Browser recipe export is not enabled.' });
+      return;
+    }
+    const isLoopback = isTrustedLocalRequest(req);
+    if (!isLoopback) {
+      sendJson(res, 403, { error: 'Exporting browser recipes is restricted to loopback requests.' });
+      return;
+    }
+    const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
+    const traceId = typeof body.traceId === 'string' ? body.traceId.trim() : '';
+    if (!traceId) {
+      sendJson(res, 400, { error: 'Field "traceId" is required.' });
+      return;
+    }
+    /** @type {Record<string, string>} */
+    const defaultParams = {};
+    if (body.defaultParams && typeof body.defaultParams === 'object' && !Array.isArray(body.defaultParams)) {
+      for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (body.defaultParams))) {
+        if (typeof v === 'string') defaultParams[k] = v;
+      }
+    }
+    try {
+      const result = await controller.exportBrowserTraceAsRecipe({
+        traceId,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        defaultParams,
+        isLoopback,
+      });
+      sendJson(res, 200, result);
+    } catch (err) {
+      const statusCode = /** @type {{ statusCode?: number }} */ (err)?.statusCode ?? 400;
+      sendJson(res, statusCode, { error: formatSafeErrorMessage(err) });
+    }
+  });
+
+  on('POST', '/api/browser/traces/export-yaml', async ({ req, res }) => {
+    if (!controller.exportBrowserTraceAsAutomationYaml) {
+      sendJson(res, 501, { error: 'Browser Automation YAML export is not enabled.' });
+      return;
+    }
+    const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
+    const traceId = typeof body.traceId === 'string' ? body.traceId.trim() : '';
+    if (!traceId) {
+      sendJson(res, 400, { error: 'Field "traceId" is required.' });
+      return;
+    }
+    try {
+      const result = await controller.exportBrowserTraceAsAutomationYaml({
+        traceId,
+        id: typeof body.id === 'string' ? body.id : undefined,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+      });
+      sendJson(res, 200, result);
+    } catch (err) {
+      const statusCode = /** @type {{ statusCode?: number }} */ (err)?.statusCode ?? 400;
+      sendJson(res, statusCode, { error: formatSafeErrorMessage(err) });
+    }
+  });
+
   on('POST', '/api/playwright/restart', async ({ res }) => {
     const status = await controller.restartPlaywright();
     broadcastState(status);

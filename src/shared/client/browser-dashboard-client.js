@@ -7,6 +7,7 @@
   let lastSetupKey = '';
   let lastSyntheticToolsKey = '';
   let lastBrowserToolsKey = '';
+  let lastBrowserTracesKey = '';
   const autoSaveTimers = {};
 
   const $ = (id) => document.getElementById(id);
@@ -1018,6 +1019,88 @@
     renderAgentSection();
     renderSyntheticTools();
     renderBrowserToolToggles();
+    void refreshRecentBrowserTraces();
+  }
+
+  async function refreshRecentBrowserTraces() {
+    const host = $('browser-recent-traces');
+    if (!host) return;
+    try {
+      const r = await fetch('/api/browser/traces', { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const data = await r.json();
+      const traces = Array.isArray(data?.traces) ? data.traces : [];
+      const key = traces.map((t) => `${t.traceId}:${t.status}:${(t.steps || []).length}`).join('|');
+      if (key === lastBrowserTracesKey && host.children.length > 0) return;
+      lastBrowserTracesKey = key;
+      host.replaceChildren();
+      if (!traces.length) {
+        const empty = document.createElement('span');
+        empty.className = 'meta';
+        empty.textContent = 'No completed task traces captured yet.';
+        host.appendChild(empty);
+        return;
+      }
+      const previewEl = $('browser-trace-export-preview');
+      for (const t of traces.slice(0, 8)) {
+        const row = document.createElement('div');
+        row.className = 'row mt-8';
+        row.style.justifyContent = 'space-between';
+        row.style.gap = '8px';
+        row.style.flexWrap = 'wrap';
+        const info = document.createElement('span');
+        info.className = 'mono';
+        info.textContent = `${t.status || 'ok'} • ${(t.steps || []).length} steps • ${t.task || t.traceId}`;
+        const actions = document.createElement('span');
+        actions.className = 'row';
+        actions.style.gap = '6px';
+        const btnRecipe = document.createElement('button');
+        btnRecipe.type = 'button';
+        btnRecipe.className = 'btn';
+        btnRecipe.textContent = 'Export as Recipe';
+        btnRecipe.disabled = t.status !== 'completed';
+        btnRecipe.addEventListener('click', async () => {
+          btnRecipe.disabled = true;
+          try {
+            const exported = await apiPost('/api/browser/traces/export-recipe', { traceId: t.traceId });
+            if (previewEl) {
+              previewEl.hidden = false;
+              previewEl.textContent = JSON.stringify(exported, null, 2);
+            }
+            showToast('Exported recipe "' + (exported.id || t.traceId) + '"', { type: 'success' });
+          } catch (err) {
+            showToast('Export recipe failed: ' + err.message, { type: 'error' });
+          } finally {
+            btnRecipe.disabled = t.status !== 'completed';
+          }
+        });
+        const btnYaml = document.createElement('button');
+        btnYaml.type = 'button';
+        btnYaml.className = 'btn';
+        btnYaml.textContent = 'Export to Automation YAML';
+        btnYaml.disabled = t.status !== 'completed';
+        btnYaml.addEventListener('click', async () => {
+          btnYaml.disabled = true;
+          try {
+            const exported = await apiPost('/api/browser/traces/export-yaml', { traceId: t.traceId });
+            if (previewEl) {
+              previewEl.hidden = false;
+              previewEl.textContent = exported.yaml || '';
+            }
+            showToast('Exported Automation YAML for "' + (t.task || t.traceId) + '"', { type: 'success' });
+          } catch (err) {
+            showToast('Export YAML failed: ' + err.message, { type: 'error' });
+          } finally {
+            btnYaml.disabled = t.status !== 'completed';
+          }
+        });
+        actions.append(btnRecipe, btnYaml);
+        row.append(info, actions);
+        host.appendChild(row);
+      }
+    } catch {
+      // Non-fatal trace fetch failure
+    }
   }
 
   function renderBrowserToolToggles() {

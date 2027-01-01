@@ -674,6 +674,23 @@ export class LocalBrowserMcpOrchestrator {
         }
         return res.structuredContent ?? { ok: true, content: res.content };
       },
+      onSelfHealRecipe: async (recipe, error, params) => {
+        if (this.playwright.getSnapshot().status !== 'running') {
+          throw new Error('Cannot self-heal browser recipe: Playwright MCP is not running.');
+        }
+        const timeoutMs = Math.max(60_000, this.settingsStore.getReadOnly().playwrightNavigationTimeoutMs + 30_000);
+        const signal = AbortSignal.timeout(timeoutMs);
+        const upstreamCall = await openUpstreamBrowserSession(signal);
+        return await this.browserAgent.healFailedRecipeStep({
+          recipe,
+          errorMessage: error.message,
+          params,
+          clientIp: '127.0.0.1',
+          activeToken: this.keyringStore.keys.length > 0 ? this.keyringStore.getActiveSecret() : '',
+          upstreamCall,
+          signal,
+        });
+      },
       isAgentEnabled: () => resolveTaskAgentSettings(this.settingsStore.getReadOnly(), 'browser').enabled,
       getPolicy,
       isGlobalReadOnly: () => Boolean(this.settingsStore.getReadOnly().readOnlyMode),
