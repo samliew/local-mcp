@@ -947,6 +947,7 @@ export function renderDbDashboardView(data) {
         const name = btn.getAttribute('data-conn-name') || id;
         const nextEnabled = btn.getAttribute('data-enabled') === 'true';
         if (!id) return;
+        const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/db/toggle', { id, enabled: nextEnabled });
@@ -955,13 +956,19 @@ export function renderDbDashboardView(data) {
           btn.setAttribute('aria-label', (nextEnabled ? 'Disable ' : 'Enable ') + name);
           btn.setAttribute('data-tooltip', nextEnabled ? 'Disable connection' : 'Enable connection');
           btn.classList.toggle('btn-danger-hover', nextEnabled);
+          const row = btn.closest('tr');
+          const statusPill = row ? row.querySelector('.pill') : null;
+          if (statusPill) {
+            statusPill.className = 'pill ' + (nextEnabled ? 'ok' : 'disabled');
+            statusPill.textContent = nextEnabled ? 'Enabled' : 'Disabled';
+          }
           window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + name, { type: 'success' });
           if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-db-connections');
           await refreshView();
         } catch (err) {
           window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
         }
         return;
       }

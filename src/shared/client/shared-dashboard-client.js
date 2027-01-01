@@ -400,6 +400,11 @@
     if (statusWrap) {
       statusWrap.innerHTML =
         '<span class="pill ' + (paused ? 'err' : 'ok') + '">' + (paused ? 'STOPPED' : 'ACTIVE') + '</span>';
+      const proxyCard = statusWrap.closest('.overview-card');
+      if (proxyCard) {
+        proxyCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+        proxyCard.classList.add(paused ? 'status-err' : 'status-ok');
+      }
     }
     const reqEl = document.getElementById('overview-proxy-requests');
     if (reqEl && st.proxy && typeof st.proxy.totalRequests === 'number') {
@@ -427,6 +432,11 @@
         const tClass = tOnline ? 'ok' : st.tunnel.lastError ? 'err' : isNone ? 'info' : 'warn';
         const tLabel = tOnline ? 'ONLINE' : isNone ? 'LOCAL-ONLY' : 'OFFLINE';
         tStatus.innerHTML = '<span class="pill ' + tClass + '">' + tLabel + '</span>';
+        const tunnelCard = tStatus.closest('.overview-card');
+        if (tunnelCard) {
+          tunnelCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+          tunnelCard.classList.add('status-' + tClass);
+        }
       }
       const tUrl = document.getElementById('overview-tunnel-url');
       if (tUrl) tUrl.textContent = st.tunnel.publicBaseUrl || 'Local-only';
@@ -464,7 +474,13 @@
       const svcEl = document.getElementById('overview-services-count');
       if (svcEl) {
         const activeCount = st.services.filter((s) => s.enabled !== false && s.state === 'running').length;
+        const enabledTotal = st.services.filter((s) => s.enabled !== false).length;
         svcEl.textContent = activeCount + ' / ' + st.services.length;
+        const svcCard = svcEl.closest('.overview-card');
+        if (svcCard) {
+          svcCard.classList.remove('status-ok', 'status-warn', 'status-info', 'status-err');
+          svcCard.classList.add(activeCount < enabledTotal ? 'status-warn' : 'status-ok');
+        }
       }
       const svcMeta = document.getElementById('overview-services-meta');
       if (svcMeta) {
@@ -534,6 +550,20 @@
           elevBtn.setAttribute('aria-pressed', elevOn ? 'true' : 'false');
           if (elevBtn instanceof HTMLButtonElement) {
             elevBtn.disabled = svcRo || elevBtn.getAttribute('data-loopback-locked') === 'true';
+            const loopbackLocked = elevBtn.getAttribute('data-loopback-locked') === 'true';
+            const tipWrap = elevBtn.parentElement;
+            if (tipWrap && tipWrap.hasAttribute('data-tooltip')) {
+              tipWrap.setAttribute(
+                'data-tooltip',
+                svcRo
+                  ? 'Disabled while Read-Only mode is active.'
+                  : loopbackLocked
+                    ? 'Elevated Access can only be toggled from localhost.'
+                    : elevOn
+                      ? 'Disable Elevated Access for this service.'
+                      : 'Enable Elevated Access for this service.'
+              );
+            }
           }
         }
         const repairBtn = card.querySelector('[data-action="self-repair-service"]');
@@ -880,15 +910,15 @@
           } else if (action === 'toggle-pause') {
             const paused = el.getAttribute('data-paused') === 'true';
             const pausedBanner = document.getElementById('global-paused-banner');
-            const prevBannerHidden = pausedBanner ? pausedBanner.classList.contains('hidden') : null;
-            if (pausedBanner) pausedBanner.classList.toggle('hidden', !paused);
+            const prevBannerShown = pausedBanner ? pausedBanner.classList.contains('show') : null;
+            if (pausedBanner) pausedBanner.classList.toggle('show', paused);
             try {
               await window.lmcpPostJson('/api/pause', { paused });
               window.showToast(paused ? 'Proxy paused' : 'Proxy resumed');
               await refreshSharedView(['sec-overview', 'sec-services']);
             } catch (pauseErr) {
-              if (pausedBanner && prevBannerHidden !== null) {
-                pausedBanner.classList.toggle('hidden', prevBannerHidden);
+              if (pausedBanner && prevBannerShown !== null) {
+                pausedBanner.classList.toggle('show', prevBannerShown);
               }
               throw pauseErr;
             }
@@ -1296,6 +1326,7 @@
         await refreshSharedView();
       } else if (action === 'toggle-webhooks-enabled' && el instanceof HTMLInputElement) {
         const prev = !el.checked;
+        const prevDisabled = el.disabled;
         el.disabled = true;
         try {
           await window.lmcpPostJson('/api/shared/settings', { webhooks: { enabled: el.checked } });
@@ -1305,10 +1336,11 @@
           el.checked = prev;
           throw err;
         } finally {
-          el.disabled = false;
+          el.disabled = prevDisabled;
         }
       } else if (action === 'toggle-webhook-event' && el instanceof HTMLInputElement) {
         const prev = !el.checked;
+        const prevDisabled = el.disabled;
         const events = Array.from(document.querySelectorAll('.webhook-event-cb:checked')).map((c) => c.value);
         el.disabled = true;
         try {
@@ -1319,7 +1351,7 @@
           el.checked = prev;
           throw err;
         } finally {
-          el.disabled = false;
+          el.disabled = prevDisabled;
         }
       } else if (action === 'set-tunnel-provider' && el instanceof HTMLSelectElement) {
         const cfBox = document.getElementById('cf-named-box');
@@ -1510,6 +1542,7 @@
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
           window.showToast('Encrypted backup restored');
+          await refreshSharedView();
         } catch (err) {
           window.showToast('Restore failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
@@ -2277,6 +2310,7 @@
       if (res && res.status) applySharedState(res.status);
       window.showToast(model ? runnerId + ' model set to ' + model : runnerId + ' model reset to Auto');
     } catch (err) {
+      renderSharedProviderGrids();
       window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
     }
   }

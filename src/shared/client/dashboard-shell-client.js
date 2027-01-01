@@ -3822,7 +3822,11 @@
     applyAdvancedModeUi(target);
     if (!shouldPersist) return true;
     const btn = document.getElementById('lmcp-advanced-toggle');
+    const cb = document.getElementById('set-dashboard-advanced-mode');
+    const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
+    const prevCbDisabled = cb instanceof HTMLInputElement ? cb.disabled : false;
     if (btn instanceof HTMLButtonElement) btn.disabled = true;
+    if (cb instanceof HTMLInputElement) cb.disabled = true;
     try {
       await window.lmcpPostJson('/api/settings', { dashboardAdvancedMode: target });
       if (!silent && typeof window.showToast === 'function') {
@@ -3841,7 +3845,8 @@
       }
       return false;
     } finally {
-      if (btn instanceof HTMLButtonElement) btn.disabled = false;
+      if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
+      if (cb instanceof HTMLInputElement) cb.disabled = prevCbDisabled;
     }
   };
 

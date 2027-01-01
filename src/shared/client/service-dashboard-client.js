@@ -1517,6 +1517,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
         danger: true,
       });
       if (!confirmed) return;
+      const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
       if (btn instanceof HTMLButtonElement) btn.disabled = true;
       try {
         const r = await fetch('/api/token/rotate', {
@@ -1533,7 +1534,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
         if (typeof window.showToast === 'function')
           window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
       } finally {
-        if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
       }
       return;
     }
@@ -1565,6 +1566,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       const prevRoCb = roCb instanceof HTMLInputElement ? roCb.checked : null;
       if (roCb instanceof HTMLInputElement) roCb.checked = val;
       const rollback = applyReadOnlyOverviewState(val);
+      syncToolGroupCheckboxes(document);
       const prevBtnDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
       if (btn instanceof HTMLButtonElement) btn.disabled = true;
       try {
@@ -1572,6 +1574,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
         if (!ok) {
           if (roCb instanceof HTMLInputElement && prevRoCb !== null) roCb.checked = prevRoCb;
           rollback();
+          syncToolGroupCheckboxes(document);
         }
       } finally {
         if (btn instanceof HTMLButtonElement) btn.disabled = prevBtnDisabled;
@@ -1677,6 +1680,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
     if (action === 'restart-service') {
       const sid = btn.getAttribute('data-service');
       const mode = btn.getAttribute('data-mode') || 'quick';
+      const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
       if (btn instanceof HTMLButtonElement) btn.disabled = true;
       try {
         await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid || '') + '/restart', { mode });
@@ -1686,7 +1690,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
         if (typeof window.showToast === 'function')
           window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
       } finally {
-        if (btn instanceof HTMLButtonElement) btn.disabled = false;
+        if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
       }
       return;
     }

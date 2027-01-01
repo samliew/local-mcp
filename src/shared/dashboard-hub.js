@@ -654,6 +654,7 @@ export function renderDeveloperHubView(state) {
   const checkBtn = document.getElementById('btn-hub-check-updates');
   if (checkBtn) {
     checkBtn.addEventListener('click', async () => {
+      const prevDisabled = checkBtn instanceof HTMLButtonElement ? checkBtn.disabled : false;
       if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = true;
       try {
         const data = await window.lmcpPostJson('/api/update/check', {});
@@ -668,7 +669,7 @@ export function renderDeveloperHubView(state) {
       } catch (err) {
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
       } finally {
-        if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = false;
+        if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = prevDisabled;
       }
     });
   }
@@ -744,6 +745,7 @@ export function renderDeveloperHubView(state) {
   const refreshLogBtn = document.getElementById('btn-hub-refresh-update-log');
   if (refreshLogBtn) {
     refreshLogBtn.addEventListener('click', async () => {
+      const prevDisabled = refreshLogBtn instanceof HTMLButtonElement ? refreshLogBtn.disabled : false;
       if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = true;
       try {
         const fetchOpts = { cache: 'no-store' };
@@ -761,7 +763,7 @@ export function renderDeveloperHubView(state) {
       } catch (err) {
         window.showToast('Failed to refresh update log: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
       } finally {
-        if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = false;
+        if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = prevDisabled;
       }
     });
   }
@@ -859,6 +861,7 @@ export function renderDeveloperHubView(state) {
   const refreshMaintBtn = document.getElementById('btn-hub-refresh-maintenance');
   if (refreshMaintBtn) {
     refreshMaintBtn.addEventListener('click', async () => {
+      const prevDisabled = refreshMaintBtn instanceof HTMLButtonElement ? refreshMaintBtn.disabled : false;
       if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = true;
       try {
         await refreshMaintenanceStatus();
@@ -868,7 +871,7 @@ export function renderDeveloperHubView(state) {
           type: 'error',
         });
       } finally {
-        if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = false;
+        if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = prevDisabled;
       }
     });
   }

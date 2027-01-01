@@ -820,6 +820,7 @@ export function renderFolderDashboardView(state) {
             pill.className = allowRemoteMcp ? 'pill ok' : 'pill warn';
             pill.textContent = allowRemoteMcp ? 'Allowed' : 'Local-only';
           }
+          const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
           if (btn instanceof HTMLButtonElement) btn.disabled = true;
           try {
             await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
@@ -832,7 +833,7 @@ export function renderFolderDashboardView(state) {
             }
             throw err;
           } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = false;
+            if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
           }
           window.showToast(allowRemoteMcp ? 'Enabled Remote AI for ' + name : 'Set ' + name + ' to Local-only');
           await refreshView();

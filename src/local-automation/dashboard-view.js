@@ -1166,16 +1166,20 @@ export function renderAutomationDashboardView(data) {
       if (action === 'sched-toggle') {
         const wfId = btn.getAttribute('data-wf-id') || '';
         const enabled = btn.getAttribute('data-enabled') === 'true';
+        const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/automation/schedules/toggle', { id: wfId, enabled });
+          btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
           btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+          btn.setAttribute('data-tooltip', enabled ? 'Pause schedule' : 'Resume schedule');
+          btn.textContent = enabled ? 'Pause' : 'Resume';
           window.showToast((enabled ? 'Enabled' : 'Paused') + ' schedule for ' + wfId, { type: 'success' });
           await refreshView();
         } catch (err) {
           window.showToast('Schedule toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
         }
         return;
       }

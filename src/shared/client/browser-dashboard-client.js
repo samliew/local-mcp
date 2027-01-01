@@ -1551,6 +1551,7 @@
   });
   $('btn-restart-pw').addEventListener('click', async () => {
     const btn = $('btn-restart-pw');
+    const prevDisabled = btn ? btn.disabled : false;
     if (btn) btn.disabled = true;
     try {
       showToast('Restarting browser engine...');
@@ -1559,7 +1560,7 @@
     } catch (err) {
       showToast('Restart failed: ' + err.message, { type: 'error' });
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) btn.disabled = prevDisabled;
     }
   });
   $('btn-browser-toggle').addEventListener('click', async () => {

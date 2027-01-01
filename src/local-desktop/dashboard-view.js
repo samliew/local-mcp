@@ -338,6 +338,7 @@ function renderDesktopWidgetsScript(opts) {
               if (destField) destField.classList.toggle('danger-state', prevDestChecked);
             }
           };
+          const prevDisabled = el.disabled;
           el.disabled = true;
           try {
             await window.lmcpPostJson('/api/desktop/settings', { meshcentral: mcPatch });
@@ -361,7 +362,7 @@ function renderDesktopWidgetsScript(opts) {
             }
           } finally {
             const sleepEl = document.getElementById('set-mc-allow-power');
-            el.disabled = !isSleepToggle && sleepEl instanceof HTMLInputElement && !sleepEl.checked;
+            el.disabled = prevDisabled || (!isSleepToggle && sleepEl instanceof HTMLInputElement && !sleepEl.checked);
           }
         }
       });

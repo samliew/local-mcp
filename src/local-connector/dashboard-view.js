@@ -2316,6 +2316,7 @@ export function renderConnectorDashboardView(state) {
         const id = btn.getAttribute('data-conn-id') || '';
         const name = btn.getAttribute('data-conn-name') || id;
         const enabled = btn.getAttribute('data-enabled') === 'true';
+        const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
         if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
           await window.lmcpPostJson('/api/connector/toggle', { id, enabled });
@@ -2335,7 +2336,7 @@ export function renderConnectorDashboardView(state) {
         } catch (err) {
           window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
         }
         return;
       }
