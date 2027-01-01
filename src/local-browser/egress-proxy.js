@@ -409,56 +409,109 @@ export async function startEgressProxy(options = {}) {
       res.end(verdict.reason);
       return;
     }
-    const pinned = verdict.resolvedIps[0];
-    if (!pinned) {
+    const candidates = verdict.resolvedIps.slice(0, 4);
+    if (candidates.length === 0) {
       recordBlocked('ssrf');
       res.writeHead(403, { 'content-type': 'text/plain' });
       res.end('Blocked SSRF: no resolved public IP.');
       return;
     }
 
-    const forwardHeaders = { ...req.headers };
-    delete forwardHeaders['proxy-connection'];
-    delete forwardHeaders['proxy-authorization'];
+    const HOP_BY_HOP = new Set([
+      'connection',
+      'keep-alive',
+      'proxy-authenticate',
+      'proxy-authorization',
+      'proxy-connection',
+      'te',
+      'trailer',
+      'transfer-encoding',
+      'upgrade',
+    ]);
+    /** @param {Record<string, string | string[] | undefined>} rawHeaders */
+    const stripHopByHop = (rawHeaders) => {
+      /** @type {Record<string, string | string[] | undefined>} */
+      const out = {};
+      const connVal = Array.isArray(rawHeaders.connection)
+        ? rawHeaders.connection.join(',')
+        : String(rawHeaders.connection || '');
+      const extraHop = new Set(
+        connVal
+          .split(',')
+          .map((h) => h.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        const lower = k.toLowerCase();
+        if (HOP_BY_HOP.has(lower) || extraHop.has(lower)) continue;
+        out[k] = v;
+      }
+      return out;
+    };
+
+    const forwardHeaders = stripHopByHop(req.headers);
     if (!forwardHeaders.host) {
       forwardHeaders.host = parsed.host;
     }
 
+    const isIdempotent = ['GET', 'HEAD', 'OPTIONS'].includes(String(req.method || 'GET').toUpperCase());
     const requester = parsed.protocol === 'https:' ? https.request : http.request;
-    const upstreamReq = requester(
-      {
-        host: pinned.address,
-        family: pinned.family,
-        port: targetPort,
-        method: req.method,
-        path: `${parsed.pathname}${parsed.search}`,
-        headers: forwardHeaders,
-        timeout: connectTimeoutMs,
-        ...(parsed.protocol === 'https:' ? { servername: parsed.hostname } : {}),
-      },
-      (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
-        res.on('close', () => {
-          if (!upstreamRes.destroyed) upstreamRes.destroy();
-        });
-        upstreamRes.pipe(res);
-      }
-    );
-    upstreamReq.on('timeout', () => {
-      upstreamReq.destroy(new Error('Upstream request timed out'));
-    });
-    upstreamReq.on('error', (err) => {
-      if (!res.headersSent) {
-        res.writeHead(502, { 'content-type': 'text/plain' });
-        res.end(`Bad Gateway: ${err.message}`);
+    const deadlineAt = Date.now() + connectTimeoutMs;
+    /** @param {number} idx */
+    const attemptHttp = (idx) => {
+      const pinned = candidates[idx];
+      const remainingMs = Math.max(500, deadlineAt - Date.now());
+      const upstreamReq = requester(
+        {
+          host: pinned.address,
+          family: pinned.family,
+          port: targetPort,
+          method: req.method,
+          path: `${parsed.pathname}${parsed.search}`,
+          headers: forwardHeaders,
+          timeout: remainingMs,
+          ...(parsed.protocol === 'https:' ? { servername: parsed.hostname } : {}),
+        },
+        (upstreamRes) => {
+          res.writeHead(upstreamRes.statusCode || 502, stripHopByHop(upstreamRes.headers));
+          res.on('close', () => {
+            if (!upstreamRes.destroyed) upstreamRes.destroy();
+          });
+          upstreamRes.pipe(res);
+        }
+      );
+      upstreamReq.on('timeout', () => {
+        upstreamReq.destroy(new Error('Upstream request timed out'));
+      });
+      upstreamReq.on('error', (err) => {
+        const code = /** @type {NodeJS.ErrnoException} */ (err)?.code || '';
+        const canRetry =
+          isIdempotent &&
+          !res.headersSent &&
+          idx + 1 < candidates.length &&
+          Date.now() < deadlineAt &&
+          ['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ETIMEDOUT'].includes(code);
+        if (canRetry) {
+          attemptHttp(idx + 1);
+          return;
+        }
+        if (!res.headersSent) {
+          res.writeHead(502, { 'content-type': 'text/plain' });
+          res.end(`Bad Gateway: ${err.message}`);
+        } else {
+          res.destroy();
+        }
+      });
+      req.on('aborted', () => {
+        upstreamReq.destroy();
+      });
+      if (isIdempotent) {
+        upstreamReq.end();
       } else {
-        res.destroy();
+        req.pipe(upstreamReq);
       }
-    });
-    req.on('aborted', () => {
-      upstreamReq.destroy();
-    });
-    req.pipe(upstreamReq);
+    };
+    attemptHttp(0);
   });
 
   server.on('connect', async (req, clientSocket, head) => {
@@ -492,49 +545,69 @@ export async function startEgressProxy(options = {}) {
       netClient.destroy();
       return;
     }
-    const pinned = verdict.resolvedIps[0];
-    if (!pinned) {
+    const candidates = verdict.resolvedIps.slice(0, 4);
+    if (candidates.length === 0) {
       recordBlocked('ssrf');
       netClient.write('HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nBlocked SSRF: no resolved public IP.');
       netClient.destroy();
       return;
     }
 
-    let connected = false;
-    const upstream = net.connect({
-      host: pinned.address,
-      family: pinned.family,
-      port: authority.port,
-    });
-    sockets.add(upstream);
-    upstream.setTimeout(connectTimeoutMs);
-    upstream.on('timeout', () => {
-      upstream.destroy(new Error('Upstream CONNECT timeout'));
-    });
-    upstream.on('close', () => sockets.delete(upstream));
-    upstream.on('error', () => {
-      if (!netClient.destroyed) {
-        if (!connected) {
-          netClient.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    const connectDeadline = Date.now() + connectTimeoutMs;
+    /** @type {import('node:net').Socket | null} */
+    let activeUpstream = null;
+    netClient.on('close', () => activeUpstream?.destroy());
+    /** @param {number} idx */
+    const attemptConnect = (idx) => {
+      const pinned = candidates[idx];
+      let connected = false;
+      const upstream = net.connect({
+        host: pinned.address,
+        family: pinned.family,
+        port: authority.port,
+      });
+      activeUpstream = upstream;
+      sockets.add(upstream);
+      upstream.setTimeout(Math.max(500, connectDeadline - Date.now()));
+      upstream.on('timeout', () => {
+        upstream.destroy(new Error('Upstream CONNECT timeout'));
+      });
+      upstream.on('close', () => sockets.delete(upstream));
+      upstream.on('error', (err) => {
+        const code = /** @type {NodeJS.ErrnoException} */ (err)?.code || '';
+        if (
+          !connected &&
+          !netClient.destroyed &&
+          idx + 1 < candidates.length &&
+          Date.now() < connectDeadline &&
+          ['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ETIMEDOUT'].includes(code)
+        ) {
+          attemptConnect(idx + 1);
+          return;
         }
-        netClient.destroy();
-      }
-    });
-    upstream.on('connect', () => {
-      upstream.setTimeout(0);
-      if (netClient.destroyed) {
-        upstream.destroy();
-        return;
-      }
-      connected = true;
-      netClient.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head && head.length > 0) {
-        upstream.write(head);
-      }
-      upstream.pipe(netClient);
-      netClient.pipe(upstream);
-    });
-    netClient.on('close', () => upstream.destroy());
+        if (!netClient.destroyed) {
+          if (!connected) {
+            netClient.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          }
+          netClient.destroy();
+        }
+      });
+      upstream.on('connect', () => {
+        upstream.setTimeout(0);
+        if (netClient.destroyed) {
+          upstream.destroy();
+          return;
+        }
+        connected = true;
+        netClient.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head && head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(netClient);
+        netClient.pipe(upstream);
+      });
+    };
+    attemptConnect(0);
   });
 
   server.on('connection', (sock) => {

@@ -1780,33 +1780,63 @@ export function createFsTools() {
 
           /** @type {Array<{ op: string, mount: string, path: string, snapshotId: string }>} */
           const results = [];
-          for (const item of planned) {
-            if (item.op.kind === 'delete') {
-              await unlink(item.absPath);
-              const snap = ctx.snapshots.record({
-                tool: 'apply_patch',
-                mountName: item.mount.name,
-                relPath: item.relPath,
-                absPath: item.absPath,
-                existedBefore: true,
-                beforeContent: item.beforeContent ?? '',
-                afterContent: null,
-              });
-              results.push({ op: 'delete', mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
-            } else {
-              await mkdir(path.dirname(item.absPath), { recursive: true });
-              await writeFileNoFollow(item.absPath, item.afterContent ?? '');
-              const snap = ctx.snapshots.record({
-                tool: 'apply_patch',
-                mountName: item.mount.name,
-                relPath: item.relPath,
-                absPath: item.absPath,
-                existedBefore: item.existedBefore,
-                beforeContent: item.beforeContent ?? '',
-                afterContent: item.afterContent ?? '',
-              });
-              results.push({ op: item.op.kind, mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
+          /** @type {Array<{ absPath: string, existedBefore: boolean, beforeContent: string | null }>} */
+          const applied = [];
+          try {
+            for (const item of planned) {
+              if (item.op.kind === 'delete') {
+                // Always re-verify non-symlink containment immediately before unlink (even if approval is off).
+                const reval = await revalidateWriteAfterApproval(ctx, item.mount.name, item.relPath, {
+                  mustExist: true,
+                });
+                item.absPath = reval.absPath;
+                await unlink(item.absPath);
+                applied.push({ absPath: item.absPath, existedBefore: true, beforeContent: item.beforeContent ?? '' });
+                const snap = ctx.snapshots.record({
+                  tool: 'apply_patch',
+                  mountName: item.mount.name,
+                  relPath: item.relPath,
+                  absPath: item.absPath,
+                  existedBefore: true,
+                  beforeContent: item.beforeContent ?? '',
+                  afterContent: null,
+                });
+                results.push({ op: 'delete', mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
+              } else {
+                await mkdir(path.dirname(item.absPath), { recursive: true });
+                await writeFileNoFollow(item.absPath, item.afterContent ?? '');
+                applied.push({
+                  absPath: item.absPath,
+                  existedBefore: item.existedBefore,
+                  beforeContent: item.beforeContent,
+                });
+                const snap = ctx.snapshots.record({
+                  tool: 'apply_patch',
+                  mountName: item.mount.name,
+                  relPath: item.relPath,
+                  absPath: item.absPath,
+                  existedBefore: item.existedBefore,
+                  beforeContent: item.beforeContent ?? '',
+                  afterContent: item.afterContent ?? '',
+                });
+                results.push({ op: item.op.kind, mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
+              }
             }
+          } catch (patchErr) {
+            for (let i = applied.length - 1; i >= 0; i--) {
+              const prev = applied[i];
+              try {
+                if (prev.existedBefore && prev.beforeContent !== null) {
+                  await mkdir(path.dirname(prev.absPath), { recursive: true });
+                  await writeFileNoFollow(prev.absPath, prev.beforeContent);
+                } else if (!prev.existedBefore) {
+                  await unlink(prev.absPath);
+                }
+              } catch {
+                // Best-effort rollback for earlier files in batch.
+              }
+            }
+            throw patchErr;
           }
           return {
             ok: true,

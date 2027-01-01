@@ -82,4 +82,40 @@ describe('AgentDaemon unit tests', () => {
 
     await assert.rejects(() => daemon.cancelRun('run_does_not_exist'), /Unknown agent run/i);
   });
+
+  it('scrubs active keyring tokens from _runs and auditStore at ingestion (CODE-08)', async (t) => {
+    const cwd = await createTempDir('lmcp-daemon-scrub-', t);
+    const secret = 'KEYRING_SECRET_TOKEN_XYZ_987654321';
+    /** @type {Array<Record<string, unknown>>} */
+    const saved = [];
+    const daemon = new AgentDaemon({
+      adapters: [makeAdapter('claude-code')],
+      getActiveTokens: () => [secret],
+      auditStore: {
+        saveAgentRun: (rec) => {
+          saved.push(rec);
+        },
+      },
+    });
+    const profile = /** @type {any} */ ({
+      name: 'ro',
+      adapter: 'claude-code',
+      read_only: true,
+      max_duration_sec: 30,
+      allowed_tools: [],
+      instructions: '',
+      source: 'data_dir',
+      filePath: '',
+    });
+    const rec = daemon.startRun({ profile, prompt: `echo ${secret}`, cwd, readOnly: true });
+    const done = await daemon.waitRun(rec.run_id, 10);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.prompt.includes(secret), false);
+    assert.equal(done.stdout.includes(secret), false);
+    assert.equal(done.summary.includes(secret), false);
+    assert.ok(saved.length >= 2);
+    for (const s of saved) {
+      assert.equal(JSON.stringify(s).includes(secret), false);
+    }
+  });
 });

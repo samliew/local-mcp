@@ -69,6 +69,7 @@ export class LocalAgentsService extends McpServiceBase {
     this.daemon = new AgentDaemon({
       adapters: options.adapters ?? [claudeCodeAdapter, codexAdapter],
       auditStore: options.auditStore ?? null,
+      getActiveTokens: () => /** @type {any} */ (this._keyringStore)?.getAllSecrets?.() ?? [],
       maxConcurrent: options.maxConcurrent ?? options.maxConcurrentRuns,
     });
 
