@@ -2,66 +2,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderWorkflowDag, updateRunStatuses } from '../../src/shared/dag-client.js';
+import { FakeElement } from '../helpers/dom-harness.js';
 
 /**
- * Minimal DOM stub sufficient to exercise `renderWorkflowDag` and `updateRunStatuses`.
+ * Minimal DOM stub built on the shared `FakeElement` harness to exercise
+ * `renderWorkflowDag` and `updateRunStatuses`.
  */
 function createDomStub() {
-  const prevAbort = globalThis.AbortController;
   const prevElement = globalThis.Element;
-  class StubElement {}
-  globalThis.Element = /** @type {any} */ (StubElement);
+  globalThis.Element = /** @type {any} */ (FakeElement);
 
   const makeNode = (/** @type {string} */ stepId, /** @type {string} */ tool, /** @type {boolean} */ hasWhen) => {
-    /** @type {Set<string>} */
-    const classes = new Set(['lmcp-dag-node', 'lmcp-dag-status-idle']);
-    /** @type {Record<string, string>} */
-    const attrs = {
-      'data-step-id': stepId,
-      'data-tool': tool,
-      'data-has-when': hasWhen ? '1' : '0',
-      'aria-label': `${stepId} (${tool}) — idle`,
-    };
-    const pillEl = { textContent: hasWhen ? 'when' : 'idle' };
-    return {
-      pillEl,
-      attrs,
-      classes,
-      getAttribute: (/** @type {string} */ k) => (Object.hasOwn(attrs, k) ? attrs[k] : null),
-      setAttribute: (/** @type {string} */ k, /** @type {string} */ v) => {
-        attrs[k] = v;
+    const pillEl = new FakeElement({
+      tagName: 'span',
+      classes: ['lmcp-dag-pill'],
+      textContent: hasWhen ? 'when' : 'idle',
+    });
+    const node = new FakeElement({
+      tagName: 'button',
+      classes: ['lmcp-dag-node', 'lmcp-dag-status-idle'],
+      attrs: {
+        'data-step-id': stepId,
+        'data-tool': tool,
+        'data-has-when': hasWhen ? '1' : '0',
+        'aria-label': `${stepId} (${tool}) — idle`,
       },
-      classList: {
-        toggle: (/** @type {string} */ cls, /** @type {boolean} */ force) => {
-          if (force) classes.add(cls);
-          else classes.delete(cls);
-        },
-        contains: (/** @type {string} */ cls) => classes.has(cls),
-      },
-      querySelector: (/** @type {string} */ sel) => (sel === '.lmcp-dag-pill' ? pillEl : null),
-    };
+    });
+    node.appendChild(pillEl);
+    node._queryMap.set('.lmcp-dag-pill', pillEl);
+    return { node, pillEl };
   };
 
-  const nodes = [makeNode('s1', 'folder_list', false), makeNode('s2', 'ssh_exec', true)];
-  let html = '';
-  const container = /** @type {any} */ ({
-    set innerHTML(val) {
-      html = val;
-    },
-    get innerHTML() {
-      return html;
-    },
-    querySelector: () => null,
-    querySelectorAll: (/** @type {string} */ sel) => (sel === '.lmcp-dag-node[data-step-id]' ? nodes : []),
-    addEventListener: () => {},
-  });
+  const nodeEntries = [makeNode('s1', 'folder_list', false), makeNode('s2', 'ssh_exec', true)];
+  const nodes = nodeEntries.map((entry) => entry.node);
+  const container = new FakeElement({ tagName: 'div' });
+  container._queryAllMap.set('.lmcp-dag-node[data-step-id]', nodes);
 
   return {
-    container,
+    container: /** @type {any} */ (container),
     nodes,
-    getHtml: () => html,
+    pills: nodeEntries.map((entry) => entry.pillEl),
+    getHtml: () => container.innerHTML,
     restore: () => {
-      globalThis.AbortController = prevAbort;
       globalThis.Element = prevElement;
     },
   };
@@ -78,6 +60,7 @@ test('renderWorkflowDag uses btn-sm classes and updateRunStatuses updates pills 
       ],
     });
     assert.ok(res);
+    assert.equal(typeof res.destroy, 'function');
     const html = dom.getHtml();
     assert.match(html, /class="btn btn-sm"/);
     assert.equal(html.includes('class="btn sm"'), false);
@@ -89,12 +72,12 @@ test('renderWorkflowDag uses btn-sm classes and updateRunStatuses updates pills 
 
     assert.equal(dom.nodes[0].classList.contains('lmcp-dag-status-succeeded'), true);
     assert.equal(dom.nodes[0].classList.contains('lmcp-dag-status-idle'), false);
-    assert.equal(dom.nodes[0].pillEl.textContent, 'succeeded');
-    assert.equal(dom.nodes[0].attrs['aria-label'], 's1 (folder_list) — succeeded');
+    assert.equal(dom.pills[0].textContent, 'succeeded');
+    assert.equal(dom.nodes[0].getAttribute('aria-label'), 's1 (folder_list) — succeeded');
 
     assert.equal(dom.nodes[1].classList.contains('lmcp-dag-status-skipped'), true);
-    assert.equal(dom.nodes[1].pillEl.textContent, 'when · skipped');
-    assert.equal(dom.nodes[1].attrs['aria-label'], 's2 (ssh_exec) — skipped');
+    assert.equal(dom.pills[1].textContent, 'when · skipped');
+    assert.equal(dom.nodes[1].getAttribute('aria-label'), 's2 (ssh_exec) — skipped');
 
     res.destroy();
   } finally {

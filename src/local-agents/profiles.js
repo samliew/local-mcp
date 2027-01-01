@@ -147,9 +147,23 @@ export function loadAgentProfiles(options = {}) {
 
   // Opt-in per-mount profiles are strictly OFF by default to mitigate prompt-injection escalation.
   if (options.allowMountProfiles === true && options.mountRoot) {
-    const mountProfDir = path.join(path.resolve(options.mountRoot), '.local-mcp', 'agent-profiles');
-    for (const prof of loadProfilesFromDir(mountProfDir, 'mount')) {
-      byName.set(prof.name, prof);
+    const resolvedRoot = path.resolve(options.mountRoot);
+    const mountProfDir = path.join(resolvedRoot, '.local-mcp', 'agent-profiles');
+    let contained = false;
+    try {
+      const realRoot = fs.realpathSync(resolvedRoot);
+      const realProfDir = fs.realpathSync(mountProfDir);
+      contained = realProfDir === realRoot || realProfDir.startsWith(realRoot + path.sep);
+    } catch {
+      // Ignore missing or unreadable mount profile directory.
+    }
+    if (contained) {
+      for (const prof of loadProfilesFromDir(mountProfDir, 'mount')) {
+        // Never allow repo-defined profiles to shadow global dataDir profiles.
+        if (!byName.has(prof.name)) {
+          byName.set(prof.name, prof);
+        }
+      }
     }
   }
 

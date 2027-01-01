@@ -1412,6 +1412,16 @@ export class LocalBrowserMcpOrchestrator {
         svc.trayEnabled = Boolean(cfg.trayEnabled);
         svc.readOnly = Boolean(cfg.readOnly);
         svc.disabledTools = new Set(Array.isArray(cfg.disabledTools) ? cfg.disabledTools : []);
+        if (typeof cfg.toolsetProfile === 'string' && typeof svc.setToolsetProfile === 'function') {
+          svc.setToolsetProfile(cfg.toolsetProfile === 'compact' ? 'compact' : 'full');
+        }
+        if (
+          svcId === 'agents' &&
+          typeof cfg.allowRepoProfiles === 'boolean' &&
+          typeof svc.updateSettings === 'function'
+        ) {
+          svc.updateSettings({ allowMountProfiles: cfg.allowRepoProfiles });
+        }
         const wasRunning = svc.state !== 'stopped';
         if (cfg.enabled && !wasRunning) {
           await svc.start().catch(() => {});

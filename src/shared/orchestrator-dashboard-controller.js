@@ -43,18 +43,36 @@ export function createDashboardController(orch) {
   /** @type {DashboardController} */
   const controller = {
     getStatusSnapshot: () => orch.getStatusSnapshot(true, true),
-    getAgentsDashboardState: async () => ({
-      ...(orch.agentsService?.getDashboardState?.() ?? {
-        enabled: false,
-        state: 'stopped',
-        runs: [],
-        profiles: [],
-        adapters: [],
-      }),
-      services: orch.registry.list().map((p) => p.getStatus()),
-      paused: orch.proxy.isPaused(),
-      globalReadOnly: Boolean(orch.settingsStore.getReadOnly().readOnlyMode),
-    }),
+    getAgentsDashboardState: async () => {
+      const agentsCfg = /** @type {any} */ (orch.settingsStore.getReadOnly().services)?.agents ?? {};
+      return {
+        ...((await orch.agentsService?.getDashboardState?.()) ?? {
+          enabled: false,
+          state: 'stopped',
+          runs: [],
+          profiles: [],
+          adapters: [],
+        }),
+        enableOpenApi: Boolean(agentsCfg.enableOpenApi),
+        toolsetProfile:
+          orch.agentsService?.toolsetProfile ?? (agentsCfg.toolsetProfile === 'compact' ? 'compact' : 'full'),
+        services: orch.registry.list().map((p) => p.getStatus()),
+        paused: orch.proxy.isPaused(),
+        globalReadOnly: Boolean(orch.settingsStore.getReadOnly().readOnlyMode),
+      };
+    },
+    updateAgentsSettings: async (patch) => {
+      const normalized = { .../** @type {Record<string, unknown>} */ (patch ?? {}) };
+      if (typeof normalized.allowMountProfiles === 'boolean') {
+        normalized.allowRepoProfiles = normalized.allowMountProfiles;
+        delete normalized.allowMountProfiles;
+      }
+      await orch.applySettings(/** @type {any} */ ({ services: { agents: normalized } }));
+      if (orch.agentsService?.updateSettings) {
+        orch.agentsService.updateSettings(/** @type {any} */ (normalized));
+      }
+      return { ok: true };
+    },
     getMetricsSnapshot: () => orch.getMetricsSnapshot(),
     getActiveGatewayToken: () => (orch.keyringStore.keys.length > 0 ? orch.keyringStore.getActiveSecret() : ''),
     setPaused: async (paused) => {

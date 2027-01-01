@@ -271,6 +271,21 @@ export function registerDashboardServiceRoutes(deps) {
     await sendDashboardHtml(req, res, 200, html);
   });
 
+  on('POST', '/api/agents/settings', async ({ req, res }) => {
+    if (!controller.updateAgentsSettings) {
+      sendJson(res, 501, { error: 'Local Agents service is not available.' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const result = await controller.updateAgentsSettings(body);
+      broadcastState(await controller.getStatusSnapshot());
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 400, { error: formatSafeErrorMessage(err) });
+    }
+  });
+
   on('GET', '/db', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
     if (!controller.getDbDashboardState) {
       await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local DB service'));

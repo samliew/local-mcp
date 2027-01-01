@@ -20,6 +20,7 @@ export class LocalAgentsService extends McpServiceBase {
    *   trayEnabled?: boolean,
    *   readOnly?: boolean,
    *   disabledTools?: string[],
+   *   toolsetProfile?: 'full' | 'compact',
    *   allowMountProfiles?: boolean,
    *   allowRepoProfiles?: boolean,
    *   maxConcurrent?: number,
@@ -50,6 +51,7 @@ export class LocalAgentsService extends McpServiceBase {
       scopes: ['agents:read', 'agents:write'],
       enabled: options.enabled ?? false,
       readOnly: options.readOnly ?? false,
+      toolsetProfile: options.toolsetProfile,
       isGlobalReadOnly: options.isGlobalReadOnly,
       auditLog: options.auditLog ?? null,
       approvalQueue: options.approvalQueue ?? null,
@@ -69,6 +71,7 @@ export class LocalAgentsService extends McpServiceBase {
     this.daemon = new AgentDaemon({
       adapters: options.adapters ?? [claudeCodeAdapter, codexAdapter],
       auditStore: options.auditStore ?? null,
+      getActiveTokens: () => /** @type {any} */ (this._keyringStore)?.getAllSecrets?.() ?? [],
       maxConcurrent: options.maxConcurrent ?? options.maxConcurrentRuns,
     });
 
@@ -99,19 +102,28 @@ export class LocalAgentsService extends McpServiceBase {
   }
 
   /**
-   * Updates mutable service settings (`allowMountProfiles`, `readOnly`, `disabledTools`).
+   * Updates mutable service settings (`allowMountProfiles` / `allowRepoProfiles`, `readOnly`, `disabledTools`, `toolsetProfile`).
    *
-   * @param {{ allowMountProfiles?: boolean, readOnly?: boolean, disabledTools?: string[] }} patch
+   * @param {{ allowMountProfiles?: boolean, allowRepoProfiles?: boolean, readOnly?: boolean, disabledTools?: string[], toolsetProfile?: 'full' | 'compact' }} patch
    */
   updateSettings(patch) {
-    if (typeof patch.allowMountProfiles === 'boolean') {
-      this._allowMountProfiles = patch.allowMountProfiles;
+    const allowProfiles =
+      typeof patch.allowMountProfiles === 'boolean'
+        ? patch.allowMountProfiles
+        : typeof patch.allowRepoProfiles === 'boolean'
+          ? patch.allowRepoProfiles
+          : undefined;
+    if (typeof allowProfiles === 'boolean') {
+      this._allowMountProfiles = allowProfiles;
     }
     if (typeof patch.readOnly === 'boolean') {
       this.readOnly = patch.readOnly;
     }
     if (Array.isArray(patch.disabledTools)) {
       this.disabledTools = new Set(patch.disabledTools);
+    }
+    if (patch.toolsetProfile === 'full' || patch.toolsetProfile === 'compact') {
+      this.setToolsetProfile(patch.toolsetProfile);
     }
     this._onStatusChanged();
   }
@@ -130,6 +142,7 @@ export class LocalAgentsService extends McpServiceBase {
       state: this.state,
       readOnly: this.readOnly,
       allowMountProfiles: this._allowMountProfiles,
+      toolsetProfile: this.toolsetProfile,
       profiles,
       adapters,
       runs: this.daemon.listRuns({ limit: 50 }),

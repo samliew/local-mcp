@@ -45,7 +45,10 @@ test('MountSemanticIndex watcher updates, persist flush, rebuild limits, and loa
   // rebuildAll unknown mount & allowedMounts filtering
   await assert.rejects(() => idx.rebuildAll({ mount: 'missing' }), /Unknown mount/);
   const status = await idx.rebuildAll({ allowedMounts: ['docs'] });
-  assert.ok(status);
+  assert.equal(typeof status, 'object');
+  assert.ok(Array.isArray(status.mounts));
+  assert.equal(status.mounts.length, 1);
+  assert.equal(status.mounts[0].mount, 'docs');
 
   // Watcher changes: unknown mount ignored, create/update/delete coalesced
   idx.handleWatcherChange({

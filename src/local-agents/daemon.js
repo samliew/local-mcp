@@ -1,6 +1,7 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { killProcessTree } from '../shared/force-stop.js';
+import { redactInlineCredentials } from '../shared/audit-log.js';
+import { redactToken } from '../shared/keyring-store.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 import { runStreamingSubprocess } from '../shared/subprocess-runner.js';
 
@@ -73,6 +74,7 @@ export class AgentDaemon {
    *     getAgentRun?: (runId: string) => AgentRunRecord | null,
    *     listAgentRuns?: (opts?: { limit?: number, status?: string }) => AgentRunRecord[],
    *   } | null,
+   *   getActiveTokens?: () => string[],
    *   maxConcurrent?: number,
    *   maxOutputBytes?: number,
    * }} options
@@ -84,11 +86,12 @@ export class AgentDaemon {
       this._adapters.set(adapter.id, adapter);
     }
     this._auditStore = options.auditStore ?? null;
+    this._getActiveTokens = options.getActiveTokens ?? (() => []);
     this._maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_RUNS);
     this._maxOutputBytes = Math.max(4096, options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
     /** @type {Map<string, AgentRunRecord>} */
     this._runs = new Map();
-    /** @type {Map<string, { abort: AbortController, pid: number | null, promise: Promise<AgentRunRecord> }>} */
+    /** @type {Map<string, { abort: AbortController, promise: Promise<AgentRunRecord> }>} */
     this._active = new Map();
   }
 
@@ -115,11 +118,27 @@ export class AgentDaemon {
    *
    * @param {AgentRunRecord} record
    */
+  /** @param {string} text */
+  _scrub(text) {
+    const tokens = this._getActiveTokens();
+    return redactToken(redactInlineCredentials(String(text ?? '')), tokens);
+  }
+
+  /** @param {any} record */
   _persist(record) {
+    record.prompt = this._scrub(record.prompt);
+    record.summary = this._scrub(record.summary);
+    record.stdout = this._scrub(record.stdout);
+    record.stderr = this._scrub(record.stderr);
+    if (record.error !== null) record.error = this._scrub(record.error);
     this._runs.set(record.run_id, record);
     if (this._runs.size > DEFAULT_MAX_RUN_HISTORY) {
-      const oldestKey = this._runs.keys().next().value;
-      if (oldestKey) this._runs.delete(oldestKey);
+      for (const key of this._runs.keys()) {
+        if (!this._active.has(key)) {
+          this._runs.delete(key);
+          if (this._runs.size <= DEFAULT_MAX_RUN_HISTORY) break;
+        }
+      }
     }
     try {
       this._auditStore?.saveAgentRun?.({ ...record });
@@ -178,8 +197,8 @@ export class AgentDaemon {
     };
     this._persist(record);
 
-    /** @type {{ abort: AbortController, pid: number | null, promise: Promise<AgentRunRecord> }} */
-    const activeEntry = { abort, pid: null, promise: Promise.resolve(record) };
+    /** @type {{ abort: AbortController, promise: Promise<AgentRunRecord> }} */
+    const activeEntry = { abort, promise: Promise.resolve(record) };
     this._active.set(runId, activeEntry);
 
     const runPromise = runStreamingSubprocess(cmdSpec.bin, cmdSpec.args, {
@@ -286,7 +305,24 @@ export class AgentDaemon {
       });
       const winner = await Promise.race([active.promise, timeoutPromise]);
       if (winner) return /** @type {AgentRunRecord} */ (winner);
-      return this.getRun(id) ?? { ...(await active.promise) };
+      return (
+        this.getRun(id) ?? {
+          run_id: id,
+          profile: '',
+          adapter: '',
+          status: 'running',
+          prompt: '',
+          cwd: '',
+          read_only: true,
+          started_at: new Date().toISOString(),
+          finished_at: null,
+          exit_code: null,
+          summary: '',
+          stdout: '',
+          stderr: '',
+          error: null,
+        }
+      );
     } finally {
       if (timer !== null) clearTimeout(timer);
     }
@@ -307,9 +343,6 @@ export class AgentDaemon {
       return { ok: true, run_id: id, status: existing.status };
     }
     active.abort.abort();
-    if (active.pid) {
-      await killProcessTree(active.pid).catch(() => {});
-    }
     await active.promise.catch(() => {});
     const after = this.getRun(id);
     return { ok: true, run_id: id, status: after?.status ?? 'cancelled' };

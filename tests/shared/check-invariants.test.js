@@ -10,6 +10,7 @@ import {
   findUnlabeledTables,
   hasStandaloneBtnAndSmClass,
   isEdgeTestFilename,
+  isFragmentedCoverageOrWaveTestFilename,
 } from '../../scripts/check-invariants.mjs';
 import { createTempDir } from '../helpers/test-utils.js';
 
@@ -61,6 +62,13 @@ describe('check-invariants', () => {
     assert.equal(isEdgeTestFilename('tests/shared/foo-edge.test.js'), true);
     assert.equal(isEdgeTestFilename('tests/local-terminal/pty-manager.test.js'), false);
     assert.equal(isEdgeTestFilename('tests/shared/config-edge-cases.test.js'), false);
+  });
+
+  it('flags new *-coverage.test.js and waveN-*.test.js filenames without flagging primary suites', () => {
+    assert.equal(isFragmentedCoverageOrWaveTestFilename('tests/shared/foo-coverage.test.js'), true);
+    assert.equal(isFragmentedCoverageOrWaveTestFilename('tests/local-db/wave5-extra.test.js'), true);
+    assert.equal(isFragmentedCoverageOrWaveTestFilename('tests/local-folder/archive-tools.test.js'), false);
+    assert.equal(isFragmentedCoverageOrWaveTestFilename('tests/local-agents/daemon.test.js'), false);
   });
 
   it('flags bare optional requestApproval guards while respecting comments and allowlists', () => {

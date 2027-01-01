@@ -7,7 +7,7 @@ import { MountWatcherManager } from '../../src/local-folder/mount-watcher.js';
 import { LocalFolderService } from '../../src/local-folder/service.js';
 import { IGNORED_DIRS } from '../../src/local-folder/tools/fs-tools.js';
 import { buildResourceUri } from '../../src/local-folder/resources.js';
-import { createTempDir } from '../helpers/test-utils.js';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 
 /**
  * @param {string} prefix
@@ -17,23 +17,25 @@ async function makeTempDir(prefix) {
 }
 
 /**
+ * Short settle pause only for verifying negative assertions (no event fired).
  * @param {number} ms
  */
-function sleep(ms) {
+function settle(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
- * @param {() => boolean} predicate
+ * @param {() => boolean | Promise<boolean>} predicate
  * @param {number} [timeoutMs]
+ * @returns {Promise<boolean>}
  */
-async function waitFor(predicate, timeoutMs = 4000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (predicate()) return true;
-    await sleep(25);
+async function waitUntil(predicate, timeoutMs = 4000) {
+  try {
+    await waitFor(predicate, { timeoutMs, intervalMs: 20 });
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 /**
@@ -140,7 +142,7 @@ test('MountWatcherManager unit: incremental index updates, Secret Guard, .gitign
       { type: 'create', path: path.join(dir, '.env') },
       { type: 'update', path: path.join(dir, '.ssh', 'id_rsa') },
     ]);
-    await sleep(60);
+    await settle(60);
     assert.equal(listChangedCount, 0);
     assert.deepEqual(await mgr.getIndexedFiles('proj'), ['.gitignore', 'index.js']);
 
@@ -158,7 +160,7 @@ test('MountWatcherManager unit: incremental index updates, Secret Guard, .gitign
       { type: 'update', path: aPath },
       { type: 'create', path: bPath },
     ]);
-    await sleep(80);
+    await waitFor(() => listChangedCount === 1 && updated.length === 1, { timeoutMs: 2000, intervalMs: 10 });
     assert.equal(listChangedCount, 1);
     assert.deepEqual(updated, [aUri]);
     assert.deepEqual(await mgr.getIndexedFiles('proj'), ['.gitignore', 'a.js', 'b.js', 'index.js']);
@@ -166,13 +168,13 @@ test('MountWatcherManager unit: incremental index updates, Secret Guard, .gitign
     // Delete removes from index
     rmSync(bPath);
     sub.callback(null, [{ type: 'delete', path: bPath }]);
-    await sleep(60);
+    await waitFor(async () => (await mgr.getIndexedFiles('proj'))?.length === 3, { timeoutMs: 2000, intervalMs: 10 });
     assert.deepEqual(await mgr.getIndexedFiles('proj'), ['.gitignore', 'a.js', 'index.js']);
 
     // .gitignore reload invalidates index
     writeFileSync(path.join(dir, '.gitignore'), '*.log\na.js\n');
     sub.callback(null, [{ type: 'update', path: path.join(dir, '.gitignore') }]);
-    await sleep(60);
+    await waitFor(async () => (await mgr.getIndexedFiles('proj'))?.length === 2, { timeoutMs: 2000, intervalMs: 10 });
     assert.deepEqual(await mgr.getIndexedFiles('proj'), ['.gitignore', 'index.js']);
 
     // Overflow disables index and returns null
@@ -246,7 +248,7 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
     assert.ok(!subRes.error, `subscribe failed: ${JSON.stringify(subRes.error)}`);
 
     // Allow native @parcel/watcher inotify/FSEvents subscription to settle under CI load
-    await sleep(100);
+    await settle(100);
 
     // Atomic save via temp file + rename (retry once if first event raced native attach)
     const tmpPath = path.join(dir, 'a.js.tmp');
@@ -254,7 +256,7 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
     for (let attempt = 1; attempt <= 3 && !gotUpdated; attempt++) {
       writeFileSync(tmpPath, `export const v = ${attempt + 1};\n`);
       renameSync(tmpPath, aPath);
-      gotUpdated = await waitFor(
+      gotUpdated = await waitUntil(
         () => broadcasts.some((m) => m.method === 'notifications/resources/updated' && m.params?.uri === aUri),
         3000
       );
@@ -271,7 +273,7 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
     const newPath = path.join(dir, 'new-file.js');
     writeFileSync(newPath, 'export const added = true;\n');
 
-    const gotListChanged = await waitFor(
+    const gotListChanged = await waitUntil(
       () => broadcasts.some((m) => m.method === 'notifications/resources/list_changed'),
       6000
     );
@@ -284,7 +286,7 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
         await svc.callTool('find_files', { mount: mountName, pattern: 'new-file' }, { scopes: ['folder:read'] })
       );
       if (after.matches.includes('new-file.js')) break;
-      await sleep(30);
+      await settle(30);
     }
     assert.deepEqual(after.matches, ['new-file.js']);
   } finally {
@@ -363,7 +365,7 @@ test('MountWatcherManager unit: in-flight index invalidation, moved-in directory
     const nestedNew = path.join(dir, 'nested', 'extra.js');
     writeFileSync(nestedNew, 'extra');
     sub.callback(null, [{ type: 'create', path: nestedNew }]);
-    await sleep(50);
+    await settle(50);
     assert.equal(listChangedCount, 0);
     assert.deepEqual(await mgr.getIndexedFiles('proj'), ['nested/extra.js', 'nested/inner.js', 'root.js']);
 
@@ -372,7 +374,7 @@ test('MountWatcherManager unit: in-flight index invalidation, moved-in directory
     mkdirSync(movedDir, { recursive: true });
     writeFileSync(path.join(movedDir, 'child.js'), 'child');
     sub.callback(null, [{ type: 'create', path: movedDir }]);
-    await sleep(50);
+    await settle(50);
     assert.deepEqual(await mgr.getIndexedFiles('proj'), [
       'moved/child.js',
       'nested/extra.js',
@@ -382,7 +384,7 @@ test('MountWatcherManager unit: in-flight index invalidation, moved-in directory
 
     // Out-of-root event paths are ignored and maxSubscribedUris is enforced
     sub.callback(null, [{ type: 'create', path: path.join(dir, '..', 'outside.js') }]);
-    await sleep(40);
+    await settle(40);
     assert.equal(listChangedCount, 1); // only from top-level 'moved' dir create
 
     await mgr.stopAll();

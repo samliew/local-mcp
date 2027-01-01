@@ -68,7 +68,7 @@ export const codexAdapter = {
     }
     const sandboxMode = readOnly ? 'read-only' : 'workspace-write';
     const fullPrompt = profile.instructions ? `${profile.instructions}\n\nTask:\n${prompt}` : prompt;
-    const args = [...found.prefixArgs, 'exec', '--sandbox', sandboxMode, '--cd', cwd, fullPrompt];
+    const args = [...found.prefixArgs, 'exec', '--sandbox', sandboxMode, '--cd', cwd, '--', fullPrompt];
     return { bin: found.bin, args, cwd };
   },
 

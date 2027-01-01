@@ -470,6 +470,8 @@ export class ElevatedHelper extends EventEmitter {
     const server = net.createServer();
     this._server = server;
 
+    /** @type {() => void} */
+    let cancelHandshake = () => {};
     /** @type {Promise<{ socket: net.Socket, pid: number | null, maxCapabilities: string[] }>} */
     const handshakePromise = new Promise((resolve, reject) => {
       let settled = false;
@@ -500,6 +502,9 @@ export class ElevatedHelper extends EventEmitter {
         clearTimeout(timer);
         destroyPendingSockets(keep);
         fn();
+      };
+      cancelHandshake = () => {
+        finish(() => {});
       };
 
       server.on('error', (err) => {
@@ -635,13 +640,19 @@ export class ElevatedHelper extends EventEmitter {
       });
     });
 
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(pipeName, () => {
-        server.removeListener('error', reject);
-        resolve(undefined);
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(pipeName, () => {
+          server.removeListener('error', reject);
+          resolve(undefined);
+        });
       });
-    });
+    } catch (listenErr) {
+      cancelHandshake();
+      handshakePromise.catch(() => {});
+      throw listenErr;
+    }
 
     // Launch worker process
     /** @type {{ ok: boolean, pid?: number | null, errorKind?: import('./elevation.js').ElevationErrorKind, stderr?: string }} */
@@ -681,6 +692,7 @@ export class ElevatedHelper extends EventEmitter {
     }
 
     if (!spawnRes.ok) {
+      cancelHandshake();
       handshakePromise.catch(() => {});
       await this._cleanupTransport();
       return {

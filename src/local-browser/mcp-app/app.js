@@ -683,6 +683,13 @@ $('btn-attach-ctx')?.addEventListener('click', async () => {
   }
 });
 
+app.onclose = () => {
+  autoRefreshHandle?.stop();
+  autoRefreshHandle = null;
+  setStatusBadge('Disconnected', 'err');
+  disablePanelActions();
+};
+
 async function main() {
   try {
     await app.connect();

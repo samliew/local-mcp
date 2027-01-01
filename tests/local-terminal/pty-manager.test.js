@@ -271,8 +271,12 @@ describe('PtyManager edge cases, elevated guards, and cancellation', () => {
       timeoutMs: 10_000,
       signal: ac.signal,
     });
-    setTimeout(() => ac.abort(), 50);
-    await assert.rejects(() => abortPromise, /cancelled/i);
+    const abortTimer = setTimeout(() => ac.abort(), 50);
+    try {
+      await assert.rejects(() => abortPromise, /cancelled/i);
+    } finally {
+      clearTimeout(abortTimer);
+    }
 
     const timedOut = await mgr.execOneShot(`"${process.execPath}" -e "setTimeout(() => {}, 5000)"`, {
       cwd: dir,

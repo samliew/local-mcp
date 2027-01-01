@@ -92,9 +92,7 @@ function renderDesktopWidgetsScript(opts) {
         if (list.length === 0) {
           const msg = emptyMessage || cachedSharesEmptyMessage || 'No active remote desktop share sessions.';
           tbody.innerHTML =
-            typeof window.lmcpEmptyTableRow === 'function'
-              ? window.lmcpEmptyTableRow(6, msg)
-              : '<tr><td colspan="6" class="muted">' + esc(msg) + '</td></tr>';
+            window.lmcpEmptyTableRow(6, msg);
           return;
         }
         tbody.innerHTML = list

@@ -129,16 +129,14 @@ export function createAgentsTools(deps) {
             : typeof args.mount === 'string' && args.mount.trim()
               ? args.mount.trim()
               : '';
-        let cwd = process.cwd();
-        /** @type {string | null} */
-        let mountRoot = null;
-        if (targetAlias) {
-          if (!mountManager) throw new Error('Local Folder MountManager is not available.');
-          const mount = mountManager.getMount(targetAlias);
-          if (!mount) throw new Error(`Unknown mount/worktree "${targetAlias}".`);
-          cwd = mount.rootPath;
-          mountRoot = mount.rootPath;
+        if (!targetAlias) {
+          throw new Error('Either mount or worktree_id is required for agent_run.');
         }
+        if (!mountManager) throw new Error('Local Folder MountManager is not available.');
+        const mount = mountManager.getMount(targetAlias);
+        if (!mount) throw new Error(`Unknown mount/worktree "${targetAlias}".`);
+        const cwd = mount.rootPath;
+        const mountRoot = mount.rootPath;
 
         const profiles = loadAgentProfiles({
           dataDir: deps.getDataDir(),
@@ -156,6 +154,8 @@ export function createAgentsTools(deps) {
           throw new Error(`Read-Only Mode is active. Write-capable agent profile "${profile.name}" is blocked.`);
         }
 
+        const redactedPrompt = redactAgentOutput(String(args.prompt || ''), deps.getActiveTokens());
+        const promptPreview = redactedPrompt.slice(0, 2000);
         await requireApprovalAndRevalidate({
           ctx: {
             requestApproval:
@@ -187,8 +187,9 @@ export function createAgentsTools(deps) {
             adapter: profile.adapter,
             read_only: profile.read_only,
             cwd,
+            prompt_preview: promptPreview,
           },
-          opts: { grantable: false },
+          opts: { grantable: false, preview: redactedPrompt.slice(0, 16_384) },
           getReadOnly: () => deps.isReadOnly() && !profile.read_only,
         });
 

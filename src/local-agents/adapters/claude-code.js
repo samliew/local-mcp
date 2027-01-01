@@ -75,9 +75,9 @@ export const claudeCodeAdapter = {
       args.push('--allowedTools', profile.allowed_tools.join(','));
     }
     if (profile.instructions) {
-      args.push('--append-system-prompt', profile.instructions);
+      args.push(`--append-system-prompt=${profile.instructions}`);
     }
-    args.push(prompt);
+    args.push('--', prompt);
     return { bin: found.bin, args, cwd };
   },
 

@@ -193,6 +193,59 @@ export class WorktreeManager {
     this._getDataDir = options.getDataDir ?? (() => options.dataDir ?? getDefaultDataDir());
     /** @type {Map<string, ManagedWorktree>} */
     this._worktrees = new Map();
+    this._loadPersistedState();
+  }
+
+  /** @param {string} id */
+  _key(id) {
+    const clean = String(id ?? '').trim();
+    return process.platform === 'win32' ? clean.toLowerCase() : clean;
+  }
+
+  _stateFilePath() {
+    return path.join(this.getWorktreesRoot(), '.worktrees-state.json');
+  }
+
+  _loadPersistedState() {
+    try {
+      const stateFile = this._stateFilePath();
+      if (!fs.existsSync(stateFile)) return;
+      const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      if (!Array.isArray(parsed)) return;
+      for (const rec of parsed) {
+        if (!rec || typeof rec.worktree_id !== 'string' || typeof rec.path !== 'string') continue;
+        if (!fs.existsSync(rec.path)) continue;
+        this._worktrees.set(this._key(rec.worktree_id), rec);
+        if (!this._mounts.getMount(rec.worktree_id)) {
+          const parent = this._mounts.getMount(rec.mount);
+          try {
+            this._mounts.addMount(rec.path, {
+              name: rec.worktree_id,
+              readOnly: parent ? parent.readOnly : true,
+              allowRemoteMcp: false,
+              ephemeral: true,
+              worktreeId: rec.worktree_id,
+              parentMount: rec.mount,
+              dataDir: path.resolve(this._getDataDir()),
+            });
+          } catch {
+            // Skip mount re-registration if conflicting.
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt or missing state file.
+    }
+  }
+
+  _savePersistedState() {
+    try {
+      const stateFile = this._stateFilePath();
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(stateFile, JSON.stringify(Array.from(this._worktrees.values()), null, 2), 'utf8');
+    } catch {
+      // Best-effort persistence.
+    }
   }
 
   /**
@@ -235,7 +288,7 @@ export class WorktreeManager {
     const mountSeg = sanitizeWorktreeSegment(sourceMount.name, 'mount');
     const worktreeId = buildWorktreeMountAlias(mountSeg, sessionId);
 
-    if (this._worktrees.has(worktreeId) || this._mounts.getMount(worktreeId)) {
+    if (this._worktrees.has(this._key(worktreeId)) || this._mounts.getMount(worktreeId)) {
       throw new Error(`Worktree "${worktreeId}" already exists.`);
     }
 
@@ -289,7 +342,8 @@ export class WorktreeManager {
       path: canonicalTarget,
       created_at: new Date().toISOString(),
     };
-    this._worktrees.set(worktreeId, record);
+    this._worktrees.set(this._key(worktreeId), record);
+    this._savePersistedState();
     return { ...record };
   }
 
@@ -320,7 +374,7 @@ export class WorktreeManager {
    * @returns {ManagedWorktree | null}
    */
   getWorktree(worktreeId) {
-    const wt = this._worktrees.get(String(worktreeId ?? '').trim());
+    const wt = this._worktrees.get(this._key(worktreeId));
     return wt ? { ...wt } : null;
   }
 
@@ -331,7 +385,7 @@ export class WorktreeManager {
    * @returns {Promise<{ worktree_id: string, mount: string, branch_name: string, base_ref: string, status: string, diff: string }>}
    */
   async diffWorktree(params) {
-    const wt = this._worktrees.get(String(params.worktree_id ?? '').trim());
+    const wt = this._worktrees.get(this._key(params.worktree_id));
     if (!wt) {
       throw new Error(`Unknown worktree "${params.worktree_id}".`);
     }
@@ -359,7 +413,7 @@ export class WorktreeManager {
    */
   async removeWorktree(params) {
     const id = String(params.worktree_id ?? '').trim();
-    const wt = this._worktrees.get(id);
+    const wt = this._worktrees.get(this._key(id));
     if (!wt) {
       throw new Error(`Unknown worktree "${id}".`);
     }
@@ -381,7 +435,8 @@ export class WorktreeManager {
     }
 
     this._mounts.removeMount(wt.worktree_id);
-    this._worktrees.delete(wt.worktree_id);
+    this._worktrees.delete(this._key(wt.worktree_id));
+    this._savePersistedState();
 
     // Clean up empty `<dataDir>/worktrees/<mount_id>` parent dir best-effort.
     const mountParent = path.dirname(wt.path);
@@ -429,7 +484,7 @@ export class WorktreeManager {
           if (!sEntry.isDirectory() || sEntry.isSymbolicLink()) continue;
           const sessionDirPath = path.join(mountDirPath, sEntry.name);
           const alias = `wt-${mEntry.name}-${sEntry.name}`;
-          if (this._worktrees.has(alias)) continue;
+          if (this._worktrees.has(this._key(alias))) continue;
           try {
             const st = await fsp.stat(sessionDirPath);
             if (maxAgeMs <= 0 || nowMs - st.mtimeMs >= maxAgeMs) {

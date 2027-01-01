@@ -136,6 +136,12 @@ export const API_DOC_CATEGORIES = [
     description:
       'Cross-service DAG workflows, macro tools, built-in cron schedules, dry-runs, and live run cancellation.',
   },
+  {
+    id: 'local-agents',
+    title: 'Local Agents',
+    description:
+      'Background AI coding-agent daemon orchestration, mount profile controls, worktree management, and settings.',
+  },
 ];
 
 /** @type {readonly ApiEndpointDoc[]} */
@@ -2981,6 +2987,22 @@ export const API_ENDPOINTS = [
     statusCodes: [
       { code: 200, description: 'Local SSH state returned.' },
       { code: 501, description: 'Local SSH service is not enabled.' },
+    ],
+  },
+  {
+    id: 'agents-settings-post',
+    method: 'POST',
+    path: '/api/agents/settings',
+    category: 'local-agents',
+    summary: 'Update Local Agents service settings',
+    description:
+      'Updates Local Agents settings (readOnly, allowMountProfiles, enableOpenApi, toolsetProfile, disabledTools).',
+    requestExample: { allowMountProfiles: false, readOnly: false },
+    responseExample: { ok: true },
+    statusCodes: [
+      { code: 200, description: 'Settings updated.' },
+      { code: 400, description: 'Invalid settings payload.' },
+      { code: 501, description: 'Local Agents service is not available.' },
     ],
   },
   {

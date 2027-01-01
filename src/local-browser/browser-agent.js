@@ -2893,7 +2893,23 @@ export class BrowserTaskAgent {
       maxTextChars,
     } = opts;
 
-    if (url && engine !== 'cdp-headless') {
+    if (url && engine === 'cdp-headless') {
+      const cdpAuth = await this._authorizeToolCall({
+        toolName: 'browser_navigate',
+        rawArgs: { url },
+        secrets: {},
+        clientIp: ctx.clientIp,
+        activeToken: ctx.activeToken,
+        signal: ctx.signal,
+        transportLabel: 'agent',
+      });
+      if (!cdpAuth.authorized) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: cdpAuth.result?.text || 'URL blocked by browser security policy.' }],
+        };
+      }
+    } else if (url) {
       const navRes = await this._executeGuardedTool({
         toolName: 'browser_navigate',
         rawArgs: { url },

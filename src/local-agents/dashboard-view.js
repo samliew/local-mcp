@@ -2,6 +2,7 @@
 /**
  * Loopback / LAN operator dashboard view for `Local Agents` (`/agents`).
  */
+import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -13,6 +14,7 @@ import {
   renderServiceStatusCardHtml,
   renderSetupSection,
   renderTelemetrySection,
+  renderTelemetrySparklineHtml,
   renderToolTogglesHtml,
   renderToolsetProfileControlHtml,
   sectionOpenAttr,
@@ -50,14 +52,14 @@ export function renderAgentsDashboardView(state) {
               <td>${escapeHtml(String(r.profile || ''))}</td>
               <td>${escapeHtml(String(r.adapter || ''))}</td>
               <td><span class="pill ${r.status === 'completed' ? 'ok' : r.status === 'failed' || r.status === 'cancelled' ? 'danger' : 'warn'}">${escapeHtml(String(r.status || ''))}</span></td>
-              <td class="mono nowrap">${escapeHtml(String(r.started_at || ''))}</td>
+              <td class="mono nowrap"${r.started_at ? ` ${renderLocalTimestampAttrs(r.started_at)}` : ''}>${escapeHtml(String(r.started_at || ''))}</td>
             </tr>`
           )
           .join('\n');
 
   const bodyHtml = `
-    <div class="card section" id="sec-agents-overview">
-      <details class="sec-details" data-section-id="sec-agents-overview"${secOpen('sec-agents-overview')}>
+    <div class="card section" id="sec-overview">
+      <details class="sec-details" data-section-id="sec-overview"${secOpen('sec-overview')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Local Agents Overview</span>
         </summary>
@@ -75,7 +77,7 @@ export function renderAgentsDashboardView(state) {
             globalReadOnly,
             extraHtml: `
               <label class="pill cursor-pointer" data-tooltip="Allow loading opt-in .local-mcp/agent-profiles/*.md inside mounted workspaces (off by default).">
-                <span class="switch switch-sm"><input type="checkbox" role="switch" id="agents-allow-mount-profiles"${state.allowMountProfiles ? ' checked' : ''} /><span class="slider"></span></span>
+                <span class="switch switch-sm"><input type="checkbox" role="switch" id="agents-allow-mount-profiles" data-autosave-key="allowMountProfiles"${state.allowMountProfiles ? ' checked' : ''}${effectiveReadOnly ? ' disabled' : ''} /><span class="slider"></span></span>
                 Opt-in Repo Profiles
               </label>
               ${renderOpenApiToggleHtml({ serviceId: 'agents', enableOpenApi: Boolean(state.enableOpenApi) })}
@@ -125,7 +127,7 @@ export function renderAgentsDashboardView(state) {
               { key: 'read', label: 'Read' },
               { key: 'write', label: 'Write' },
             ],
-            { descriptions: TOOL_LAYMAN_DESCRIPTIONS }
+            { descriptions: TOOL_LAYMAN_DESCRIPTIONS, globalReadOnly }
           )}
         </div>
       </details>
@@ -150,6 +152,12 @@ export function renderAgentsDashboardView(state) {
         { label: 'Recent Runs', value: String(runs.length) },
       ],
     })}
+    ${renderTelemetrySparklineHtml({
+      id: 'agents-latency',
+      title: 'Agent Latency',
+      unit: ' ms',
+      values: Array.isArray(state.telemetry?.recentLatencyMs) ? state.telemetry.recentLatencyMs : [],
+    })}
     ${renderAuditSection({
       serviceId: 'agents',
       sectionId: 'sec-agents-audit',
@@ -166,7 +174,7 @@ export function renderAgentsDashboardView(state) {
       disabledTools,
       auditEntries: Array.isArray(state.audit) ? state.audit : [],
       refreshSectionIds: [
-        'sec-agents-overview',
+        'sec-overview',
         'sec-agents-runs',
         'sec-agents-tools',
         'sec-agents-telemetry',

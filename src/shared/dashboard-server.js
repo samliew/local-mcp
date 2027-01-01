@@ -162,6 +162,7 @@ const MAX_STREAM_BACKPRESSURE_BYTES = 1024 * 1024;
  * @property {() => Promise<Record<string, unknown>>} [getAgentsDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getSshDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSshSettings]
+ * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateAgentsSettings]
  * @property {(host: Record<string, unknown>) => Promise<Record<string, unknown>>} [sshUpsertHost]
  * @property {(id: string) => Promise<Record<string, unknown>>} [sshDeleteHost]
  * @property {(id: string, secrets: Record<string, unknown>, opts?: { merge?: boolean, clear?: string[] }) => Promise<Record<string, unknown>>} [sshSetSecrets]

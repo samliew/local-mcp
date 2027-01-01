@@ -20,6 +20,45 @@ const MAX_ACTIVE_PLANS = 12;
 const MAX_TOOL_DESC_CHARS = 200;
 /** @type {Set<string>} */
 const LEGACY_MKDTEMP_SYNC_TESTS = new Set();
+const LEGACY_COVERAGE_WAVE_TESTS = new Set([
+  'tests/local-automation/automation-branch-coverage.test.js',
+  'tests/local-automation/wave4-completeness.test.js',
+  'tests/local-browser/browser-proxy-branch-coverage.test.js',
+  'tests/local-browser/egress-and-state-coverage.test.js',
+  'tests/local-browser/playwright-manager-deep-coverage.test.js',
+  'tests/local-browser/proxy-agent-deep-coverage.test.js',
+  'tests/local-connector/connector-deep-coverage.test.js',
+  'tests/local-connector/http-tools-deep-coverage.test.js',
+  'tests/local-connector/service-view-branch-coverage.test.js',
+  'tests/local-connector/wave4-completeness.test.js',
+  'tests/local-db/db-tools-deep-coverage.test.js',
+  'tests/local-db/wave4-completeness.test.js',
+  'tests/local-desktop/desktop-agent-branch-coverage.test.js',
+  'tests/local-desktop/desktop-deep-coverage.test.js',
+  'tests/local-desktop/desktop-mesh-deep-coverage.test.js',
+  'tests/local-desktop/wave4-completeness.test.js',
+  'tests/local-download/download-deep-coverage.test.js',
+  'tests/local-download/download-tools-branch-coverage.test.js',
+  'tests/local-folder/semantic-fs-deep-coverage.test.js',
+  'tests/local-folder/tools-branch-coverage.test.js',
+  'tests/local-folder/wave4-tools.test.js',
+  'tests/local-ssh/ssh-branch-coverage.test.js',
+  'tests/local-ssh/ssh-terminal-branch-coverage.test.js',
+  'tests/local-ssh/wave4-completeness.test.js',
+  'tests/local-terminal/pty-branch-coverage.test.js',
+  'tests/shared/core-infra-deep-coverage.test.js',
+  'tests/shared/dashboard-oauth-repair-coverage.test.js',
+  'tests/shared/dashboard-routes-coverage.test.js',
+  'tests/shared/dashboard-server-deep-coverage.test.js',
+  'tests/shared/editor-audit-startup-coverage.test.js',
+  'tests/shared/elevated-branch-coverage.test.js',
+  'tests/shared/orchestrator-controller-coverage.test.js',
+  'tests/shared/orchestrator-dashboard-coverage.test.js',
+  'tests/shared/orchestrator-deep-coverage.test.js',
+  'tests/shared/orchestrator-lifecycle-coverage.test.js',
+  'tests/shared/shared-core-coverage.test.js',
+]);
+
 // Pre-existing Wave 2 files using optional `if (ctx?.requestApproval)` / `if (deps.requestApproval)`.
 // Remove entries as each service is migrated to `requireApprovalAndRevalidate()`.
 const LEGACY_OPTIONAL_APPROVAL_FILES = new Set([]);
@@ -182,6 +221,17 @@ export function findUnlabeledTables(html) {
  */
 export function isEdgeTestFilename(relPath) {
   return /-edge\.test\.js$/i.test(relPath);
+}
+
+/**
+ * Returns true if a test file path uses a fragmented `*-coverage.test.js` or `wave<N>-*.test.js` name.
+ *
+ * @param {string} relPath
+ * @returns {boolean}
+ */
+export function isFragmentedCoverageOrWaveTestFilename(relPath) {
+  const base = path.posix.basename(relPath.replace(/\\/g, '/'));
+  return /-coverage\.test\.js$/i.test(base) || /^wave\d+-.*\.test\.js$/i.test(base);
 }
 
 /**
@@ -871,6 +921,15 @@ export async function checkInvariants() {
         rule: 'no-edge-test-files',
         message: `Fragmented \`*-edge.test.js\` file detected: ${testRel}.`,
         fix: 'Merge edge-case tests into the primary `*.test.js` suite for that module.',
+      });
+    }
+    if (isFragmentedCoverageOrWaveTestFilename(testRel) && !LEGACY_COVERAGE_WAVE_TESTS.has(testRel)) {
+      issues.push({
+        file: testRel,
+        line: 1,
+        rule: 'no-coverage-wave-test-files',
+        message: `New fragmented coverage/wave test file detected: ${testRel}.`,
+        fix: 'Place new tests in the primary module suite `tests/<service>/<module>.test.js` rather than `*-coverage.test.js` or `wave<N>-*.test.js`.',
       });
     }
   }
