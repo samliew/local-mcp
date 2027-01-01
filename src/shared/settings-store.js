@@ -136,6 +136,8 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} readOnly
  * @property {boolean} [enableOpenApi]
  * @property {BrowserCapabilityScopes} [capabilities]
+ * @property {number} [maxSessions]
+ * @property {string[]} [uploadAllowlistDirs]
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
  */
@@ -820,6 +822,8 @@ export const DEFAULT_USER_SETTINGS = {
         upload: false,
         allTabs: false,
       },
+      maxSessions: 5,
+      uploadAllowlistDirs: [],
       disabledTools: [],
       taskAgent: {
         ...DEFAULT_TASK_AGENT_SETTINGS,
@@ -2600,6 +2604,20 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         if (typeof cp.allTabs === 'boolean') mergedCaps.allTabs = cp.allTabs;
         next.services.browser.capabilities = mergedCaps;
       }
+      if (
+        typeof bp.maxSessions === 'number' &&
+        Number.isInteger(bp.maxSessions) &&
+        bp.maxSessions >= 1 &&
+        bp.maxSessions <= 50
+      ) {
+        next.services.browser.maxSessions = bp.maxSessions;
+      }
+      if (bp.uploadAllowlistDirs !== undefined) {
+        next.services.browser.uploadAllowlistDirs = normalizeStringList(
+          bp.uploadAllowlistDirs,
+          next.services.browser.uploadAllowlistDirs ?? []
+        );
+      }
       if (bp.disabledTools !== undefined) {
         next.services.browser.disabledTools = normalizeStringList(
           bp.disabledTools,
@@ -2830,7 +2848,32 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.headlessCdpEndpoint = null;
   } else if (typeof patch.headlessCdpEndpoint === 'string') {
     const trimmed = patch.headlessCdpEndpoint.trim();
-    next.headlessCdpEndpoint = trimmed || null;
+    if (!trimmed) {
+      next.headlessCdpEndpoint = null;
+    } else if (/^(?:unix|ws\+unix):\/\//i.test(trimmed)) {
+      if (trimmed.includes('..') || trimmed.includes('\0')) {
+        throw new Error('headlessCdpEndpoint Unix socket path must not contain path traversal or null bytes.');
+      }
+      next.headlessCdpEndpoint = trimmed;
+    } else {
+      let parsedCdp;
+      try {
+        parsedCdp = new URL(trimmed);
+      } catch {
+        throw new Error(`Invalid headlessCdpEndpoint URL: "${trimmed}"`);
+      }
+      if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsedCdp.protocol)) {
+        throw new Error(`Unsupported headlessCdpEndpoint protocol "${parsedCdp.protocol}".`);
+      }
+      if (parsedCdp.username || parsedCdp.password) {
+        throw new Error('headlessCdpEndpoint must not contain embedded credentials.');
+      }
+      const host = parsedCdp.hostname.toLowerCase();
+      if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+        throw new Error(`headlessCdpEndpoint must target loopback (127.0.0.1, localhost, or ::1); got "${host}".`);
+      }
+      next.headlessCdpEndpoint = trimmed;
+    }
   }
   if (typeof patch.browserProfileName === 'string') {
     const pn = patch.browserProfileName.trim().toLowerCase();

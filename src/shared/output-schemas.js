@@ -263,6 +263,7 @@ export const SERVICE_OUTPUT_SCHEMAS = {
       mode: { type: 'string' },
       isolated: { type: 'boolean' },
       attached: { type: 'boolean' },
+      engine: { type: 'string' },
       tabCount: { type: 'integer' },
       createdAt: { type: 'string' },
       lastActiveAt: { type: 'string' },

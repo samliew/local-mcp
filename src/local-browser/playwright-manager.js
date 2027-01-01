@@ -42,6 +42,7 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {string | null} [cdpEndpoint]
  * @property {boolean} [allowRemoteCdp]
  * @property {string | null} [headlessCdpEndpoint]
+ * @property {number} [maxSessions]
  * @property {boolean} [skipCdpPreflight]
  * @property {typeof preflightCdpEndpoint} [cdpPreflightFn]
  * @property {boolean} [blockInternalUrls]
@@ -927,10 +928,162 @@ export class PlaywrightManager extends EventEmitter {
     this._restartTimer = null;
     /** @type {Promise<void>} */
     this._lifecycleLock = Promise.resolve();
-    this.sessionRegistry = new BrowserSessionRegistry();
+    this.sessionRegistry = new BrowserSessionRegistry({
+      ...(typeof options.maxSessions === 'number' ? { maxSessions: options.maxSessions } : {}),
+    });
+    this._textModeDepth = 0;
     this._headlessCdpEndpoint = options.headlessCdpEndpoint
       ? validateHeadlessCdpEndpoint(options.headlessCdpEndpoint)
       : null;
+  }
+
+  /**
+   * Returns whether any text-only extraction run is currently active for `blockHeavyResourcesInTextMode`.
+   *
+   * @returns {boolean}
+   */
+  isTextModeActive() {
+    return this._textModeDepth > 0;
+  }
+
+  /**
+   * Executes an async operation with text-only egress resource filtering active.
+   *
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  async withTextMode(fn) {
+    this._textModeDepth += 1;
+    try {
+      return await fn();
+    } finally {
+      this._textModeDepth = Math.max(0, this._textModeDepth - 1);
+    }
+  }
+
+  /**
+   * Evaluates an extraction expression against the configured loopback-only `headlessCdpEndpoint`
+   * via native CDP HTTP (`/json/version` / `/json/new`) + WebSocket (`Page.navigate` + `Runtime.evaluate`).
+   *
+   * @param {{ url?: string | null, expression: string, timeoutMs?: number }} opts
+   * @returns {Promise<string>}
+   */
+  async executeHeadlessCdpExtract(opts) {
+    const endpoint = this._headlessCdpEndpoint;
+    if (!endpoint) {
+      throw new Error('External headless CDP tier is not configured.');
+    }
+    const timeoutMs =
+      typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) ? Math.max(1000, opts.timeoutMs) : 15_000;
+    const httpBase = endpoint
+      .replace(/^ws(s?):\/\//i, 'http$1://')
+      .replace(/\/devtools\/.*$/i, '')
+      .replace(/\/$/, '');
+    let wsUrl = /^wss?:\/\//i.test(endpoint) ? endpoint : null;
+    /** @type {string | null} */
+    let createdTargetId = null;
+
+    if (!wsUrl || !wsUrl.includes('/devtools/page/')) {
+      const targetUrl = opts.url ? encodeURIComponent(opts.url) : 'about:blank';
+      const newRes = await fetch(`${httpBase}/json/new?${targetUrl}`, {
+        method: 'PUT',
+        signal: AbortSignal.timeout(timeoutMs),
+      }).catch(() => fetch(`${httpBase}/json/new?${targetUrl}`, { signal: AbortSignal.timeout(timeoutMs) }));
+      if (!newRes.ok) {
+        throw new Error(`Headless CDP /json/new failed with HTTP ${newRes.status}.`);
+      }
+      const targetInfo = /** @type {{ id?: string, webSocketDebuggerUrl?: string }} */ (await newRes.json());
+      if (targetInfo.id) createdTargetId = targetInfo.id;
+      if (targetInfo.webSocketDebuggerUrl) {
+        wsUrl = validateHeadlessCdpEndpoint(targetInfo.webSocketDebuggerUrl);
+      }
+    }
+    if (!wsUrl) {
+      throw new Error('Headless CDP endpoint did not return a valid WebSocket debugger URL.');
+    }
+
+    const ws = new WebSocket(wsUrl);
+    let nextId = 1;
+    /** @type {Map<number, { resolve: (v: Record<string, unknown>) => void, reject: (e: Error) => void }>} */
+    const pending = new Map();
+    const sendCmd = (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`Headless CDP ${method} timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+        pending.set(id, {
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+
+    try {
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('Headless CDP WebSocket connect timed out.')), timeoutMs);
+        ws.addEventListener('open', () => {
+          clearTimeout(t);
+          resolve(undefined);
+        });
+        ws.addEventListener('error', () => {
+          clearTimeout(t);
+          reject(new Error('Headless CDP WebSocket connection failed.'));
+        });
+      });
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (typeof msg.id === 'number' && pending.has(msg.id)) {
+            const waiter = pending.get(msg.id);
+            pending.delete(msg.id);
+            if (msg.error) {
+              waiter?.reject(new Error(String(msg.error.message || 'CDP command error')));
+            } else {
+              waiter?.resolve(msg.result ?? {});
+            }
+          }
+        } catch {
+          // Ignore malformed CDP frames.
+        }
+      });
+
+      if (opts.url && !createdTargetId) {
+        await sendCmd('Page.enable');
+        await sendCmd('Page.navigate', { url: opts.url });
+      }
+      await sendCmd('Runtime.enable');
+      const evalRes = await sendCmd('Runtime.evaluate', {
+        expression: opts.expression,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      const val = /** @type {{ result?: { value?: unknown }, exceptionDetails?: { text?: string } }} */ (evalRes);
+      if (val.exceptionDetails) {
+        throw new Error(val.exceptionDetails.text || 'Headless CDP Runtime.evaluate exception.');
+      }
+      const raw = val.result?.value;
+      return typeof raw === 'string' ? raw : JSON.stringify(raw ?? {});
+    } finally {
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+      if (createdTargetId) {
+        await fetch(`${httpBase}/json/close/${encodeURIComponent(createdTargetId)}`, {
+          signal: AbortSignal.timeout(3000),
+        }).catch(() => {});
+      }
+    }
   }
 
   /**
@@ -1152,6 +1305,7 @@ export class PlaywrightManager extends EventEmitter {
       this._egressProxy = await startEgressProxy({
         getPolicy: this.options.getPolicy,
         adBlockListPath: this.options.adBlockListPath,
+        isTextMode: () => this.isTextModeActive(),
       });
       pwArgs.push(`--proxy-server=${this._egressProxy.url}`);
     } else if (this._egressProxy) {

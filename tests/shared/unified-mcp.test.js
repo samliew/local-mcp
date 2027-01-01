@@ -754,5 +754,14 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
       /** @type {any} */ (fullList).result.tools.length,
       /** @type {any} */ (defaultList).result.tools.length
     );
+
+    const initResp = await gw._dispatchRpc(
+      { jsonrpc: '2.0', id: 99, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {} } },
+      { method: 'token', scopes: allScopes, isLocalhost: true },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    assert.match(String(/** @type {any} */ (initResp).result?.instructions ?? ''), /untrusted-page-content/i);
   });
 });

@@ -925,6 +925,27 @@ describe('AuthProxyServer (policy & agent)', () => {
         selectAlphaBody
       );
       assert.equal(selectAlphaRes.statusCode, 200);
+
+      // Non-browser_tabs interaction blocked when session owns no tabs in extension mode
+      const clickBetaBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 606,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { session_id: 'beta', ref: 'e2' } },
+      });
+      const clickBetaRes = await rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          'mcp-session-id': 'shared-client',
+          'content-length': String(Buffer.byteLength(clickBetaBody)),
+        },
+        clickBetaBody
+      );
+      assert.equal(clickBetaRes.statusCode, 403);
+      assert.equal(JSON.parse(clickBetaRes.body).error?.data?.code, 'POLICY_SCOPE_REQUIRED');
     } finally {
       fx.proxy._getBrowserMode = prevMode;
     }

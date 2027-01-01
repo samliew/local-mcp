@@ -301,7 +301,32 @@ function renderServerState(state) {
       for (const s of sessions) {
         const row = document.createElement('div');
         row.className = 'mono muted';
-        row.textContent = `${String(s.sessionId || 'default')} • ${String(s.mode || 'default')} • ${Number(s.tabCount || 0)} tab(s) • ${String(s.lastActiveAt || '')}`;
+        row.style.display = 'flex';
+        row.style.alignItems = 'center';
+        row.style.justifyContent = 'space-between';
+        row.style.gap = '8px';
+        const label = document.createElement('span');
+        label.textContent = `${String(s.sessionId || 'default')} • ${String(s.mode || 'default')} • ${Number(s.tabCount || 0)} tab(s) • ${String(s.lastActiveAt || '')}`;
+        row.appendChild(label);
+        if (s.sessionId && s.sessionId !== 'default') {
+          const closeBtn = document.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.className = 'btn btn-ghost btn-xs';
+          closeBtn.textContent = 'Close';
+          closeBtn.addEventListener('click', async () => {
+            try {
+              await app.callServerTool({
+                name: 'browser_session_close',
+                arguments: { session_id: String(s.sessionId) },
+              });
+              setStatusBadge(`Closed session ${String(s.sessionId)}`, 'ok');
+              await refreshServerState();
+            } catch (err) {
+              setStatusBadge(err instanceof Error ? err.message : 'Close failed', 'err');
+            }
+          });
+          row.appendChild(closeBtn);
+        }
         sessionsList.appendChild(row);
       }
     } else {
@@ -565,13 +590,30 @@ function formatTraceAsAutomationYaml(trace) {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 48) || 'browser-workflow';
+  const inputNames = new Set();
+  const placeholderRe = /\{\{([a-zA-Z0-9_]+)(?::[^}]*)?\}\}/g;
+  for (const s of trace.steps.slice(0, 20)) {
+    const serialized = JSON.stringify(s.arguments && typeof s.arguments === 'object' ? s.arguments : {});
+    let m;
+    while ((m = placeholderRe.exec(serialized)) !== null) {
+      inputNames.add(m[1]);
+    }
+  }
   const lines = [
     `id: ${JSON.stringify(id)}`,
     `name: ${JSON.stringify(trace.task || id)}`,
     'enabled: true',
     'exposeAsTool: false',
-    'steps:',
   ];
+  if (inputNames.size > 0) {
+    lines.push('inputs:');
+    for (const name of inputNames) {
+      lines.push(`  - name: ${JSON.stringify(name)}`);
+      lines.push('    type: string');
+      lines.push('    required: true');
+    }
+  }
+  lines.push('steps:');
   trace.steps.slice(0, 20).forEach((s, idx) => {
     const stepId = `step_${idx + 1}`;
     const args = s.arguments && typeof s.arguments === 'object' ? s.arguments : {};

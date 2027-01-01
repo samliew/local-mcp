@@ -23,6 +23,7 @@ function loadParseHtml() {
 }
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { buildUntrustedTrustNotice, createSessionNonce, wrapUntrustedContent } from '../shared/untrusted-content.js';
+import { rewriteSnapshotWithMonotonicRefs } from './aria-resolver.js';
 import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 
 /**
@@ -1975,8 +1976,28 @@ async function transformRpcObject(obj, ctx) {
           modified = true;
         }
       }
-      // Accept optional `session_id` across existing browser_* tools (excluding browser_session_*).
+      // Accept optional `diff_mode` on diff-capable mutating tools.
       const toolNameStr = typeof tRec.name === 'string' ? tRec.name : '';
+      if (DIFF_CAPABLE_MUTATING_TOOLS.has(toolNameStr) && tRec.inputSchema && typeof tRec.inputSchema === 'object') {
+        const schema = /** @type {Record<string, unknown>} */ (tRec.inputSchema);
+        const props =
+          schema.properties && typeof schema.properties === 'object'
+            ? /** @type {Record<string, unknown>} */ (schema.properties)
+            : {};
+        if (!Object.prototype.hasOwnProperty.call(props, 'diff_mode')) {
+          schema.properties = {
+            ...props,
+            diff_mode: {
+              type: 'string',
+              enum: ['auto', 'full', 'diff'],
+              description:
+                'Post-action snapshot diff mode: "auto" (default incremental diff), "diff" (forced delta), or "full".',
+            },
+          };
+          modified = true;
+        }
+      }
+      // Accept optional `session_id` across existing browser_* tools (excluding browser_session_*).
       if (
         toolNameStr.startsWith('browser_') &&
         !toolNameStr.startsWith('browser_session_') &&
@@ -2061,13 +2082,36 @@ async function transformRpcObject(obj, ctx) {
             }
           }
           if (snapshotParts.length > 0) {
-            ctx.elementRefRegistry.registerSnapshot(snapshotParts.join('\n'), frameUrl);
+            const registered = ctx.elementRefRegistry.registerSnapshot(snapshotParts.join('\n'), frameUrl);
+            if (registered.length > 0) {
+              const rewrittenSections = secs.map((sec) => {
+                if (sec.heading && /^###\s+(?:snapshot|page state)\b/i.test(sec.heading.trim())) {
+                  const body = rewriteSnapshotWithMonotonicRefs(sec.lines.join('\n'), registered);
+                  return `${sec.heading}\n${body}`;
+                }
+                return sec.heading ? `${sec.heading}\n${sec.lines.join('\n')}` : sec.lines.join('\n');
+              });
+              const rewritten = rewrittenSections.join('\n');
+              if (rewritten !== currentText) {
+                currentText = rewritten;
+                item.text = rewritten;
+                modified = true;
+              }
+            }
           } else if (
             !hasAnySection &&
             ctx.toolName === 'browser_snapshot' &&
             /\[ref=[A-Za-z0-9_-]+\]/.test(currentText)
           ) {
-            ctx.elementRefRegistry.registerSnapshot(currentText, '');
+            const registered = ctx.elementRefRegistry.registerSnapshot(currentText, '');
+            if (registered.length > 0) {
+              const rewritten = rewriteSnapshotWithMonotonicRefs(currentText, registered);
+              if (rewritten !== currentText) {
+                currentText = rewritten;
+                item.text = rewritten;
+                modified = true;
+              }
+            }
           }
         }
         if (ctx.toolName === 'browser_network_request') {

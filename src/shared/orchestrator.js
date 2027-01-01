@@ -272,6 +272,7 @@ export class LocalBrowserMcpOrchestrator {
         approvalEnabled: s.approvalEnabled,
         approvalTools: s.approvalTools,
         disabledTools: s.services?.browser?.disabledTools ?? [],
+        uploadAllowlistDirs: s.services?.browser?.uploadAllowlistDirs ?? [],
         capabilities: s.services?.browser?.capabilities ?? {
           inspect: true,
           interact: true,
@@ -315,6 +316,8 @@ export class LocalBrowserMcpOrchestrator {
       recipeStore: this.recipeStore,
       getBlockedRequestStats: () => this.playwright.getBlockedRequestStats(),
       getHeadlessCdpEndpoint: () => this.playwright.getHeadlessCdpEndpoint(),
+      withTextMode: (fn) => this.playwright.withTextMode(fn),
+      executeHeadlessCdpExtract: (opts) => this.playwright.executeHeadlessCdpExtract(opts),
       isPaused: /** @returns {boolean} */ () => (this.proxy ? this.proxy.isPaused() : false),
     });
 
@@ -327,6 +330,7 @@ export class LocalBrowserMcpOrchestrator {
         cdpEndpoint: this.config.cdpEndpoint,
         allowRemoteCdp: this.config.allowRemoteCdp,
         headlessCdpEndpoint: this.settingsStore.getReadOnly().headlessCdpEndpoint ?? null,
+        maxSessions: this.settingsStore.getReadOnly().services?.browser?.maxSessions,
         blockInternalUrls: Boolean(this.settingsStore.getReadOnly().blockInternalUrls),
         getPolicy,
         stealthPreset: this.config.stealthPreset,

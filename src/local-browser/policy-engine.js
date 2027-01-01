@@ -1,6 +1,7 @@
 // @ts-check
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import path from 'node:path';
 import { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 } from '../shared/ssrf-guard.js';
 import { redactFormInputArgs, redactInlineCredentials } from '../shared/audit-log.js';
 
@@ -16,6 +17,7 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * @property {string[]} approvalTools
  * @property {string[]} [disabledTools]
  * @property {Partial<import('../shared/settings-store.js').BrowserCapabilityScopes>} [capabilities]
+ * @property {string[]} [uploadAllowlistDirs]
  * @property {boolean} [blockAdsAndTrackers]
  * @property {boolean} [blockHeavyResourcesInTextMode]
  * @property {string[]} [adBlockBypassDomains]
@@ -43,6 +45,7 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
 
 export const POLICY_BLOCKED_SELECTOR_ORACLE = 'POLICY_BLOCKED_SELECTOR_ORACLE';
 export const POLICY_SCOPE_REQUIRED = 'POLICY_SCOPE_REQUIRED';
+export const POLICY_UPLOAD_PATH_DENIED = 'POLICY_UPLOAD_PATH_DENIED';
 export const SELECTOR_ORACLE_REMEDIATION_HINT =
   'Remove attribute value matchers ([value=], [value^=], [value$=], [value*=]) targeting sensitive fields (password, OTP, token, PIN, secret). Use accessibility refs or non-value selectors instead.';
 
@@ -191,6 +194,52 @@ export function checkCapabilityScopePolicy(toolName, args, policy, tabAction) {
       remediation_hint,
     };
   }
+  if (
+    required === 'upload' &&
+    Array.isArray(policy.uploadAllowlistDirs) &&
+    policy.uploadAllowlistDirs.length > 0 &&
+    args
+  ) {
+    /** @type {string[]} */
+    const uploadPaths = [];
+    for (const key of ['paths', 'files']) {
+      const val = args[key];
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === 'string' && item.trim()) uploadPaths.push(item.trim());
+        }
+      }
+    }
+    for (const key of ['filePath', 'file_path', 'path', 'file']) {
+      const val = args[key];
+      if (typeof val === 'string' && val.trim()) uploadPaths.push(val.trim());
+    }
+    const resolvedDirs = policy.uploadAllowlistDirs
+      .filter((d) => typeof d === 'string' && d.trim())
+      .map((d) => path.resolve(d.trim()));
+    if (resolvedDirs.length > 0) {
+      const norm = (/** @type {string} */ p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+      for (const candidate of uploadPaths) {
+        const resolved = path.resolve(candidate);
+        const normTarget = norm(resolved);
+        const allowed = resolvedDirs.some((dir) => {
+          const normDir = norm(dir);
+          const sep = normDir.endsWith(path.sep) ? '' : path.sep;
+          return normTarget === normDir || normTarget.startsWith(`${normDir}${sep}`);
+        });
+        if (!allowed) {
+          const remediation_hint =
+            'Configure uploadAllowlistDirs in Local Browser settings to include the target directory.';
+          return {
+            code: POLICY_UPLOAD_PATH_DENIED,
+            scope: 'upload',
+            reason: `${POLICY_UPLOAD_PATH_DENIED}: upload path "${candidate}" is outside configured uploadAllowlistDirs.`,
+            remediation_hint,
+          };
+        }
+      }
+    }
+  }
   return null;
 }
 
@@ -268,6 +317,7 @@ function collectSelectorCandidates(toolLower, node, key, depth, out) {
     if (
       kLower === 'selector' ||
       kLower === 'waitforselector' ||
+      kLower === 'wait_for_selector' ||
       kLower === 'target' ||
       kLower === 'locator' ||
       kLower === 'css' ||
@@ -310,11 +360,20 @@ export function checkSelectorOraclePolicy(toolName, args) {
     for (const rawStep of args.steps) {
       if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
       const step = /** @type {Record<string, unknown>} */ (rawStep);
-      const stepTool = typeof step.tool === 'string' ? step.tool : typeof step.action === 'string' ? step.action : '';
+      const rawStepTool =
+        typeof step.tool === 'string' ? step.tool : typeof step.action === 'string' ? step.action : '';
+      const stepTool =
+        rawStepTool &&
+        !rawStepTool.toLowerCase().startsWith('browser_') &&
+        SELECTOR_GUARDED_TOOLS.has(`browser_${rawStepTool.toLowerCase()}`)
+          ? `browser_${rawStepTool.toLowerCase()}`
+          : rawStepTool;
       const stepArgs =
         step.args && typeof step.args === 'object' && !Array.isArray(step.args)
           ? /** @type {Record<string, unknown>} */ (step.args)
-          : step;
+          : step.arguments && typeof step.arguments === 'object' && !Array.isArray(step.arguments)
+            ? /** @type {Record<string, unknown>} */ (step.arguments)
+            : step;
       const hit = checkSelectorOraclePolicy(stepTool, stepArgs);
       if (hit) return hit;
       if (Array.isArray(step.steps)) {

@@ -422,6 +422,7 @@ export function compileFastPathPlan(taskText, startUrl = null) {
  * @property {string} reason
  * @property {string} remediation_hint
  * @property {string} ref
+ * @property {string} [updated_diff]
  */
 
 /**
@@ -584,6 +585,13 @@ export class SessionElementRefRegistry {
     }
 
     const monoId = parseMonotonicElementId(ref);
+    const buildUpdatedDiff = () => {
+      const active = [...this._latestByRawRef.values()]
+        .filter((e) => !e.stale)
+        .slice(0, 12)
+        .map((e) => `- ${e.role}${e.name ? ` "${e.name}"` : ''} [ref=el-${e.elementId}]`);
+      return active.length > 0 ? active.join('\n') : '(no active interactive elements in latest snapshot)';
+    };
     if (monoId !== null) {
       const entry = this._byId.get(monoId);
       if (!entry) {
@@ -593,6 +601,7 @@ export class SessionElementRefRegistry {
           ref: refStr,
           reason: `Element ref "${refStr}" is unknown or evicted from the session registry.`,
           remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+          updated_diff: buildUpdatedDiff(),
         };
       }
       const latest = this._latestByRawRef.get(entry.rawRef);
@@ -603,6 +612,7 @@ export class SessionElementRefRegistry {
           ref: refStr,
           reason: `Element ref "${refStr}" (${entry.role} "${entry.name}") is detached or replaced by a newer DOM node.`,
           remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+          updated_diff: buildUpdatedDiff(),
         };
       }
       if (constraints.expectedFingerprint && entry.fingerprint !== constraints.expectedFingerprint) {
@@ -612,6 +622,7 @@ export class SessionElementRefRegistry {
           ref: refStr,
           reason: `Element ref "${refStr}" fingerprint mismatch (DOM element changed).`,
           remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+          updated_diff: buildUpdatedDiff(),
         };
       }
       if (typeof constraints.expectedGeneration === 'number' && entry.generation < constraints.expectedGeneration) {
@@ -621,6 +632,7 @@ export class SessionElementRefRegistry {
           ref: refStr,
           reason: `Element ref "${refStr}" generation ${entry.generation} predates expected generation ${constraints.expectedGeneration}.`,
           remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+          updated_diff: buildUpdatedDiff(),
         };
       }
       return { ok: true, entry };
@@ -635,6 +647,7 @@ export class SessionElementRefRegistry {
         ref: refStr,
         reason: `Element ref "${refStr}" is no longer present in the latest page snapshot.`,
         remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        updated_diff: buildUpdatedDiff(),
       };
     }
     if (constraints.expectedFingerprint && latest.fingerprint !== constraints.expectedFingerprint) {
@@ -644,6 +657,7 @@ export class SessionElementRefRegistry {
         ref: refStr,
         reason: `Element ref "${refStr}" now points to a different element (${latest.role} "${latest.name}").`,
         remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        updated_diff: buildUpdatedDiff(),
       };
     }
     if (typeof constraints.expectedGeneration === 'number' && latest.generation !== constraints.expectedGeneration) {
@@ -653,6 +667,7 @@ export class SessionElementRefRegistry {
         ref: refStr,
         reason: `Element ref "${refStr}" generation mismatch (expected ${constraints.expectedGeneration}, current ${latest.generation}).`,
         remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+        updated_diff: buildUpdatedDiff(),
       };
     }
     return { ok: true, entry: latest };
@@ -714,4 +729,70 @@ export class SessionElementRefRegistry {
     }
     return { ok: true, entry: lastEntry };
   }
+
+  /**
+   * Translates monotonic `el-<N>` references inside mutating tool arguments back to
+   * Playwright's underlying raw ref (e.g. `e5`) in-place before upstream forwarding.
+   *
+   * @param {string} toolName
+   * @param {Record<string, unknown> | null | undefined} args
+   * @returns {boolean} True if any argument was translated.
+   */
+  translateToolCallRefs(toolName, args) {
+    if (!args || typeof args !== 'object') return false;
+    const lower = String(toolName || '')
+      .trim()
+      .toLowerCase();
+    if (!MUTATING_REF_TOOLS.has(lower)) return false;
+    let changed = false;
+    const translateOne = (/** @type {unknown} */ val) => {
+      if (typeof val !== 'string' && typeof val !== 'number') return null;
+      const monoId = parseMonotonicElementId(val);
+      if (monoId === null) return null;
+      const entry = this._byId.get(monoId);
+      if (!entry || entry.stale) return null;
+      return entry.rawRef;
+    };
+    const topRef = args.elementId ?? args.ref;
+    const mappedTop = translateOne(topRef);
+    if (mappedTop) {
+      args.ref = mappedTop;
+      if (Object.prototype.hasOwnProperty.call(args, 'elementId')) delete args.elementId;
+      changed = true;
+    }
+    if (Array.isArray(args.fields)) {
+      for (const field of args.fields) {
+        if (!field || typeof field !== 'object' || Array.isArray(field)) continue;
+        const rec = /** @type {Record<string, unknown>} */ (field);
+        const mapped = translateOne(rec.elementId ?? rec.ref);
+        if (mapped) {
+          rec.ref = mapped;
+          if (Object.prototype.hasOwnProperty.call(rec, 'elementId')) delete rec.elementId;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+}
+
+/**
+ * Rewrites raw Playwright `[ref=eN]` tags in snapshot text to monotonic `[ref=el-M]` tags
+ * using the entries returned by {@link SessionElementRefRegistry#registerSnapshot}.
+ *
+ * @param {string} snapshotText
+ * @param {ElementRefEntry[]} entries
+ * @returns {string}
+ */
+export function rewriteSnapshotWithMonotonicRefs(snapshotText, entries) {
+  if (!snapshotText || !Array.isArray(entries) || entries.length === 0) return snapshotText;
+  /** @type {Map<string, number>} */
+  const rawToMono = new Map();
+  for (const e of entries) {
+    rawToMono.set(e.rawRef, e.elementId);
+  }
+  return snapshotText.replace(/\[ref=([A-Za-z0-9_-]+)\]/g, (full, rawRef) => {
+    const id = rawToMono.get(rawRef);
+    return id !== undefined ? `[ref=el-${id}]` : full;
+  });
 }

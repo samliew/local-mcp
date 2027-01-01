@@ -9,7 +9,12 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
-import { parseMcpRpcSummary, redactFormInputJsonText, redactInlineCredentials } from '../shared/audit-log.js';
+import {
+  parseMcpRpcSummary,
+  redactFormInputArgs,
+  redactFormInputJsonText,
+  redactInlineCredentials,
+} from '../shared/audit-log.js';
 import { createSessionNonce } from '../shared/untrusted-content.js';
 import { SessionElementRefRegistry, STALE_ELEMENT_REF, STALE_ELEMENT_REMEDIATION_HINT } from './aria-resolver.js';
 import {
@@ -697,7 +702,13 @@ export class AuthProxyServer {
   _cleanupSessionState(sessionId) {
     const suffix = `::${sessionId}`;
     for (const key of [...this._sessionMap.keys()]) {
-      if (key === sessionId || key.endsWith(suffix)) this._sessionMap.delete(key);
+      if (key === sessionId || key.endsWith(suffix)) {
+        const upstreamSid = this._sessionMap.get(key);
+        this._sessionMap.delete(key);
+        if (upstreamSid) {
+          this._closeUpstreamSessionBestEffort(upstreamSid);
+        }
+      }
     }
     for (const key of [...this._sessionNonces.keys()]) {
       if (key === sessionId || key.endsWith(suffix)) this._sessionNonces.delete(key);
@@ -709,6 +720,35 @@ export class AuthProxyServer {
       if (key === sessionId || key.endsWith(suffix)) this._sessionOwnedTabs.delete(key);
     }
     this._snapshotBaselineCache.deleteByPrefix(sessionId);
+  }
+
+  /**
+   * Sends a best-effort HTTP DELETE to tear down an upstream Playwright MCP session.
+   *
+   * @param {string} upstreamSessionId
+   */
+  _closeUpstreamSessionBestEffort(upstreamSessionId) {
+    if (!upstreamSessionId || !this.upstreamPort) return;
+    try {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: this.upstreamPort,
+          path: '/mcp',
+          method: 'DELETE',
+          headers: { 'mcp-session-id': upstreamSessionId },
+          timeout: 3000,
+        },
+        (res) => {
+          res.resume();
+        }
+      );
+      req.on('error', () => {});
+      req.on('timeout', () => req.destroy());
+      req.end();
+    } catch {
+      // Best-effort cleanup only.
+    }
   }
 
   /**
@@ -1587,53 +1627,101 @@ export class AuthProxyServer {
       // Tab-ownership isolation in Bridge/attached (`extension`) mode when `allTabs` is false
       if (this._getBrowserMode() === 'extension' && !policy.capabilities?.allTabs) {
         const ownedTabs = this._getOrCreateOwnedTabs(policySessionKey);
+        const TAB_INTERACT_OR_READ_TOOLS = new Set([
+          'browser_click',
+          'browser_type',
+          'browser_fill_form',
+          'browser_select_option',
+          'browser_hover',
+          'browser_press_key',
+          'browser_snapshot',
+          'browser_extract',
+          'browser_read_article',
+          'browser_take_screenshot',
+          'browser_scroll_capture',
+        ]);
         for (const item of batchCallItems) {
-          if (item.toolName !== 'browser_tabs') continue;
-          const act = String(item.tabAction || '')
-            .trim()
-            .toLowerCase();
-          if (act === 'select' || act === 'close') {
-            const rawIdx = item.args?.index;
-            const idx = typeof rawIdx === 'number' && Number.isInteger(rawIdx) ? rawIdx : null;
-            if (idx === null || !ownedTabs.has(idx)) {
-              const remediationHint =
-                'Enable permission "allTabs" in /browser dashboard settings to access pre-existing user tabs.';
-              const msg = `${POLICY_SCOPE_REQUIRED}: permission "allTabs" is not enabled in Local Browser settings. Tab ${idx === null ? '(unspecified)' : `#${idx}`} is not owned by this agent session. Hint: ${remediationHint}`;
-              this._telemetry?.recordOutcome('blocked');
-              sendJson(res, 403, {
-                jsonrpc: '2.0',
-                id: rpcInfo.rpcId,
-                error: {
-                  code: -32001,
-                  message: msg,
-                  data: { code: POLICY_SCOPE_REQUIRED, remediation_hint: remediationHint },
-                },
-              });
-              this._auditLog.record(
-                {
-                  clientIp,
-                  httpMethod,
-                  transport: parsed.endpoint,
-                  path: rawUrl,
-                  rpcMethod: rpcInfo.rpcMethod,
-                  toolName: rpcInfo.toolName,
-                  argsSummary: rpcInfo.argsSummary,
-                  argsPayload: rpcInfo.argsPayload,
-                  statusCode: 403,
-                  durationMs: Date.now() - startedAt,
-                  outcome: 'policy_blocked',
-                  note: msg,
-                },
-                activeToken
-              );
-              return;
+          if (item.toolName === 'browser_tabs') {
+            const act = String(item.tabAction || '')
+              .trim()
+              .toLowerCase();
+            if (act === 'select' || act === 'close') {
+              const rawIdx = item.args?.index;
+              const idx = typeof rawIdx === 'number' && Number.isInteger(rawIdx) ? rawIdx : null;
+              if (idx === null || !ownedTabs.has(idx)) {
+                const remediationHint =
+                  'Enable permission "allTabs" in /browser dashboard settings to access pre-existing user tabs.';
+                const msg = `${POLICY_SCOPE_REQUIRED}: permission "allTabs" is not enabled in Local Browser settings. Tab ${idx === null ? '(unspecified)' : `#${idx}`} is not owned by this agent session. Hint: ${remediationHint}`;
+                this._telemetry?.recordOutcome('blocked');
+                sendJson(res, 403, {
+                  jsonrpc: '2.0',
+                  id: rpcInfo.rpcId,
+                  error: {
+                    code: -32001,
+                    message: msg,
+                    data: { code: POLICY_SCOPE_REQUIRED, remediation_hint: remediationHint },
+                  },
+                });
+                this._auditLog.record(
+                  {
+                    clientIp,
+                    httpMethod,
+                    transport: parsed.endpoint,
+                    path: rawUrl,
+                    rpcMethod: rpcInfo.rpcMethod,
+                    toolName: rpcInfo.toolName,
+                    argsSummary: rpcInfo.argsSummary,
+                    argsPayload: rpcInfo.argsPayload,
+                    statusCode: 403,
+                    durationMs: Date.now() - startedAt,
+                    outcome: 'policy_blocked',
+                    note: msg,
+                  },
+                  activeToken
+                );
+                return;
+              }
             }
+            continue;
+          }
+          if (ownedTabs.size === 0 && TAB_INTERACT_OR_READ_TOOLS.has(item.toolName)) {
+            const remediationHint =
+              'Open an agent-owned tab via browser_tabs({ action: "new" }) first, or enable permission "allTabs" in /browser dashboard settings.';
+            const msg = `${POLICY_SCOPE_REQUIRED}: permission "allTabs" is not enabled in Local Browser settings and this agent session owns no tabs yet. Hint: ${remediationHint}`;
+            this._telemetry?.recordOutcome('blocked');
+            sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id: rpcInfo.rpcId,
+              error: {
+                code: -32001,
+                message: msg,
+                data: { code: POLICY_SCOPE_REQUIRED, remediation_hint: remediationHint },
+              },
+            });
+            this._auditLog.record(
+              {
+                clientIp,
+                httpMethod,
+                transport: parsed.endpoint,
+                path: rawUrl,
+                rpcMethod: rpcInfo.rpcMethod,
+                toolName: rpcInfo.toolName,
+                argsSummary: rpcInfo.argsSummary,
+                argsPayload: rpcInfo.argsPayload,
+                statusCode: 403,
+                durationMs: Date.now() - startedAt,
+                outcome: 'policy_blocked',
+                note: msg,
+              },
+              activeToken
+            );
+            return;
           }
         }
       }
 
-      const refRegistry = this._sessionRefRegistries.get(policySessionKey);
       const checkStaleRefs = () => {
+        const refRegistry = this._sessionRefRegistries.get(policySessionKey);
         if (!refRegistry || refRegistry.generation === 0) return null;
         for (const item of batchCallItems) {
           const verdict = refRegistry.verifyToolCall(item.toolName, item.args);
@@ -1650,7 +1738,11 @@ export class AuthProxyServer {
           error: {
             code: -32003,
             message: `${preStale.reason} Hint: ${preStale.remediation_hint}`,
-            data: { code: STALE_ELEMENT_REF, remediation_hint: STALE_ELEMENT_REMEDIATION_HINT },
+            data: {
+              code: STALE_ELEMENT_REF,
+              remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+              ...(preStale.updated_diff ? { updated_diff: preStale.updated_diff } : {}),
+            },
           },
         });
         this._auditLog.record(
@@ -1897,7 +1989,11 @@ export class AuthProxyServer {
               error: {
                 code: -32003,
                 message: `${postStale.reason} Hint: ${postStale.remediation_hint}`,
-                data: { code: STALE_ELEMENT_REF, remediation_hint: STALE_ELEMENT_REMEDIATION_HINT },
+                data: {
+                  code: STALE_ELEMENT_REF,
+                  remediation_hint: STALE_ELEMENT_REMEDIATION_HINT,
+                  ...(postStale.updated_diff ? { updated_diff: postStale.updated_diff } : {}),
+                },
               },
             });
             this._auditLog.record(
@@ -1968,6 +2064,17 @@ export class AuthProxyServer {
           }
           if (typeof args.tab_id === 'string' || typeof args.tab_id === 'number') {
             requestTabId = args.tab_id;
+          }
+          // Translate monotonic `el-<N>` element refs back to Playwright's underlying raw ref before forwarding.
+          const rawTranslateSid = req.headers['mcp-session-id'];
+          const translateBaseKey =
+            (Array.isArray(rawTranslateSid) ? rawTranslateSid[0] : rawTranslateSid) ||
+            this._deriveInitCacheKey(req, clientIp);
+          const translateReg = this._sessionRefRegistries.get(
+            this._scopeSessionKey(translateBaseKey, requestSessionId)
+          );
+          if (translateReg && rpcInfo.toolName && translateReg.translateToolCallRefs(rpcInfo.toolName, args)) {
+            stripped = true;
           }
           if (stripped) {
             bodyText = JSON.stringify(rpcObj);
@@ -2053,7 +2160,29 @@ export class AuthProxyServer {
 
     const rawClientSession = req.headers['mcp-session-id'];
     const clientSessionId = Array.isArray(rawClientSession) ? rawClientSession[0] : (rawClientSession ?? null);
-    const mappedSessionId = clientSessionId ? (this._sessionMap.get(clientSessionId) ?? clientSessionId) : null;
+    const sessionRouteKey = clientSessionId ? this._scopeSessionKey(clientSessionId, requestSessionId) : null;
+    let mappedSessionId = sessionRouteKey
+      ? (this._sessionMap.get(sessionRouteKey) ?? (requestSessionId === DEFAULT_SESSION_ID ? clientSessionId : null))
+      : null;
+    if (
+      requestSessionId !== DEFAULT_SESSION_ID &&
+      sessionRouteKey &&
+      !mappedSessionId &&
+      parsed.endpoint === 'mcp' &&
+      httpMethod === 'POST'
+    ) {
+      const isolatedUpstream = await this._reinitializeUpstreamSession(
+        clientSessionId,
+        undefined,
+        this._deriveInitCacheKey(req, clientIp)
+      );
+      if (isolatedUpstream) {
+        this._setSessionMapping(sessionRouteKey, isolatedUpstream);
+        mappedSessionId = isolatedUpstream;
+      } else {
+        mappedSessionId = clientSessionId ? (this._sessionMap.get(clientSessionId) ?? clientSessionId) : null;
+      }
+    }
 
     const legacySseSessionId =
       parsed.endpoint === 'messages' && parsed.search
@@ -3482,7 +3611,18 @@ export class AuthProxyServer {
       ),
     }));
     const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
-    const recentTraces = this._browserAgent?.getRecentTraces?.() ?? [];
+    const recentTraces = (this._browserAgent?.getRecentTraces?.() ?? []).map((trace) => ({
+      ...trace,
+      steps: Array.isArray(trace.steps)
+        ? trace.steps.map((step) => ({
+            ...step,
+            arguments:
+              step.arguments && typeof step.arguments === 'object'
+                ? /** @type {Record<string, unknown>} */ (redactFormInputArgs(step.tool, step.arguments))
+                : step.arguments,
+          }))
+        : [],
+    }));
     const sessions = this._sessionRegistry.listSessions();
 
     const statePayload = {
@@ -4161,12 +4301,19 @@ export class AuthProxyServer {
     }
 
     try {
+      const synthNonceKey = this._scopeSessionKey(
+        clientSessionId || this._deriveInitCacheKey(req, clientIp),
+        DEFAULT_SESSION_ID
+      );
       const runCtx = {
         args: toolArgs,
         clientIp,
         activeToken,
         upstreamCall,
         signal: abortController.signal,
+        sessionNonce: this._getOrCreateSessionNonce(synthNonceKey),
+        snapshotCache: this._snapshotBaselineCache,
+        snapshotCacheKey: SnapshotBaselineCache.buildKey(synthNonceKey, '0'),
         onProgress: (
           /** @type {{ step: number, maxSteps: number, message: string }} */ { step, maxSteps, message }
         ) => {

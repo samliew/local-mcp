@@ -12,7 +12,9 @@ import { isVisionCapableModel } from '../shared/llm-providers.js';
 import { resolveTaskAgentSettings } from '../shared/settings-store.js';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
+  computePostActionSnapshotDiff,
   filterSnapshotToViewport,
+  initSnapshotHasher,
   inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
   stripHiddenTextFromHtml,
@@ -746,6 +748,12 @@ export const BROWSER_SCROLL_CAPTURE_TOOL = {
         enum: ['off', 'default', 'careful'],
         description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
       },
+      diff_mode: {
+        type: 'string',
+        enum: ['auto', 'full', 'diff'],
+        description:
+          'Post-action snapshot diff mode: "auto" (default incremental diff), "diff" (forced delta), or "full".',
+      },
     },
     additionalProperties: false,
   },
@@ -936,6 +944,9 @@ export const BROWSER_APP_SET_READ_ONLY_TOOL = {
  * @property {AbortSignal} [signal]
  * @property {(info: { step: number, maxSteps: number, message: string }) => void} [onProgress]
  * @property {boolean} [forceReadOnly]
+ * @property {string} [sessionNonce]
+ * @property {import('./mcp-transform.js').SnapshotBaselineCache} [snapshotCache]
+ * @property {string} [snapshotCacheKey]
  */
 
 /**
@@ -1224,6 +1235,8 @@ export class BrowserTaskAgent {
    *   dnsLookupFn?: import('./policy-engine.js').DnsLookupFn,
    *   getBlockedRequestStats?: () => import('./egress-proxy.js').EgressBlockedStats,
    *   getHeadlessCdpEndpoint?: () => string | null,
+   *   withTextMode?: <T>(fn: () => Promise<T>) => Promise<T>,
+   *   executeHeadlessCdpExtract?: (opts: { url?: string | null, expression: string, timeoutMs?: number }) => Promise<string>,
    *   isPaused: () => boolean,
    * }} options
    */
@@ -1252,6 +1265,8 @@ export class BrowserTaskAgent {
       }));
     this._isPaused = options.isPaused;
     this._getHeadlessCdpEndpoint = options.getHeadlessCdpEndpoint ?? (() => null);
+    this._withTextMode = options.withTextMode ?? (async (fn) => fn());
+    this._executeHeadlessCdpExtract = options.executeHeadlessCdpExtract ?? null;
     this._nextRpcId = 9000;
     /** @type {{ expiresAt: number, tools: import('../shared/llm-providers.js').LlmToolSpec[] } | null} */
     this._toolsCache = null;
@@ -2834,7 +2849,55 @@ export class BrowserTaskAgent {
       };
     }
 
-    if (url) {
+    return this._withTextMode(() =>
+      this._runExtractBody(ctx, {
+        url,
+        waitForSelector,
+        selectors,
+        includeLinks,
+        includeTables,
+        includeMeta,
+        format,
+        engine,
+        maxDepth,
+        maxTextChars,
+      })
+    );
+  }
+
+  /**
+   * Internal `browser_extract` body executed inside `withTextMode`.
+   *
+   * @param {AgentRunContext} ctx
+   * @param {{
+   *   url: string | null,
+   *   waitForSelector: string | null,
+   *   selectors: Record<string, string>,
+   *   includeLinks: boolean,
+   *   includeTables: boolean,
+   *   includeMeta: boolean,
+   *   format: 'json' | 'reader' | 'markdown',
+   *   engine: 'default' | 'cdp-headless',
+   *   maxDepth: number,
+   *   maxTextChars: number,
+   * }} opts
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async _runExtractBody(ctx, opts) {
+    const {
+      url,
+      waitForSelector,
+      selectors,
+      includeLinks,
+      includeTables,
+      includeMeta,
+      format,
+      engine,
+      maxDepth,
+      maxTextChars,
+    } = opts;
+
+    if (url && engine !== 'cdp-headless') {
       const navRes = await this._executeGuardedTool({
         toolName: 'browser_navigate',
         rawArgs: { url },
@@ -3131,12 +3194,21 @@ export class BrowserTaskAgent {
     /** @type {Record<string, unknown>} */
     let up;
     try {
-      up = await ctx.upstreamCall({
-        jsonrpc: '2.0',
-        id: this._nextId(),
-        method: 'tools/call',
-        params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
-      });
+      if (engine === 'cdp-headless' && this._executeHeadlessCdpExtract) {
+        const cdpText = await this._executeHeadlessCdpExtract({
+          url,
+          expression: `(${extractorFn})()`,
+          timeoutMs: 20_000,
+        });
+        up = { result: { content: [{ type: 'text', text: cdpText }], isError: false } };
+      } else {
+        up = await ctx.upstreamCall({
+          jsonrpc: '2.0',
+          id: this._nextId(),
+          method: 'tools/call',
+          params: { name: 'browser_evaluate', arguments: { function: extractorFn } },
+        });
+      }
     } catch (err) {
       const evalDurationMs = Date.now() - evalStartedAt;
       const msg = redactSecretsInText(err instanceof Error ? err.message : String(err), {}, ctx.activeToken);
@@ -3184,6 +3256,7 @@ export class BrowserTaskAgent {
       };
     }
     const cleanText = redactSecretsInText(parsed.text, {}, ctx.activeToken);
+    const sessionNonce = ctx.sessionNonce || createSessionNonce();
     if (format === 'reader' || format === 'markdown') {
       /** @type {{ url?: string, title?: string, meta?: Record<string, string>, html?: string, traversedRoots?: number } | null} */
       let extractedObj = null;
@@ -3199,26 +3272,29 @@ export class BrowserTaskAgent {
         }
       }
       if (extractedObj && typeof extractedObj.html === 'string') {
-        const converted = await convertHtmlForExtract(
-          extractedObj.html,
-          typeof extractedObj.url === 'string' ? extractedObj.url : url || '',
-          format,
-          maxTextChars,
-          { stripHiddenText }
-        );
+        const pageUrlStr = typeof extractedObj.url === 'string' && extractedObj.url ? extractedObj.url : url || '';
+        const converted = await convertHtmlForExtract(extractedObj.html, pageUrlStr, format, maxTextChars, {
+          stripHiddenText,
+        });
         const safeContent = redactSecretsInText(converted.content, {}, ctx.activeToken);
+        const wrappedContent = wrapUntrustedContent(safeContent, {
+          source: 'browser_extract',
+          nonce: sessionNonce,
+          url: pageUrlStr || undefined,
+        });
         const structured = {
           kind: 'extract',
           format,
+          engine,
           status: 'completed',
-          url: extractedObj.url || url || '',
+          url: pageUrlStr,
           title: converted.title || extractedObj.title || '',
           byline: converted.byline ?? null,
           excerpt: converted.excerpt ?? null,
           ...(extractedObj.meta ? { meta: extractedObj.meta } : {}),
           traversedRoots: extractedObj.traversedRoots ?? 1,
           truncated: converted.truncated,
-          content: safeContent,
+          content: wrappedContent,
         };
         return {
           isError: false,
@@ -3227,10 +3303,15 @@ export class BrowserTaskAgent {
         };
       }
     }
+    const wrappedText = wrapUntrustedContent(cleanText, {
+      source: 'browser_extract',
+      nonce: sessionNonce,
+      url: url || undefined,
+    });
     return {
       isError: false,
-      content: [{ type: 'text', text: cleanText }],
-      structuredContent: { kind: 'extract', format, status: 'completed', summary: cleanText.slice(0, 500) },
+      content: [{ type: 'text', text: wrappedText }],
+      structuredContent: { kind: 'extract', format, engine, status: 'completed', summary: cleanText.slice(0, 500) },
     };
   }
 
@@ -3242,6 +3323,16 @@ export class BrowserTaskAgent {
    * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
    */
   async runReadArticle(ctx) {
+    return this._withTextMode(() => this._runReadArticleBody(ctx));
+  }
+
+  /**
+   * Internal `browser_read_article` body executed inside `withTextMode`.
+   *
+   * @param {AgentRunContext} ctx
+   * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
+   */
+  async _runReadArticleBody(ctx) {
     const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
     const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
     const format = args.format === 'text' ? 'text' : 'markdown';
@@ -3372,7 +3463,7 @@ export class BrowserTaskAgent {
       { format, maxChars, stripHiddenText }
     );
     const safeContent = redactSecretsInText(article.content, {}, ctx.activeToken);
-    const nonce = createSessionNonce();
+    const nonce = ctx.sessionNonce || createSessionNonce();
     const wrappedContent = wrapUntrustedContent(safeContent, {
       source: 'browser_read_article',
       nonce,
@@ -3653,6 +3744,25 @@ export class BrowserTaskAgent {
       }
     }
 
+    let snapshotOutput = snapRes ? compactAriaSnapshot(snapRes.text, 12_000) : undefined;
+    const requestedDiffMode =
+      args.diff_mode === 'auto' || args.diff_mode === 'full' || args.diff_mode === 'diff' ? args.diff_mode : undefined;
+    if (snapshotOutput && ctx.snapshotCache && ctx.snapshotCacheKey) {
+      await initSnapshotHasher();
+      const diffRes = computePostActionSnapshotDiff(snapshotOutput, {
+        toolName: 'browser_scroll_capture',
+        diffMode: requestedDiffMode,
+        cache: ctx.snapshotCache,
+        cacheKey: ctx.snapshotCacheKey,
+      });
+      if (diffRes.mode === 'diff' || diffRes.mode === 'unchanged') {
+        this._telemetry?.recordSnapshotDiff(diffRes.charsSaved);
+        snapshotOutput = diffRes.text;
+      } else if (diffRes.mode === 'full' && requestedDiffMode !== 'full') {
+        this._telemetry?.recordSnapshotDiffMiss();
+      }
+    }
+
     const payload = redactSecretsInValue(
       {
         status: scrollStatus,
@@ -3660,7 +3770,7 @@ export class BrowserTaskAgent {
         fullPage,
         ...(frameHash ? { frameHash } : {}),
         ...(skippedDuplicateFrame ? { skippedDuplicateFrame: true } : {}),
-        ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
+        ...(snapshotOutput !== undefined ? { snapshot: snapshotOutput } : {}),
       },
       {},
       ctx.activeToken

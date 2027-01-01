@@ -454,5 +454,26 @@ describe('PolicyEngine', () => {
     );
     assert.equal(extractCred.action, 'block');
     assert.equal(String(extractCred.reason).includes('secret'), false);
+
+    const uploadBlocked = evaluateToolCallPolicy(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'browser_file_upload', arguments: { paths: ['/etc/passwd'] } },
+      }),
+      { ...defaultPolicy, capabilities: { upload: true }, uploadAllowlistDirs: ['/tmp/allowed-uploads'] }
+    );
+    assert.equal(uploadBlocked.action, 'block');
+    assert.equal(uploadBlocked.errorCode, 'POLICY_UPLOAD_PATH_DENIED');
+
+    const snakeWaitOracle = checkSelectorOraclePolicy('browser_wait_for', {
+      wait_for_selector: 'input[type="password"][value^="a"]',
+    });
+    assert.equal(snakeWaitOracle?.code, 'POLICY_BLOCKED_SELECTOR_ORACLE');
+    const bareBatchOracle = checkSelectorOraclePolicy('browser_batch_steps', {
+      steps: [{ action: 'click', arguments: { selector: 'input[type="password"][value^="a"]' } }],
+    });
+    assert.equal(bareBatchOracle?.code, 'POLICY_BLOCKED_SELECTOR_ORACLE');
   });
 });

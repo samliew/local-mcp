@@ -10,6 +10,7 @@ import zlib from 'node:zlib';
 import { McpServiceBase, negotiateProtocolVersion } from './mcp-service-base.js';
 import { paginate } from './cursor.js';
 import { normalizeCallerFlags } from './remote-exposure.js';
+import { buildUntrustedTrustNotice } from './untrusted-content.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -719,6 +720,17 @@ export class UnifiedMcpGateway extends McpServiceBase {
     this._sessionEnabledTools = new Map();
     /** @type {Map<string, { expiresAt: number, value: Awaited<ReturnType<UnifiedMcpGateway['_collectPrompts']>> }>} */
     this._promptsCache = new Map();
+  }
+
+  /**
+   * Returns per-session untrusted-content boundary instructions for unified `/mcp` clients.
+   *
+   * @override
+   * @param {string} [sessionKey]
+   * @returns {string}
+   */
+  _getServerInstructions(sessionKey) {
+    return buildUntrustedTrustNotice(this._getOrCreateSessionNonce(sessionKey));
   }
 
   /**
