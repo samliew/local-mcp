@@ -461,6 +461,7 @@ function renderDesktopWidgetsScript(opts) {
  *   services: import('../shared/service-plugin.js').ServiceHealthStatus[],
  *   readOnly: boolean,
  *   globalReadOnly?: boolean,
+ *   advancedMode?: boolean,
  *   allowScreenCapture: boolean,
  *   enableOpenApi?: boolean,
  *   allowClipboardWrite: boolean,
@@ -485,6 +486,7 @@ function renderDesktopWidgetsScript(opts) {
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: {
  *     dashboardSetupDismissed?: boolean,
+ *     dashboardAdvancedMode?: boolean,
  *     dashboardSetupDismissedPages?: Record<string, boolean>,
  *     dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
  *     dashboardCollapsedSections?: Record<string, boolean>,

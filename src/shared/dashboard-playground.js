@@ -534,6 +534,8 @@ export function renderPlaygroundParts(tools) {
  *   services: import('./service-plugin.js').ServiceHealthStatus[],
  *   tools: Array<{ service: string, name: string, description: string, inputSchema: Record<string, unknown> }>,
  *   proxy?: { paused?: boolean },
+ *   advancedMode?: boolean,
+ *   settings?: { dashboardAdvancedMode?: boolean },
  * }} state
  * @returns {string}
  */

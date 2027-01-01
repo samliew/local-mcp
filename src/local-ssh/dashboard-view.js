@@ -353,7 +353,7 @@ export function renderSshDashboardHtml(state) {
       </details>
     </div>
 
-    <div id="sec-ssh-batch" class="card section">
+    <div id="sec-ssh-batch" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-ssh-batch"${sectionOpenAttr(collapsed, 'sec-ssh-batch')}>
         <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>Multi-Host Command Runner</span></summary>
         <div class="sec-body">

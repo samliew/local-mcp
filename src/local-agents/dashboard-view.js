@@ -112,7 +112,7 @@ export function renderAgentsDashboardView(state) {
       </details>
     </div>
 
-    <div class="card section" id="sec-agents-tools">
+    <div class="card section" id="sec-agents-tools" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-agents-tools"${secOpen('sec-agents-tools')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Tool Access</span>

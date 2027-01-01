@@ -25,6 +25,7 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  *     notifyEnabled?: boolean,
  *     trayEnabled?: boolean,
  *     autoOpenDashboard?: boolean,
+ *     dashboardAdvancedMode?: boolean,
  *     dashboardLanEnabled?: boolean,
  *     dashboardLanAllowlist?: string,
  *     auditRetentionDays?: number,

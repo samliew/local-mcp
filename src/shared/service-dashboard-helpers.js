@@ -163,9 +163,11 @@ export function renderTopToolsHtml(topTools) {
  * Renders the standardised Extra Tools Overview card as a compact table without an "Injected" label.
  *
  * @param {Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }> | undefined} extraTools
+ * @param {{ advancedOnly?: boolean }} [options]
  * @returns {string}
  */
-export function renderExtraToolsCardHtml(extraTools) {
+export function renderExtraToolsCardHtml(extraTools, options = {}) {
+  const advAttr = options && options.advancedOnly === false ? '' : ' data-advanced-only="true"';
   const items = (Array.isArray(extraTools) ? extraTools : []).filter((t) => {
     const cat = String(t?.category || '');
     return cat !== 'app' && cat !== 'operator';
@@ -191,7 +193,7 @@ export function renderExtraToolsCardHtml(extraTools) {
     })
     .join('\n');
 
-  return `<div class="card overview-card">
+  return `<div class="card overview-card"${advAttr}>
               <h2>Extra Tools</h2>
               ${renderTableWrapHtml({
                 label: 'Extra Tools',
@@ -332,6 +334,7 @@ export function renderSetupSection(opts) {
  *   latencySub?: { id?: string, text: string },
  *   metrics: Array<{ label: string, value: string | number, id?: string, sub?: { id?: string, text: string } }>,
  *   topTools?: Array<{ tool: string, count: number }>,
+ *   advancedOnly?: boolean,
  * }} opts
  * @returns {string}
  */
@@ -356,8 +359,9 @@ export function renderTelemetrySection(opts) {
   const totalRequestsIdAttr = opts.totalRequestsId ? ` id="${escapeHtml(opts.totalRequestsId)}"` : '';
   const latencyIdAttr = opts.latencyId ? ` id="${escapeHtml(opts.latencyId)}"` : '';
   const topToolsIdAttr = opts.topToolsId ? ` id="${escapeHtml(opts.topToolsId)}"` : '';
+  const advAttr = opts.advancedOnly === false ? '' : ' data-advanced-only="true"';
 
-  return `<div id="${containerId}" class="card section">
+  return `<div id="${containerId}" class="card section"${advAttr}>
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Telemetry</span>
@@ -513,7 +517,7 @@ export function renderOpenApiToggleHtml(opts) {
  * @param {boolean} readOnly
  * @param {string[]} [blockedTools]
  * @param {Array<{ key: string, label: string }>} [groups]
- * @param {{ globalReadOnly?: boolean, blockedReasons?: Record<string, string>, descriptions?: Record<string, string> }} [options]
+ * @param {{ globalReadOnly?: boolean, blockedReasons?: Record<string, string>, descriptions?: Record<string, string>, advancedOnly?: boolean }} [options]
  * @returns {string}
  */
 export function renderToolTogglesHtml(
@@ -595,7 +599,8 @@ export function renderToolTogglesHtml(
     .filter(Boolean)
     .join('\n');
 
-  return `<div class="mt-12">
+  const advAttr = opts.advancedOnly === false ? '' : ' data-advanced-only="true"';
+  return `<div class="mt-12"${advAttr}>
     <div class="subpanel-title">Per-Tool Access</div>
     <div class="field-desc">Turn individual tools on or off without restarting the service.</div>
     ${groupsHtml}
@@ -615,6 +620,7 @@ export function renderToolTogglesHtml(
  *   tbodyId?: string,
  *   clearBtnId?: string,
  *   omitDataScript?: boolean,
+ *   advancedOnly?: boolean,
  * }} opts
  * @returns {string}
  */
@@ -629,7 +635,9 @@ export function renderAuditSection(opts) {
     ? ''
     : `\n            <script type="application/json" id="${idPrefix}-audit-data">${JSON.stringify(opts.auditEntries ?? []).replace(/</g, '\\u003c')}</script>`;
 
-  return `<div id="${escapeHtml(opts.sectionId)}" class="card section">
+  const advAttr = opts.advancedOnly === false ? '' : ' data-advanced-only="true"';
+
+  return `<div id="${escapeHtml(opts.sectionId)}" class="card section"${advAttr}>
       <details class="sec-details" data-section-id="${escapeHtml(opts.sectionId)}"${sectionOpenAttr(opts.collapsedMap, opts.sectionId)}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Audit Log</span>
@@ -977,6 +985,7 @@ export function renderFallbackOrderListsHtml(opts = {}) {
  *   taskAgent?: import('./settings-store.js').TaskAgentSettings,
  *   agentProbe?: import('./llm-providers.js').ProviderProbeSummary | null,
  *   collapsed?: Record<string, boolean>,
+ *   advancedOnly?: boolean,
  * }} opts
  * @returns {string}
  */
@@ -1035,7 +1044,9 @@ export function renderTaskAgentSectionHtml(opts) {
                 </div>`
     : '';
 
-  return `<div id="${secId}" class="card section">
+  const advAttr = opts.advancedOnly === false ? '' : ' data-advanced-only="true"';
+
+  return `<div id="${secId}" class="card section"${advAttr}>
       <details class="sec-details" data-section-id="${secId}"${sectionOpenAttr(opts.collapsed, secId)}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>${escapeHtml(opts.title || 'Task Agent')}</span>

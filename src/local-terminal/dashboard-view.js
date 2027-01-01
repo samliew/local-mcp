@@ -32,6 +32,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
  *   services: import('../shared/service-plugin.js').ServiceHealthStatus[],
  *   sessions: import('./pty-manager.js').TerminalSessionInfo[],
  *   readOnly: boolean,
+ *   advancedMode?: boolean,
  *   globalReadOnly?: boolean,
  *   approvalRequired: boolean,
  *   allowElevated?: boolean,
@@ -50,6 +51,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
  *   audit?: Array<Record<string, unknown>>,
  *   settings?: {
  *     dashboardSetupDismissed?: boolean,
+ *     dashboardAdvancedMode?: boolean,
  *     dashboardSetupDismissedPages?: Record<string, boolean>,
  *     dashboardSetupSteps?: Record<string, 'done' | 'pending' | 'skipped'>,
  *     dashboardCollapsedSections?: Record<string, boolean>,
@@ -320,7 +322,7 @@ export function renderTerminalDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-terminal-presets" class="card section">
+    <div id="sec-terminal-presets" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-terminal-presets"${sectionOpenAttr(collapsed, 'sec-terminal-presets')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Command Presets (${presets.length})</span>

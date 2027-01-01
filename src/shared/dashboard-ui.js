@@ -23,6 +23,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
  * @param {import('./dashboard-shell.js').DashboardNavItem[]} [navItems]
  * @param {{
  *   paused?: boolean,
+ *   advancedMode?: boolean,
  *   hasIssue?: boolean,
  *   setupDismissed?: boolean,
  *   collapsedSections?: Record<string, boolean>,
@@ -37,6 +38,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
  *     approvalEnabled?: boolean,
  *     blockInternalUrls?: boolean,
  *     dashboardSetupDismissed?: boolean,
+ *     dashboardAdvancedMode?: boolean,
  *     dashboardSetupDismissedPages?: Record<string, boolean>,
  *     dashboardCollapsedSections?: Record<string, boolean>,
  *     services?: { browser?: { readOnly?: boolean } },
@@ -471,7 +473,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <div class="field-desc">In extension mode, bypasses the browser extension "Allow" approval prompt.</div>
               </div>
             </div>
-            <details class="sec-details mt-10" data-section-id="sec-browser-engine-controls">
+            <details class="sec-details mt-10" data-section-id="sec-browser-engine-controls" data-advanced-only="true">
               <summary class="section-summary">
                 <span class="summary-left"><span class="chevron">▾</span>Engine, Profile &amp; Session Controls</span>
               </summary>

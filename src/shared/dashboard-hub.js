@@ -120,6 +120,8 @@ function buildReportBugUrl(runtime) {
  *   readme: import('./markdown-renderer.js').RenderedMarkdown,
  *   runtime: DeveloperHubRuntimeInfo,
  *   proxy?: { paused?: boolean },
+ *   advancedMode?: boolean,
+ *   settings?: { dashboardAdvancedMode?: boolean },
  *   update?: Record<string, unknown> | null,
  *   releaseNotesHtml?: string,
  *   updateLog?: { exists: boolean, lines: string[], text: string, logPath: string } | null,

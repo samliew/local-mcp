@@ -319,6 +319,7 @@ function renderDbWidgetsScript(defaults) {
  *   enableOpenApi?: boolean,
  *   disabledTools?: string[],
  *   collapsedSections?: Record<string, boolean>,
+ *   advancedMode?: boolean,
  * }} data
  * @returns {string}
  */

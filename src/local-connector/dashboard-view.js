@@ -1560,7 +1560,7 @@ export function renderConnectorDashboardView(state) {
       ${renderCredentialsProfileModalHtml({ connections })}
     </div>
 
-    <div id="sec-connector-webhooks" class="card section">
+    <div id="sec-connector-webhooks" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-connector-webhooks"${collapsed['sec-connector-webhooks'] === false ? ' open' : ''}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Inbound Webhook Events (${webhookEvents.length})</span>
@@ -1616,7 +1616,7 @@ export function renderConnectorDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-connector-mcp" class="card section">
+    <div id="sec-connector-mcp" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-connector-mcp"${federatedServers.length > 0 ? sectionOpenAttr(collapsed, 'sec-connector-mcp') : collapsed['sec-connector-mcp'] === false ? ' open' : ''}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>External MCP Servers (${federatedServers.length})</span>
@@ -1674,7 +1674,7 @@ export function renderConnectorDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-connector-presets" class="card section">
+    <div id="sec-connector-presets" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-connector-presets"${sectionOpenAttr(collapsed, 'sec-connector-presets')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Built-in Presets (${presets.length})</span>
@@ -2615,6 +2615,6 @@ export function renderConnectorDashboardView(state) {
     bodyHtml,
     scriptHtml: `${scriptHtml}\n${taskAgentScript}\n${widgetsScript}\n${renderConnectorWizardScript()}`,
     paused: Boolean(state.paused),
-    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
+    advancedMode: Boolean(state.advancedMode ?? /** @type {any} */ (state.settings)?.dashboardAdvancedMode),
   });
 }

@@ -33,6 +33,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
  *   snapshots: import('./snapshot-store.js').FileSnapshotRecord[],
  *   presets: import('./tools/preset-shell-tools.js').CommandPreset[],
  *   readOnly: boolean,
+ *   advancedMode?: boolean,
  *   globalReadOnly?: boolean,
  *   isSameMachine?: boolean, isLoopback?: boolean,
  *   secretGuardEnabled?: boolean,
@@ -45,7 +46,8 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
  *   extraTools?: Array<{ name: string, title?: string, category?: string, active?: boolean, injected?: boolean, reason?: string }>,
  *   jobs?: Array<{ id: string, command: string, cwd: string, status: string, startedAt?: string }>,
  *   audit?: Array<Record<string, unknown>>,
- *   settings?: { dashboardSetupDismissed?: boolean, dashboardSetupDismissedPages?: Record<string, boolean>, dashboardCollapsedSections?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> },
+ *   settings?: { dashboardSetupDismissed?: boolean,
+ *     dashboardAdvancedMode?: boolean, dashboardSetupDismissedPages?: Record<string, boolean>, dashboardCollapsedSections?: Record<string, boolean>, dashboardSetupSteps?: Record<string, 'pending' | 'done' | 'skipped'> },
  *   telemetry?: {
  *     totalRequests?: number,
  *     filesRead?: number,
@@ -421,7 +423,7 @@ export function renderFolderDashboardView(state) {
     </div>
 
 
-    <div id="sec-folder-search-index" class="card section">
+    <div id="sec-folder-search-index" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-folder-search-index"${secOpen('sec-folder-search-index')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Search Index (Hybrid Keyword &amp; Semantic)</span>
@@ -513,7 +515,7 @@ export function renderFolderDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-folder-presets" class="card section">
+    <div id="sec-folder-presets" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-folder-presets"${secOpen('sec-folder-presets')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Command Presets (${state.presets.length})</span>
@@ -532,7 +534,7 @@ export function renderFolderDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-folder-jobs" class="card section">
+    <div id="sec-folder-jobs" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-folder-jobs"${secOpen('sec-folder-jobs')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Background Jobs (${jobs.length})</span>
@@ -543,7 +545,7 @@ export function renderFolderDashboardView(state) {
       </details>
     </div>
 
-    <div id="sec-folder-snapshots" class="card section">
+    <div id="sec-folder-snapshots" class="card section" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-folder-snapshots"${secOpen('sec-folder-snapshots')}>
         <summary class="section-summary">
           <span class="summary-left"><span class="chevron">▾</span>Modified Files</span>

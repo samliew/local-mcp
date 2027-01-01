@@ -424,6 +424,8 @@ export function renderApiDocsParts() {
  * @param {{
  *   services: import('./service-plugin.js').ServiceHealthStatus[],
  *   proxy?: { paused?: boolean },
+ *   advancedMode?: boolean,
+ *   settings?: { dashboardAdvancedMode?: boolean },
  * }} state
  * @returns {string}
  */
