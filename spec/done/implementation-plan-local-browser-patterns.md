@@ -1,6 +1,6 @@
 # Implementation Plan: High-Leverage Local Browser Patterns
 
-**Status:** Planned  
+**Status:** Completed  
 **Target repository:** `samliew/local-mcp` (`@samliew/local-mcp`, Node.js `>=22.13.0`, ESM, `// @ts-check` + JSDoc, MIT licence)  
 **Primary scope:** `src/local-browser/`, `src/shared/`, `src/local-folder/` (`fetch_url`), `src/local-automation/`, and `/browser` dashboard + Browser Inspector MCP App  
 
@@ -272,8 +272,8 @@
 
 Every wave must pass full verification before merge to `main`:
 
-- [ ] **Canonical unit tests:** Add tests in existing canonical `tests/local-browser/*.test.js` and `tests/shared/*.test.js` files (never `*-branches.test.js` or `*-edge.test.js`; use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`).
-- [ ] **Hardcoded tool-count & schema assertions:** Grep `tests/` for `tools.length`, `listRegisteredTools`, `directTools.length`, and `output-schemas` whenever adding `browser_read_article` (Wave 2.3) or `browser_session_*` (Wave 3.1) tools.
-- [ ] **Invariant checks:** Add pure invariant helpers in `scripts/check-invariants.mjs` (e.g. verifying `untrusted-content` wrapping on browser text outputs and zero cross-service imports) with tests in `tests/shared/check-invariants.test.js`.
-- [ ] **Documentation lockstep:** Update `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) as each wave lands, keeping `AGENTS.md` under its `5,120 B` doc budget (place structural details in `spec/architecture.md` with a 1-line link if needed), and rebuild MCP App HTML bundles (`npm run build`) when modifying `src/local-browser/mcp-app/`.
-- [ ] **Full CI gate:** Run `npm run ci` (`build:check`, `check:invariants`, `eslint .`, `prettier --check .`, `typecheck`, `test:coverage:ci` at `>=80/80/80`) and confirm 4/4 green GitHub Actions matrix jobs (`ubuntu-latest` + `windows-latest` on Node 22 & 24).
+- [x] **Canonical unit tests:** Add tests in existing canonical `tests/local-browser/*.test.js` and `tests/shared/*.test.js` files (never `*-branches.test.js` or `*-edge.test.js`; use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`).
+- [x] **Hardcoded tool-count & schema assertions:** Grep `tests/` for `tools.length`, `listRegisteredTools`, `directTools.length`, and `output-schemas` whenever adding `browser_read_article` (Wave 2.3) or `browser_session_*` (Wave 3.1) tools.
+- [x] **Invariant checks:** Add pure invariant helpers in `scripts/check-invariants.mjs` (e.g. verifying `untrusted-content` wrapping on browser text outputs and zero cross-service imports) with tests in `tests/shared/check-invariants.test.js`.
+- [x] **Documentation lockstep:** Update `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) as each wave lands, keeping `AGENTS.md` under its `5,120 B` doc budget (place structural details in `spec/architecture.md` with a 1-line link if needed), and rebuild MCP App HTML bundles (`npm run build`) when modifying `src/local-browser/mcp-app/`.
+- [x] **Full CI gate:** Run `npm run ci` (`build:check`, `check:invariants`, `eslint .`, `prettier --check .`, `typecheck`, `test:coverage:ci` at `>=80/80/80`) and confirm 4/4 green GitHub Actions matrix jobs (`ubuntu-latest` + `windows-latest` on Node 22 & 24).

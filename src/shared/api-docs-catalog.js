@@ -1594,6 +1594,87 @@ export const API_ENDPOINTS = [
       { code: 501, description: 'Browser storage state management is not enabled.' },
     ],
   },
+  {
+    id: 'browser-traces-get',
+    method: 'GET',
+    path: '/api/browser/traces',
+    category: 'local-browser',
+    summary: 'List recent parameterized browser_run_task traces',
+    description:
+      'Returns the bounded in-memory list of captured `browser_run_task` traces with sensitive values parameterized as `{{param_name}}`.',
+    requestExample: null,
+    responseExample: { count: 0, traces: [] },
+    statusCodes: [
+      { code: 200, description: 'Recent traces returned.' },
+      { code: 501, description: 'Browser trace listing is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-traces-export-recipe-post',
+    method: 'POST',
+    path: '/api/browser/traces/export-recipe',
+    category: 'local-browser',
+    summary: 'Export a captured task trace as a deterministic browser recipe',
+    description:
+      'Converts a captured `browser_run_task` trace into a parameterized `browser_batch_steps` recipe and saves it under `recipes.json` and `browser-recipes/<id>.json`. Loopback-only and blocked in Read-Only Mode.',
+    requestExample: { traceId: 'tr_abc123', name: 'my-recipe', defaultParams: { query: 'docs' } },
+    responseExample: { ok: true, id: 'my-recipe', domain: 'example.com', savedToStore: true, batchSteps: [] },
+    statusCodes: [
+      { code: 200, description: 'Recipe exported.' },
+      { code: 400, description: 'Missing `traceId` or invalid trace.' },
+      { code: 403, description: 'Loopback required or Read-Only Mode active.' },
+      { code: 404, description: 'Trace not found.' },
+      { code: 501, description: 'Browser recipe export is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-traces-export-yaml-post',
+    method: 'POST',
+    path: '/api/browser/traces/export-yaml',
+    category: 'local-browser',
+    summary: 'Export a captured task trace as a Local Automation YAML workflow',
+    description: 'Emits a schema-valid `Local Automation` YAML DAG workflow from a captured `browser_run_task` trace.',
+    requestExample: { traceId: 'tr_abc123', id: 'my-workflow', name: 'My Workflow' },
+    responseExample: { ok: true, workflow: { id: 'my-workflow', steps: [] }, yaml: 'id: my-workflow\n' },
+    statusCodes: [
+      { code: 200, description: 'Automation YAML exported.' },
+      { code: 400, description: 'Missing `traceId` or invalid trace.' },
+      { code: 404, description: 'Trace not found.' },
+      { code: 501, description: 'Browser Automation YAML export is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-sessions-get',
+    method: 'GET',
+    path: '/api/browser/sessions',
+    category: 'local-browser',
+    summary: 'List active explicit browser session handles',
+    description:
+      'Returns active explicit browser sessions (ID, mode, engine, tab count, last active time) including the implicit `default` session.',
+    requestExample: null,
+    responseExample: { count: 1, sessions: [] },
+    statusCodes: [
+      { code: 200, description: 'Active sessions returned.' },
+      { code: 501, description: 'Browser session listing is not enabled.' },
+    ],
+  },
+  {
+    id: 'browser-sessions-close-post',
+    method: 'POST',
+    path: '/api/browser/sessions/close',
+    category: 'local-browser',
+    summary: 'Close a named browser session handle',
+    description:
+      'Closes a non-default explicit browser session and releases its isolated refs, owned tabs, and snapshot baselines. Loopback-only and blocked in Read-Only Mode.',
+    requestExample: { sessionId: 'worker-1' },
+    responseExample: { ok: true, sessionId: 'worker-1', closed: true },
+    statusCodes: [
+      { code: 200, description: 'Session closed.' },
+      { code: 400, description: 'Missing `sessionId` or protected `default` session.' },
+      { code: 403, description: 'Loopback required or Read-Only Mode active.' },
+      { code: 501, description: 'Browser session management is not enabled.' },
+    ],
+  },
 
   // 8. Local Folder
   {

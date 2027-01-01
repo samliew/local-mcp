@@ -114,7 +114,7 @@ function buildLlmsTxt(meta) {
     '',
     '## Services',
     '',
-    '- **Local Browser (`/browser/mcp`)**: Playwright MCP automation with Bridge extension auto-detect, managed Chrome fallback, Read-Only Mode, SSRF/domain guardrails, ApprovalQueue, screenshot optimization, `browser_batch_steps`, and LLM-driven `browser_run_task`.',
+    '- **Local Browser (`/browser/mcp`)**: Playwright MCP automation with Bridge extension auto-detect, managed Chrome fallback, opt-in loopback `headlessCdpEndpoint`, explicit `session_id` handles (`browser_session_{new,list,close}`), Read-Only Mode, granular capability scopes, `<untrusted-page-content>` wrapping + hidden-text stripping, selector oracle guard, opt-in ad/tracker filtering, monotonic refs, incremental DOM diffs, `viewport_only` snapshots, `browser_read_article`, trace-to-recipe/YAML export, SSRF/domain guardrails, ApprovalQueue, screenshot optimization, `browser_batch_steps`, and LLM-driven `browser_run_task`.',
     '- **Local Folder (`/folder/mcp`)**: Scoped multi-mount filesystem, ripgrep search, hybrid BM25 + optional vector semantic search, read-only git tools, code outline tools, `batch_edit`, web fetch to Markdown, preset shell commands, and snapshot rollback.',
     '- **Local Terminal (`/terminal/mcp`)**: Interactive PTY sessions (`node-pty` with `spawn` fallback), batch session reads & command execution (`terminal_read_batch`, `terminal_exec_batch`), Command Presets, Read-Only Mode, and ApprovalQueue.',
     '- **Local Desktop (`/desktop/mcp`)**: Clipboard, screen capture, warm-pooled OCR, `desktop_snapshot`, `window_batch_manage`, and integrated MeshCentral browser Remote Desktop.',

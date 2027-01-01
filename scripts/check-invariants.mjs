@@ -973,6 +973,45 @@ export async function checkInvariants() {
     }
   }
 
+  const untrustedFiles = [];
+  for (const rel of ['src/local-browser/mcp-transform.js', 'src/local-folder/tools/web-tools.js']) {
+    try {
+      untrustedFiles.push({ file: rel, content: await readFile(path.join(ROOT, rel), 'utf8') });
+    } catch {
+      // Ignore missing file during isolated test fixtures
+    }
+  }
+  issues.push(...checkUntrustedContentWiring(untrustedFiles));
+
+  return issues;
+}
+
+/**
+ * Verifies that key untrusted-web-content boundaries import and call `wrapUntrustedContent`.
+ *
+ * @param {Array<{ file: string, content: string }>} files
+ * @returns {Array<{ file: string, line: number, rule: string, message: string, fix: string }>}
+ */
+export function checkUntrustedContentWiring(files) {
+  const requiredFiles = ['src/local-browser/mcp-transform.js', 'src/local-folder/tools/web-tools.js'];
+  const byFile = new Map(files.map((f) => [f.file, f.content]));
+  /** @type {Array<{ file: string, line: number, rule: string, message: string, fix: string }>} */
+  const issues = [];
+  for (const rel of requiredFiles) {
+    const content = byFile.get(rel);
+    if (typeof content !== 'string') continue;
+    const hasImport = /from\s+['"][^'"]*untrusted-content\.js['"]/.test(content);
+    const hasCall = /\b(?:wrapUntrustedContent|wrapBrowserMcpText)\s*\(/.test(content);
+    if (!hasImport || !hasCall) {
+      issues.push({
+        file: rel,
+        line: 1,
+        rule: 'untrusted-content-wrapping-required',
+        message: `${rel} must import from untrusted-content.js and wrap untrusted web output.`,
+        fix: 'Import wrapUntrustedContent from src/shared/untrusted-content.js and wrap page-authored outputs.',
+      });
+    }
+  }
   return issues;
 }
 

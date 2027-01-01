@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import {
   checkActivePlans,
   checkOptionalApprovalGuards,
+  checkUntrustedContentWiring,
   findUnlabeledTables,
   hasStandaloneBtnAndSmClass,
   isEdgeTestFilename,
@@ -108,5 +109,31 @@ describe('check-invariants', () => {
       [2, 5, 8, 11, 14, 17]
     );
     assert.ok(issues.every((i) => i.rule === 'no-optional-approval-guard'));
+  });
+
+  it('checkUntrustedContentWiring flags missing untrusted-content import or call', () => {
+    const okIssues = checkUntrustedContentWiring([
+      {
+        file: 'src/local-browser/mcp-transform.js',
+        content:
+          "import { wrapUntrustedContent } from '../shared/untrusted-content.js';\nwrapUntrustedContent('x', {});",
+      },
+      {
+        file: 'src/local-folder/tools/web-tools.js',
+        content:
+          "import { wrapUntrustedContent } from '../../shared/untrusted-content.js';\nwrapUntrustedContent('x', {});",
+      },
+    ]);
+    assert.equal(okIssues.length, 0);
+
+    const badIssues = checkUntrustedContentWiring([
+      { file: 'src/local-browser/mcp-transform.js', content: 'export const x = 1;' },
+      {
+        file: 'src/local-folder/tools/web-tools.js',
+        content: "import { wrapUntrustedContent } from '../../shared/untrusted-content.js';",
+      },
+    ]);
+    assert.equal(badIssues.length, 2);
+    assert.ok(badIssues.every((i) => i.rule === 'untrusted-content-wrapping-required'));
   });
 });
