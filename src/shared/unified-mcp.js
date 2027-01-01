@@ -666,12 +666,14 @@ async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, time
           return this;
         },
         write(/** @type {Buffer | string} */ chunk) {
+          if (this.destroyed || this.writableEnded) return false;
           if (chunk !== undefined && chunk !== null) {
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
           }
           return true;
         },
         end(/** @type {Buffer | string} */ chunk) {
+          if (this.destroyed || this.writableEnded) return this;
           if (chunk !== undefined && chunk !== null) {
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
           }
@@ -695,6 +697,7 @@ async function callPluginViaHttpBridge(plugin, rpc, authContext, sessionId, time
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             res.destroyed = true;
+            chunks.length = 0;
             resEmitter.emit('close');
             reject(new Error(`Plugin "${plugin.id}" timed out after ${timeoutMs}ms`));
           }, timeoutMs);

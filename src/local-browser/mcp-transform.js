@@ -54,8 +54,24 @@ const SCREENSHOT_MIME_BY_EXT = new Map([
  * @returns {Promise<string | null>}
  */
 const REAL_ROOT_CACHE_TTL_MS = 30_000;
-/** @type {Map<string, { value: string | null, expiresAt: number }>} */
-const realRootCache = new Map();
+/** @type {LRUCache<string, { value: string | null }>} */
+const realRootCache = new LRUCache({
+  max: 128,
+  ttl: REAL_ROOT_CACHE_TTL_MS,
+});
+
+/**
+ * Extracts the page URL from a Playwright ARIA snapshot or compacted snapshot text.
+ * Accepts both bulleted (`- Page URL: https://...`) and unbulleted (`Page URL: https://...`) lines.
+ *
+ * @param {string} snapshotText
+ * @returns {string}
+ */
+export function extractSnapshotPageUrl(snapshotText) {
+  if (typeof snapshotText !== 'string' || !snapshotText) return '';
+  const m = /^\s*(?:-\s*)?Page URL:\s*(\S+)/im.exec(snapshotText);
+  return m?.[1] ? m[1].trim() : '';
+}
 
 /**
  * Resolves and TTL-caches `realpath(path.resolve(root))` for allowed output roots.
@@ -64,7 +80,6 @@ const realRootCache = new Map();
  * @returns {Promise<string[]>}
  */
 async function resolveCachedRealRoots(allowedRoots) {
-  const now = Date.now();
   /** @type {string[]} */
   const realRoots = [];
   await Promise.all(
@@ -72,16 +87,16 @@ async function resolveCachedRealRoots(allowedRoots) {
       if (!root || typeof root !== 'string') return;
       const resolved = path.resolve(root);
       const cached = realRootCache.get(resolved);
-      if (cached && now < cached.expiresAt) {
+      if (cached) {
         if (cached.value) realRoots.push(cached.value);
         return;
       }
       try {
         const rp = await realpath(resolved);
-        realRootCache.set(resolved, { value: rp, expiresAt: now + REAL_ROOT_CACHE_TTL_MS });
+        realRootCache.set(resolved, { value: rp });
         realRoots.push(rp);
       } catch {
-        realRootCache.set(resolved, { value: null, expiresAt: now + 5_000 });
+        realRootCache.set(resolved, { value: null }, { ttl: 5_000 });
       }
     })
   );
@@ -345,8 +360,8 @@ function extractSnapshotSectionsMeta(text, toolName) {
     const hTrim = sec.heading.trim();
     if (/^###\s+page\s*$/i.test(hTrim)) {
       for (const line of sec.lines) {
-        const um = /^\s*-\s*Page URL:\s*(\S+)/i.exec(line);
-        if (um?.[1] && !url) url = um[1].trim();
+        const extractedUrl = !url ? extractSnapshotPageUrl(line) : '';
+        if (extractedUrl) url = extractedUrl;
         const tm = /^\s*-\s*Page Title:\s*(.*)$/i.exec(line);
         if (tm && !title) title = tm[1].trim();
       }

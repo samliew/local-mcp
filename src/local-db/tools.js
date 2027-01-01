@@ -1,5 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -714,12 +715,27 @@ export function createDbTools(deps) {
             throw err;
           }
         } else {
-          const tmpPath = `${resolved.absPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
           try {
-            await fs.writeFile(tmpPath, payload, 'utf8');
+            const existingStat = await fs.lstat(resolved.absPath);
+            if (existingStat.isSymbolicLink()) {
+              throw new Error(`Output path "${resolved.relPath}" must not be a symbolic link.`);
+            }
+          } catch (err) {
+            if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') throw err;
+          }
+          const tmpPath = `${resolved.absPath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+          const oNoFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+          const tmpFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | oNoFollow;
+          let fh;
+          try {
+            fh = await fs.open(tmpPath, tmpFlags, 0o600);
+            await fh.writeFile(payload, 'utf8');
+            await fh.close();
+            fh = undefined;
             await mounts.verifyWithinMount(resolved.absPath, resolved.mount.name);
             await fs.rename(tmpPath, resolved.absPath);
           } catch (err) {
+            if (fh) await fh.close().catch(() => {});
             await fs.rm(tmpPath, { force: true }).catch(() => {});
             throw err;
           }
@@ -1000,18 +1016,32 @@ export function createDbTools(deps) {
         }
         let execConn = conn;
         if (!dryRun) {
-          const previewSql = statements
-            .map((s, i) => `-- [${i + 1}] ${String(s?.sql ?? '').trim()}`)
-            .join('\n')
-            .slice(0, 4000);
+          const PREVIEW_CAP = 4000;
+          const formattedStatements = statements.map((s, i) => `-- [${i + 1}] ${String(s?.sql ?? '').trim()}`);
+          const fullPreviewSql = formattedStatements.join('\n');
+          const isTruncated = fullPreviewSql.length > PREVIEW_CAP;
+          let previewSql = fullPreviewSql;
+          let omittedStatements = 0;
+          if (isTruncated) {
+            let offset = 0;
+            for (const stmtText of formattedStatements) {
+              if (offset >= PREVIEW_CAP) omittedStatements += 1;
+              offset += stmtText.length + 1;
+            }
+            const omittedNote =
+              omittedStatements > 0
+                ? `; ${omittedStatements} statement(s) omitted`
+                : '; final statement partially shown';
+            previewSql = `${fullPreviewSql.slice(0, PREVIEW_CAP)}\n-- [TRUNCATED: showing first ${PREVIEW_CAP} of ${fullPreviewSql.length} chars${omittedNote}]`;
+          }
           onMetric('approvalRequested');
           await requireApprovalAndRevalidate({
             ctx,
             toolName: 'db_transaction',
             summary: `${conn.id}: ${statements.length} statement(s)`,
             opts: {
-              scopeKey: hasDestructive ? undefined : `db:${conn.id}:write`,
-              grantable: !hasDestructive,
+              scopeKey: hasDestructive || isTruncated ? undefined : `db:${conn.id}:write`,
+              grantable: !hasDestructive && !isTruncated,
               preview: {
                 kind: 'sql',
                 title: `SQL Transaction on ${conn.name} (${conn.id})`,
@@ -1022,6 +1052,11 @@ export function createDbTools(deps) {
                   Driver: conn.driver,
                   Statements: String(statements.length),
                   DestructiveDDL: hasDestructive ? 'Yes (always requires explicit approval)' : 'No',
+                  ...(isTruncated
+                    ? {
+                        Truncated: `Yes (showing first ${PREVIEW_CAP} of ${fullPreviewSql.length} chars; explicit approval required)`,
+                      }
+                    : {}),
                 },
               },
             },

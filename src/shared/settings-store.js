@@ -3812,7 +3812,19 @@ export class SettingsStore {
       try {
         await writeFile(tmpFile, snapshot, { encoding: 'utf8', mode: 0o600 });
         await chmod(tmpFile, 0o600).catch(() => {});
-        await rename(tmpFile, this.configFile);
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            await rename(tmpFile, this.configFile);
+            break;
+          } catch (renameErr) {
+            const code = /** @type {NodeJS.ErrnoException} */ (renameErr)?.code;
+            if (attempt < 5 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+              await new Promise((resolve) => setTimeout(resolve, attempt * 25));
+              continue;
+            }
+            throw renameErr;
+          }
+        }
       } catch (err) {
         await unlink(tmpFile).catch(() => {});
         throw err;

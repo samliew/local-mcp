@@ -1246,13 +1246,16 @@ export class LocalConnectorService extends McpServiceBase {
     const rawOwnerId = /** @type {{ connectionId?: unknown }} */ (/** @type {unknown} */ (tool)).connectionId;
     const explicitOwnerId =
       typeof rawOwnerId === 'string' && rawOwnerId ? rawOwnerId : this._projectedMcpToolOwners.get(tool.name);
-    const conns = this._connectionStore.list().filter((c) => c.kind === 'mcp-stdio' || c.kind === 'mcp-http');
     let matched;
     if (explicitOwnerId) {
-      matched = conns.find((c) => c.id === explicitOwnerId);
+      const candidate = this._connectionStore.get(explicitOwnerId);
+      if (candidate && (candidate.kind === 'mcp-stdio' || candidate.kind === 'mcp-http')) {
+        matched = candidate;
+      }
     } else if (this._projectedMcpToolNames.has(tool.name)) {
       return false;
     } else {
+      const conns = this._connectionStore.list().filter((c) => c.kind === 'mcp-stdio' || c.kind === 'mcp-http');
       const sorted = [...conns].sort((a, b) => b.id.length - a.id.length);
       matched = sorted.find(
         (c) => tool.name.startsWith(`mcp_${c.id}_`) || tool.name.startsWith(`mcp_${c.id.replace(/-/g, '_')}_`)

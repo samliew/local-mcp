@@ -1,7 +1,8 @@
 // @ts-check
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
@@ -33,6 +34,51 @@ async function readFileNoFollow(absPath) {
 }
 
 /**
+ * Rejects an existing symbolic link at `targetAbsPath` so archive writes never follow symlinks.
+ *
+ * @param {string} targetAbsPath
+ * @returns {Promise<void>}
+ */
+async function assertOutputNotSymlink(targetAbsPath) {
+  try {
+    const st = await lstat(targetAbsPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Archive output path must not be a symbolic link: ${targetAbsPath}`);
+    }
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+/**
+ * Atomically writes a buffer to `targetAbsPath` via a same-directory temp file opened with
+ * `O_CREAT | O_EXCL | O_NOFOLLOW`, rejecting symlink targets.
+ *
+ * @param {string} targetAbsPath
+ * @param {Buffer} data
+ * @returns {Promise<void>}
+ */
+async function writeFileAtomicNoFollow(targetAbsPath, data) {
+  await assertOutputNotSymlink(targetAbsPath);
+  const tmpPath = `${targetAbsPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW;
+  let fh;
+  try {
+    fh = await open(tmpPath, flags, 0o600);
+    await fh.writeFile(data);
+    await fh.close();
+    fh = undefined;
+    await assertOutputNotSymlink(targetAbsPath);
+    await rename(tmpPath, targetAbsPath);
+  } catch (err) {
+    if (fh) await fh.close().catch(() => {});
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+/**
  * Creates a tar.gz archive reading relative file paths from stdin via `-T -`.
  *
  * @param {string} outAbsPath
@@ -42,6 +88,13 @@ async function readFileNoFollow(absPath) {
  * @returns {Promise<void>}
  */
 async function runTarCreateFromStdin(outAbsPath, rootAbsPath, relPaths, signal) {
+  const safeLines = relPaths.map((p) => {
+    if (/[\r\n\0]/.test(p)) {
+      throw new Error('Archive source path contains disallowed control characters (newline or NUL).');
+    }
+    const normalized = p.replace(/\\/g, '/').replace(/^\.\//, '');
+    return `./${normalized}`;
+  });
   await new Promise((resolve, reject) => {
     const child = spawn('tar', ['-czf', outAbsPath, '-C', rootAbsPath, '-T', '-'], {
       shell: false,
@@ -58,10 +111,6 @@ async function runTarCreateFromStdin(outAbsPath, rootAbsPath, relPaths, signal) 
     child.on('close', (code) => {
       if (code === 0) resolve(undefined);
       else reject(new Error(`tar failed with exit code ${code}: ${stderr.trim()}`));
-    });
-    const safeLines = relPaths.map((p) => {
-      const normalized = p.replace(/\\/g, '/').replace(/^\.\//, '');
-      return `./${normalized}`;
     });
     child.stdin?.end(safeLines.join('\n') + '\n', 'utf8');
   });
@@ -161,6 +210,9 @@ async function collectFilesForArchive(mountRoot, absTarget, sgEnabled, acc) {
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error('Archive source path escapes mounted root.');
   }
+  if (/[\r\n\0]/.test(rel)) {
+    throw new Error('Archive source path contains disallowed control characters (newline or NUL).');
+  }
   if (sgEnabled && rel && checkSecretGuard(rel).blocked) {
     acc.skippedSecrets.push(rel);
     return;
@@ -222,8 +274,12 @@ export function createArchiveTools() {
         if (!rawOutput) throw new Error('output_path is required.');
         const format = args.format === 'tar.gz' || rawOutput.toLowerCase().endsWith('.tar.gz') ? 'tar.gz' : 'zip';
 
-        const rootResolved = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
-        const outResolved = await ctx.mounts.resolvePath({ mount: mountName, path: rawOutput });
+        let rootResolved = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
+        let outResolved = await ctx.mounts.resolvePath({ mount: mountName, path: rawOutput });
+        if (outResolved.mount.readOnly) {
+          throw new Error(`Mount "${outResolved.mount.name}" is read-only. archive_create is blocked.`);
+        }
+        await assertOutputNotSymlink(path.resolve(rootResolved.absPath, rawOutput));
         if (sgEnabled && checkSecretGuard(outResolved.relPath).blocked) {
           throw new Error('Secret Guard blocked archive_create outputPath.');
         }
@@ -246,7 +302,13 @@ export function createArchiveTools() {
           summary: `${mountName}:${outResolved.relPath} (${acc.files.length} files, ${format})`,
           opts: { scopeKey: `archive_create:${mountName}` },
           getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
-          revalidate: () => {
+          revalidate: async () => {
+            rootResolved = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
+            outResolved = await ctx.mounts.resolvePath({ mount: mountName, path: rawOutput });
+            if (outResolved.mount.readOnly) {
+              throw new Error(`Mount "${outResolved.mount.name}" is read-only. archive_create aborted after approval.`);
+            }
+            await assertOutputNotSymlink(path.resolve(rootResolved.absPath, rawOutput));
             const liveSec = ctx.getSecurity();
             if (liveSec.secretGuardEnabled !== false && checkSecretGuard(outResolved.relPath).blocked) {
               throw new Error('Secret Guard blocked archive_create outputPath after approval.');
@@ -261,14 +323,23 @@ export function createArchiveTools() {
             const data = await readFileNoFollow(f.absPath);
             zipEntries.push({ name: f.relPath, data });
           }
-          await writeFile(outResolved.absPath, await buildZipBufferAsync(zipEntries));
+          await writeFileAtomicNoFollow(outResolved.absPath, await buildZipBufferAsync(zipEntries));
         } else {
-          await runTarCreateFromStdin(
-            outResolved.absPath,
-            rootResolved.absPath,
-            acc.files.map((f) => f.relPath),
-            ctx.signal
-          );
+          await assertOutputNotSymlink(outResolved.absPath);
+          const tmpTarPath = `${outResolved.absPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+          try {
+            await runTarCreateFromStdin(
+              tmpTarPath,
+              rootResolved.absPath,
+              acc.files.map((f) => f.relPath),
+              ctx.signal
+            );
+            await assertOutputNotSymlink(outResolved.absPath);
+            await rename(tmpTarPath, outResolved.absPath);
+          } catch (err) {
+            await rm(tmpTarPath, { force: true }).catch(() => {});
+            throw err;
+          }
         }
         const outStat = await stat(outResolved.absPath);
         return {

@@ -981,6 +981,7 @@ export class PlaywrightManager extends EventEmitter {
     this._logs = [];
     this._stopping = false;
     this._startAbortRequested = false;
+    this._stopGeneration = 0;
     this._cleaningUpStartFailure = false;
     this._restartCount = 0;
     /** @type {number[]} */
@@ -1394,23 +1395,6 @@ export class PlaywrightManager extends EventEmitter {
       browserEngine: requestedEngine,
     });
 
-    const currentPolicy = this.options.getPolicy?.() ?? null;
-    if (shouldStartEgressProxy(effectiveBrowserMode, this.options, currentPolicy)) {
-      if (this._egressProxy) {
-        await this._egressProxy.close().catch(() => {});
-        this._egressProxy = null;
-      }
-      this._egressProxy = await startEgressProxy({
-        getPolicy: this.options.getPolicy,
-        adBlockListPath: this.options.adBlockListPath,
-        isTextMode: () => this.isTextModeActive(),
-      });
-      pwArgs.push(`--proxy-server=${this._egressProxy.url}`);
-    } else if (this._egressProxy) {
-      await this._egressProxy.close().catch(() => {});
-      this._egressProxy = null;
-    }
-
     // Wait briefly if a just-stopped local process is releasing the loopback socket on Windows.
     let portBusy = await isLoopbackPortOpen(this.options.port);
     if (portBusy) {
@@ -1437,6 +1421,28 @@ export class PlaywrightManager extends EventEmitter {
     }
     if (this._startAbortRequested) {
       throw new Error('Playwright startup aborted due to stop request.');
+    }
+
+    const currentPolicy = this.options.getPolicy?.() ?? null;
+    if (shouldStartEgressProxy(effectiveBrowserMode, this.options, currentPolicy)) {
+      if (this._egressProxy) {
+        await this._egressProxy.close().catch(() => {});
+        this._egressProxy = null;
+      }
+      const proxy = await startEgressProxy({
+        getPolicy: this.options.getPolicy,
+        adBlockListPath: this.options.adBlockListPath,
+        isTextMode: () => this.isTextModeActive(),
+      });
+      if (this._startAbortRequested) {
+        await proxy.close().catch(() => {});
+        throw new Error('Playwright startup aborted due to stop request.');
+      }
+      this._egressProxy = proxy;
+      pwArgs.push(`--proxy-server=${this._egressProxy.url}`);
+    } else if (this._egressProxy) {
+      await this._egressProxy.close().catch(() => {});
+      this._egressProxy = null;
     }
 
     this._stopping = false;
@@ -1614,6 +1620,7 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   stop() {
+    this._stopGeneration += 1;
     this._startAbortRequested = true;
     this._stopping = true;
     return this._withLock(() => this._stopUnlocked(null, true));
@@ -1745,10 +1752,13 @@ export class PlaywrightManager extends EventEmitter {
    * @returns {Promise<void>}
    */
   restart() {
+    const gen = ++this._stopGeneration;
     return this._withLock(async () => {
+      if (this._stopGeneration !== gen) return;
       this._startAbortRequested = false;
       this._recentCrashes = [];
       await this._stopUnlocked(null, true);
+      if (this._stopGeneration !== gen) return;
       await this._startUnlocked();
     });
   }

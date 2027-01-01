@@ -2574,7 +2574,10 @@ export class LocalBrowserMcpOrchestrator {
 
     await safeStop('trayManager', () => this.trayManager.stopAll());
 
-    if (this._funnelOwned) {
+    const activeTunnelProvider = this.tunnelManager?.provider;
+    const isCloudflareActive =
+      activeTunnelProvider === 'cloudflare-quick' || activeTunnelProvider === 'cloudflare-named';
+    if (this._funnelOwned || isCloudflareActive) {
       this._funnelOwned = false;
       try {
         await this.tunnelManager.disable();

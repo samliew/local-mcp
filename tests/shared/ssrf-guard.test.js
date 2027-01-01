@@ -326,6 +326,11 @@ describe('ssrf-guard branch coverage', () => {
     assert.equal(isLocalHostIp('::1', hostIps), true);
     assert.equal(isLocalHostIp('192.168.1.50', hostIps), true);
     assert.equal(isLocalHostIp('::ffff:192.168.1.50', hostIps), true);
+    assert.equal(isLocalHostIp('64:ff9b::127.0.0.1', hostIps), true);
+    assert.equal(isLocalHostIp('64:ff9b::192.168.1.50', hostIps), true);
+    assert.equal(isLocalHostIp('64:ff9b::93.184.216.34', hostIps), false);
+    assert.equal(isLocalHostIp('2002:7f00:0001::', hostIps), true);
+    assert.equal(isLocalHostIp('2002:5db8:d822::', hostIps), false);
     assert.equal(isLocalHostIp('93.184.216.34', hostIps), false);
   });
 

@@ -299,3 +299,33 @@ test('TunnelHealthMonitor: computeBackoffMs applies jitterRatio and stop() cance
   await recoverPromise;
   assert.equal(monitor.getStatus().state, 'RECOVERING');
 });
+
+test('TunnelHealthMonitor: stop() during in-flight onRecover suppresses spurious FAILED / onFailed on rejection', async () => {
+  let failedCalls = 0;
+  /** @type {(err: Error) => void} */
+  let rejectRecover = () => {};
+  const monitor = new TunnelHealthMonitor({
+    intervalMs: 60_000,
+    maxConsecutiveFailures: 1,
+    backoffScheduleMs: [0],
+    jitterRatio: 0,
+    getProbeUrl: () => null,
+    onRecover: () =>
+      new Promise((_, reject) => {
+        rejectRecover = reject;
+      }),
+    onFailed: () => {
+      failedCalls += 1;
+    },
+  });
+
+  monitor.start();
+  monitor.resetHealthy();
+  const recoverPromise = monitor.checkOnce();
+  await new Promise((r) => setTimeout(r, 10));
+  monitor.stop();
+  rejectRecover(new Error('disabled mid-recovery'));
+  await recoverPromise;
+  assert.equal(failedCalls, 0);
+  assert.notEqual(monitor.getStatus().state, 'FAILED');
+});

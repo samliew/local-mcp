@@ -148,6 +148,7 @@ const ORAMA_SCHEMA = /** @type {const} */ ({
  * @property {{ ids: string[], matrix: Float32Array, dims: number } | null} [_packedMatrix]
  * @property {boolean} [_packedDirty]
  * @property {Map<string, number>} fileMtimes
+ * @property {Map<string, number>} fileContentBytes
  * @property {Map<string, Float32Array>} vectors
  * @property {number} vectorDims
  * @property {string} embeddingsMode
@@ -783,6 +784,7 @@ export class MountSemanticIndex {
       _packedMatrix: null,
       _packedDirty: true,
       fileMtimes: new Map(),
+      fileContentBytes: new Map(),
       vectors: new Map(),
       vectorDims: 0,
       embeddingsMode: settings.embeddingsMode,
@@ -1168,13 +1170,27 @@ export class MountSemanticIndex {
     } catch {
       /* ignore */
     }
+    let fallbackBytes = 0;
     for (const id of oldIds) {
+      const existingDoc = state.docById.get(id);
+      if (existingDoc && typeof existingDoc.content === 'string') {
+        fallbackBytes += Buffer.byteLength(existingDoc.content, 'utf8');
+      }
       state.vectors.delete(id);
       state.docById.delete(id);
       state._packedDirty = true;
     }
+    const recordedBytes = state.fileContentBytes.get(relPath);
+    const removedBytes = typeof recordedBytes === 'number' ? recordedBytes : fallbackBytes;
+    if (removedBytes > 0) {
+      state.totalContentBytes = Math.max(0, state.totalContentBytes - removedBytes);
+      if (state.overflowed && state.totalContentBytes < this._maxIndexBytes) {
+        state.overflowed = false;
+      }
+    }
     state.fileChunkIds.delete(relPath);
     state.fileMtimes.delete(relPath);
+    state.fileContentBytes.delete(relPath);
   }
 
   /**
@@ -1251,6 +1267,7 @@ export class MountSemanticIndex {
       chunks.map((c) => c.id)
     );
     state.fileMtimes.set(relPath, stat.mtimeMs);
+    state.fileContentBytes.set(relPath, addedBytes);
     state.totalContentBytes += addedBytes;
 
     // Optional vector embedding generation (capped at maxEmbeddedChunks)
@@ -1356,6 +1373,7 @@ export class MountSemanticIndex {
       lastUpdatedAt: state.lastUpdatedAt,
       fileChunkIds: Array.from(state.fileChunkIds.entries()),
       fileMtimes: Array.from(state.fileMtimes.entries()),
+      fileContentBytes: Array.from(state.fileContentBytes.entries()),
       orama: rawOrama,
     };
     const gzPath = path.join(this._cacheDir, `${state.mountHash}.json.gz`);
@@ -1447,6 +1465,7 @@ export class MountSemanticIndex {
       _packedMatrix: null,
       _packedDirty: true,
       fileMtimes: new Map(Array.isArray(parsed.fileMtimes) ? parsed.fileMtimes : []),
+      fileContentBytes: new Map(Array.isArray(parsed.fileContentBytes) ? parsed.fileContentBytes : []),
       vectors,
       vectorDims,
       embeddingsMode: settings.embeddingsMode,

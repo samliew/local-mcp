@@ -10,6 +10,7 @@ import {
   ALLOWED_IMAGE_MIME_TYPES,
   computePostActionSnapshotDiff,
   DEFAULT_ALLOWED_OUTPUT_ROOTS,
+  extractSnapshotPageUrl,
   filterSnapshotToViewport,
   filterTabsForOwnership,
   inlineSavedSnapshotsInText,
@@ -957,5 +958,14 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     const callText = JSON.parse(callTx.text).result.content[0].text;
     assert.match(callText, /viewport_only: omitted/);
     assert.ok(callText.length < longLines.length * 0.65);
+  });
+
+  it('extractSnapshotPageUrl matches both bulleted and unbulleted Page URL headers', () => {
+    assert.equal(
+      extractSnapshotPageUrl('### Page\n- Page URL: https://example.com/a?x=1\n- Page Title: A'),
+      'https://example.com/a?x=1'
+    );
+    assert.equal(extractSnapshotPageUrl('Page URL: https://example.com/b\nPage Title: B'), 'https://example.com/b');
+    assert.equal(extractSnapshotPageUrl('No url header here'), '');
   });
 });

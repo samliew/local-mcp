@@ -145,4 +145,35 @@ describe('local-folder archive-tools', () => {
     const ctx = makeArchiveContext(dir);
     await assert.rejects(() => archiveList.handler({ mount: 'ws', archive_path: 'link.zip' }, ctx), /symlink/i);
   });
+
+  it('blocks archive_create on read-only mounts and symlink output targets', async (t) => {
+    const dir = await createTempDir('lmcp-archive-ro-', t);
+    await writeFile(path.join(dir, 'hello.txt'), 'hello', 'utf8');
+
+    const baseCtx = makeArchiveContext(dir);
+    const roCtx = {
+      ...baseCtx,
+      mounts: {
+        resolvePath: async (/** @type {any} */ opts) => {
+          const r = await baseCtx.mounts.resolvePath(opts);
+          return { ...r, mount: { ...r.mount, readOnly: true } };
+        },
+      },
+    };
+    await assert.rejects(
+      () => archiveCreate.handler({ mount: 'ws', paths: ['hello.txt'], output_path: 'out.zip' }, roCtx),
+      /read-only/i
+    );
+
+    if (process.platform !== 'win32') {
+      const outside = path.join(dir, 'outside-target.zip');
+      const linkOut = path.join(dir, 'out-link.zip');
+      await writeFile(outside, 'keep', 'utf8');
+      await symlink(outside, linkOut);
+      await assert.rejects(
+        () => archiveCreate.handler({ mount: 'ws', paths: ['hello.txt'], output_path: 'out-link.zip' }, baseCtx),
+        /symlink|symbolic link/i
+      );
+    }
+  });
 });

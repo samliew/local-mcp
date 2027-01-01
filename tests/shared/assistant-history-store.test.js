@@ -61,4 +61,19 @@ describe('AssistantHistoryStore', () => {
     await store.clear();
     assert.equal(store.getEntries().length, 0);
   });
+
+  it('recovers _writeQueue after a transient persistence failure', async () => {
+    const dir = await createTempDir('lmcp-asst-recover-');
+    const store = new AssistantHistoryStore(dir, { maxEntries: 10, maxBytes: 8192 });
+    const origDir = /** @type {any} */ (store)._dataDir;
+    const origFile = /** @type {any} */ (store)._filePath;
+    // Force a single transient failure by pointing _filePath at a non-existent nested dir under a file.
+    /** @type {any} */ (store)._filePath = `${dir}/nonexistent-subdir/history.json`;
+    await assert.rejects(() => store.append({ role: 'user', content: 'fails once' }));
+
+    /** @type {any} */ (store)._dataDir = origDir;
+    /** @type {any} */ (store)._filePath = origFile;
+    await store.append({ role: 'assistant', content: 'succeeds after transient error' });
+    assert.equal(store.getEntries().at(-1)?.content, 'succeeds after transient error');
+  });
 });

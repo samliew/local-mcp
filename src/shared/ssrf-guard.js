@@ -326,24 +326,38 @@ export function isCloudMetadataIp(rawIp) {
     ) {
       return true;
     }
-    // IPv4-mapped ::ffff:169.254.169.254 / IPv4-translated / IPv4-compatible / NAT64 / 6to4
-    const embeddedIpv4 = (/** @type {number} */ hi, /** @type {number} */ lo) =>
-      `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    const embedded = embeddedIpv4(g[6], g[7]);
-    const isAllZero = (/** @type {number} */ count) => g.slice(0, count).every((v) => v === 0);
-    if ((isAllZero(5) && g[5] === 0xffff) || (isAllZero(4) && g[4] === 0xffff && g[5] === 0) || isAllZero(6)) {
+    const embedded = extractEmbeddedIpv4(g);
+    if (embedded) {
       return embedded === '169.254.169.254';
-    }
-    // NAT64 well-known prefix 64:ff9b::/96
-    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
-      return embedded === '169.254.169.254';
-    }
-    // 6to4 2002::/16
-    if (g[0] === 0x2002) {
-      return embeddedIpv4(g[1], g[2]) === '169.254.169.254';
     }
   }
   return false;
+}
+
+/**
+ * Extracts an embedded IPv4 address from IPv4-mapped (`::ffff:0:0/96`), IPv4-translated
+ * (`::ffff:0:0:0/96`), IPv4-compatible (`::/96`), NAT64 (`64:ff9b::/96`), or 6to4 (`2002::/16`)
+ * IPv6 group tuples.
+ *
+ * @param {number[]} g
+ * @returns {string | null}
+ */
+function extractEmbeddedIpv4(g) {
+  const toIpv4 = (/** @type {number} */ hi, /** @type {number} */ lo) =>
+    `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  const isAllZero = (/** @type {number} */ count) => g.slice(0, count).every((v) => v === 0);
+  if ((isAllZero(5) && g[5] === 0xffff) || (isAllZero(4) && g[4] === 0xffff && g[5] === 0) || isAllZero(6)) {
+    return toIpv4(g[6], g[7]);
+  }
+  // NAT64 well-known prefix 64:ff9b::/96
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    return toIpv4(g[6], g[7]);
+  }
+  // 6to4 2002::/16
+  if (g[0] === 0x2002) {
+    return toIpv4(g[1], g[2]);
+  }
+  return null;
 }
 
 /**
@@ -396,9 +410,9 @@ export function isLocalHostIp(rawIp, hostIps = getHostLocalIps()) {
     const isAllZero = (/** @type {number} */ count) => g.slice(0, count).every((v) => v === 0);
     // :: and ::1
     if (isAllZero(7) && (g[7] === 0 || g[7] === 1)) return true;
-    // IPv4-mapped / IPv4-translated / IPv4-compatible
-    if ((isAllZero(5) && g[5] === 0xffff) || (isAllZero(4) && g[4] === 0xffff && g[5] === 0) || isAllZero(6)) {
-      const embedded = `${(g[6] >> 8) & 0xff}.${g[6] & 0xff}.${(g[7] >> 8) & 0xff}.${g[7] & 0xff}`;
+    // IPv4-mapped / IPv4-translated / IPv4-compatible / NAT64 / 6to4
+    const embedded = extractEmbeddedIpv4(g);
+    if (embedded) {
       return isLocalHostIp(embedded, hostIps);
     }
   }
@@ -1311,6 +1325,7 @@ async function walkPinnedProbe(rawUrl, method, opts) {
       }
     }
     if (lastIpErr || !res) {
+      evictDnsCache(targetUrl.hostname);
       throw lastIpErr ?? new Error('Connection failed');
     }
 

@@ -228,10 +228,14 @@ export class TunnelManager extends EventEmitter {
       fetchFn: this._fetchFn,
       getProbeUrl: () => this._publicBaseUrl,
       onRecover: async () => {
-        const run = this._opChain.then(() => this._regenerateImpl(false));
+        if (this.provider !== 'cloudflare-quick') return null;
+        const run = this._opChain.then(() => {
+          if (this.provider !== 'cloudflare-quick') return null;
+          return this._regenerateImpl(false);
+        });
         this._opChain = run.catch(() => {});
         const snap = await run;
-        return snap.publicBaseUrl;
+        return snap ? snap.publicBaseUrl : null;
       },
       onStateChange: (healthStatus) => {
         this.emit('health', healthStatus);

@@ -598,6 +598,7 @@ const OCR_WORKER_IDLE_MS = 60_000;
  *   workerPromise: Promise<any>,
  *   queue: Promise<unknown>,
  *   idleTimer: ReturnType<typeof setTimeout> | null,
+ *   activeCount: number,
  * }>}
  */
 const _ocrWorkerPool = new Map();
@@ -647,10 +648,11 @@ async function defaultRecognizeImage(imageBuf, language = 'eng', opts = {}) {
       OCR_WORKER_INIT_TIMEOUT_MS,
       `OCR worker init (${language})`
     );
-    entry = { workerPromise, queue: Promise.resolve(), idleTimer: null };
+    entry = { workerPromise, queue: Promise.resolve(), idleTimer: null, activeCount: 0 };
     _ocrWorkerPool.set(language, entry);
   }
   const activeEntry = entry;
+  activeEntry.activeCount += 1;
   if (activeEntry.idleTimer) {
     clearTimeout(activeEntry.idleTimer);
     activeEntry.idleTimer = null;
@@ -708,9 +710,11 @@ async function defaultRecognizeImage(imageBuf, language = 'eng', opts = {}) {
       void activeEntry.workerPromise.then((w) => w.terminate()).catch(() => {});
       throw err;
     } finally {
-      if (_ocrWorkerPool.get(language) === activeEntry) {
+      activeEntry.activeCount = Math.max(0, activeEntry.activeCount - 1);
+      if (activeEntry.activeCount === 0 && _ocrWorkerPool.get(language) === activeEntry) {
+        if (activeEntry.idleTimer) clearTimeout(activeEntry.idleTimer);
         activeEntry.idleTimer = setTimeout(() => {
-          if (_ocrWorkerPool.get(language) !== activeEntry) return;
+          if (activeEntry.activeCount > 0 || _ocrWorkerPool.get(language) !== activeEntry) return;
           _ocrWorkerPool.delete(language);
           void activeEntry.workerPromise.then((w) => w.terminate()).catch(() => {});
         }, OCR_WORKER_IDLE_MS);

@@ -195,10 +195,30 @@ export class AssistantHistoryStore {
     if (this._entries.length > this._maxEntries) {
       this._entries = this._entries.slice(-this._maxEntries);
     }
-    let payload = this._serialize();
-    while (Buffer.byteLength(payload, 'utf8') > this._maxBytes && this._entries.length > 2) {
+    if (this._entries.length <= 2) return;
+    // Estimate wrapper + per-entry pretty-printed byte sizes in O(N) instead of re-serializing on every shift.
+    const wrapperOverhead = Buffer.byteLength(
+      JSON.stringify({ version: HISTORY_VERSION, updatedAt: new Date().toISOString(), entries: [] }, null, 2),
+      'utf8'
+    );
+    const entrySizes = this._entries.map((entry) => {
+      const json = JSON.stringify(entry, null, 2);
+      const lines = json.split('\n').length;
+      // Each entry inside `entries: [ ... ]` is indented by 4 spaces per line plus `,\n`.
+      return Buffer.byteLength(json, 'utf8') + lines * 4 + 2;
+    });
+    let totalBytes = wrapperOverhead + entrySizes.reduce((acc, n) => acc + n, 0);
+    let dropCount = 0;
+    while (totalBytes > this._maxBytes && this._entries.length - dropCount > 2) {
+      totalBytes -= entrySizes[dropCount];
+      dropCount += 1;
+    }
+    if (dropCount > 0) {
+      this._entries = this._entries.slice(dropCount);
+    }
+    // Final exact verification (at most 1-2 shifts if estimate was slightly under).
+    while (this._entries.length > 2 && Buffer.byteLength(this._serialize(), 'utf8') > this._maxBytes) {
       this._entries.shift();
-      payload = this._serialize();
     }
   }
 
@@ -218,15 +238,21 @@ export class AssistantHistoryStore {
   /** @returns {Promise<void>} */
   _persist() {
     const snapshot = this._serialize();
-    this._writeQueue = this._writeQueue.then(async () => {
+    const next = this._writeQueue.then(async () => {
       await fs.mkdir(this._dataDir, { recursive: true, mode: 0o700 });
       const tmpPath = `${this._filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-      await fs.writeFile(tmpPath, snapshot, { encoding: 'utf8', mode: 0o600 });
-      await fs.rename(tmpPath, this._filePath);
+      try {
+        await fs.writeFile(tmpPath, snapshot, { encoding: 'utf8', mode: 0o600 });
+        await fs.rename(tmpPath, this._filePath);
+      } catch (err) {
+        await fs.unlink(tmpPath).catch(() => {});
+        throw err;
+      }
       if (process.platform !== 'win32') {
         await fs.chmod(this._filePath, 0o600).catch(() => {});
       }
     });
-    return this._writeQueue;
+    this._writeQueue = next.catch(() => {});
+    return next;
   }
 }

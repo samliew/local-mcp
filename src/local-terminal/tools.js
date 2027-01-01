@@ -575,6 +575,9 @@ export function createTerminalTools(options = {}) {
         required: ['ok', 'passed', 'failed', 'results'],
       },
       handler: async (args, ctx) => {
+        if (ctx?.getSecurity?.().readOnly) {
+          throw new Error('Read-Only Mode is active. terminal_run_checks is blocked.');
+        }
         const checks = Array.isArray(args.checks) ? args.checks : [];
         if (checks.length === 0) throw new Error('checks must be a non-empty array.');
         if (checks.length > 12) throw new Error('terminal_run_checks supports at most 12 checks per call.');

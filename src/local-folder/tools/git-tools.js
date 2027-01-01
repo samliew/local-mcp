@@ -1,6 +1,7 @@
 // @ts-check
 import { execFile, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { processRegistry } from '../../shared/process-registry.js';
@@ -8,6 +9,47 @@ import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@-]+(?::[^\s]+)?$/;
+const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+const MAX_GIT_SNAPSHOT_BYTES = 512 * 1024;
+
+/**
+ * Safely reads a UTF-8 snapshot of a regular file inside `repoRoot` without following symlinks.
+ *
+ * @param {string} repoRoot
+ * @param {string} rel
+ * @returns {Promise<{ targetAbs: string, existed: boolean, content: string | null } | null>}
+ */
+async function readGitSnapshotIfSafe(repoRoot, rel) {
+  const targetAbs = path.resolve(repoRoot, rel);
+  const relCheck = path.relative(repoRoot, targetAbs);
+  if (!relCheck || relCheck === '..' || relCheck.startsWith(`..${path.sep}`) || path.isAbsolute(relCheck)) {
+    return null;
+  }
+  let fh;
+  try {
+    fh = await open(targetAbs, fsConstants.O_RDONLY | O_NOFOLLOW);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_GIT_SNAPSHOT_BYTES) {
+      return { targetAbs, existed: true, content: null };
+    }
+    const buf = await fh.readFile();
+    if (buf.length > MAX_GIT_SNAPSHOT_BYTES || buf.includes(0)) {
+      return { targetAbs, existed: true, content: null };
+    }
+    return { targetAbs, existed: true, content: buf.toString('utf8') };
+  } catch (err) {
+    const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+    if (code === 'ENOENT') {
+      return { targetAbs, existed: false, content: null };
+    }
+    if (code === 'ELOOP') {
+      return { targetAbs, existed: true, content: null };
+    }
+    return null;
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
 
 /**
  * Throws if a mounted folder is configured as read-only.
@@ -900,18 +942,9 @@ export function createGitTools() {
             touchedPaths.push(rel);
           }
           for (const rel of touchedPaths) {
-            try {
-              const targetAbs = path.resolve(absPath, rel);
-              const buf = await readFile(targetAbs);
-              if (buf.length <= 512 * 1024 && !buf.includes(0)) {
-                beforeStates.set(rel, { existedBefore: true, beforeContent: buf.toString('utf8') });
-              } else {
-                beforeStates.set(rel, { existedBefore: true, beforeContent: null });
-              }
-            } catch (err) {
-              if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
-                beforeStates.set(rel, { existedBefore: false, beforeContent: null });
-              }
+            const snap = await readGitSnapshotIfSafe(absPath, rel);
+            if (snap) {
+              beforeStates.set(rel, { existedBefore: snap.existed, beforeContent: snap.content });
             }
           }
         }
@@ -922,17 +955,10 @@ export function createGitTools() {
           for (const rel of touchedPaths) {
             const prev = beforeStates.get(rel);
             if (!prev) continue;
-            const targetAbs = path.resolve(absPath, rel);
-            /** @type {string | null} */
-            let afterContent = null;
-            try {
-              const buf = await readFile(targetAbs);
-              if (buf.length <= 512 * 1024 && !buf.includes(0)) {
-                afterContent = buf.toString('utf8');
-              }
-            } catch {
-              afterContent = null;
-            }
+            const afterSnap = await readGitSnapshotIfSafe(absPath, rel);
+            if (!afterSnap) continue;
+            const targetAbs = afterSnap.targetAbs;
+            const afterContent = afterSnap.content;
             const snap = ctx.snapshots.record({
               tool: 'git_diff_apply',
               mountName: mount.name,

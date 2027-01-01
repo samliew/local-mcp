@@ -312,6 +312,7 @@ export class TunnelHealthMonitor {
       this._setState('HEALTHY');
       this._onRecovered?.({ oldUrl, newUrl, attempt });
     } catch (err) {
+      if (this._stopped || this._recoveryGen !== myGen) return;
       const msg = err instanceof Error ? err.message : String(err);
       this._lastError = msg;
       this._setState('FAILED');

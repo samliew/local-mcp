@@ -2958,7 +2958,8 @@ export class AuthProxyServer {
                   if (!res.writableEnded && !res.destroyed) {
                     const ok = res.write(`${lines.join('\n')}\n\n`);
                     if (!ok && !upstreamRes.destroyed) {
-                      upstreamRes.pause();
+                      resBackpressured = true;
+                      syncUpstreamFlow();
                       await /** @type {Promise<void>} */ (
                         new Promise((r) => {
                           if (res.writableEnded || res.destroyed) {
@@ -2974,7 +2975,8 @@ export class AuthProxyServer {
                           res.once('close', done);
                         })
                       );
-                      if (!upstreamRes.destroyed) upstreamRes.resume();
+                      resBackpressured = false;
+                      syncUpstreamFlow();
                     }
                   }
                 };
@@ -2996,6 +2998,18 @@ export class AuthProxyServer {
                 };
                 let frameQueue = Promise.resolve();
                 let pendingFrames = 0;
+                let resBackpressured = false;
+                let queueBackpressured = false;
+                const syncUpstreamFlow = () => {
+                  if (upstreamRes.destroyed) return;
+                  if (pendingFrames > 16) queueBackpressured = true;
+                  else if (pendingFrames <= 8) queueBackpressured = false;
+                  if (resBackpressured || queueBackpressured) {
+                    upstreamRes.pause();
+                  } else if (!res.writableEnded && !res.destroyed) {
+                    upstreamRes.resume();
+                  }
+                };
                 upstreamRes.on('data', (chunk) => {
                   if (res.writableEnded || res.destroyed) return;
                   this._onActivity();
@@ -3023,9 +3037,7 @@ export class AuthProxyServer {
                   rem = frames.pop() ?? '';
                   if (frames.length === 0) return;
                   pendingFrames += frames.length;
-                  if (pendingFrames > 16) {
-                    upstreamRes.pause();
-                  }
+                  syncUpstreamFlow();
                   frameQueue = frameQueue
                     .then(async () => {
                       for (const f of frames) {
@@ -3035,9 +3047,7 @@ export class AuthProxyServer {
                     .catch(() => {})
                     .finally(() => {
                       pendingFrames = Math.max(0, pendingFrames - frames.length);
-                      if (pendingFrames <= 8 && !res.writableEnded && !res.destroyed) {
-                        upstreamRes.resume();
-                      }
+                      syncUpstreamFlow();
                     });
                 });
                 upstreamRes.on('end', () => {

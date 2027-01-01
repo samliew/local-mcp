@@ -18,6 +18,7 @@ import {
   inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
   stripHiddenTextFromHtml,
+  extractSnapshotPageUrl,
 } from './mcp-transform.js';
 import { createSessionNonce, wrapUntrustedContent } from '../shared/untrusted-content.js';
 import {
@@ -4396,8 +4397,7 @@ export class BrowserTaskAgent {
           splicedHistory = true;
         }
 
-        const currentSnapUrlMatch = lastSnapshot.match(/^Page URL:\s*(.+)$/m);
-        const currentSnapUrl = currentSnapUrlMatch ? currentSnapUrlMatch[1].trim() : '';
+        const currentSnapUrl = extractSnapshotPageUrl(lastSnapshot);
         const urlChanged = Boolean(lastSnapshotUrl && currentSnapUrl && currentSnapUrl !== lastSnapshotUrl);
 
         const delta =
