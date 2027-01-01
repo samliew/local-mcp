@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  actOnUiElement,
+  ELEMENT_REF_TTL_MS,
   findMatchingUiNodes,
   invalidateUiTreeCache,
   queryOsUiTree,
+  resolveUiElementRef,
   sanitizeUiTree,
 } from '../../src/local-desktop/ui-tree.js';
 
@@ -122,4 +125,145 @@ test('P0 #5: queryOsUiTree caches results for 1000 ms and invalidateUiTreeCache(
   const third = await queryOsUiTree({ platform: 'win32', execFn, useCache: true });
   assert.equal(calls, 2, 'call after invalidateUiTreeCache() should re-query');
   assert.equal(third.nodes[0].name, 'Btn-2');
+});
+
+test('Phase 2: sanitizeUiTree assigns ephemeral element_id refs, enforces TTL/invalidation, and guards passwords', async () => {
+  invalidateUiTreeCache();
+  const baseNow = 1_000_000;
+  const clean = sanitizeUiTree(
+    [
+      {
+        role: 'Window',
+        name: 'Auth',
+        children: [
+          {
+            role: 'Button',
+            name: 'Submit',
+            automationId: 'btnSubmit',
+            bounds: { x: 10, y: 20, width: 80, height: 30 },
+          },
+          {
+            role: 'Edit',
+            name: 'Secret',
+            isPassword: true,
+            value: 'pw123',
+            bounds: { x: 10, y: 60, width: 120, height: 24 },
+          },
+        ],
+      },
+    ],
+    { now: baseNow, backend: 'win32-uia' }
+  );
+
+  assert.ok(clean.snapshot_id.startsWith('snap_'));
+  const btn = clean.nodes[0].children?.[0];
+  const pw = clean.nodes[0].children?.[1];
+  assert.ok(btn?.element_id);
+  assert.ok(pw?.element_id);
+  assert.equal(pw?.value, '[REDACTED]');
+
+  const resolved = resolveUiElementRef(clean.snapshot_id, String(btn?.element_id), { now: baseNow + 1_000 });
+  assert.equal(resolved.ref.name, 'Submit');
+  assert.equal(resolved.ref.automationId, 'btnSubmit');
+
+  // Expired ref fails closed with STALE_ELEMENT_REF
+  assert.throws(
+    () => resolveUiElementRef(clean.snapshot_id, String(btn?.element_id), { now: baseNow + ELEMENT_REF_TTL_MS + 1 }),
+    /STALE_ELEMENT_REF/
+  );
+
+  // Re-create snapshot and verify password refusal without allowPasswordAction
+  const clean2 = sanitizeUiTree([{ role: 'Edit', name: 'Secret', isPassword: true, value: 'pw123' }], {
+    now: baseNow,
+    backend: 'win32-uia',
+  });
+  await assert.rejects(
+    () =>
+      actOnUiElement({
+        snapshotId: clean2.snapshot_id,
+        elementId: String(clean2.nodes[0].element_id),
+        action: 'set_value',
+        value: 'new-secret',
+        platform: 'win32',
+        now: baseNow + 100,
+        execFn: async () => ({ stdout: '{"ok":true}' }),
+      }),
+    /PASSWORD_ELEMENT_BLOCKED/
+  );
+
+  // Invalidation clears snapshot refs
+  invalidateUiTreeCache();
+  assert.throws(
+    () => resolveUiElementRef(clean2.snapshot_id, String(clean2.nodes[0].element_id), { now: baseNow + 100 }),
+    /STALE_ELEMENT_REF/
+  );
+});
+
+test('Phase 2: actOnUiElement dispatches safely across win32, darwin, and linux without shell interpolation', async () => {
+  const baseNow = 2_000_000;
+  const payload = 'hello $(whoami); rm -rf /';
+
+  // Win32
+  const winSnap = sanitizeUiTree([{ role: 'Edit', name: 'Search', automationId: 'searchBox' }], { now: baseNow });
+  /** @type {any[]} */
+  const winCalls = [];
+  const winRes = await actOnUiElement({
+    snapshotId: winSnap.snapshot_id,
+    elementId: String(winSnap.nodes[0].element_id),
+    action: 'set_value',
+    value: payload,
+    platform: 'win32',
+    now: baseNow + 10,
+    execFn: async (file, args, opts) => {
+      winCalls.push({ file, args, opts });
+      return { stdout: '{"ok":true}' };
+    },
+  });
+  assert.equal(winRes.ok, true);
+  assert.equal(winRes.backend, 'win32-uia');
+  assert.equal(winRes.valueLength, payload.length);
+  assert.equal(winCalls[0].file, 'powershell.exe');
+  assert.equal(winCalls[0].opts.shell, false);
+  assert.equal(winCalls[0].opts.env.LMCP_ACT_VALUE, payload);
+
+  // Darwin
+  const macSnap = sanitizeUiTree([{ role: 'AXButton', name: 'Save' }], { now: baseNow });
+  /** @type {any[]} */
+  const macCalls = [];
+  const macRes = await actOnUiElement({
+    snapshotId: macSnap.snapshot_id,
+    elementId: String(macSnap.nodes[0].element_id),
+    action: 'invoke',
+    platform: 'darwin',
+    now: baseNow + 10,
+    execFn: async (file, args, opts) => {
+      macCalls.push({ file, args, opts });
+      return { stdout: '{"ok":true}' };
+    },
+  });
+  assert.equal(macRes.ok, true);
+  assert.equal(macRes.backend, 'darwin-ax');
+  assert.equal(macCalls[0].file, 'osascript');
+  assert.equal(macCalls[0].args[4], 'invoke');
+  assert.equal(macCalls[0].args[5], 'Save');
+
+  // Linux
+  const linSnap = sanitizeUiTree([{ role: 'push button', name: 'Apply' }], { now: baseNow });
+  /** @type {any[]} */
+  const linCalls = [];
+  const linRes = await actOnUiElement({
+    snapshotId: linSnap.snapshot_id,
+    elementId: String(linSnap.nodes[0].element_id),
+    action: 'focus',
+    platform: 'linux',
+    now: baseNow + 10,
+    execFn: async (file, args, opts) => {
+      linCalls.push({ file, args, opts });
+      return { stdout: '{"ok":true}' };
+    },
+  });
+  assert.equal(linRes.ok, true);
+  assert.equal(linRes.backend, 'linux-atspi');
+  assert.equal(linCalls[0].file, 'python3');
+  assert.equal(JSON.parse(linCalls[0].opts.env.LMCP_ACT_PAYLOAD).action, 'focus');
 });

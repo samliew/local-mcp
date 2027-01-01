@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DesktopInputAdapter } from '../../src/local-desktop/input-adapter.js';
+import { createDesktopInputTools } from '../../src/local-desktop/input-tools.js';
+import { invalidateUiTreeCache, sanitizeUiTree } from '../../src/local-desktop/ui-tree.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
 
@@ -589,5 +591,83 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     const s4 = /** @type {Record<string, any>} */ (await hudTool.handler({ action: 'hide' }, {}));
     assert.equal(s4.state, 'idle');
     hud.stop();
+  });
+
+  it('gates desktop_act_element behind allowDesktopInput/approval, redacts audit value, and wraps post_tree', async () => {
+    invalidateUiTreeCache();
+    const snap = sanitizeUiTree([
+      { role: 'Edit', name: 'API Key', isPassword: true, value: 'secret' },
+      { role: 'Button', name: 'Save' },
+    ]);
+    const pwEl = String(snap.nodes[0].element_id);
+
+    const svc = new LocalDesktopService({ allowDesktopInput: false });
+    const hiddenNames = svc.listActiveTools(['desktop:read', 'desktop:write']).map((t) => t.name);
+    assert.ok(!hiddenNames.includes('desktop_act_element'), 'desktop_act_element hidden when allowDesktopInput=false');
+    const redacted = svc._sanitizeAuditArgs('desktop_act_element', {
+      snapshot_id: snap.snapshot_id,
+      element_id: pwEl,
+      action: 'set_value',
+      value: 'super-secret-value',
+    });
+    assert.equal(redacted.value, '[REDACTED_ELEMENT_VALUE (18 chars)]');
+
+    /** @type {any[]} */
+    const approvals = [];
+    const adapter = new DesktopInputAdapter({ backend: createMockBackend().backend });
+    const tools = createDesktopInputTools({
+      getAdapter: () => adapter,
+      actOnElement: async (/** @type {any} */ opts) => ({
+        ok: true,
+        backend: 'win32-uia',
+        action: opts.action,
+        elementId: opts.elementId,
+        elementName: 'API Key',
+        role: 'Edit',
+        isPassword: true,
+        valueLength: (opts.value ?? '').length,
+      }),
+      queryUiTree: async () => ({
+        supported: true,
+        backend: 'win32-uia',
+        snapshot_id: 'snap_after',
+        nodes: [{ role: 'Button', name: 'Saved' }],
+        nodeCount: 1,
+        truncated: false,
+      }),
+    });
+    const actTool = tools.find((t) => t.name === 'desktop_act_element');
+    assert.ok(actTool);
+
+    const res = /** @type {Record<string, any>} */ (
+      await actTool.handler(
+        {
+          snapshot_id: snap.snapshot_id,
+          element_id: pwEl,
+          action: 'set_value',
+          value: 'super-secret-value',
+          post_tree: true,
+        },
+        {
+          getDesktopSecurity: () => ({
+            readOnly: false,
+            allowDesktopInput: true,
+            allowElevated: false,
+            approvalRequired: true,
+          }),
+          requestApproval: async (/** @type {string} */ toolName, /** @type {any} */ previewArgs) => {
+            approvals.push({ toolName, args: previewArgs });
+            return { approved: true };
+          },
+        }
+      )
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.valueLength, 18);
+    assert.match(String(res.postTreeText), /<untrusted-page-content/);
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0].args.valueLength, 18);
+    assert.equal(approvals[0].args.value, undefined, 'approval preview must not expose plaintext value');
+    assert.match(String(approvals[0].args.warning), /PASSWORD\/SECURE FIELD/);
   });
 });

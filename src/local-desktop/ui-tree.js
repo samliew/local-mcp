@@ -1,4 +1,5 @@
 // @ts-check
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
@@ -6,22 +7,45 @@ import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 const execFileAsync = promisify(execFile);
 
 const UI_TREE_CACHE_TTL_MS = 1_000;
+export const ELEMENT_REF_TTL_MS = 15_000;
+const MAX_SNAPSHOT_ENTRIES = 16;
+
 /** @type {Map<string, { ts: number, result: any }>} */
 const _uiTreeCache = new Map();
 
 /**
- * Invalidates the short-lived OS UI accessibility tree cache (call after input actions).
+ * @typedef {Object} UiElementRef
+ * @property {string} elementId
+ * @property {string} role
+ * @property {string} name
+ * @property {boolean} isPassword
+ * @property {string} [automationId]
+ * @property {number[]} path
+ * @property {{ x: number, y: number, width: number, height: number }} [bounds]
+ */
+
+/** @type {Map<string, { ts: number, backend: string, elements: Map<string, UiElementRef> }>} */
+const _snapshotStore = new Map();
+
+/**
+ * Invalidates the short-lived OS UI accessibility tree cache and ephemeral element refs
+ * (call after input or semantic UI actions).
  */
 export function invalidateUiTreeCache() {
   _uiTreeCache.clear();
+  _snapshotStore.clear();
 }
 
 const PASSWORD_ROLE_RE = /password|securetext/i;
+const INTERACTIVE_ROLE_RE =
+  /button|menuitem|edit|textfield|text|checkbox|radio|combobox|dropdown|listbox|listitem|tab|hyperlink|link|slider|toggle|switch|spinbutton|document|search|treeitem|window/i;
 
 /**
  * @typedef {Object} UiTreeNode
  * @property {string} role
  * @property {string} name
+ * @property {string} [element_id]
+ * @property {string} [automationId]
  * @property {string} [value]
  * @property {boolean} [isPassword]
  * @property {{ x: number, y: number, width: number, height: number }} [bounds]
@@ -41,58 +65,104 @@ export function isSensitiveUiNode(node) {
 }
 
 /**
+ * Checks whether a UI accessibility node is eligible for an ephemeral `element_id`.
+ *
+ * @param {Partial<UiTreeNode>} node
+ * @param {boolean} sensitive
+ * @returns {boolean}
+ */
+function isInteractiveUiNode(node, sensitive) {
+  if (sensitive) return true;
+  if (typeof node.automationId === 'string' && node.automationId.trim().length > 0) return true;
+  if (typeof node.role === 'string' && INTERACTIVE_ROLE_RE.test(node.role)) return true;
+  return false;
+}
+
+/**
  * Recursively sanitizes an accessibility tree: masks password/secure values as `"[REDACTED]"`,
- * enforces `maxDepth` (1-8) and `maxNodes` (1-500), and optionally strips bounding boxes.
+ * assigns ephemeral `element_id` tokens to interactive nodes, enforces `maxDepth` (1-8) and
+ * `maxNodes` (1-500), and optionally strips bounding boxes.
  *
  * @param {UiTreeNode[]} roots
- * @param {{ maxDepth?: number, maxNodes?: number, includeBounds?: boolean }} [opts]
- * @returns {{ nodes: UiTreeNode[], nodeCount: number, truncated: boolean }}
+ * @param {{ maxDepth?: number, maxNodes?: number, includeBounds?: boolean, backend?: string, now?: number }} [opts]
+ * @returns {{ snapshot_id: string, nodes: UiTreeNode[], nodeCount: number, truncated: boolean }}
  */
 export function sanitizeUiTree(roots, opts = {}) {
   const maxDepth = Math.min(8, Math.max(1, Math.floor(Number(opts.maxDepth) || 4)));
   const maxNodes = Math.min(500, Math.max(1, Math.floor(Number(opts.maxNodes) || 200)));
   const includeBounds = opts.includeBounds !== false;
+  const backend = typeof opts.backend === 'string' && opts.backend ? opts.backend : `${process.platform}-accessibility`;
+  const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+
+  const snapshotId = `snap_${crypto.randomBytes(6).toString('hex')}`;
+  /** @type {Map<string, UiElementRef>} */
+  const elements = new Map();
 
   let count = 0;
+  let elementSeq = 0;
   let truncated = false;
 
   /**
    * @param {UiTreeNode} node
    * @param {number} depth
+   * @param {number[]} path
    * @returns {UiTreeNode | null}
    */
-  const visit = (node, depth) => {
+  const visit = (node, depth, path) => {
     if (count >= maxNodes) {
       truncated = true;
       return null;
     }
     count += 1;
     const sensitive = isSensitiveUiNode(node);
+    const role = String(node.role || 'unknown').slice(0, 80);
+    const name = String(node.name || '').slice(0, 240);
+    const automationId =
+      typeof node.automationId === 'string' && node.automationId.trim()
+        ? node.automationId.trim().slice(0, 160)
+        : undefined;
+    const cleanBounds = node.bounds
+      ? {
+          x: Math.round(Number(node.bounds.x) || 0),
+          y: Math.round(Number(node.bounds.y) || 0),
+          width: Math.max(0, Math.round(Number(node.bounds.width) || 0)),
+          height: Math.max(0, Math.round(Number(node.bounds.height) || 0)),
+        }
+      : undefined;
+
+    /** @type {string | undefined} */
+    let elementId;
+    if (isInteractiveUiNode(node, sensitive)) {
+      elementSeq += 1;
+      elementId = `el_${elementSeq}`;
+      elements.set(elementId, {
+        elementId,
+        role,
+        name,
+        isPassword: sensitive,
+        ...(automationId ? { automationId } : {}),
+        path,
+        ...(cleanBounds ? { bounds: cleanBounds } : {}),
+      });
+    }
+
     /** @type {UiTreeNode} */
     const clean = {
-      role: String(node.role || 'unknown').slice(0, 80),
-      name: String(node.name || '').slice(0, 240),
+      ...(elementId ? { element_id: elementId } : {}),
+      role,
+      name,
       ...(sensitive
         ? { value: '[REDACTED]', isPassword: true }
         : typeof node.value === 'string'
           ? { value: node.value.slice(0, 240) }
           : {}),
-      ...(includeBounds && node.bounds
-        ? {
-            bounds: {
-              x: Math.round(Number(node.bounds.x) || 0),
-              y: Math.round(Number(node.bounds.y) || 0),
-              width: Math.max(0, Math.round(Number(node.bounds.width) || 0)),
-              height: Math.max(0, Math.round(Number(node.bounds.height) || 0)),
-            },
-          }
-        : {}),
+      ...(includeBounds && cleanBounds ? { bounds: cleanBounds } : {}),
     };
     if (depth < maxDepth && Array.isArray(node.children) && node.children.length > 0) {
       /** @type {UiTreeNode[]} */
       const kids = [];
-      for (const child of node.children) {
-        const mapped = visit(child, depth + 1);
+      for (let i = 0; i < node.children.length; i += 1) {
+        const mapped = visit(node.children[i], depth + 1, [...path, i]);
         if (!mapped) break;
         kids.push(mapped);
       }
@@ -105,12 +175,231 @@ export function sanitizeUiTree(roots, opts = {}) {
 
   /** @type {UiTreeNode[]} */
   const out = [];
-  for (const root of Array.isArray(roots) ? roots : []) {
-    const mapped = visit(root, 1);
+  const rootList = Array.isArray(roots) ? roots : [];
+  for (let i = 0; i < rootList.length; i += 1) {
+    const mapped = visit(rootList[i], 1, [i]);
     if (!mapped) break;
     out.push(mapped);
   }
-  return { nodes: out, nodeCount: count, truncated };
+
+  if (_snapshotStore.size >= MAX_SNAPSHOT_ENTRIES) {
+    const oldestKey = _snapshotStore.keys().next().value;
+    if (oldestKey) _snapshotStore.delete(oldestKey);
+  }
+  _snapshotStore.set(snapshotId, { ts: now, backend, elements });
+
+  return { snapshot_id: snapshotId, nodes: out, nodeCount: count, truncated };
+}
+
+/**
+ * Resolves an ephemeral `(snapshotId, elementId)` pair, throwing `STALE_ELEMENT_REF` if expired or invalidated.
+ *
+ * @param {string} snapshotId
+ * @param {string} elementId
+ * @param {{ now?: number }} [opts]
+ * @returns {{ ref: UiElementRef, backend: string }}
+ */
+export function resolveUiElementRef(snapshotId, elementId, opts = {}) {
+  const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const snap = _snapshotStore.get(String(snapshotId || ''));
+  if (!snap || now - snap.ts > ELEMENT_REF_TTL_MS) {
+    if (snap) _snapshotStore.delete(String(snapshotId || ''));
+    const err = /** @type {Error & { code?: string }} */ (
+      new Error('STALE_ELEMENT_REF: UI element reference expired or invalidated. Call desktop_ui_tree again.')
+    );
+    err.code = 'STALE_ELEMENT_REF';
+    throw err;
+  }
+  const ref = snap.elements.get(String(elementId || ''));
+  if (!ref) {
+    const err = /** @type {Error & { code?: string }} */ (
+      new Error(`STALE_ELEMENT_REF: Unknown element_id "${elementId}" for snapshot "${snapshotId}".`)
+    );
+    err.code = 'STALE_ELEMENT_REF';
+    throw err;
+  }
+  return { ref, backend: snap.backend };
+}
+
+/**
+ * Executes a zero-mouse background semantic action (`invoke`, `set_value`, `focus`) against an
+ * element returned by `desktop_ui_tree`, using safe env/argv parameter passing (never shell interpolation).
+ *
+ * @param {{
+ *   snapshotId: string,
+ *   elementId: string,
+ *   action: 'invoke' | 'set_value' | 'focus',
+ *   value?: string,
+ *   platform?: NodeJS.Platform,
+ *   allowPasswordAction?: boolean,
+ *   now?: number,
+ *   execFn?: (file: string, args: string[], opts: Record<string, unknown>) => Promise<{ stdout: string }>,
+ *   signal?: AbortSignal,
+ * }} opts
+ */
+export async function actOnUiElement(opts) {
+  const action = opts.action;
+  if (action !== 'invoke' && action !== 'set_value' && action !== 'focus') {
+    throw new Error(`Unsupported UI element action: ${String(action)}`);
+  }
+  if (action === 'set_value' && typeof opts.value !== 'string') {
+    throw new Error('value is required when action is "set_value".');
+  }
+
+  const { ref } = resolveUiElementRef(opts.snapshotId, opts.elementId, { now: opts.now });
+  if (ref.isPassword && (action === 'set_value' || action === 'invoke') && !opts.allowPasswordAction) {
+    const err = /** @type {Error & { code?: string }} */ (
+      new Error(
+        'PASSWORD_ELEMENT_BLOCKED: Refusing action on password/secure field without explicit operator approval.'
+      )
+    );
+    err.code = 'PASSWORD_ELEMENT_BLOCKED';
+    throw err;
+  }
+
+  const platform = opts.platform ?? process.platform;
+  const execFn =
+    opts.execFn ??
+    ((file, args, execOpts) =>
+      execFileAsync(file, args, { ...execOpts, encoding: 'utf8' }).then((r) => ({
+        stdout: String(r.stdout ?? ''),
+      })));
+
+  /** @type {string} */
+  let backend;
+
+  if (platform === 'win32') {
+    backend = 'win32-uia';
+    const ps = [
+      'Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;',
+      '$action = $env:LMCP_ACT_ACTION;',
+      '$autoId = $env:LMCP_ACT_AUTOMATION_ID;',
+      '$name = $env:LMCP_ACT_NAME;',
+      '$path = ConvertFrom-Json $env:LMCP_ACT_PATH;',
+      '$val = $env:LMCP_ACT_VALUE;',
+      '$root = [System.Windows.Automation.AutomationElement]::FocusedElement;',
+      'if (-not $root) { $root = [System.Windows.Automation.AutomationElement]::RootElement }',
+      '$target = $null;',
+      'if ($autoId) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $autoId); $target = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }',
+      'if (-not $target -and $name) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name); $target = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }',
+      'if (-not $target) { throw "ELEMENT_NOT_FOUND" }',
+      'if ($action -eq "invoke") { $p = $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $p.Invoke() }',
+      'elseif ($action -eq "set_value") { $p = $target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $p.SetValue($val) }',
+      'elseif ($action -eq "focus") { $target.SetFocus() }',
+      'ConvertTo-Json @{ ok = $true }',
+    ].join(' ');
+    const { stdout } = await execFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      shell: false,
+      windowsHide: true,
+      timeout: 10_000,
+      maxBuffer: 1024 * 1024,
+      signal: opts.signal,
+      env: buildMinimalSubprocessEnv({
+        LMCP_ACT_ACTION: action,
+        LMCP_ACT_AUTOMATION_ID: ref.automationId ?? '',
+        LMCP_ACT_NAME: ref.name ?? '',
+        LMCP_ACT_PATH: JSON.stringify(ref.path),
+        LMCP_ACT_VALUE: action === 'set_value' ? (opts.value ?? '') : '',
+      }),
+    });
+    const parsed = JSON.parse(stdout || '{"ok":false}');
+    if (!parsed.ok) throw new Error(String(parsed.error || 'Windows UIA action failed.'));
+  } else if (platform === 'darwin') {
+    backend = 'darwin-ax';
+    const jxa = [
+      'function run(argv) {',
+      '  const action = argv[0]; const name = argv[1] || ""; const val = argv[3] || "";',
+      '  const se = Application("System Events");',
+      '  const front = se.applicationProcesses.whose({ frontmost: true })[0];',
+      '  if (!front) return JSON.stringify({ ok: false, error: "NO_FRONTMOST_APP" });',
+      '  const win = front.windows[0];',
+      '  const els = win ? win.entireContents() : [];',
+      '  let target = null;',
+      '  for (const el of els) { try { if (String(el.name() || "") === name) { target = el; break; } } catch (e) {} }',
+      '  if (!target) return JSON.stringify({ ok: false, error: "ELEMENT_NOT_FOUND" });',
+      '  if (action === "invoke") target.actions.byName("AXPress").perform();',
+      '  else if (action === "set_value") target.attributes.byName("AXValue").value = val;',
+      '  else if (action === "focus") target.attributes.byName("AXFocused").value = true;',
+      '  return JSON.stringify({ ok: true });',
+      '}',
+    ].join(' ');
+    const { stdout } = await execFn(
+      'osascript',
+      [
+        '-l',
+        'JavaScript',
+        '-e',
+        jxa,
+        action,
+        ref.name ?? '',
+        JSON.stringify(ref.path),
+        action === 'set_value' ? (opts.value ?? '') : '',
+      ],
+      {
+        shell: false,
+        timeout: 8_000,
+        maxBuffer: 1024 * 1024,
+        signal: opts.signal,
+        env: buildMinimalSubprocessEnv(),
+      }
+    );
+    const parsed = JSON.parse(stdout || '{"ok":false}');
+    if (!parsed.ok) throw new Error(String(parsed.error || 'macOS AX action failed.'));
+  } else {
+    backend = 'linux-atspi';
+    const py = [
+      'import json, os, sys',
+      'try:',
+      '  import pyatspi',
+      'except Exception as e:',
+      '  print(json.dumps({"ok": False, "error": f"AT-SPI unavailable: {e}"})); sys.exit(0)',
+      'payload = json.loads(os.environ.get("LMCP_ACT_PAYLOAD", "{}"))',
+      'action = payload.get("action"); name = payload.get("name", ""); val = payload.get("value", "")',
+      'desk = pyatspi.Registry.getDesktop(0)',
+      'target = None',
+      'def walk(node, depth):',
+      '  global target',
+      '  if target is not None or node is None or depth > 8: return',
+      '  if name and (node.name or "") == name: target = node; return',
+      '  for child in node: walk(child, depth + 1)',
+      'for app in desk: walk(app, 0)',
+      'if target is None:',
+      '  print(json.dumps({"ok": False, "error": "ELEMENT_NOT_FOUND"})); sys.exit(0)',
+      'if action == "invoke": target.queryAction().doAction(0)',
+      'elif action == "set_value": target.queryEditableText().setTextContents(val)',
+      'elif action == "focus": target.queryComponent().grabFocus()',
+      'print(json.dumps({"ok": True}))',
+    ].join('\n');
+    const { stdout } = await execFn('python3', ['-c', py], {
+      shell: false,
+      timeout: 8_000,
+      maxBuffer: 1024 * 1024,
+      signal: opts.signal,
+      env: buildMinimalSubprocessEnv({
+        LMCP_ACT_PAYLOAD: JSON.stringify({
+          action,
+          name: ref.name ?? '',
+          path: ref.path,
+          value: action === 'set_value' ? (opts.value ?? '') : '',
+        }),
+      }),
+    });
+    const parsed = JSON.parse(stdout || '{"ok":false}');
+    if (!parsed.ok) throw new Error(String(parsed.error || 'Linux AT-SPI action failed.'));
+  }
+
+  invalidateUiTreeCache();
+
+  return {
+    ok: true,
+    backend,
+    action,
+    elementId: ref.elementId,
+    elementName: ref.name,
+    role: ref.role,
+    isPassword: Boolean(ref.isPassword),
+    ...(action === 'set_value' ? { valueLength: (opts.value ?? '').length } : {}),
+  };
 }
 
 /**
@@ -227,7 +516,7 @@ async function _queryOsUiTreeUncached(opts = {}) {
         '  $r = $el.Current.BoundingRectangle;',
         '  $isPw = [bool]$el.Current.IsPassword;',
         '  $b = if ([double]::IsFinite($r.X) -and [double]::IsFinite($r.Y) -and [double]::IsFinite($r.Width) -and [double]::IsFinite($r.Height)) { @{ x = [int]$r.X; y = [int]$r.Y; width = [int]$r.Width; height = [int]$r.Height } } else { $null };',
-        '  $node = @{ role = $el.Current.ControlType.ProgrammaticName; name = [string]$el.Current.Name; isPassword = $isPw; bounds = $b; children = @() };',
+        '  $node = @{ role = $el.Current.ControlType.ProgrammaticName; name = [string]$el.Current.Name; automationId = [string]$el.Current.AutomationId; isPassword = $isPw; bounds = $b; children = @() };',
         '  $w = [System.Windows.Automation.TreeWalker]::ControlViewWalker;',
         '  $c = $w.GetFirstChild($el); $i = 0;',
         '  while ($c -and $i -lt 30) { $n = Walk $c ($d+1); if ($n) { $node.children += $n }; $c = $w.GetNextSibling($c); $i++ }',
@@ -246,7 +535,7 @@ async function _queryOsUiTreeUncached(opts = {}) {
       return {
         supported: true,
         backend: 'win32-uia',
-        ...sanitizeUiTree(roots, { maxDepth, maxNodes, includeBounds: opts.includeBounds }),
+        ...sanitizeUiTree(roots, { maxDepth, maxNodes, includeBounds: opts.includeBounds, backend: 'win32-uia' }),
       };
     }
 
@@ -285,7 +574,7 @@ async function _queryOsUiTreeUncached(opts = {}) {
       return {
         supported: true,
         backend: 'darwin-ax',
-        ...sanitizeUiTree(roots, { maxDepth, maxNodes, includeBounds: opts.includeBounds }),
+        ...sanitizeUiTree(roots, { maxDepth, maxNodes, includeBounds: opts.includeBounds, backend: 'darwin-ax' }),
       };
     }
 
@@ -335,6 +624,7 @@ async function _queryOsUiTreeUncached(opts = {}) {
         maxDepth,
         maxNodes,
         includeBounds: opts.includeBounds,
+        backend: 'linux-atspi',
       }),
     };
   } catch (err) {

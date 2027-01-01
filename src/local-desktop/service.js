@@ -514,7 +514,9 @@ export class LocalDesktopService extends McpServiceBase {
       (tool.name === 'desktop_mouse' ||
         tool.name === 'desktop_keyboard' ||
         tool.name === 'desktop_input_batch' ||
-        tool.name === 'desktop_click_text') &&
+        tool.name === 'desktop_act_element' ||
+        tool.name === 'desktop_click_text' ||
+        tool.name === 'desktop_act_element') &&
       !this.allowDesktopInput
     ) {
       return false;
@@ -557,6 +559,9 @@ export class LocalDesktopService extends McpServiceBase {
     }
     if (toolName === 'desktop_keyboard' && typeof next.text === 'string') {
       next.text = `[REDACTED_TYPED_TEXT (${next.text.length} chars)]`;
+    }
+    if (toolName === 'desktop_act_element' && typeof next.value === 'string') {
+      next.value = `[REDACTED_ELEMENT_VALUE (${next.value.length} chars)]`;
     }
     if (toolName === 'desktop_input_batch' && Array.isArray(next.steps)) {
       next.steps = next.steps.map((step) => {

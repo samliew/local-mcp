@@ -1,6 +1,7 @@
 // @ts-check
 import { z } from 'zod';
-import { invalidateUiTreeCache } from './ui-tree.js';
+import { actOnUiElement, invalidateUiTreeCache, queryOsUiTree, resolveUiElementRef } from './ui-tree.js';
+import { createSessionNonce, wrapUntrustedContent } from '../shared/untrusted-content.js';
 import { sleepAbortable } from '../shared/mcp-service-base.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 import { MAX_SCROLL_NOTCHES, MAX_TYPE_CHARS, MAX_TYPE_DELAY_MS, validateBatchSteps } from './input-adapter.js';
@@ -23,6 +24,16 @@ const displayBoundsSchema = z.object({
 });
 
 const desktopCursorPositionSchema = z.object({});
+
+const desktopActElementSchema = z
+  .object({
+    snapshot_id: z.string().min(1).max(128),
+    element_id: z.string().min(1).max(64),
+    action: z.enum(['invoke', 'set_value', 'focus']),
+    value: z.string().max(2_000).optional(),
+    post_tree: z.boolean().default(false),
+  })
+  .strict();
 
 const desktopHudSchema = z
   .object({
@@ -207,6 +218,25 @@ function buildDesktopApprovalArgs(toolName, args, actionClass) {
     return ordered;
   }
 
+  if (toolName === 'desktop_act_element') {
+    /** @type {Record<string, unknown>} */
+    const ordered = {
+      actionClass: `element:${String(args.action || 'invoke')}`,
+      snapshot_id: args.snapshot_id,
+      element_id: args.element_id,
+      action: args.action,
+    };
+    if (typeof args.elementName === 'string') ordered.elementName = args.elementName;
+    if (typeof args.role === 'string') ordered.role = args.role;
+    if (args.isPassword === true) {
+      ordered.warning = 'PASSWORD/SECURE FIELD — explicit operator approval required.';
+    }
+    if (typeof args.value === 'string') {
+      ordered.valueLength = args.value.length;
+    }
+    return ordered;
+  }
+
   return args;
 }
 
@@ -269,6 +299,8 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter 
  * @param {{
  *   getAdapter: () => import('./input-adapter.js').DesktopInputAdapter,
  *   getHudController?: () => import('./hud-overlay.js').DesktopHudController | null,
+ *   actOnElement?: typeof actOnUiElement,
+ *   queryUiTree?: typeof queryOsUiTree,
  *   captureScreen?: (args: Record<string, unknown>, ctx: Record<string, any>) => Promise<Record<string, any>>,
  * }} options
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
@@ -276,6 +308,8 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter 
 export function createDesktopInputTools(options) {
   const getAdapter = options.getAdapter;
   const getHudController = options.getHudController ?? (() => null);
+  const actOnElementFn = options.actOnElement ?? actOnUiElement;
+  const queryUiTreeFn = options.queryUiTree ?? queryOsUiTree;
   const captureScreen = options.captureScreen;
 
   return [
@@ -560,6 +594,81 @@ export function createDesktopInputTools(options) {
           pausedSecondsRemaining: st.pausedSecondsRemaining,
           escaped: st.escaped,
         };
+      },
+    },
+    {
+      name: 'desktop_act_element',
+      category: 'write',
+      requiredScope: 'desktop:write',
+      readOnlyAllowed: false,
+      description:
+        'Act on a UI element by snapshot_id and element_id (invoke, set_value, focus) without moving the mouse.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      zodSchema: desktopActElementSchema,
+      inputSchema: zodToToolInputSchema(desktopActElementSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          backend: { type: 'string' },
+          action: { type: 'string' },
+          elementId: { type: 'string' },
+          elementName: { type: 'string' },
+          role: { type: 'string' },
+          isPassword: { type: 'boolean' },
+          valueLength: { type: 'integer' },
+          postTree: { type: 'object' },
+          postTreeText: { type: 'string' },
+        },
+        required: ['ok', 'backend', 'action', 'elementId', 'elementName', 'role'],
+      },
+      handler: async (args, ctx) => {
+        const snapshotId = String(args.snapshot_id);
+        const elementId = String(args.element_id);
+        const action = /** @type {'invoke' | 'set_value' | 'focus'} */ (args.action);
+        const value = typeof args.value === 'string' ? args.value : undefined;
+        if (action === 'set_value' && typeof value !== 'string') {
+          throw new Error('value is required when action is "set_value".');
+        }
+        const adapter = getAdapter();
+        const { ref } = resolveUiElementRef(snapshotId, elementId);
+        await enforceDesktopInputGate(
+          'desktop_act_element',
+          {
+            snapshot_id: snapshotId,
+            element_id: elementId,
+            action,
+            elementName: ref.name,
+            role: ref.role,
+            isPassword: ref.isPassword,
+            ...(typeof value === 'string' ? { value } : {}),
+          },
+          ctx,
+          adapter.isElevated,
+          adapter
+        );
+
+        const result = await actOnElementFn({
+          snapshotId,
+          elementId,
+          action,
+          value,
+          allowPasswordAction: true,
+          signal: ctx?.signal,
+        });
+
+        /** @type {Record<string, unknown>} */
+        const payload = { ...result };
+        if (args.post_tree === true) {
+          const postTree = await queryUiTreeFn({ includeBounds: true, signal: ctx?.signal, useCache: false });
+          payload.postTree = postTree;
+          const nonce = createSessionNonce();
+          payload.postTreeText = wrapUntrustedContent(JSON.stringify(postTree.nodes ?? []), {
+            nonce,
+            source: 'desktop-ui-tree',
+          });
+        }
+        return payload;
       },
     },
   ];
