@@ -1,7 +1,7 @@
 // @ts-check
 import { getVersionedAssetUrl } from '../shared/static-assets.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderTableWrapHtml } from '../shared/dashboard-icons.js';
 import {
   formatPresetCommandLine,
   renderAuditSection,
@@ -96,7 +96,9 @@ export function renderTerminalDashboardView(state) {
   const idleMinutes = Math.max(1, Math.round((state.idleTimeoutMs ?? 15 * 60_000) / 60_000));
 
   const presets = Array.isArray(state.presets) ? state.presets : [];
-  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table aria-label="Command Presets">
+  const presetsHtml = renderTableWrapHtml({
+    label: 'Command Presets',
+    tableHtml: `<table aria-label="Command Presets">
           <thead><tr><th scope="col" class="col-md">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -113,9 +115,12 @@ export function renderTerminalDashboardView(state) {
                     .join('\n')
             }
           </tbody>
-        </table></div>`;
+        </table>`,
+  });
 
-  const sessionsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Terminal Sessions"><table aria-label="Terminal Sessions">
+  const sessionsHtml = renderTableWrapHtml({
+    label: 'Terminal Sessions',
+    tableHtml: `<table aria-label="Terminal Sessions">
           <thead><tr><th scope="col" class="col-id">ID</th><th scope="col" class="col-sm">Shell</th><th scope="col" class="col-lg">CWD</th><th scope="col" class="col-md">Backend (PID)</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>${
             state.sessions.length === 0
@@ -127,7 +132,8 @@ export function renderTerminalDashboardView(state) {
                   )
                   .join('')
           }</tbody>
-        </table></div>`;
+        </table>`,
+  });
 
   const isWin = state.isWindows !== undefined ? state.isWindows : process.platform === 'win32';
   const elevatedTitle = effectiveRo

@@ -1,5 +1,6 @@
 // @ts-check
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
+import { renderTableWrapHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   formatPresetCommandLine,
@@ -170,7 +171,9 @@ export function renderFolderDashboardView(state) {
     topTools: Array.isArray(state.telemetry?.topTools) ? state.telemetry.topTools : [],
   };
 
-  const mountsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Mounted Folders"><table aria-label="Mounted Folders">
+  const mountsHtml = renderTableWrapHtml({
+    label: 'Mounted Folders',
+    tableHtml: `<table aria-label="Mounted Folders">
           <thead><tr><th scope="col" class="col-name">Workspace Alias</th><th scope="col" class="col-xl">Local Path</th><th scope="col" class="nowrap">Mode</th><th scope="col" class="nowrap">Remote AI</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -196,9 +199,12 @@ export function renderFolderDashboardView(state) {
                     .join('\n')
             }
           </tbody>
-        </table></div>`;
+        </table>`,
+  });
 
-  const presetsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Command Presets"><table aria-label="Command Presets">
+  const presetsHtml = renderTableWrapHtml({
+    label: 'Command Presets',
+    tableHtml: `<table aria-label="Command Presets">
           <thead><tr><th scope="col" class="col-name">Name</th><th scope="col" class="col-lg">Command</th><th scope="col" class="col-md">CWD</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -219,9 +225,12 @@ export function renderFolderDashboardView(state) {
                     .join('\n')
             }
           </tbody>
-        </table></div>`;
+        </table>`,
+  });
 
-  const jobsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Background Jobs"><table aria-label="Background Jobs">
+  const jobsHtml = renderTableWrapHtml({
+    label: 'Background Jobs',
+    tableHtml: `<table aria-label="Background Jobs">
           <thead><tr><th scope="col" class="col-id">Job ID</th><th scope="col" class="col-lg">Command</th><th scope="col" class="nowrap">Status</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -243,9 +252,12 @@ export function renderFolderDashboardView(state) {
                     .join('\n')
             }
           </tbody>
-        </table></div>`;
+        </table>`,
+  });
 
-  const snapshotsHtml = `<div class="table-wrap" tabindex="0" role="region" aria-label="Modified Files"><table aria-label="Modified Files">
+  const snapshotsHtml = renderTableWrapHtml({
+    label: 'Modified Files',
+    tableHtml: `<table aria-label="Modified Files">
           <thead><tr><th scope="col" class="nowrap">Time</th><th scope="col" class="col-md">Tool</th><th scope="col" class="col-lg">File</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${
@@ -267,7 +279,8 @@ export function renderFolderDashboardView(state) {
                     .join('\n')
             }
           </tbody>
-        </table></div>`;
+        </table>`,
+  });
 
   const toolTogglesHtml =
     toolCatalog.length === 0

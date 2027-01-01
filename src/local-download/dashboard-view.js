@@ -795,7 +795,7 @@ export function renderDownloadDashboardView(state) {
           <form class="dl-add-bar" id="dl-add-form" novalidate>
             <input id="dl-add-url" type="text" placeholder="https://example.com/archive.zip or magnet:?xt=..." aria-label="Download URL" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
             <input id="dl-add-name" type="text" placeholder="Optional filename" aria-label="Optional filename" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} />
-            <label class="inline-toggle">
+            <label class="inline-toggle" for="dl-add-later">
               <span class="switch switch-sm"><input id="dl-add-later" type="checkbox" role="switch" data-no-autosave="true"${effectiveRo || !mdmRunning ? ' disabled' : ''} /><span class="slider"></span></span>
               <span>Queue Later</span>
             </label>

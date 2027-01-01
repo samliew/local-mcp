@@ -8,7 +8,7 @@
  * - Write-only `type="password"` secret inputs (never echo stored secret values).
  * - Client widgets listen to `lmcp:view-refreshed` and show error toasts on every failed `fetch()`.
  */
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -1152,10 +1152,12 @@ export function renderConnectorDashboardView(state) {
                   </div>
                   <div id="conn-cache-slot" class="mt-12">
                     <div class="row">
-                      <label class="switch-row">
-                        <label class="switch"><input id="conn-cache-enabled" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></label>
-                        <span>Enable Conditional HTTP GET Cache (ETag / Last-Modified)</span>
-                      </label>
+                      <div class="toggle-field flex-1">
+                        <label class="toggle-row" for="conn-cache-enabled">
+                          <span class="toggle-title">Enable Conditional HTTP GET Cache (ETag / Last-Modified)</span>
+                          ${renderSwitchHtml({ id: 'conn-cache-enabled', attrs: 'data-no-autosave="true"' })}
+                        </label>
+                      </div>
                     </div>
                     <div class="row mt-8">
                       <div class="field">
@@ -1172,19 +1174,23 @@ export function renderConnectorDashboardView(state) {
                       </div>
                     </div>
                     <div class="row mt-8">
-                      <label class="switch-row">
-                        <label class="switch"><input id="conn-cache-respect" type="checkbox" role="switch" checked data-no-autosave="true" /><span class="slider"></span></label>
-                        <span>Respect upstream Cache-Control headers</span>
-                      </label>
+                      <div class="toggle-field flex-1">
+                        <label class="toggle-row" for="conn-cache-respect">
+                          <span class="toggle-title">Respect upstream Cache-Control headers</span>
+                          ${renderSwitchHtml({ id: 'conn-cache-respect', checked: true, attrs: 'data-no-autosave="true"' })}
+                        </label>
+                      </div>
                       <button type="button" class="btn btn-sm" data-action="conn-cache-clear">Clear Cache</button>
                     </div>
                   </div>
                   <div id="conn-cb-slot" class="mt-12">
                     <div class="row">
-                      <label class="switch-row">
-                        <label class="switch"><input id="conn-cb-enabled" type="checkbox" role="switch" checked data-no-autosave="true" /><span class="slider"></span></label>
-                        <span>Enable Circuit Breaker (fail fast on repeated upstream errors)</span>
-                      </label>
+                      <div class="toggle-field flex-1">
+                        <label class="toggle-row" for="conn-cb-enabled">
+                          <span class="toggle-title">Enable Circuit Breaker (fail fast on repeated upstream errors)</span>
+                          ${renderSwitchHtml({ id: 'conn-cb-enabled', checked: true, attrs: 'data-no-autosave="true"' })}
+                        </label>
+                      </div>
                     </div>
                     <div class="row mt-8">
                       <div class="field">
@@ -1202,10 +1208,12 @@ export function renderConnectorDashboardView(state) {
                   </div>
                   <div id="conn-idempotency-slot" class="mt-12">
                     <div class="row">
-                      <label class="switch-row">
-                        <label class="switch"><input id="conn-idemp-auto" type="checkbox" role="switch" data-no-autosave="true" /><span class="slider"></span></label>
-                        <span>Auto-generate Idempotency-Key on POST / PATCH (enables safe retries)</span>
-                      </label>
+                      <div class="toggle-field flex-1">
+                        <label class="toggle-row" for="conn-idemp-auto">
+                          <span class="toggle-title">Auto-generate Idempotency-Key on POST / PATCH (enables safe retries)</span>
+                          ${renderSwitchHtml({ id: 'conn-idemp-auto', attrs: 'data-no-autosave="true"' })}
+                        </label>
+                      </div>
                     </div>
                     <div class="row mt-8">
                       <div class="field">

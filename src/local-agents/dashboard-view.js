@@ -3,6 +3,7 @@
  * Loopback / LAN operator dashboard view for `Local Agents` (`/agents`).
  */
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
+import { renderSwitchHtml, renderTableWrapHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -41,61 +42,27 @@ export function renderAgentsDashboardView(state) {
   const collapsed =
     state.collapsedSections && typeof state.collapsedSections === 'object' ? state.collapsedSections : {};
   const secOpen = (/** @type {string} */ id) => sectionOpenAttr(collapsed, id);
+  const setupDismissed = Boolean(state.setupDismissed);
 
   const runsRowsHtml =
     runs.length === 0
       ? renderEmptyTableRowHtml(5, 'No local subagent runs recorded yet.')
       : runs
-          .map(
-            (r) => `<tr>
+          .map((r) => {
+            const ts = r.started_at ? renderLocalTimestampAttrs(String(r.started_at)) : null;
+            return `<tr>
               <td class="mono">${escapeHtml(String(r.run_id || ''))}</td>
               <td>${escapeHtml(String(r.profile || ''))}</td>
               <td>${escapeHtml(String(r.adapter || ''))}</td>
               <td><span class="pill ${r.status === 'completed' ? 'ok' : r.status === 'failed' || r.status === 'cancelled' ? 'danger' : 'warn'}">${escapeHtml(String(r.status || ''))}</span></td>
-              <td class="mono nowrap"${r.started_at ? ` ${renderLocalTimestampAttrs(r.started_at)}` : ''}>${escapeHtml(String(r.started_at || ''))}</td>
-            </tr>`
-          )
+              <td class="mono nowrap"${ts ? ` ${ts.attrs}` : ''}>${escapeHtml(ts ? ts.text : '')}</td>
+            </tr>`;
+          })
           .join('\n');
 
-  const bodyHtml = `
-    <div class="card section" id="sec-overview">
-      <details class="sec-details" data-section-id="sec-overview"${secOpen('sec-overview')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Local Agents Overview</span>
-        </summary>
-        <div class="sec-body">
-          ${renderServiceStatusCardHtml({
-            serviceId: 'agents',
-            serviceLabel: 'Local Agents',
-            statusLabel: state.enabled ? (state.running ? 'Running' : String(state.state || 'stopped')) : 'Disabled',
-            enabled: Boolean(state.enabled),
-            running: Boolean(state.running),
-          })}
-          ${renderSecurityPostureCardHtml({
-            readOnly: effectiveReadOnly,
-            serviceReadOnly,
-            globalReadOnly,
-            extraHtml: `
-              <label class="pill cursor-pointer" data-tooltip="Allow loading opt-in .local-mcp/agent-profiles/*.md inside mounted workspaces (off by default).">
-                <span class="switch switch-sm"><input type="checkbox" role="switch" id="agents-allow-mount-profiles" data-autosave-key="allowMountProfiles"${state.allowMountProfiles ? ' checked' : ''}${effectiveReadOnly ? ' disabled' : ''} /><span class="slider"></span></span>
-                Opt-in Repo Profiles
-              </label>
-              ${renderOpenApiToggleHtml({ serviceId: 'agents', enableOpenApi: Boolean(state.enableOpenApi) })}
-              ${renderToolsetProfileControlHtml({ serviceId: 'agents', currentProfile: String(state.toolsetProfile || 'full') })}
-            `,
-          })}
-        </div>
-      </details>
-    </div>
-
-    <div class="card section" id="sec-agents-runs">
-      <details class="sec-details" data-section-id="sec-agents-runs"${secOpen('sec-agents-runs')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Recent Subagent Runs</span>
-        </summary>
-        <div class="sec-body">
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Local agent runs">
-            <table aria-label="Local agent runs">
+  const runsTableHtml = renderTableWrapHtml({
+    label: 'Local agent runs',
+    tableHtml: `<table aria-label="Local agent runs">
               <thead>
                 <tr>
                   <th scope="col">Run ID</th>
@@ -106,39 +73,54 @@ export function renderAgentsDashboardView(state) {
                 </tr>
               </thead>
               <tbody>${runsRowsHtml}</tbody>
-            </table>
+            </table>`,
+  });
+
+  const bodyHtml = `
+    ${renderSetupSection({
+      pageId: 'agents',
+      subtitle: 'Configure opt-in local CLI subagent profiles and enable Local Agents.',
+      setupDismissed,
+      steps: [
+        {
+          id: 'agents-enable',
+          title: '1. Enable Local Agents',
+          descriptionHtml: 'Turn on the Local Agents service so AI clients can delegate tasks to local CLI subagents.',
+          autoDone: Boolean(state.enabled),
+        },
+        {
+          id: 'agents-adapters',
+          title: '2. Detect CLI Adapters',
+          descriptionHtml: 'Ensure at least one local CLI adapter is available for subagent execution.',
+          autoDone: adapters.some((a) => Boolean(a.available)),
+        },
+      ],
+    })}
+
+    <div class="card section" id="sec-overview">
+      <details class="sec-details" data-section-id="sec-overview"${secOpen('sec-overview')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Local Agents Overview</span>
+        </summary>
+        <div class="sec-body">
+          <div class="grid mb-0">
+            ${renderServiceStatusCardHtml({
+              serviceId: 'agents',
+              serviceLabel: 'Local Agents',
+              statusLabel: state.enabled ? (state.running ? 'Running' : String(state.state || 'stopped')) : 'Disabled',
+              enabled: Boolean(state.enabled),
+              running: Boolean(state.running),
+            })}
+            ${renderSecurityPostureCardHtml({
+              readOnly: effectiveReadOnly,
+              serviceReadOnly,
+              globalReadOnly,
+            })}
           </div>
         </div>
       </details>
     </div>
 
-    <div class="card section" id="sec-agents-tools" data-advanced-only="true">
-      <details class="sec-details" data-section-id="sec-agents-tools"${secOpen('sec-agents-tools')}>
-        <summary class="section-summary">
-          <span class="summary-left"><span class="chevron">▾</span>Tool Access</span>
-        </summary>
-        <div class="sec-body">
-          ${renderToolTogglesHtml(
-            tools,
-            disabledTools,
-            effectiveReadOnly,
-            [],
-            [
-              { key: 'read', label: 'Read' },
-              { key: 'write', label: 'Write' },
-            ],
-            { descriptions: TOOL_LAYMAN_DESCRIPTIONS, globalReadOnly }
-          )}
-        </div>
-      </details>
-    </div>
-
-    ${renderSetupSection({
-      pageId: 'agents',
-      subtitle: 'Configure opt-in local CLI subagent profiles and enable Local Agents.',
-      setupDismissed: Boolean(state.setupDismissed),
-      steps: [],
-    })}
     ${renderTelemetrySection({
       sectionId: 'sec-agents-telemetry',
       collapsedMap: collapsed,
@@ -158,13 +140,65 @@ export function renderAgentsDashboardView(state) {
       unit: ' ms',
       values: Array.isArray(state.telemetry?.recentLatencyMs) ? state.telemetry.recentLatencyMs : [],
     })}
+
+    <div class="card section" id="sec-agents-runs">
+      <details class="sec-details" data-section-id="sec-agents-runs"${secOpen('sec-agents-runs')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Recent Subagent Runs</span>
+        </summary>
+        <div class="sec-body">
+          ${runsTableHtml}
+        </div>
+      </details>
+    </div>
+
+    <div class="card section" id="sec-agents-security">
+      <details class="sec-details" data-section-id="sec-agents-security"${secOpen('sec-agents-security')}>
+        <summary class="section-summary">
+          <span class="summary-left"><span class="chevron">▾</span>Security &amp; Tool Settings</span>
+        </summary>
+        <div class="sec-body">
+          <div class="toggle-list">
+            <div class="toggle-field">
+              <label class="toggle-row" for="agents-allow-mount-profiles">
+                <span class="toggle-title">Opt-in Repo Profiles</span>
+                ${renderSwitchHtml({
+                  id: 'agents-allow-mount-profiles',
+                  checked: Boolean(state.allowMountProfiles),
+                  disabled: effectiveReadOnly,
+                  attrs: 'data-autosave-key="allowMountProfiles"',
+                })}
+              </label>
+              <div class="field-desc">Allow loading opt-in <code>.local-mcp/agent-profiles/*.md</code> inside mounted workspaces (off by default).</div>
+            </div>
+            ${renderOpenApiToggleHtml({ serviceId: 'agents', enableOpenApi: Boolean(state.enableOpenApi) })}
+          </div>
+          ${renderToolsetProfileControlHtml({
+            serviceId: 'agents',
+            currentProfile: String(state.toolsetProfile || 'full'),
+            disabled: effectiveReadOnly,
+          })}
+          ${renderToolTogglesHtml(
+            tools,
+            disabledTools,
+            effectiveReadOnly,
+            [],
+            [
+              { key: 'read', label: 'Read' },
+              { key: 'write', label: 'Write' },
+            ],
+            { descriptions: TOOL_LAYMAN_DESCRIPTIONS, globalReadOnly }
+          )}
+        </div>
+      </details>
+    </div>
+
     ${renderAuditSection({
       serviceId: 'agents',
       sectionId: 'sec-agents-audit',
       collapsedMap: collapsed,
       auditEntries: Array.isArray(state.audit) ? state.audit : [],
     })}
-    ${renderReopenSetupButton(Boolean(state.setupDismissed))}
     ${renderServiceClientScript({
       serviceId: 'agents',
       serviceLabel: 'Local Agents',
@@ -175,9 +209,9 @@ export function renderAgentsDashboardView(state) {
       auditEntries: Array.isArray(state.audit) ? state.audit : [],
       refreshSectionIds: [
         'sec-overview',
-        'sec-agents-runs',
-        'sec-agents-tools',
         'sec-agents-telemetry',
+        'sec-agents-runs',
+        'sec-agents-security',
         'sec-agents-audit',
       ],
     })}
@@ -190,6 +224,7 @@ export function renderAgentsDashboardView(state) {
     paused: Boolean(state.paused),
     advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
     version: String(state.version || ''),
+    topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'agents'),
     bodyHtml,
   });
 }

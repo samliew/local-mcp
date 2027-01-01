@@ -514,6 +514,7 @@ export function renderAutomationDashboardView(data) {
           })}
 
           ${renderFormModalHtml({
+            errorId: 'wf-webhook-secret-error',
             id: 'wf-webhook-secret-dialog',
             title: 'Inbound Webhook Signing Secret',
             subtitle:

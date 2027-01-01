@@ -2,7 +2,7 @@
 /**
  * Loopback / LAN operator dashboard view for `Local SSH` (`/ssh`).
  */
-import { ICONS } from '../shared/dashboard-icons.js';
+import { ICONS, renderTableWrapHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
 import {
   renderAuditSection,
@@ -226,8 +226,9 @@ export function renderSshDashboardHtml(state) {
             <button type="button" class="btn primary btn-sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
           </div>
-          <div class="table-wrap" tabindex="0" role="region" aria-label="SSH Host Library">
-            <table aria-label="SSH Host Library">
+          ${renderTableWrapHtml({
+            label: 'SSH Host Library',
+            tableHtml: `<table aria-label="SSH Host Library">
               <thead>
                 <tr>
                   <th scope="col" class="col-host">Host</th>
@@ -238,8 +239,8 @@ export function renderSshDashboardHtml(state) {
                 </tr>
               </thead>
               <tbody id="ssh-hosts-tbody">${renderSshHostRowsHtml(hosts)}</tbody>
-            </table>
-          </div>
+            </table>`,
+          })}
 
           ${renderFormModalHtml({
             errorId: 'ssh-add-host-error',

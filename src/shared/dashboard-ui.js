@@ -1,7 +1,7 @@
 // @ts-check
 import { getVersionedAssetUrl } from './static-assets.js';
 import { ICONS } from './dashboard-icons.js';
-import { COPY_ICON_SVG, renderDashboardShell } from './dashboard-shell.js';
+import { COPY_ICON_SVG, escapeHtml, renderDashboardShell } from './dashboard-shell.js';
 import {
   renderAuditSection,
   renderReopenSetupButton,
@@ -13,6 +13,7 @@ import {
   renderTelemetrySection,
   renderTelemetrySparklineHtml,
   renderTaskAgentSectionHtml,
+  renderToolsetProfileControlHtml,
   sectionOpenAttr,
 } from './service-dashboard-helpers.js';
 import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
@@ -41,7 +42,7 @@ import { TOOL_LAYMAN_DESCRIPTIONS } from './tool-descriptions.js';
  *     dashboardAdvancedMode?: boolean,
  *     dashboardSetupDismissedPages?: Record<string, boolean>,
  *     dashboardCollapsedSections?: Record<string, boolean>,
- *     services?: { browser?: { readOnly?: boolean } },
+ *     services?: { browser?: { readOnly?: boolean, toolsetProfile?: string } },
  *   },
  * }} [opts]
  * @returns {string}
@@ -74,6 +75,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
   const globalReadOnly = opts.globalReadOnly !== undefined ? Boolean(opts.globalReadOnly) : Boolean(s.readOnlyMode);
   const serviceReadOnly = opts.readOnly !== undefined ? Boolean(opts.readOnly) : Boolean(s.services?.browser?.readOnly);
   const effectiveReadOnly = serviceReadOnly || globalReadOnly;
+  const browserToolsetProfile = s.services?.browser?.toolsetProfile === 'compact' ? 'compact' : 'full';
   const approvalEnabled =
     opts.approvalEnabled !== undefined ? Boolean(opts.approvalEnabled) : Boolean(s.approvalEnabled);
   const blockInternalUrls =
@@ -245,6 +247,13 @@ export function renderDashboardHtml(navItems, opts = {}) {
           <span class="summary-left"><span class="chevron">▾</span>Security Settings</span>
         </summary>
         <div class="sec-body">
+          <div class="browser-profile-bar" data-browser-dedicated-view="true" aria-label="${escapeHtml('Local Browser Toolset Profile')}">${renderToolsetProfileControlHtml(
+            {
+              serviceId: 'browser',
+              currentProfile: browserToolsetProfile,
+              disabled: effectiveReadOnly,
+            }
+          )}</div>
           <div class="subpanel">
             <div class="subpanel-title">Access &amp; Network Safety</div>
             <div class="settings-grid">
