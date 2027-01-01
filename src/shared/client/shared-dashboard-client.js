@@ -1121,6 +1121,13 @@
         } finally {
           el.disabled = false;
         }
+      } else if (action === 'save-assistant-override') {
+        const provEl = document.getElementById('assistant-provider-select');
+        const modelEl = document.getElementById('assistant-model-input');
+        const assistantProvider = provEl ? String(provEl.value || 'auto').trim() : 'auto';
+        const assistantModel = modelEl ? String(modelEl.value || '').trim() : '';
+        await window.lmcpPostJson('/api/settings', { assistantProvider, assistantModel });
+        window.showToast('Operator Assistant provider override saved', { type: 'success' });
       } else if (action === 'test-agent') {
         el.disabled = true;
         try {

@@ -212,7 +212,9 @@ export function renderDashboardShell(options) {
         <span class="pill sse-pill" id="shell-sse-pill" role="status" aria-live="polite" data-tooltip="Live server event stream"><span class="sse-dot" aria-hidden="true"></span><span id="shell-sse-label" class="sse-label-text">Connecting…</span></span>
       </div>
       <div class="topbar-actions">
-        ${renderCommandPaletteTriggerHtml()}${topbarActions}
+        ${renderCommandPaletteTriggerHtml()}<button type="button" id="lmcp-assistant-btn" class="btn btn-icon lmcp-assistant-trigger" aria-label="Operator Assistant" aria-haspopup="dialog" aria-controls="lmcp-assistant-dialog" data-tooltip="Operator Assistant (Ctrl+Shift+A)">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.5l1.4 3.4L13 6.3l-3.6 1.4L8 11.1 6.6 7.7 3 6.3l3.6-1.4L8 1.5z"/><path d="M12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6.6-1.4z"/></svg>
+        </button>${topbarActions}
         <button type="button" id="lmcp-mobile-nav-btn" class="btn btn-icon mobile-nav-trigger hidden" aria-label="On this page" aria-haspopup="dialog" aria-controls="lmcp-mobile-nav-dialog" data-tooltip="Page sections">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="4" x2="13.5" y2="4"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="12" x2="13.5" y2="12"/></svg>
         </button>
@@ -270,6 +272,36 @@ export function renderDashboardShell(options) {
       <div id="lmcp-diff-truncated-note" class="muted hidden">Preview truncated to 64 KB for safety.</div>
       <div class="row" id="lmcp-diff-actions"></div>
     </div>
+  </dialog>
+  <dialog id="lmcp-assistant-dialog" class="lmcp-assistant-drawer" aria-modal="true" aria-labelledby="lmcp-assistant-title" data-idiomorph-ignore="true">
+    <div class="lmcp-assistant-header">
+      <div class="lmcp-assistant-title-wrap">
+        <h2 id="lmcp-assistant-title" class="lmcp-assistant-title">Operator Assistant</h2>
+        <span id="lmcp-assistant-provider-pill" class="pill">Checking AI…</span>
+      </div>
+      <div class="lmcp-assistant-header-actions">
+        <button type="button" id="lmcp-assistant-reset" class="btn" data-tooltip="Clear conversation history">Reset</button>
+        <button type="button" id="lmcp-assistant-close" class="btn" aria-label="Close Operator Assistant">Close</button>
+      </div>
+    </div>
+    <div id="lmcp-assistant-messages" class="lmcp-assistant-messages" role="log" aria-live="polite" tabindex="0"></div>
+    <div id="lmcp-assistant-starters" class="lmcp-assistant-starters">
+      <button type="button" class="btn lmcp-assistant-chip" data-assistant-prompt="/status">System status</button>
+      <button type="button" class="btn lmcp-assistant-chip" data-assistant-prompt="/doctor">Run diagnostics</button>
+      <button type="button" class="btn lmcp-assistant-chip" data-assistant-prompt="How do I connect Cursor?">Connect Cursor</button>
+      <button type="button" class="btn lmcp-assistant-chip" data-assistant-prompt="/version --check">Check for updates</button>
+    </div>
+    <div id="lmcp-assistant-progress" class="lmcp-assistant-progress hidden" role="status" aria-live="polite"></div>
+    <form id="lmcp-assistant-form" class="lmcp-assistant-form">
+      <textarea id="lmcp-assistant-input" class="lmcp-assistant-input" rows="2" placeholder="Ask about status, setup, repair, or type /help…" aria-label="Ask the Operator Assistant"></textarea>
+      <div class="lmcp-assistant-form-footer">
+        <span class="muted">Slash commands: <code>/status</code> <code>/doctor</code> <code>/setup</code> <code>/repair</code> <code>/help</code></span>
+        <div class="row row-gap-8">
+          <button type="button" id="lmcp-assistant-stop" class="btn hidden">Stop</button>
+          <button type="submit" id="lmcp-assistant-send" class="btn primary">Send</button>
+        </div>
+      </div>
+    </form>
   </dialog>
   ${renderCommandPaletteHtml()}
   <div id="toast" class="toast" popover="manual" role="status" aria-live="polite"></div>

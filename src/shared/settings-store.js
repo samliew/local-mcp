@@ -517,6 +517,8 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} agentEnabled
  * @property {AgentProviderId} agentProvider
  * @property {string} agentModel
+ * @property {AgentProviderId} [assistantProvider]
+ * @property {string} [assistantModel]
  * @property {number} agentMaxSteps
  * @property {number} agentTimeoutMs
  * @property {number} agentLlmTimeoutMs
@@ -930,6 +932,8 @@ export const DEFAULT_USER_SETTINGS = {
   agentEnabled: true,
   agentProvider: 'auto',
   agentModel: '',
+  assistantProvider: 'auto',
+  assistantModel: '',
   agentMaxSteps: 15,
   agentTimeoutMs: 120_000,
   agentLlmTimeoutMs: 30_000,
@@ -2866,6 +2870,13 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     }
   }
   if (typeof patch.agentModel === 'string') next.agentModel = patch.agentModel.trim();
+  if (typeof patch.assistantProvider === 'string') {
+    const candidate = patch.assistantProvider.trim().toLowerCase();
+    if (VALID_AGENT_PROVIDERS.has(/** @type {AgentProviderId} */ (candidate))) {
+      next.assistantProvider = /** @type {AgentProviderId} */ (candidate);
+    }
+  }
+  if (typeof patch.assistantModel === 'string') next.assistantModel = patch.assistantModel.trim();
   if (
     typeof patch.agentMaxSteps === 'number' &&
     Number.isInteger(patch.agentMaxSteps) &&

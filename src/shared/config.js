@@ -17,7 +17,7 @@ import { PACKAGE_VERSION } from './version.js';
 export { PACKAGE_VERSION };
 
 /**
- * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'init' | 'client-config' | 'connect' | 'backup' | 'keys' | 'config' | 'audit' | 'logs' | 'help'} CliCommand
+ * @typedef {'start' | 'status' | 'doctor' | 'token' | 'rotate-token' | 'stop' | 'restart' | 'update' | 'install-startup' | 'uninstall-startup' | 'tunnel' | 'tui' | 'ask' | 'chat' | 'init' | 'client-config' | 'connect' | 'backup' | 'keys' | 'config' | 'audit' | 'logs' | 'help'} CliCommand
  */
 
 /**
@@ -164,6 +164,8 @@ const VALID_COMMANDS = new Set([
   'uninstall-startup',
   'tunnel',
   'tui',
+  'ask',
+  'chat',
   'init',
   'client-config',
   'connect',

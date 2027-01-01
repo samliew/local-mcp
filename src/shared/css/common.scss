@@ -5550,3 +5550,243 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
     }
   }
 }
+
+/* Operator Assistant slide-over drawer */
+.lmcp-assistant-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0 0 0 auto;
+  width: min(460px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0;
+  box-shadow: var(--shadow-lg);
+
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  &::backdrop {
+    background: rgba(2, 6, 23, 0.62);
+    backdrop-filter: blur(2px);
+  }
+}
+
+.lmcp-assistant-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.lmcp-assistant-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lmcp-assistant-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.lmcp-assistant-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lmcp-assistant-messages {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lmcp-assistant-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+
+.lmcp-assistant-chip {
+  font-size: 13px;
+}
+
+.lmcp-assistant-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 14px;
+  line-height: 1.5;
+
+  &.lmcp-assistant-msg-user {
+    background: var(--surface-3);
+    border-color: var(--accent-strong);
+  }
+}
+
+.lmcp-assistant-msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.lmcp-assistant-msg-body {
+  word-break: break-word;
+
+  p {
+    margin: 0 0 8px;
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--code-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+}
+
+.lmcp-assistant-heading {
+  font-weight: 500;
+  font-size: 14px;
+  margin: 4px 0 6px;
+}
+
+.lmcp-assistant-list {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.lmcp-assistant-code {
+  margin: 6px 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.lmcp-assistant-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lmcp-assistant-progress {
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--accent-text);
+  font-size: 13px;
+}
+
+.lmcp-assistant-proposal {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--amber);
+  background: var(--bg-deep);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  &.is-high-risk {
+    border-color: var(--red);
+  }
+}
+
+.lmcp-assistant-proposal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.lmcp-assistant-proposal-summary {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.lmcp-assistant-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lmcp-assistant-form {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lmcp-assistant-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  max-height: 180px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.lmcp-assistant-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .lmcp-assistant-drawer {
+    width: 100vw;
+    border-left: 0;
+  }
+
+  .lmcp-assistant-input {
+    font-size: 16px;
+  }
+
+  .lmcp-assistant-form-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

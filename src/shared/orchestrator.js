@@ -283,6 +283,8 @@ export class LocalBrowserMcpOrchestrator {
       secretsStore: this.llmSecretsStore,
       fetchFn: options.llmFetchFn,
     });
+    /** @type {import('./operator-assistant.js').OperatorAssistant | null} */
+    this.operatorAssistant = null;
 
     this.browserAgent = new BrowserTaskAgent({
       llmRouter: this.llmRouter,

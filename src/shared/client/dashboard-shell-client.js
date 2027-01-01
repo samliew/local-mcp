@@ -3871,3 +3871,489 @@
   }
   window.addEventListener('lmcp:view-refreshed', wireToolsetProfileControls);
 })();
+
+(function initOperatorAssistantDrawer() {
+  let hydrated = false;
+  let inFlight = false;
+  let canRunMaintenance = true;
+  /** @type {AbortController | null} */
+  let activeAbort = null;
+
+  /**
+   * Renders a restricted subset of Markdown safely using DOM nodes (no innerHTML).
+   * @param {string} text
+   * @returns {DocumentFragment}
+   */
+  function renderSafeMarkdown(text) {
+    const frag = document.createDocumentFragment();
+    const lines = String(text || '')
+      .replace(/\r\n/g, '\n')
+      .split('\n');
+    let i = 0;
+
+    /** @param {HTMLElement} parent @param {string} line */
+    const appendInline = (parent, line) => {
+      const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|_[^_]+_)/g;
+      let last = 0;
+      let m;
+      while ((m = tokenRe.exec(line)) !== null) {
+        if (m.index > last) parent.appendChild(document.createTextNode(line.slice(last, m.index)));
+        const tok = m[0];
+        if (tok.startsWith('`')) {
+          const code = document.createElement('code');
+          code.textContent = tok.slice(1, -1);
+          parent.appendChild(code);
+        } else if (tok.startsWith('**')) {
+          const strong = document.createElement('strong');
+          strong.textContent = tok.slice(2, -2);
+          parent.appendChild(strong);
+        } else if (tok.startsWith('_')) {
+          const em = document.createElement('em');
+          em.textContent = tok.slice(1, -1);
+          parent.appendChild(em);
+        }
+        last = tokenRe.lastIndex;
+      }
+      if (last < line.length) parent.appendChild(document.createTextNode(line.slice(last)));
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim().startsWith('```')) {
+        const pre = document.createElement('pre');
+        pre.className = 'lmcp-assistant-code';
+        const code = document.createElement('code');
+        const buf = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          buf.push(lines[i]);
+          i += 1;
+        }
+        code.textContent = buf.join('\n');
+        pre.appendChild(code);
+        frag.appendChild(pre);
+        i += 1;
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(line)) {
+        const h = document.createElement('div');
+        h.className = 'lmcp-assistant-heading';
+        appendInline(h, line.replace(/^#{1,4}\s+/, ''));
+        frag.appendChild(h);
+        i += 1;
+        continue;
+      }
+      if (/^\s*[-*]\s+/.test(line)) {
+        const ul = document.createElement('ul');
+        ul.className = 'lmcp-assistant-list';
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          const li = document.createElement('li');
+          appendInline(li, lines[i].replace(/^\s*[-*]\s+/, ''));
+          ul.appendChild(li);
+          i += 1;
+        }
+        frag.appendChild(ul);
+        continue;
+      }
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+      const p = document.createElement('p');
+      appendInline(p, line);
+      frag.appendChild(p);
+      i += 1;
+    }
+    return frag;
+  }
+
+  /** @param {Record<string, any>} entry */
+  function buildMessageEl(entry) {
+    const wrap = document.createElement('div');
+    wrap.className = 'lmcp-assistant-msg lmcp-assistant-msg-' + (entry.role === 'user' ? 'user' : 'bot');
+
+    const meta = document.createElement('div');
+    meta.className = 'lmcp-assistant-msg-meta';
+    const who = document.createElement('span');
+    who.textContent = entry.role === 'user' ? 'You' : 'Assistant';
+    meta.appendChild(who);
+    if (entry.role !== 'user' && (entry.provider || entry.model)) {
+      const badge = document.createElement('span');
+      badge.className = 'pill';
+      const label = [
+        entry.kind === 'local' ? 'Local' : entry.kind === 'cloud' ? 'Cloud' : null,
+        entry.provider,
+        entry.model,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      badge.textContent = label;
+      meta.appendChild(badge);
+    }
+    wrap.appendChild(meta);
+
+    if (Array.isArray(entry.toolSteps) && entry.toolSteps.length > 0) {
+      const stepsEl = document.createElement('div');
+      stepsEl.className = 'lmcp-assistant-steps';
+      entry.toolSteps.forEach((s) => {
+        const chip = document.createElement('span');
+        chip.className = 'pill ' + (s.ok ? 'ok' : 'err');
+        chip.textContent = (s.ok ? '✓ ' : '✗ ') + (s.label || s.tool);
+        stepsEl.appendChild(chip);
+      });
+      wrap.appendChild(stepsEl);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'lmcp-assistant-msg-body';
+    body.appendChild(renderSafeMarkdown(entry.content || ''));
+    wrap.appendChild(body);
+
+    if (Array.isArray(entry.proposals) && entry.proposals.length > 0) {
+      entry.proposals.forEach((p) => {
+        wrap.appendChild(buildProposalCard(p));
+      });
+    }
+    return wrap;
+  }
+
+  /** @param {Record<string, any>} p */
+  function buildProposalCard(p) {
+    const card = document.createElement('div');
+    card.className = 'lmcp-assistant-proposal' + (p.risk === 'high' ? ' is-high-risk' : '');
+    card.setAttribute('data-action-id', p.actionId || '');
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'lmcp-assistant-proposal-head';
+    const title = document.createElement('strong');
+    title.textContent = p.risk === 'high' ? 'High-Risk Action Proposal' : 'Action Proposal';
+    titleRow.appendChild(title);
+    const statusPill = document.createElement('span');
+    statusPill.className =
+      'pill ' +
+      (p.status === 'executed' ? 'ok' : p.status === 'cancelled' || p.status === 'expired' ? 'muted' : 'warn');
+    statusPill.textContent = p.status || 'pending';
+    titleRow.appendChild(statusPill);
+    card.appendChild(titleRow);
+
+    const desc = document.createElement('div');
+    desc.className = 'lmcp-assistant-proposal-summary';
+    desc.textContent = p.summary || p.tool || '';
+    card.appendChild(desc);
+
+    if (p.resultSummary) {
+      const resEl = document.createElement('div');
+      resEl.className = 'muted';
+      resEl.textContent = p.resultSummary;
+      card.appendChild(resEl);
+    }
+
+    if (p.status === 'pending') {
+      const actions = document.createElement('div');
+      actions.className = 'lmcp-assistant-proposal-actions';
+      const needsMaintBlock = Boolean(p.requiresMaintenance) && !canRunMaintenance;
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = p.risk === 'high' ? 'btn danger' : 'btn primary';
+      confirmBtn.textContent = p.risk === 'high' ? 'Confirm High-Risk Action' : 'Confirm';
+      if (needsMaintBlock) {
+        confirmBtn.disabled = true;
+        confirmBtn.setAttribute('data-tooltip', 'Requires local maintenance authorization on the host machine.');
+      }
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = 'Cancel';
+
+      const handleDecision = async (approved) => {
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        try {
+          const res = await window.lmcpPostJson('/api/assistant/confirm', {
+            actionId: p.actionId,
+            approved,
+          });
+          statusPill.textContent = res.status || (approved ? 'executed' : 'cancelled');
+          statusPill.className = 'pill ' + (res.status === 'executed' ? 'ok' : 'muted');
+          actions.remove();
+          const note = document.createElement('div');
+          note.className = 'muted';
+          note.textContent = res.summary || (approved ? 'Action executed.' : 'Action cancelled.');
+          card.appendChild(note);
+          if (typeof window.showToast === 'function') {
+            window.showToast(res.summary || 'Done', { type: approved ? 'success' : 'info' });
+          }
+          if (approved && typeof window.lmcpRefreshView === 'function') {
+            window.lmcpRefreshView().catch(() => {});
+          }
+        } catch (err) {
+          confirmBtn.disabled = needsMaintBlock;
+          cancelBtn.disabled = false;
+          if (typeof window.showToast === 'function') {
+            window.showToast('Action failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+          }
+        }
+      };
+
+      confirmBtn.addEventListener('click', () => handleDecision(true));
+      cancelBtn.addEventListener('click', () => handleDecision(false));
+      actions.appendChild(confirmBtn);
+      actions.appendChild(cancelBtn);
+      card.appendChild(actions);
+    }
+
+    return card;
+  }
+
+  function updateStartersVisibility() {
+    const list = document.getElementById('lmcp-assistant-messages');
+    const starters = document.getElementById('lmcp-assistant-starters');
+    if (!list || !starters) return;
+    starters.classList.toggle('hidden', list.children.length > 0);
+  }
+
+  function scrollMessagesToBottom() {
+    const list = document.getElementById('lmcp-assistant-messages');
+    if (list) list.scrollTop = list.scrollHeight;
+  }
+
+  async function hydrateAssistant() {
+    const pill = document.getElementById('lmcp-assistant-provider-pill');
+    const list = document.getElementById('lmcp-assistant-messages');
+    try {
+      const [infoRes, histRes] = await Promise.all([
+        fetch('/api/assistant/info', { cache: 'no-store' }),
+        fetch('/api/assistant/history', { cache: 'no-store' }),
+      ]);
+      if (infoRes.ok) {
+        const info = await infoRes.json();
+        canRunMaintenance = info.canRunMaintenance !== false;
+        if (pill) {
+          if (info.available) {
+            pill.className = 'pill ' + (info.kind === 'local' ? 'ok' : 'warn');
+            pill.textContent =
+              (info.kind === 'local' ? 'Local: ' : 'Cloud: ') +
+              (info.providerName || info.providerId || 'AI') +
+              (info.model ? ' (' + info.model + ')' : '');
+          } else {
+            pill.className = 'pill';
+            pill.textContent = 'Offline Slash Commands';
+          }
+        }
+      }
+      if (histRes.ok && list) {
+        const hist = await histRes.json();
+        list.textContent = '';
+        (hist.entries || []).forEach((e) => list.appendChild(buildMessageEl(e)));
+        updateStartersVisibility();
+        scrollMessagesToBottom();
+      }
+      hydrated = true;
+    } catch {
+      if (pill) pill.textContent = 'Assistant unavailable';
+    }
+  }
+
+  /** @param {string} promptText */
+  async function sendAssistantMessage(promptText) {
+    const text = String(promptText || '').trim();
+    if (!text || inFlight) return;
+    const list = document.getElementById('lmcp-assistant-messages');
+    const input = document.getElementById('lmcp-assistant-input');
+    const sendBtn = document.getElementById('lmcp-assistant-send');
+    const stopBtn = document.getElementById('lmcp-assistant-stop');
+    const progressEl = document.getElementById('lmcp-assistant-progress');
+
+    inFlight = true;
+    if (input) input.value = '';
+    if (sendBtn) sendBtn.disabled = true;
+    if (stopBtn) stopBtn.classList.remove('hidden');
+    if (progressEl) {
+      progressEl.textContent = 'Thinking…';
+      progressEl.classList.remove('hidden');
+    }
+
+    const optimisticUser = buildMessageEl({ role: 'user', content: text });
+    if (list) {
+      list.appendChild(optimisticUser);
+      updateStartersVisibility();
+      scrollMessagesToBottom();
+    }
+
+    activeAbort = new AbortController();
+    try {
+      const res = await fetch('/api/assistant/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({ message: text, stream: true }),
+        signal: activeAbort.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'HTTP ' + res.status);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let finalPayload = null;
+      let streamError = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          let evName = 'message';
+          let dataStr = '';
+          block.split('\n').forEach((ln) => {
+            if (ln.startsWith('event:')) evName = ln.slice(6).trim();
+            else if (ln.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + ln.slice(5).trim();
+          });
+          if (!dataStr) continue;
+          let parsed = null;
+          try {
+            parsed = JSON.parse(dataStr);
+          } catch {
+            continue;
+          }
+          if (evName === 'progress' && progressEl) {
+            progressEl.textContent = parsed.label || 'Working…';
+          } else if (evName === 'message') {
+            finalPayload = parsed;
+          } else if (evName === 'error') {
+            streamError = parsed.error || 'Assistant error';
+          }
+        }
+      }
+
+      if (streamError) throw new Error(streamError);
+      if (finalPayload && finalPayload.assistantEntry && list) {
+        if (/^\/clear(?:\s|$)/i.test(text)) {
+          list.textContent = '';
+        }
+        list.appendChild(buildMessageEl(finalPayload.assistantEntry));
+        updateStartersVisibility();
+        scrollMessagesToBottom();
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        if (list)
+          list.appendChild(buildMessageEl({ role: 'assistant', content: '_Request cancelled._', kind: 'offline' }));
+      } else if (list) {
+        list.appendChild(
+          buildMessageEl({
+            role: 'assistant',
+            content: 'Error: ' + (err && err.message ? err.message : String(err)),
+            kind: 'offline',
+          })
+        );
+      }
+      scrollMessagesToBottom();
+    } finally {
+      inFlight = false;
+      activeAbort = null;
+      if (sendBtn) sendBtn.disabled = false;
+      if (stopBtn) stopBtn.classList.add('hidden');
+      if (progressEl) {
+        progressEl.textContent = '';
+        progressEl.classList.add('hidden');
+      }
+      if (input) input.focus();
+    }
+  }
+
+  function openAssistantDialog() {
+    const dlg = document.getElementById('lmcp-assistant-dialog');
+    if (!dlg || typeof dlg.showModal !== 'function') return;
+    if (!dlg.open) dlg.showModal();
+    if (!hydrated) hydrateAssistant();
+    const input = document.getElementById('lmcp-assistant-input');
+    if (input) setTimeout(() => input.focus(), 30);
+  }
+
+  window.lmcpOpenAssistant = openAssistantDialog;
+
+  function wireAssistantDrawer() {
+    const btn = document.getElementById('lmcp-assistant-btn');
+    const dlg = document.getElementById('lmcp-assistant-dialog');
+    const closeBtn = document.getElementById('lmcp-assistant-close');
+    const resetBtn = document.getElementById('lmcp-assistant-reset');
+    const form = document.getElementById('lmcp-assistant-form');
+    const input = document.getElementById('lmcp-assistant-input');
+    const stopBtn = document.getElementById('lmcp-assistant-stop');
+    const starters = document.getElementById('lmcp-assistant-starters');
+    if (!dlg || dlg.dataset.lmcpAssistantWired === '1') return;
+    dlg.dataset.lmcpAssistantWired = '1';
+
+    if (btn) btn.addEventListener('click', openAssistantDialog);
+    if (closeBtn) closeBtn.addEventListener('click', () => dlg.close());
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+    if (stopBtn) {
+      stopBtn.addEventListener('click', () => {
+        if (activeAbort) activeAbort.abort();
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener('click', async () => {
+        try {
+          await window.lmcpPostJson('/api/assistant/reset', {});
+          const list = document.getElementById('lmcp-assistant-messages');
+          if (list) list.textContent = '';
+          updateStartersVisibility();
+          if (typeof window.showToast === 'function') window.showToast('Assistant history cleared');
+        } catch (err) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Failed to clear history: ' + (err && err.message ? err.message : String(err)), {
+              type: 'error',
+            });
+          }
+        }
+      });
+    }
+    if (form && input) {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        sendAssistantMessage(input.value);
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendAssistantMessage(input.value);
+        }
+      });
+    }
+    if (starters) {
+      starters.addEventListener('click', (e) => {
+        const chip = e.target instanceof Element ? e.target.closest('[data-assistant-prompt]') : null;
+        if (!chip) return;
+        const prompt = chip.getAttribute('data-assistant-prompt') || '';
+        if (prompt) sendAssistantMessage(prompt);
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (dlg.open) dlg.close();
+        else openAssistantDialog();
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', wireAssistantDrawer);
+  } else {
+    wireAssistantDrawer();
+  }
+})();

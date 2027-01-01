@@ -248,6 +248,18 @@ export function getCommandPaletteClientScript() {
 
         // 3. Operator Controls
         items.push({
+          id: 'op-assistant',
+          group: 'Operator Controls',
+          label: 'Open Operator Assistant (AI Chat)',
+          keywords: 'assistant chat ai llm help doctor status repair setup ask',
+          hint: 'Ctrl+Shift+A',
+          run: () => {
+            if (typeof window.lmcpOpenAssistant === 'function') {
+              window.lmcpOpenAssistant();
+            }
+          },
+        });
+        items.push({
           id: 'op-readonly',
           group: 'Operator Controls',
           label: 'Toggle Global Read-Only Mode',

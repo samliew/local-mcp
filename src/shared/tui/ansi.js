@@ -65,7 +65,7 @@ export function fitLine(text, width) {
  * Renders the top status bar and tab navigation line.
  *
  * @param {{
- *   activeTab: 'overview' | 'approvals' | 'review' | 'logs' | 'folder',
+ *   activeTab: 'overview' | 'approvals' | 'review' | 'logs' | 'folder' | 'assistant',
  *   tunnel?: { provider?: string, active?: boolean, publicBaseUrl?: string | null, details?: { health?: { state?: string } | null } } | null,
  *   proxy?: { paused?: boolean } | null,
  *   pendingApprovalsCount?: number,
@@ -97,6 +97,7 @@ export function renderTopBar(ctx) {
     { id: 'review', label: '[3] Review & Undo' },
     { id: 'logs', label: '[4] Logs' },
     { id: 'folder', label: '[D] Folder Nav' },
+    { id: 'assistant', label: '[6] Assistant' },
   ];
   const tabStr = tabs
     .map((t) =>

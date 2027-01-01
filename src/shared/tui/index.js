@@ -4,6 +4,7 @@ import clipboardy from 'clipboardy';
 import { ALT_SCREEN_OFF, ALT_SCREEN_ON, CLEAR_HOME, CURSOR_HIDE, CURSOR_SHOW, renderTopBar } from './ansi.js';
 import { TuiApiClient } from './client.js';
 import { renderApprovalsView } from './views/approvals.js';
+import { renderAssistantView } from './views/assistant.js';
 import { FolderNavigatorState } from './views/folder-navigator.js';
 import { renderLogsView } from './views/logs.js';
 import { renderOverviewView } from './views/overview.js';
@@ -133,7 +134,7 @@ export async function runTui(opts) {
     return;
   }
 
-  /** @type {'overview' | 'approvals' | 'review' | 'logs' | 'folder'} */
+  /** @type {'overview' | 'approvals' | 'review' | 'logs' | 'folder' | 'assistant'} */
   let activeTab = 'overview';
   let urlRevealed = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
@@ -144,6 +145,19 @@ export async function runTui(opts) {
   let reviewIdx = 0;
   let showDiff = false;
   let logsErrorsOnly = false;
+
+  /** @type {Record<string, any> | null} */
+  let assistantInfo = null;
+  /** @type {Array<Record<string, any>>} */
+  let assistantEntries = [];
+  /** @type {Array<Record<string, any>>} */
+  let assistantProposals = [];
+  let assistantInput = '';
+  let assistantInputFocused = false;
+  let assistantInFlight = false;
+  /** @type {string | null} */
+  let assistantProgress = null;
+  let assistantScroll = 0;
 
   /** @type {Array<Record<string, any>>} */
   const servicesList = Array.isArray(status?.services) ? status.services : [];
@@ -191,11 +205,66 @@ export async function runTui(opts) {
         body = renderLogsView(auditEntries, logsErrorsOnly, { width, maxRows: bodyMaxRows });
       } else if (activeTab === 'folder') {
         body = folderNav.render({ width, maxRows: bodyMaxRows });
+      } else if (activeTab === 'assistant') {
+        body = renderAssistantView(
+          {
+            info: assistantInfo,
+            entries: assistantEntries,
+            pendingProposals: assistantProposals,
+            inputBuffer: assistantInput,
+            inputFocused: assistantInputFocused,
+            inFlight: assistantInFlight,
+            progressLabel: assistantProgress,
+            scrollOffset: assistantScroll,
+          },
+          { width, maxRows: bodyMaxRows }
+        );
       } else {
         body = renderOverviewView(status, { pendingApprovalsCount: approvals.length, width });
       }
 
       stdout.write(CLEAR_HOME + [...top, ...body].join('\r\n'));
+    };
+
+    const loadAssistantState = async () => {
+      assistantInfo = await client.getAssistantInfo().catch(() => null);
+      const hist = await client.getAssistantHistory().catch(() => ({ entries: [], pendingProposals: [] }));
+      assistantEntries = hist.entries ?? [];
+      assistantProposals = hist.pendingProposals ?? [];
+    };
+
+    const submitAssistantPrompt = async () => {
+      const prompt = assistantInput.trim();
+      if (!prompt || assistantInFlight) return;
+      assistantInput = '';
+      assistantInputFocused = false;
+      assistantInFlight = true;
+      assistantProgress = 'Thinking…';
+      assistantScroll = 0;
+      assistantEntries = [...assistantEntries, { role: 'user', content: prompt }];
+      render();
+      try {
+        const res = await client.streamAssistantChat(prompt, (label) => {
+          assistantProgress = label;
+          render();
+        });
+        if (/^\/clear(?:\s|$)/i.test(prompt)) {
+          assistantEntries = [];
+          assistantProposals = [];
+        }
+        if (res?.assistantEntry) {
+          assistantEntries = [...assistantEntries, res.assistantEntry];
+        }
+        if (Array.isArray(res?.proposals) && res.proposals.length > 0) {
+          assistantProposals = [...assistantProposals, ...res.proposals];
+        }
+      } catch (err) {
+        statusNotice = `Assistant error: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        assistantInFlight = false;
+        assistantProgress = null;
+        render();
+      }
     };
 
     const unsubSse = client.subscribeEvents(
@@ -251,14 +320,30 @@ export async function runTui(opts) {
       void cleanup();
     };
 
-    /** @param {string} _str @param {{ name?: string, ctrl?: boolean }} key */
-    const onKeypress = async (_str, key = {}) => {
+    /** @param {string} str @param {{ name?: string, ctrl?: boolean, meta?: boolean }} key */
+    const onKeypress = async (str, key = {}) => {
       if (key.ctrl && key.name === 'c') {
         await cleanup();
         return;
       }
       const name = (key.name || '').toLowerCase();
       statusNotice = null;
+
+      // Inline text composition mode on the Assistant tab
+      if (activeTab === 'assistant' && assistantInputFocused) {
+        if (name === 'escape') {
+          assistantInputFocused = false;
+        } else if (name === 'return') {
+          await submitAssistantPrompt();
+          return;
+        } else if (name === 'backspace') {
+          assistantInput = assistantInput.slice(0, -1);
+        } else if (str && !key.ctrl && !key.meta && str >= ' ') {
+          assistantInput += str;
+        }
+        render();
+        return;
+      }
 
       try {
         if (name === 'q') {
@@ -279,6 +364,9 @@ export async function runTui(opts) {
           auditEntries = (await client.getAudit({ limit: 40 })).entries ?? [];
         } else if (name === 'd') {
           activeTab = 'folder';
+        } else if (name === '6') {
+          activeTab = 'assistant';
+          await loadAssistantState();
         } else if (name === 'u') {
           urlRevealed = true;
           if (revealTimer) clearTimeout(revealTimer);
@@ -307,6 +395,27 @@ export async function runTui(opts) {
           await client.regenerateTunnel();
           status = await client.getStatus();
           statusNotice = 'Quick Tunnel regenerated.';
+        } else if (activeTab === 'assistant') {
+          if (name === 'i' || name === 'return') {
+            assistantInputFocused = true;
+          } else if (name === 'up') {
+            assistantScroll += 3;
+          } else if (name === 'down') {
+            assistantScroll = Math.max(0, assistantScroll - 3);
+          } else if (name === 'x') {
+            await client.resetAssistantHistory();
+            assistantEntries = [];
+            assistantProposals = [];
+            assistantScroll = 0;
+            statusNotice = 'Assistant history cleared.';
+          } else if ((name === 'y' || name === 'n') && assistantProposals.length > 0) {
+            const first = assistantProposals[0];
+            const approved = name === 'y';
+            const res = await client.confirmAssistantAction(String(first.actionId), approved);
+            assistantProposals = assistantProposals.slice(1);
+            statusNotice = res?.summary || (approved ? 'Action executed.' : 'Action cancelled.');
+            status = await client.getStatus();
+          }
         } else if (activeTab === 'approvals') {
           if (name === 'up') approvalIdx = Math.max(0, approvalIdx - 1);
           else if (name === 'down') approvalIdx = Math.min(Math.max(0, approvals.length - 1), approvalIdx + 1);

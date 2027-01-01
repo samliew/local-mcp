@@ -1061,15 +1061,22 @@ export class LlmProviderRouter {
     const added = new Set();
     const seenLocalEndpoints = new Set();
 
+    const isAssistant = serviceId === 'assistant';
+    const effectiveProvider =
+      isAssistant && settings.assistantProvider && settings.assistantProvider !== 'auto'
+        ? settings.assistantProvider
+        : settings.agentProvider;
+    const effectiveModel = isAssistant && settings.assistantModel ? settings.assistantModel : settings.agentModel;
+
     /** @param {LocalRunnerStatus} lr */
     const addLocal = (lr) => {
       if (added.has(lr.id) || disabled.has(lr.id) || !lr.online || !lr.baseUrl) return;
       const model =
+        (isAssistant && settings.assistantModel ? settings.assistantModel : '') ||
         settings.agentLocalModels?.[lr.id] ||
-        '' ||
-        (settings.agentProvider === lr.id && settings.agentModel ? settings.agentModel : '') ||
+        (effectiveProvider === lr.id && effectiveModel ? effectiveModel : '') ||
         (lr.id === 'custom_local' && settings.agentCustomLocalModel ? settings.agentCustomLocalModel : '') ||
-        (settings.agentProvider === 'auto' && settings.agentModel ? settings.agentModel : '') ||
+        (effectiveProvider === 'auto' && effectiveModel ? effectiveModel : '') ||
         lr.models[0] ||
         'default';
       const dedupKey = `${lr.baseUrl.replace(/\/+$/, '').toLowerCase()}|${model}`;
@@ -1096,6 +1103,10 @@ export class LlmProviderRouter {
       const apiKey = this._secretsStore.getSecret(cp.id).value;
       const baseUrl = cp.id === 'custom_cloud' ? settings.agentCustomCloudUrl : spec.baseUrl;
       if (!baseUrl) return;
+      const model =
+        isAssistant && settings.assistantModel && (effectiveProvider === cp.id || effectiveProvider === 'auto')
+          ? settings.assistantModel
+          : cp.selectedModel;
       added.add(cp.id);
       out.push({
         id: cp.id,
@@ -1103,7 +1114,7 @@ export class LlmProviderRouter {
         kind: 'cloud',
         protocol: spec.protocol,
         baseUrl,
-        model: cp.selectedModel,
+        model,
         apiKey,
         isAdc: cp.id === 'google_vertex' && cp.authSource === 'adc',
         vertexProject: settings.agentVertexProject,
@@ -1112,10 +1123,10 @@ export class LlmProviderRouter {
     };
 
     // 1. Explicitly selected provider first (regardless of agentFallbackEnabled)
-    if (settings.agentProvider && settings.agentProvider !== 'auto') {
-      const explicitLocal = localRunners.find((r) => r.id === settings.agentProvider);
+    if (effectiveProvider && effectiveProvider !== 'auto') {
+      const explicitLocal = localRunners.find((r) => r.id === effectiveProvider);
       if (explicitLocal) addLocal(explicitLocal);
-      const explicitCloud = cloudProviders.find((c) => c.id === settings.agentProvider);
+      const explicitCloud = cloudProviders.find((c) => c.id === effectiveProvider);
       if (explicitCloud) addCloud(explicitCloud);
     }
 

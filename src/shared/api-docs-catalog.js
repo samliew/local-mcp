@@ -3250,4 +3250,81 @@ export const API_ENDPOINTS = [
       { code: 501, description: 'Local Automation service is not enabled.' },
     ],
   },
+  {
+    id: 'assistant-info-get',
+    method: 'GET',
+    path: '/api/assistant/info',
+    category: 'status-lifecycle',
+    summary: 'Get Operator Assistant availability and active LLM provider',
+    description:
+      'Returns active provider/model metadata, maintenance authorization state, and built-in offline slash commands.',
+    requestExample: null,
+    responseExample: { available: true, mode: 'daemon', providerName: 'Ollama', model: 'qwen2.5', kind: 'local' },
+    statusCodes: [
+      { code: 200, description: 'Assistant metadata returned.' },
+      { code: 501, description: 'Assistant is not initialized.' },
+    ],
+  },
+  {
+    id: 'assistant-history-get',
+    method: 'GET',
+    path: '/api/assistant/history',
+    category: 'status-lifecycle',
+    summary: 'Get persisted Operator Assistant chat history',
+    description:
+      'Returns rolling conversation entries from ~/.local-mcp/assistant-history.json and any active pending action proposals.',
+    requestExample: null,
+    responseExample: { entries: [], pendingProposals: [] },
+    statusCodes: [
+      { code: 200, description: 'History returned.' },
+      { code: 501, description: 'Assistant is not initialized.' },
+    ],
+  },
+  {
+    id: 'assistant-chat-post',
+    method: 'POST',
+    path: '/api/assistant/chat',
+    category: 'status-lifecycle',
+    summary: 'Send a prompt or slash command to the Operator Assistant',
+    description:
+      'Runs a slash command or bounded LLM tool loop. Supports SSE progress streaming when stream=true or Accept: text/event-stream.',
+    requestExample: { message: 'Check system health', stream: true },
+    responseExample: { ok: true, userEntry: {}, assistantEntry: {}, proposals: [] },
+    statusCodes: [
+      { code: 200, description: 'Assistant reply returned (JSON or SSE stream).' },
+      { code: 400, description: 'Missing message field.' },
+      { code: 500, description: 'Assistant execution failed.' },
+    ],
+  },
+  {
+    id: 'assistant-confirm-post',
+    method: 'POST',
+    path: '/api/assistant/confirm',
+    category: 'status-lifecycle',
+    summary: 'Confirm or cancel a pending Operator Assistant action proposal',
+    description:
+      'Executes or cancels a server-tracked confirmation-gated action. Maintenance-scoped actions require local maintenance authorization.',
+    requestExample: { actionId: 'act_123456', approved: true },
+    responseExample: { ok: true, status: 'executed', summary: 'Restarted service "browser".' },
+    statusCodes: [
+      { code: 200, description: 'Proposal executed or cancelled.' },
+      { code: 400, description: 'Missing actionId.' },
+      { code: 403, description: 'Not authorized for this action.' },
+      { code: 404, description: 'Proposal expired or not found.' },
+    ],
+  },
+  {
+    id: 'assistant-reset-post',
+    method: 'POST',
+    path: '/api/assistant/reset',
+    category: 'status-lifecycle',
+    summary: 'Reset Operator Assistant chat history',
+    description: 'Clears persisted conversation history and pending action proposals.',
+    requestExample: {},
+    responseExample: { ok: true },
+    statusCodes: [
+      { code: 200, description: 'History cleared.' },
+      { code: 501, description: 'Assistant is not initialized.' },
+    ],
+  },
 ];

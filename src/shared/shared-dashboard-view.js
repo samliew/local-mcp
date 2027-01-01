@@ -20,6 +20,8 @@ import { resolvePageSetupDismissed } from './settings-store.js';
  * @param {{
  *   settings?: {
  *     readOnlyMode?: boolean,
+ *     assistantProvider?: string,
+ *     assistantModel?: string,
  *     notifyEnabled?: boolean,
  *     trayEnabled?: boolean,
  *     autoOpenDashboard?: boolean,
@@ -568,6 +570,34 @@ export function renderSharedDashboardView(state) {
           <div id="local-runners-grid" class="provider-grid"></div>
           <h3 class="subheading-sm-mt14">Cloud AI Providers (Select Model &amp; Add API Key)</h3>
           <div id="cloud-providers-grid" class="provider-grid"></div>
+          <div class="subpanel mt-14" id="sec-assistant-override">
+            <div class="subpanel-title">Operator Assistant Override (Optional)</div>
+            <div class="settings-grid">
+              <div class="field">
+                <label for="assistant-provider-select">Assistant Provider</label>
+                <select id="assistant-provider-select" data-action="save-assistant-override">
+                  <option value="auto"${(state.settings?.assistantProvider || 'auto') === 'auto' ? ' selected' : ''}>Auto (same as Task Agents)</option>
+                  <option value="ollama"${state.settings?.assistantProvider === 'ollama' ? ' selected' : ''}>Ollama (Local)</option>
+                  <option value="lmstudio"${state.settings?.assistantProvider === 'lmstudio' ? ' selected' : ''}>LM Studio (Local)</option>
+                  <option value="llamacpp"${state.settings?.assistantProvider === 'llamacpp' ? ' selected' : ''}>llama.cpp (Local)</option>
+                  <option value="custom_local"${state.settings?.assistantProvider === 'custom_local' ? ' selected' : ''}>Custom Local</option>
+                  <option value="openai"${state.settings?.assistantProvider === 'openai' ? ' selected' : ''}>OpenAI</option>
+                  <option value="anthropic"${state.settings?.assistantProvider === 'anthropic' ? ' selected' : ''}>Anthropic</option>
+                  <option value="gemini"${state.settings?.assistantProvider === 'gemini' ? ' selected' : ''}>Google Gemini</option>
+                  <option value="openrouter"${state.settings?.assistantProvider === 'openrouter' ? ' selected' : ''}>OpenRouter</option>
+                  <option value="google_vertex"${state.settings?.assistantProvider === 'google_vertex' ? ' selected' : ''}>Google Vertex AI</option>
+                  <option value="custom_cloud"${state.settings?.assistantProvider === 'custom_cloud' ? ' selected' : ''}>Custom Cloud</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="assistant-model-input">Assistant Model Override</label>
+                <div class="row row-gap-8">
+                  <input type="text" id="assistant-model-input" class="flex-1" placeholder="Default for selected provider" value="${escapeHtml(state.settings?.assistantModel || '')}" />
+                  <button type="button" class="btn" id="btn-save-assistant-override" data-action="save-assistant-override">Save</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </details>
     </div>

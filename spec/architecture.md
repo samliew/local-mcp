@@ -19,7 +19,7 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
 | Gateway & Auth | `src/shared/gateway-server.js`, `unified-mcp.js`, `oauth-server.js`, `keyring-store.js`, `rest-router.js`, `openapi-generator.js` | Loopback MCP/SSE/REST routing, OAuth 2.1 + PKCE + DCR, Master Keyring, OpenAPI |
 | Security & Ops | `src/shared/ssrf-guard.js`, `path-safety.js`, `sql-guard.js`, `approval-queue.js`, `audit-log.js`, `audit-store.js`, `elevated-helper.js`, `elevated-worker.js` | SSRF/IP pinning, path & SQL guards, approval gating, SQLite+JSONL audit, elevated IPC |
 | Tunnels & Repair | `src/shared/tunnel-manager.js`, `tailscale-manager.js`, `cloudflare-manager.js`, `tunnel-health-monitor.js`, `self-repair.js`, `service-self-repair.js`, `update-manager.js` | Tailscale Funnel & Cloudflare Tunnel lifecycle, health probing, self-repair, auto-update |
-| Dashboard & UI | `src/shared/dashboard-server.js`, `dashboard-shell.js`, `shared-dashboard-view.js`, `service-dashboard-helpers.js`, `css/common.scss`, `src/*/mcp-app/` | Loopback/opt-in-LAN web UI, adaptive section-nav rail & native `<dialog>` modals, SSE live feeds, Command Palette, Antigravity MCP App panels |
+| Dashboard & UI | `src/shared/dashboard-server.js`, `dashboard-shell.js`, `shared-dashboard-view.js`, `service-dashboard-helpers.js`, `operator-assistant.js`, `css/common.scss`, `src/*/mcp-app/` | Loopback/opt-in-LAN web UI, adaptive section-nav rail & native `<dialog>` modals, SSE live feeds, Command Palette, Operator Assistant (Dashboard/CLI/TUI), Antigravity MCP App panels |
 | Services (9) | `src/local-{browser,folder,terminal,desktop,download,connector,db,automation,ssh}/` | Per-service `service.js` (`McpServiceBase`), `tools.js`, `dashboard-view.js`, `mcp-app/`, sidecar managers, plus `local-desktop/{capture-helpers,input-adapter,input-win32,hud-overlay,hud-worker}.js` (off-thread Win32 `koffi` `UpdateLayeredWindow` HUD) |
 | Scripts & Tests | `scripts/` (`build-assets.mjs`, `build-pages.mjs`, `check-invariants.mjs`, `typecheck.mjs`, `find-symbol.mjs`), `tests/` | Asset bundling, static docs, CI invariants, JSDoc/tsc verification, `node:test` suites |
 
@@ -40,7 +40,7 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
   - MCP App Inspector mutations (`browser_app_decide_approval`, `browser_app_set_read_only`) are rejected at the MCP layer and must be performed via the dashboard HTTP UI.
 
 ## 4. Runtime Data Directory (`~/.local-mcp/`)
-- `config.json`, `keys.json` / `token`, `oauth-clients.json`, `recipes.json` (`0o600`): Settings, Master Keyring, OAuth state, secret-free browser recipes.
+- `config.json`, `keys.json` / `token`, `oauth-clients.json`, `recipes.json`, `assistant-history.json` (`0o600`): Settings, Master Keyring, OAuth state, secret-free browser recipes, Operator Assistant rolling chat history.
 - `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
 - `chrome-profile/` & `profiles/<engine>/<name>/` (`0o600` `storageState`): Browser profiles and states.

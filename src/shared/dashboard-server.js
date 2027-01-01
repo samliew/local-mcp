@@ -4,6 +4,7 @@ import FindMyWay from 'find-my-way';
 import { redactInlineCredentials } from './audit-log.js';
 import { createTtlCache } from './cache.js';
 import { registerDashboardApiRoutes } from './dashboard-routes/api-routes.js';
+import { registerDashboardAssistantRoutes } from './dashboard-routes/assistant-routes.js';
 import { handleAuditRoutes } from './dashboard-routes/audit-routes.js';
 import { handleAutomationRoutes } from './dashboard-routes/automation-routes.js';
 import { handleConnectorRoutes } from './dashboard-routes/connector-routes.js';
@@ -217,6 +218,7 @@ const MAX_STREAM_BACKPRESSURE_BYTES = 1024 * 1024;
  * @property {(maxLines?: number) => Promise<{ exists: boolean, lines: string[], text: string, logPath: string }>} [getUpdateLogTail]
  * @property {() => Promise<import('./maintenance-manager.js').MaintenanceStatusSnapshot>} [getMaintenanceStatus]
  * @property {(target: string, opts?: { authorized?: boolean, force?: boolean, clientIp?: string }) => Promise<import('./maintenance-manager.js').MaintenanceInstallResult>} [runMaintenanceInstall]
+ * @property {(collectPlaygroundTools?: () => Promise<Array<Record<string, any>>>) => import('./operator-assistant.js').OperatorAssistant} [getOperatorAssistant]
  */
 
 /**
@@ -742,6 +744,16 @@ export class DashboardServer {
       broadcastEvent: (eventName, payload) => this.broadcastEvent(eventName, payload),
       trackStreamClient: (map, ip, s) => this._trackStreamClient(map, ip, s),
       releaseStreamClient: (map, s) => this._releaseStreamClient(map, s),
+    });
+
+    registerDashboardAssistantRoutes({
+      on,
+      getAssistant: () =>
+        typeof this._controller?.getOperatorAssistant === 'function'
+          ? this._controller.getOperatorAssistant(() => this._collectPlaygroundTools())
+          : null,
+      isTrustedLocalRequest: (r) => this._isTrustedLocalRequest(r),
+      isMaintenanceAuthorized: (r) => this._isMaintenanceAuthorized(r),
     });
 
     return router;

@@ -129,6 +129,96 @@ export class TuiApiClient {
     return this._postJson('/api/folder/mounts', { mounts });
   }
 
+  /** @returns {Promise<any>} */
+  getAssistantInfo() {
+    return this._getJson('/api/assistant/info');
+  }
+
+  /** @returns {Promise<{ entries: Array<Record<string, any>>, pendingProposals: Array<Record<string, any>> }>} */
+  getAssistantHistory() {
+    return this._getJson('/api/assistant/history');
+  }
+
+  /**
+   * Sends a prompt to `/api/assistant/chat` and streams progress events.
+   *
+   * @param {string} message
+   * @param {(label: string) => void} [onProgress]
+   * @returns {Promise<any>}
+   */
+  async streamAssistantChat(message, onProgress) {
+    const res = await this._fetch(`${this.baseUrl}/api/assistant/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        Origin: this.baseUrl,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ message, stream: true }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(typeof err?.error === 'string' ? err.error : `HTTP ${res.status}`);
+    }
+    const contentType = String(res.headers.get('content-type') || '');
+    if (!contentType.includes('text/event-stream') || !res.body) {
+      return await res.json();
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let finalPayload = null;
+    let streamError = null;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) !== -1) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let evName = 'message';
+        let dataStr = '';
+        for (const ln of block.split('\n')) {
+          if (ln.startsWith('event:')) evName = ln.slice(6).trim();
+          else if (ln.startsWith('data:')) dataStr += (dataStr ? '\n' : '') + ln.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(dataStr);
+        } catch {
+          continue;
+        }
+        if (evName === 'progress' && parsed?.label) {
+          onProgress?.(String(parsed.label));
+        } else if (evName === 'message') {
+          finalPayload = parsed;
+        } else if (evName === 'error') {
+          streamError = parsed?.error || 'Assistant error';
+        }
+      }
+    }
+    if (streamError) throw new Error(streamError);
+    return finalPayload;
+  }
+
+  /**
+   * @param {string} actionId
+   * @param {boolean} approved
+   * @returns {Promise<any>}
+   */
+  confirmAssistantAction(actionId, approved) {
+    return this._postJson('/api/assistant/confirm', { actionId, approved });
+  }
+
+  /** @returns {Promise<any>} */
+  resetAssistantHistory() {
+    return this._postJson('/api/assistant/reset', {});
+  }
+
   /**
    * Subscribes to `/api/events` SSE stream on `127.0.0.1:<port>`.
    *

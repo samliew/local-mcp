@@ -376,6 +376,42 @@ async function main() {
     return;
   }
 
+  if (config.command === 'ask' || config.command === 'chat') {
+    const state = await readStateFile(config.stateFile);
+    const dashPort = state?.dashboardPort ?? config.dashboardPort;
+    const cmdIdx = rawArgv.indexOf(config.command);
+    const subArgs = cmdIdx >= 0 ? rawArgv.slice(cmdIdx + 1) : [];
+    const offline = subArgs.includes('--offline');
+    const reset = subArgs.includes('--reset');
+    const { runCliAsk, runCliChat } = await import('../src/shared/cli-assistant.js');
+    const startDaemonFn = async () => {
+      await launchDaemon(config, []);
+      return { ok: true, summary: 'Local MCP daemon launch requested.' };
+    };
+    if (config.command === 'ask') {
+      const question = subArgs
+        .filter((a) => !a.startsWith('--'))
+        .join(' ')
+        .trim();
+      const res = await runCliAsk(question, {
+        dataDir: config.dataDir,
+        dashboardPort: dashPort,
+        offline,
+        startDaemonFn,
+      });
+      if (!res.ok) process.exit(1);
+      return;
+    }
+    await runCliChat({
+      dataDir: config.dataDir,
+      dashboardPort: dashPort,
+      offline,
+      reset,
+      startDaemonFn,
+    });
+    return;
+  }
+
   if (config.command === 'keys') {
     const { runKeysCommand } = await import('../src/shared/cli-headless.js');
     const res = await runKeysCommand(rawArgv, { keysFile: config.keysFile });

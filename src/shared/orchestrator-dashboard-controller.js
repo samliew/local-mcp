@@ -21,6 +21,7 @@ import { SERVICE_IDS } from './service-catalog.js';
 import { resolveTaskAgentSettings } from './settings-store.js';
 import { getWindowsStartupStatus, installWindowsStartup, uninstallWindowsStartup } from './startup-installer.js';
 import { CLI_SCRIPT_PATH } from './orchestrator-updates.js';
+import { OperatorAssistant } from './operator-assistant.js';
 
 /** @typedef {import('./orchestrator.js').LocalBrowserMcpOrchestrator} LocalBrowserMcpOrchestrator */
 /** @typedef {import('./dashboard-server.js').DashboardController} DashboardController */
@@ -32,7 +33,8 @@ import { CLI_SCRIPT_PATH } from './orchestrator-updates.js';
  * @returns {DashboardController}
  */
 export function createDashboardController(orch) {
-  return {
+  /** @type {DashboardController} */
+  const controller = {
     getStatusSnapshot: () => orch.getStatusSnapshot(true, true),
     getMetricsSnapshot: () => orch.getMetricsSnapshot(),
     getActiveGatewayToken: () => (orch.keyringStore.keys.length > 0 ? orch.keyringStore.getActiveSecret() : ''),
@@ -2578,5 +2580,20 @@ export function createDashboardController(orch) {
     getUpdateLogTail: (maxLines) => orch.getUpdateLogTail(maxLines),
     getMaintenanceStatus: () => orch.maintenanceManager.getStatus(),
     runMaintenanceInstall: (target, opts) => orch.maintenanceManager.runInstall(target, opts),
+    getOperatorAssistant: (collectPlaygroundTools) => {
+      if (!orch.operatorAssistant) {
+        orch.operatorAssistant = new OperatorAssistant({
+          dataDir: orch.config.dataDir,
+          mode: 'daemon',
+          controller,
+          registry: orch.registry,
+          llmRouter: orch.llmRouter,
+          settingsStore: orch.settingsStore,
+          collectPlaygroundTools: collectPlaygroundTools ?? null,
+        });
+      }
+      return orch.operatorAssistant;
+    },
   };
+  return controller;
 }

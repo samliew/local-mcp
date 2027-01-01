@@ -171,6 +171,8 @@ export async function runSingleLlmTurn(opts) {
  *   timeoutMs?: number,
  *   preferVision?: boolean,
  *   signal?: AbortSignal,
+ *   history?: LlmMessage[],
+ *   onProgress?: (event: { step: number, tool: string, phase: 'start' | 'end', ok?: boolean, error?: string }) => void,
  * }} opts
  * @returns {Promise<{
  *   summary: string,
@@ -187,7 +189,10 @@ export async function runLlmToolLoop(opts) {
   const deadline = createDeadlineController(timeoutMs, opts.signal);
 
   /** @type {LlmMessage[]} */
-  const conversation = [{ role: 'user', content: opts.userPrompt }];
+  const conversation = [
+    ...(Array.isArray(opts.history) ? opts.history : []),
+    { role: 'user', content: opts.userPrompt },
+  ];
   /** @type {Array<{ step: number, tool: string, ok: boolean, error?: string }>} */
   const trace = [];
   /** @type {string | null} */
@@ -261,15 +266,18 @@ export async function runLlmToolLoop(opts) {
               : 'Task aborted by caller.'
           );
         }
+        opts.onProgress?.({ step, tool: tc.name, phase: 'start' });
         let toolOutput = '';
         try {
           const rawOut = await opts.executeTool(tc.name, tc.arguments ?? {}, deadline.signal);
           toolOutput = sanitizeToolOutputForLlm(rawOut);
           trace.push({ step, tool: tc.name, ok: true });
+          opts.onProgress?.({ step, tool: tc.name, phase: 'end', ok: true });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           toolOutput = sanitizeToolOutputForLlm({ error: msg });
           trace.push({ step, tool: tc.name, ok: false, error: msg });
+          opts.onProgress?.({ step, tool: tc.name, phase: 'end', ok: false, error: msg });
         }
         conversation.push({
           role: 'tool',
