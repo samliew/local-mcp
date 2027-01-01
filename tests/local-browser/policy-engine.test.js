@@ -2,13 +2,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  checkSelectorOraclePolicy,
   checkUrlPolicy,
   checkUrlPolicyAsync,
   evaluateToolCallPolicy,
   evaluateToolCallPolicyAsync,
   isPrivateIpAddress,
   isPrivateIpv6,
+  isSelectorOracleBlocked,
   matchesDomainPattern,
+  POLICY_BLOCKED_SELECTOR_ORACLE,
 } from '../../src/local-browser/policy-engine.js';
 
 describe('PolicyEngine', () => {
@@ -317,5 +320,60 @@ describe('PolicyEngine', () => {
     for (const u of extraBlocked) {
       assert.ok(checkUrlPolicy(u, policy), `Expected "${u}" to be blocked`);
     }
+  });
+
+  it('blocks CSS password/token selector oracles across single and batch tool calls without false positives', () => {
+    const policy = {
+      readOnlyMode: false,
+      blockInternalUrls: true,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+
+    const blockedCalls = [
+      { name: 'browser_click', arguments: { selector: 'input[type="password"][value^="a"]' } },
+      { name: 'browser_hover', arguments: { selector: "input[type='password'][value$='z']" } },
+      { name: 'browser_wait_for', arguments: { selector: 'input[autocomplete*="current-password"][value*="s"]' } },
+      {
+        name: 'browser_extract',
+        arguments: { selectors: { probe: 'input[autocomplete*="one-time-code"][value="123456"]' } },
+      },
+      { name: 'browser_extract', arguments: { waitForSelector: 'input[name="api_token"][value^="sk-"]' } },
+      {
+        name: 'browser_evaluate',
+        arguments: { function: '() => document.querySelector(\'input[type="password"][value^="a"]\') !== null' },
+      },
+      { name: 'browser_click', arguments: { selector: 'input[type=password][\\76 alue^="p"]' } },
+      {
+        name: 'browser_batch_steps',
+        arguments: {
+          steps: [{ tool: 'browser_click', args: { selector: 'input[type="password"][value^="x"]' } }],
+        },
+      },
+      {
+        name: 'browser_batch_steps',
+        arguments: {
+          steps: [{ parallel: [{ tool: 'browser_hover', args: { selector: 'input[name="pin"][value^="4"]' } }] }],
+        },
+      },
+    ];
+
+    for (const params of blockedCalls) {
+      const decision = evaluateToolCallPolicy(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+        policy
+      );
+      assert.equal(decision.action, 'block', `Expected blocked for ${JSON.stringify(params)}`);
+      assert.equal(decision.rpcErrorCode, -32001);
+      assert.equal(decision.errorCode, POLICY_BLOCKED_SELECTOR_ORACLE);
+      assert.ok(decision.remediationHint && decision.remediationHint.length > 0);
+    }
+
+    assert.equal(isSelectorOracleBlocked('input[type="text"][value^="hello"]'), false);
+    assert.equal(isSelectorOracleBlocked('input[name="shipping"][value="express"]'), false);
+    assert.equal(isSelectorOracleBlocked('button[value="submit"]'), false);
+    assert.equal(checkSelectorOraclePolicy('browser_click', { selector: 'input[type="text"][value^="ok"]' }), null);
   });
 });

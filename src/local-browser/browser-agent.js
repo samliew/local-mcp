@@ -21,6 +21,7 @@ import {
   NON_GRANTABLE_BROWSER_TOOLS,
   READ_ONLY_ALLOWED_TOOLS,
 } from './policy-engine.js';
+import { formatAuditArgs } from '../shared/audit-log.js';
 import { redactToken } from '../shared/keyring-store.js';
 
 const MAX_SNAPSHOT_CHARS = 18_000;
@@ -1322,7 +1323,11 @@ export class BrowserTaskAgent {
       params: { name: toolName, arguments: substitutedArgs },
     });
 
-    const redactedSummary = redactSecretsInText(JSON.stringify(rawArgs), secrets, activeToken).slice(0, 220);
+    const redactedSummary = redactSecretsInText(
+      formatAuditArgs(rawArgs, activeToken, { toolName }).argsSummary ?? '',
+      secrets,
+      activeToken
+    ).slice(0, 220);
 
     const policy = this._getEffectivePolicy();
     const decision = await evaluateToolCallPolicyAsync(evalPayload, policy, this._dnsLookupFn);

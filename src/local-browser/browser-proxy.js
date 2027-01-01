@@ -9,7 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
-import { parseMcpRpcSummary, redactInlineCredentials } from '../shared/audit-log.js';
+import { parseMcpRpcSummary, redactFormInputJsonText, redactInlineCredentials } from '../shared/audit-log.js';
 import { createSessionNonce } from '../shared/untrusted-content.js';
 import {
   BROWSER_APP_DECIDE_APPROVAL_TOOL,
@@ -1373,6 +1373,14 @@ export class AuthProxyServer {
           error: {
             code: decision.rpcErrorCode ?? -32001,
             message: decision.reason ?? 'Tool call blocked by proxy security policy.',
+            ...(decision.errorCode || decision.remediationHint
+              ? {
+                  data: {
+                    ...(decision.errorCode ? { code: decision.errorCode } : {}),
+                    ...(decision.remediationHint ? { remediation_hint: decision.remediationHint } : {}),
+                  },
+                }
+              : {}),
           },
         });
         this._auditLog.record(
@@ -3071,7 +3079,9 @@ export class AuthProxyServer {
       requestedAt: item.requestedAt,
       expiresAt: item.expiresAt,
       remainingMs: item.remainingMs,
-      argsSummary: redactInlineCredentials(redactToken(String(item.argsSummary ?? ''), activeToken)),
+      argsSummary: redactInlineCredentials(
+        redactToken(redactFormInputJsonText(item.toolName, String(item.argsSummary ?? '')) ?? '', activeToken)
+      ),
     }));
     const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
 

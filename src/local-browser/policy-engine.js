@@ -2,7 +2,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 } from '../shared/ssrf-guard.js';
-import { redactInlineCredentials } from '../shared/audit-log.js';
+import { redactFormInputArgs, redactInlineCredentials } from '../shared/audit-log.js';
 
 export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
 
@@ -31,9 +31,165 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * @typedef {Object} PolicyDecision
  * @property {'allow' | 'block' | 'require_approval'} action
  * @property {number} [rpcErrorCode]
+ * @property {string} [errorCode]
+ * @property {string} [remediationHint]
  * @property {string | null} reason
  * @property {string[]} [approvalTools] - Ordered list of tools in the request/batch needing approval.
  */
+
+export const POLICY_BLOCKED_SELECTOR_ORACLE = 'POLICY_BLOCKED_SELECTOR_ORACLE';
+export const SELECTOR_ORACLE_REMEDIATION_HINT =
+  'Remove attribute value matchers ([value=], [value^=], [value$=], [value*=]) targeting sensitive fields (password, OTP, token, PIN, secret). Use accessibility refs or non-value selectors instead.';
+
+const SELECTOR_GUARDED_TOOLS = new Set([
+  'browser_click',
+  'browser_hover',
+  'browser_wait_for',
+  'browser_extract',
+  'browser_evaluate',
+  'browser_batch_steps',
+]);
+
+const SELECTOR_ORACLE_VALUE_MATCHER_RE = /\[\s*(?:[\w-]+\s*\|\s*)?value\s*(?:[\^$*~|]?=)/i;
+const SENSITIVE_SELECTOR_TYPE_RE =
+  /\[\s*(?:[\w-]+\s*\|\s*)?type\s*(?:[\^$*~|]?=)\s*["']?[^"'\]]*pass(?:word|wd|code)?[^"'\]]*["']?\s*\]/i;
+const SENSITIVE_SELECTOR_AUTOCOMPLETE_RE =
+  /\[\s*(?:[\w-]+\s*\|\s*)?autocomplete\s*(?:[\^$*~|]?=)\s*["']?[^"'\]]*(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)[^"'\]]*["']?\s*\]/i;
+const SENSITIVE_SELECTOR_HEURISTIC_RE =
+  /\[\s*(?:[\w-]+\s*\|\s*)?(?:name|id|aria-label|placeholder|data-testid|data-test|data-cy)\s*(?:[\^$*~|]?=)\s*["']?[^"'\]]*(?<![a-z])(?:pass(?:word|wd|code)?|otp|one[-_]?time|totp|2fa|mfa|pin|secret|token|cvv|cvc|csc|ssn|api[-_]?key)(?![a-z])[^"'\]]*["']?\s*\]/i;
+
+/**
+ * Decodes simple CSS hex and backslash escapes so selectors like `input[type=password][\76 alue^="a"]`
+ * cannot evade static selector-oracle matching.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+function decodeCssEscapes(raw) {
+  return raw
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return '';
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return '';
+      }
+    })
+    .replace(/\\([^\r\n])/g, '$1');
+}
+
+/**
+ * Returns `true` when a CSS selector (or static snippet) combines an attribute value matcher
+ * (`[value=`, `[value^=`, `[value$=`, `[value*=`, etc.) with a sensitive input indicator
+ * (`type="password"`, `autocomplete*="current-password"`, `autocomplete*="one-time-code"`,
+ * or sensitive field name/id/aria-label heuristics).
+ *
+ * @param {string} selector
+ * @returns {boolean}
+ */
+export function isSelectorOracleBlocked(selector) {
+  if (typeof selector !== 'string' || !selector.trim()) return false;
+  const decoded = decodeCssEscapes(selector);
+  if (!SELECTOR_ORACLE_VALUE_MATCHER_RE.test(decoded)) return false;
+  return (
+    SENSITIVE_SELECTOR_TYPE_RE.test(decoded) ||
+    SENSITIVE_SELECTOR_AUTOCOMPLETE_RE.test(decoded) ||
+    SENSITIVE_SELECTOR_HEURISTIC_RE.test(decoded)
+  );
+}
+
+/**
+ * Collects candidate selector or static JS strings from a tool's argument object.
+ *
+ * @param {string} toolLower
+ * @param {unknown} node
+ * @param {string} key
+ * @param {number} depth
+ * @param {string[]} out
+ */
+function collectSelectorCandidates(toolLower, node, key, depth, out) {
+  if (depth > 6 || node === null || node === undefined) return;
+  if (typeof node === 'string') {
+    const kLower = key.toLowerCase();
+    if (
+      kLower === 'selector' ||
+      kLower === 'waitforselector' ||
+      kLower === 'target' ||
+      kLower === 'locator' ||
+      kLower === 'css' ||
+      kLower === 'selectors' ||
+      (toolLower === 'browser_extract' && depth >= 1) ||
+      (toolLower === 'browser_evaluate' &&
+        (kLower === 'function' || kLower === 'script' || kLower === 'code' || kLower === 'expression'))
+    ) {
+      out.push(node);
+    }
+    return;
+  }
+  if (typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectSelectorCandidates(toolLower, item, key, depth + 1, out);
+    return;
+  }
+  for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (node))) {
+    collectSelectorCandidates(toolLower, v, k, depth + 1, out);
+  }
+}
+
+/**
+ * Static pre-check blocking CSS attribute-value selector oracles against sensitive inputs across
+ * `browser_click`, `browser_hover`, `browser_wait_for`, `browser_extract`, `browser_evaluate`,
+ * and `browser_batch_steps`.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown> | null | undefined} args
+ * @returns {{ code: string, reason: string, remediation_hint: string } | null}
+ */
+export function checkSelectorOraclePolicy(toolName, args) {
+  if (!args || typeof args !== 'object') return null;
+  const toolLower = String(toolName || '')
+    .trim()
+    .toLowerCase();
+  if (!SELECTOR_GUARDED_TOOLS.has(toolLower)) return null;
+
+  if (toolLower === 'browser_batch_steps' && Array.isArray(args.steps)) {
+    for (const rawStep of args.steps) {
+      if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
+      const step = /** @type {Record<string, unknown>} */ (rawStep);
+      const stepTool = typeof step.tool === 'string' ? step.tool : typeof step.action === 'string' ? step.action : '';
+      const stepArgs =
+        step.args && typeof step.args === 'object' && !Array.isArray(step.args)
+          ? /** @type {Record<string, unknown>} */ (step.args)
+          : step;
+      const hit = checkSelectorOraclePolicy(stepTool, stepArgs);
+      if (hit) return hit;
+      if (Array.isArray(step.steps)) {
+        const nestedHit = checkSelectorOraclePolicy('browser_batch_steps', { steps: step.steps });
+        if (nestedHit) return nestedHit;
+      }
+      if (Array.isArray(step.parallel)) {
+        const nestedPar = checkSelectorOraclePolicy('browser_batch_steps', { steps: step.parallel });
+        if (nestedPar) return nestedPar;
+      }
+    }
+    return null;
+  }
+
+  /** @type {string[]} */
+  const candidates = [];
+  collectSelectorCandidates(toolLower, args, '', 0, candidates);
+  for (const candidate of candidates) {
+    if (isSelectorOracleBlocked(candidate)) {
+      return {
+        code: POLICY_BLOCKED_SELECTOR_ORACLE,
+        reason: `Blocked potential password/token CSS selector oracle in "${toolName}".`,
+        remediation_hint: SELECTOR_ORACLE_REMEDIATION_HINT,
+      };
+    }
+  }
+  return null;
+}
 
 /**
  * @typedef {(hostname: string) => Promise<Array<{ address: string, family: number }>>} DnsLookupFn
@@ -441,11 +597,17 @@ export function extractToolCallItems(rawBody) {
             /** @type {Record<string, unknown>} */
             const outObj = {};
             for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (val))) {
-              outObj[k] = SENSITIVE_KEY_RE.test(k) ? '[REDACTED]' : redactValue(v, depth + 1);
+              const isLengthMarker =
+                v &&
+                typeof v === 'object' &&
+                !Array.isArray(v) &&
+                /** @type {Record<string, unknown>} */ (v).redacted === true &&
+                typeof (/** @type {Record<string, unknown>} */ (v).length) === 'number';
+              outObj[k] = SENSITIVE_KEY_RE.test(k) && !isLengthMarker ? '[REDACTED]' : redactValue(v, depth + 1);
             }
             return outObj;
           };
-          const serialized = JSON.stringify(redactValue(args, 0));
+          const serialized = JSON.stringify(redactValue(redactFormInputArgs(toolName, args), 0));
           argsSummary = serialized.length > 180 ? `${serialized.slice(0, 177)}...` : serialized;
         } catch {
           argsSummary = null;
@@ -508,6 +670,17 @@ export function evaluateToolCallPolicy(bodyText, policy) {
       }
     }
 
+    const oracleBlock = checkSelectorOraclePolicy(item.toolName, item.args);
+    if (oracleBlock) {
+      return {
+        action: 'block',
+        rpcErrorCode: -32001,
+        errorCode: oracleBlock.code,
+        remediationHint: oracleBlock.remediation_hint,
+        reason: `${oracleBlock.reason} Hint: ${oracleBlock.remediation_hint}`,
+      };
+    }
+
     for (const url of item.urls) {
       const urlBlock = checkUrlPolicy(url, policy);
       if (urlBlock) {
@@ -555,6 +728,17 @@ export async function evaluateToolCallPolicyAsync(bodyText, policy, lookupFn = c
 
   const items = extractToolCallItems(bodyText);
   for (const item of items) {
+    const oracleBlock = checkSelectorOraclePolicy(item.toolName, item.args);
+    if (oracleBlock) {
+      return {
+        action: 'block',
+        rpcErrorCode: -32001,
+        errorCode: oracleBlock.code,
+        remediationHint: oracleBlock.remediation_hint,
+        reason: `${oracleBlock.reason} Hint: ${oracleBlock.remediation_hint}`,
+      };
+    }
+
     for (const url of item.urls) {
       const dnsBlock = await checkUrlPolicyAsync(url, policy, lookupFn);
       if (dnsBlock) {

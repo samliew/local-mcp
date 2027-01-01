@@ -286,6 +286,7 @@ function sanitizeValue(value, activeToken, depth = 0, limits = {}) {
   const maxStr = limits.maxStr ?? 100;
   const maxArray = limits.maxArray ?? 5;
   const maxKeys = limits.maxKeys ?? 8;
+  if (isRedactedLengthMarker(value)) return value;
   if (depth > maxDepth) return '[...]';
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
@@ -306,7 +307,10 @@ function sanitizeValue(value, activeToken, depth = 0, limits = {}) {
     const allEntries = Object.entries(/** @type {Record<string, unknown>} */ (value));
     const entries = allEntries.slice(0, maxKeys);
     for (const [k, v] of entries) {
-      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : sanitizeValue(v, activeToken, depth + 1, limits);
+      out[k] =
+        SENSITIVE_KEY_PATTERN.test(k) && !isRedactedLengthMarker(v)
+          ? '[REDACTED]'
+          : sanitizeValue(v, activeToken, depth + 1, limits);
     }
     if (allEntries.length > maxKeys) {
       out._truncatedKeys = allEntries.length - maxKeys;
@@ -316,15 +320,177 @@ function sanitizeValue(value, activeToken, depth = 0, limits = {}) {
   return String(value);
 }
 
+const FORM_INPUT_TOOL_NAMES = new Set(['browser_type', 'browser_fill_form', 'type', 'fill', 'fill_form']);
+const BATCH_STEP_TOOL_NAMES = new Set(['browser_batch_steps', 'batch_steps']);
+
+/**
+ * Checks whether a value is already a length-only redaction marker (`{ redacted: true, length: N }`).
+ *
+ * @param {unknown} val
+ * @returns {boolean}
+ */
+function isRedactedLengthMarker(val) {
+  return Boolean(
+    val &&
+    typeof val === 'object' &&
+    !Array.isArray(val) &&
+    /** @type {Record<string, unknown>} */ (val).redacted === true &&
+    typeof (/** @type {Record<string, unknown>} */ (val).length) === 'number'
+  );
+}
+
+/**
+ * Builds a length-only redaction marker for typed form input values.
+ *
+ * @param {unknown} raw
+ * @returns {{ redacted: true, length: number }}
+ */
+function toRedactedLengthMarker(raw) {
+  if (isRedactedLengthMarker(raw)) {
+    return /** @type {{ redacted: true, length: number }} */ (raw);
+  }
+  const len = typeof raw === 'string' ? raw.length : raw === null || raw === undefined ? 0 : String(raw).length;
+  return { redacted: true, length: len };
+}
+
+/**
+ * Redacts a single form-field entry (`{ ref, name, label, role, value, text, ... }`) with length-only values.
+ *
+ * @param {unknown} field
+ * @returns {unknown}
+ */
+function redactFormFieldEntry(field) {
+  if (!field || typeof field !== 'object' || Array.isArray(field)) return field;
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (field))) {
+    if (k === 'value' || k === 'text') {
+      out[k] = toRedactedLengthMarker(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Recursively replaces raw typed form-input values (`text`, `value`, `fields[].value`, `fields[].text`)
+ * with `{ redacted: true, length: value.length }` for `browser_type`, `browser_fill_form`, and
+ * `browser_batch_steps` steps containing `type`/`fill`, preserving field labels, roles, and refs.
+ *
+ * @template T
+ * @param {string | null | undefined} toolName
+ * @param {T} args
+ * @returns {T}
+ */
+export function redactFormInputArgs(toolName, args) {
+  if (!args || typeof args !== 'object') return args;
+  const primaryTool = typeof toolName === 'string' ? toolName.trim().toLowerCase().split(/\s+/)[0] : '';
+
+  if (Array.isArray(args)) {
+    return /** @type {T} */ (args.map((entry) => redactFormInputArgs(primaryTool, entry)));
+  }
+
+  const rec = /** @type {Record<string, unknown>} */ (args);
+  if (FORM_INPUT_TOOL_NAMES.has(primaryTool)) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (k === 'text' || k === 'value') {
+        out[k] = toRedactedLengthMarker(v);
+      } else if (k === 'fields' && Array.isArray(v)) {
+        out[k] = v.map(redactFormFieldEntry);
+      } else {
+        out[k] = v;
+      }
+    }
+    return /** @type {T} */ (out);
+  }
+
+  if (BATCH_STEP_TOOL_NAMES.has(primaryTool) || Array.isArray(rec.steps)) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (k === 'steps' && Array.isArray(v)) {
+        out[k] = v.map((step) => redactBatchStepEntry(step));
+      } else {
+        out[k] = v;
+      }
+    }
+    return /** @type {T} */ (out);
+  }
+
+  return args;
+}
+
+/**
+ * Redacts a single `browser_batch_steps` step (including nested parallel/child step groups).
+ *
+ * @param {unknown} step
+ * @returns {unknown}
+ */
+function redactBatchStepEntry(step) {
+  if (!step || typeof step !== 'object') return step;
+  if (Array.isArray(step)) return step.map(redactBatchStepEntry);
+  const s = /** @type {Record<string, unknown>} */ (step);
+  const stepToolRaw = typeof s.tool === 'string' ? s.tool : typeof s.action === 'string' ? s.action : '';
+  const stepTool = stepToolRaw.trim().toLowerCase();
+  const isInputStep = FORM_INPUT_TOOL_NAMES.has(stepTool);
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [k, v] of Object.entries(s)) {
+    if ((k === 'args' || k === 'arguments') && isInputStep) {
+      out[k] = redactFormInputArgs(stepTool, v);
+    } else if ((k === 'text' || k === 'value') && isInputStep) {
+      out[k] = toRedactedLengthMarker(v);
+    } else if (k === 'fields' && Array.isArray(v) && isInputStep) {
+      out[k] = v.map(redactFormFieldEntry);
+    } else if ((k === 'steps' || k === 'parallel') && Array.isArray(v)) {
+      out[k] = v.map(redactBatchStepEntry);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Defense-in-depth redactor for serialized JSON audit strings (`argsSummary`, `argsPayload`).
+ *
+ * @param {string | null | undefined} toolName
+ * @param {string | null | undefined} jsonText
+ * @returns {string | null}
+ */
+export function redactFormInputJsonText(toolName, jsonText) {
+  if (typeof jsonText !== 'string' || !jsonText) return jsonText ?? null;
+  const primaryTool = typeof toolName === 'string' ? toolName.trim().toLowerCase().split(/\s+/)[0] : '';
+  if (!FORM_INPUT_TOOL_NAMES.has(primaryTool) && !BATCH_STEP_TOOL_NAMES.has(primaryTool)) {
+    return jsonText;
+  }
+  const trimmed = jsonText.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return jsonText;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    const redacted = redactFormInputArgs(primaryTool, parsed);
+    return JSON.stringify(redacted);
+  } catch {
+    // Truncated JSON summary for a form-input tool must never leak partial plaintext values.
+    return JSON.stringify({ redacted: true, truncated: true });
+  }
+}
+
 /**
  * Formats tool call arguments into both a compact redacted `argsSummary` (<= 220 chars)
  * and a fuller redacted JSON `argsPayload` (<= 16 KB) for dashboard modal inspection.
  *
  * @param {unknown} argsSource
  * @param {string | string[]} [activeToken]
+ * @param {{ toolName?: string | null }} [options]
  * @returns {{ argsSummary: string | null, argsPayload: string | null }}
  */
-export function formatAuditArgs(argsSource, activeToken) {
+export function formatAuditArgs(argsSource, activeToken, options = {}) {
   if (!argsSource || typeof argsSource !== 'object') {
     return { argsSummary: null, argsPayload: null };
   }
@@ -332,13 +498,14 @@ export function formatAuditArgs(argsSource, activeToken) {
     return { argsSummary: null, argsPayload: null };
   }
   try {
-    const summarySerialized = JSON.stringify(sanitizeValue(argsSource, activeToken));
+    const formRedacted = options.toolName ? redactFormInputArgs(options.toolName, argsSource) : argsSource;
+    const summarySerialized = JSON.stringify(sanitizeValue(formRedacted, activeToken));
     const argsSummary =
       summarySerialized.length > MAX_ARGS_SUMMARY_LEN
         ? `${summarySerialized.slice(0, MAX_ARGS_SUMMARY_LEN - 3)}...`
         : summarySerialized;
 
-    const payloadObj = sanitizeValue(argsSource, activeToken, 0, {
+    const payloadObj = sanitizeValue(formRedacted, activeToken, 0, {
       maxDepth: 6,
       maxStr: 2000,
       maxArray: 50,
@@ -401,7 +568,7 @@ export function parseMcpRpcSummary(bodyText, activeToken) {
       }
       const argsSource = params.arguments !== undefined ? params.arguments : params;
       if (argsSource && typeof argsSource === 'object' && Object.keys(argsSource).length > 0) {
-        const formatted = formatAuditArgs(argsSource, activeToken);
+        const formatted = formatAuditArgs(argsSource, activeToken, { toolName });
         argsSummary = formatted.argsSummary;
         argsPayload = formatted.argsPayload;
       }
@@ -577,10 +744,14 @@ export class AuditLog extends EventEmitter {
       rpcMethod: data.rpcMethod,
       toolName: data.toolName,
       argsSummary: data.argsSummary
-        ? redactInlineCredentials(redactToken(data.argsSummary, activeToken ?? undefined))
+        ? redactInlineCredentials(
+            redactToken(redactFormInputJsonText(data.toolName, data.argsSummary) ?? '', activeToken ?? undefined)
+          )
         : null,
       argsPayload: data.argsPayload
-        ? redactInlineCredentials(redactToken(data.argsPayload, activeToken ?? undefined))
+        ? redactInlineCredentials(
+            redactToken(redactFormInputJsonText(data.toolName, data.argsPayload) ?? '', activeToken ?? undefined)
+          )
         : null,
       statusCode: data.statusCode,
       durationMs: Math.max(0, Math.round(data.durationMs)),

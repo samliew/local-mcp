@@ -9,6 +9,7 @@ import {
   AuditLog,
   formatApprovalArgsSummary,
   parseMcpRpcSummary,
+  redactFormInputArgs,
   redactInlineCredentials,
   scrubSecretsDeep,
 } from '../../src/shared/audit-log.js';
@@ -343,5 +344,127 @@ describe('AuditLog in-memory query, telemetry fallback, and pruning edge cases',
     const log = new AuditLog({ logDir: dir, retentionDays: 7 });
     const kept = await log._pruneOldDailyFiles();
     assert.deepEqual(kept, [recentName]);
+  });
+
+  it('redacts typed form inputs to length-only markers for browser_type, browser_fill_form, and browser_batch_steps', () => {
+    const typeSecret = 'CorrectHorseBatteryStaple!';
+    const otpSecret = '482910';
+
+    const typeRpc = parseMcpRpcSummary(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'browser_type',
+          arguments: { ref: 'e12', element: 'Password', role: 'textbox', text: typeSecret, submit: true },
+        },
+      })
+    );
+    assert.ok(typeRpc.argsSummary && typeRpc.argsPayload);
+    assert.equal(typeRpc.argsSummary.includes(typeSecret), false);
+    assert.equal(typeRpc.argsPayload.includes(typeSecret), false);
+    assert.deepEqual(JSON.parse(typeRpc.argsPayload), {
+      ref: 'e12',
+      element: 'Password',
+      role: 'textbox',
+      text: { redacted: true, length: typeSecret.length },
+      submit: true,
+    });
+
+    const fillRpc = parseMcpRpcSummary(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'browser_fill_form',
+          arguments: {
+            fields: [
+              { ref: 'e1', name: 'Email', role: 'textbox', type: 'textbox', value: 'user@example.com' },
+              { ref: 'e2', name: 'One-Time Code', role: 'textbox', type: 'textbox', value: otpSecret },
+            ],
+          },
+        },
+      })
+    );
+    assert.ok(fillRpc.argsSummary && fillRpc.argsPayload);
+    assert.equal(fillRpc.argsSummary.includes('user@example.com'), false);
+    assert.equal(fillRpc.argsSummary.includes(otpSecret), false);
+    assert.equal(fillRpc.argsPayload.includes('user@example.com'), false);
+    assert.equal(fillRpc.argsPayload.includes(otpSecret), false);
+    // Compact argsSummary must retain numeric length (not collapse to "[...]")
+    assert.deepEqual(JSON.parse(fillRpc.argsSummary), {
+      fields: [
+        { ref: 'e1', name: 'Email', role: 'textbox', type: 'textbox', value: { redacted: true, length: 16 } },
+        { ref: 'e2', name: 'One-Time Code', role: 'textbox', type: 'textbox', value: { redacted: true, length: 6 } },
+      ],
+    });
+    assert.deepEqual(JSON.parse(fillRpc.argsPayload), {
+      fields: [
+        { ref: 'e1', name: 'Email', role: 'textbox', type: 'textbox', value: { redacted: true, length: 16 } },
+        { ref: 'e2', name: 'One-Time Code', role: 'textbox', type: 'textbox', value: { redacted: true, length: 6 } },
+      ],
+    });
+
+    const batchRedacted = /** @type {any} */ (
+      redactFormInputArgs('browser_batch_steps', {
+        steps: [
+          { tool: 'type', args: { ref: 'e3', label: 'PIN', text: '9988' } },
+          { tool: 'browser_type', arguments: { ref: 'e6', label: 'Secret', text: 'LEAKED!' } },
+          { parallel: [{ tool: 'fill', args: { fields: [{ ref: 'e4', label: 'Pass', value: 'hunter2' }] } }] },
+          { tool: 'browser_click', args: { ref: 'e5', label: 'Sign in' } },
+        ],
+      })
+    );
+    assert.equal(JSON.stringify(batchRedacted).includes('9988'), false);
+    assert.equal(JSON.stringify(batchRedacted).includes('LEAKED!'), false);
+    assert.equal(JSON.stringify(batchRedacted).includes('hunter2'), false);
+    assert.deepEqual(batchRedacted.steps[0].args.text, { redacted: true, length: 4 });
+    assert.deepEqual(batchRedacted.steps[1].arguments.text, { redacted: true, length: 7 });
+    assert.deepEqual(batchRedacted.steps[2].parallel[0].args.fields[0].value, { redacted: true, length: 7 });
+    assert.equal(batchRedacted.steps[3].args.label, 'Sign in');
+
+    // Batch argsSummary preserves numeric length markers even past maxDepth: 3
+    const batchRpc = parseMcpRpcSummary(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'browser_batch_steps',
+          arguments: {
+            steps: [{ tool: 'browser_type', arguments: { ref: 'e2', text: 'LEAKED!' } }],
+          },
+        },
+      })
+    );
+    assert.ok(batchRpc.argsSummary);
+    assert.equal(batchRpc.argsSummary.includes('LEAKED!'), false);
+    assert.match(batchRpc.argsSummary, /"redacted":true,"length":7/);
+
+    // AuditLog.record() defense-in-depth redacts raw JSON before emitting SSE 'entry' events
+    const log = new AuditLog(10);
+    /** @type {import('../../src/shared/audit-log.js').AuditEntry[]} */
+    const seen = [];
+    log.on('entry', (e) => seen.push(e));
+    log.record({
+      clientIp: '127.0.0.1',
+      httpMethod: 'POST',
+      transport: 'mcp',
+      path: '/mcp',
+      rpcMethod: 'tools/call',
+      toolName: 'browser_type',
+      argsSummary: JSON.stringify({ ref: 'e9', text: typeSecret }),
+      argsPayload: JSON.stringify({ ref: 'e9', text: typeSecret }),
+      statusCode: 200,
+      durationMs: 5,
+      outcome: 'allowed',
+      note: null,
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(String(seen[0].argsSummary).includes(typeSecret), false);
+    assert.equal(String(seen[0].argsPayload).includes(typeSecret), false);
+    assert.deepEqual(JSON.parse(String(seen[0].argsPayload)).text, { redacted: true, length: typeSecret.length });
   });
 });

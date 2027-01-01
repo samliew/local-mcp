@@ -5,7 +5,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { after, before, describe, it } from 'node:test';
-import { createTempDir } from '../helpers/test-utils.js';
+import { createTempDir, waitFor } from '../helpers/test-utils.js';
 import { BrowserTaskAgent } from '../../src/local-browser/browser-agent.js';
 import { LlmProviderRouter } from '../../src/shared/llm-providers.js';
 import { LlmSecretsStore } from '../../src/shared/llm-secrets-store.js';
@@ -476,6 +476,109 @@ describe('AuthProxyServer (policy & agent)', () => {
     } finally {
       await agentProxy.stop();
       await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks selector oracle probes at proxy layer and redacts form inputs in audit SSE and inspector state', async () => {
+    /** @type {import('../../src/shared/audit-log.js').AuditEntry[]} */
+    const sseEntries = [];
+    const onEntry = (/** @type {import('../../src/shared/audit-log.js').AuditEntry} */ e) => sseEntries.push(e);
+    auditLog.on('entry', onEntry);
+
+    try {
+      const hitsBefore = fx.upstreamHits.length;
+      const oracleBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 201,
+        method: 'tools/call',
+        params: { name: 'browser_click', arguments: { selector: 'input[type="password"][value^="s"]' } },
+      });
+      const oracleRes = await rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(oracleBody)) },
+        oracleBody
+      );
+      assert.equal(oracleRes.statusCode, 403);
+      const oracleRpc = JSON.parse(oracleRes.body);
+      assert.equal(oracleRpc.error?.code, -32001);
+      assert.equal(oracleRpc.error?.data?.code, 'POLICY_BLOCKED_SELECTOR_ORACLE');
+      assert.ok(oracleRpc.error?.data?.remediation_hint);
+      assert.equal(fx.upstreamHits.length, hitsBefore, 'Selector oracle must not reach upstream Playwright');
+
+      // Single browser_type call emits length-only redaction to audit + SSE stream
+      const secretPw = 'MyUltraSecretPass99!';
+      const typeBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 202,
+        method: 'tools/call',
+        params: { name: 'browser_type', arguments: { ref: 'e7', element: 'Password', text: secretPw } },
+      });
+      await rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(typeBody)) },
+        typeBody
+      );
+      const typeEntry = sseEntries.find((e) => e.toolName === 'browser_type');
+      assert.ok(typeEntry);
+      assert.equal(String(typeEntry.argsSummary).includes(secretPw), false);
+      assert.equal(String(typeEntry.argsPayload).includes(secretPw), false);
+      assert.deepEqual(JSON.parse(String(typeEntry.argsPayload)).text, { redacted: true, length: secretPw.length });
+
+      // Approval queue + Browser Inspector app state also expose only length-only markers
+      const prevApprovalEnabled = activePolicy.approvalEnabled;
+      const prevApprovalTools = activePolicy.approvalTools;
+      activePolicy.approvalEnabled = true;
+      activePolicy.approvalTools = ['browser_fill_form'];
+      try {
+        const otpVal = '654321';
+        const fillBody = JSON.stringify({
+          jsonrpc: '2.0',
+          id: 203,
+          method: 'tools/call',
+          params: {
+            name: 'browser_fill_form',
+            arguments: { fields: [{ ref: 'e8', name: 'OTP', role: 'textbox', value: otpVal }] },
+          },
+        });
+        const pendingPromise = rawRequest(
+          proxyPort,
+          'POST',
+          `/mcp/${activeToken}`,
+          { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(fillBody)) },
+          fillBody
+        );
+        await waitFor(() => approvalQueue.getPending().length > 0, { timeoutMs: 2000 });
+
+        const stateBody = JSON.stringify({
+          jsonrpc: '2.0',
+          id: 204,
+          method: 'tools/call',
+          params: { name: 'browser_app_get_state', arguments: {} },
+        });
+        const stateRes = await rawRequest(
+          proxyPort,
+          'POST',
+          `/mcp/${activeToken}`,
+          { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(stateBody)) },
+          stateBody
+        );
+        const stateRpc = JSON.parse(stateRes.body);
+        const pending = stateRpc.result?.structuredContent?.pendingApprovals ?? [];
+        assert.ok(pending.length >= 1);
+        assert.equal(JSON.stringify(pending).includes(otpVal), false);
+        assert.match(String(pending[0].argsSummary), /"redacted":true,"length":6/);
+        approvalQueue.rejectAll('test cleanup');
+        await pendingPromise;
+      } finally {
+        activePolicy.approvalEnabled = prevApprovalEnabled;
+        activePolicy.approvalTools = prevApprovalTools;
+      }
+    } finally {
+      auditLog.off('entry', onEntry);
     }
   });
 });
