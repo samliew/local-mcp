@@ -227,6 +227,7 @@ describe('AuthProxyServer (batch & cancellation)', () => {
 
       // 4. Re-checks paused and active token AFTER ApprovalQueue grants approval
       localPolicy.approvalEnabled = true;
+      /** @type {any} */ (localPolicy).capabilities = { eval: true };
       localQueue.once('requested', (item) => {
         localQueue.decide(item.id, true);
         localProxy.setPaused(true);

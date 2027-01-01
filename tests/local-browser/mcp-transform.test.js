@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   DEFAULT_ALLOWED_OUTPUT_ROOTS,
+  filterTabsForOwnership,
   inlineSavedSnapshotsInText,
   optimizeScreenshotBuffer,
   resolveSafePathWithinRoots,
@@ -721,5 +722,18 @@ describe('MCP response transform, sharp screenshot optimizer, gallery & telemetr
     }
     assert.equal(registry.verifyToolCall('browser_click', { ref: 'el-1' }).ok, true);
     assert.equal(registry.generation, 1);
+  });
+
+  it('hides non-agent personal tabs and their titles/URLs when restrictToOwnedTabs is enabled', () => {
+    const text = [
+      '### Open tabs',
+      '- 0: (current) [Personal Bank](https://bank.private.example/account)',
+      '- 1: [Internal Admin](chrome://settings)',
+      '- 2: [Agent Tab](https://docs.example.com)',
+    ].join('\n');
+    const filtered = filterTabsForOwnership(text, new Set([2]));
+    assert.doesNotMatch(filtered, /Personal Bank|bank\.private\.example|Internal Admin|chrome:\/\/settings/);
+    assert.match(filtered, /- 2: \[Agent Tab\]\(https:\/\/docs\.example\.com\)/);
+    assert.match(filtered, /2 non-agent tab\(s\) hidden/);
   });
 });

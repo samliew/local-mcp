@@ -272,6 +272,14 @@ export class LocalBrowserMcpOrchestrator {
         approvalEnabled: s.approvalEnabled,
         approvalTools: s.approvalTools,
         disabledTools: s.services?.browser?.disabledTools ?? [],
+        capabilities: s.services?.browser?.capabilities ?? {
+          inspect: true,
+          interact: true,
+          eval: false,
+          storageWrite: false,
+          upload: false,
+          allTabs: false,
+        },
       };
     };
 
@@ -550,6 +558,7 @@ export class LocalBrowserMcpOrchestrator {
       browserAgent: this.browserAgent,
       dataDir: this.config.dataDir,
       getBrowserEngine: () => this.settingsStore.getReadOnly().browserEngine || 'chrome',
+      getBrowserMode: () => this.settingsStore.getReadOnly().browserMode || 'extension',
       getRecipeStore: () => this.recipeStore,
       onApplyStorageState: async (name) => {
         await this.applySettings({ storageStateName: name });

@@ -86,8 +86,16 @@ describe('AuthProxyServer (policy & agent)', () => {
     assert.match(JSON.parse(roRes.body).error.message, /Read-Only/);
     activePolicy.readOnlyMode = false;
 
-    // 3. Interactive approval queue holds browser_evaluate until approved
+    // 3. Interactive approval queue holds browser_evaluate until approved (requires opt-in eval scope)
     activePolicy.approvalEnabled = true;
+    activePolicy.capabilities = {
+      inspect: true,
+      interact: true,
+      eval: true,
+      storageWrite: false,
+      upload: false,
+      allTabs: false,
+    };
     /** @type {string} */
     let approvalId = '';
     approvalQueue.once('requested', (item) => {
@@ -109,6 +117,7 @@ describe('AuthProxyServer (policy & agent)', () => {
     assert.equal(appRes.statusCode, 200);
     assert.ok(approvalId);
     activePolicy.approvalEnabled = false;
+    activePolicy.capabilities = undefined;
 
     // 4. Brotli compression on large JSON responses
     const compRes = await rawRequest(
@@ -650,6 +659,93 @@ describe('AuthProxyServer (policy & agent)', () => {
     } finally {
       activePolicy.approvalEnabled = prevApprovalEnabled;
       activePolicy.approvalTools = prevApprovalTools;
+    }
+  });
+
+  it('enforces Bridge/extension tab-ownership isolation when allTabs is false and renders capability toggles in dashboard', async () => {
+    const { renderBrowserDashboardView } = await import('../../src/local-browser/dashboard-view.js');
+    const html = renderBrowserDashboardView([], { settings: {} });
+    for (const id of ['set-cap-eval', 'set-cap-storage-write', 'set-cap-upload', 'set-cap-all-tabs']) {
+      assert.match(html, new RegExp(`id="${id}"`), `Expected dashboard toggle #${id}`);
+    }
+
+    const prevMode = fx.proxy._getBrowserMode;
+    fx.proxy._getBrowserMode = () => 'extension';
+    try {
+      const sid = 'bridge-tab-iso-1';
+      const owned = fx.proxy._getOrCreateOwnedTabs(sid);
+      owned.add(2);
+
+      // Trying to select/close personal tab #0 must be blocked with POLICY_SCOPE_REQUIRED
+      for (const action of ['select', 'close']) {
+        const body = JSON.stringify({
+          jsonrpc: '2.0',
+          id: 401,
+          method: 'tools/call',
+          params: { name: 'browser_tabs', arguments: { action, index: 0 } },
+        });
+        const res = await rawRequest(
+          proxyPort,
+          'POST',
+          `/mcp/${activeToken}`,
+          {
+            'content-type': 'application/json',
+            'mcp-session-id': sid,
+            'content-length': String(Buffer.byteLength(body)),
+          },
+          body
+        );
+        assert.equal(res.statusCode, 403);
+        const rpc = JSON.parse(res.body);
+        assert.equal(rpc.error?.data?.code, 'POLICY_SCOPE_REQUIRED');
+        assert.match(String(rpc.error?.message), /permission "allTabs"/);
+      }
+
+      // Acting on agent-owned tab #2 is permitted
+      const ownBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 402,
+        method: 'tools/call',
+        params: { name: 'browser_tabs', arguments: { action: 'select', index: 2 } },
+      });
+      const ownRes = await rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          'mcp-session-id': sid,
+          'content-length': String(Buffer.byteLength(ownBody)),
+        },
+        ownBody
+      );
+      assert.equal(ownRes.statusCode, 200);
+
+      // Direct _recordOwnedTabUpdate handles POST-SSE JSON text for new and close actions
+      const sseSid = 'bridge-tab-sse-1';
+      fx.proxy._recordOwnedTabUpdate(
+        sseSid,
+        Buffer.from(JSON.stringify({ params: { arguments: { action: 'new' } } })),
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            content: [
+              { type: 'text', text: '### Open tabs\n- 0: [User](https://u.test)\n- 3: (current) [New](about:blank)' },
+            ],
+          },
+        })
+      );
+      assert.equal(fx.proxy._getOrCreateOwnedTabs(sseSid).has(3), true);
+      assert.equal(fx.proxy._getOrCreateOwnedTabs(sseSid).has(0), false);
+      fx.proxy._recordOwnedTabUpdate(
+        sseSid,
+        Buffer.from(JSON.stringify({ params: { arguments: { action: 'close', index: 3 } } })),
+        '{}'
+      );
+      assert.equal(fx.proxy._getOrCreateOwnedTabs(sseSid).has(3), false);
+    } finally {
+      fx.proxy._getBrowserMode = prevMode;
     }
   });
 });

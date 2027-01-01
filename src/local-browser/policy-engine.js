@@ -15,6 +15,7 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * @property {boolean} approvalEnabled
  * @property {string[]} approvalTools
  * @property {string[]} [disabledTools]
+ * @property {Partial<import('../shared/settings-store.js').BrowserCapabilityScopes>} [capabilities]
  * @property {boolean} [blockAdsAndTrackers]
  * @property {boolean} [blockHeavyResourcesInTextMode]
  * @property {string[]} [adBlockBypassDomains]
@@ -41,8 +42,153 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  */
 
 export const POLICY_BLOCKED_SELECTOR_ORACLE = 'POLICY_BLOCKED_SELECTOR_ORACLE';
+export const POLICY_SCOPE_REQUIRED = 'POLICY_SCOPE_REQUIRED';
 export const SELECTOR_ORACLE_REMEDIATION_HINT =
   'Remove attribute value matchers ([value=], [value^=], [value$=], [value*=]) targeting sensitive fields (password, OTP, token, PIN, secret). Use accessibility refs or non-value selectors instead.';
+
+const DEFAULT_CAPABILITY_SCOPES = Object.freeze({
+  inspect: true,
+  interact: true,
+  eval: false,
+  storageWrite: false,
+  upload: false,
+  allTabs: false,
+});
+
+const EVAL_SCOPE_TOOLS = new Set(['browser_evaluate', 'browser_run_code', 'browser_run_code_unsafe']);
+const UPLOAD_SCOPE_TOOLS = new Set(['browser_file_upload', 'browser_drop']);
+const STORAGE_WRITE_SCOPE_TOOLS = new Set([
+  'browser_state_load',
+  'browser_cookie_set',
+  'browser_cookie_delete',
+  'browser_cookie_clear',
+  'browser_storage_set',
+  'browser_storage_delete',
+  'browser_storage_clear',
+  'browser_localstorage_set',
+  'browser_localstorage_delete',
+  'browser_localstorage_clear',
+  'browser_sessionstorage_set',
+  'browser_sessionstorage_delete',
+  'browser_sessionstorage_clear',
+]);
+const INTERACT_SCOPE_TOOLS = new Set([
+  'browser_navigate',
+  'browser_navigate_back',
+  'browser_navigate_forward',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_hover',
+  'browser_select_option',
+  'browser_drag',
+  'browser_press_key',
+  'browser_handle_dialog',
+  'browser_resize',
+  'browser_mouse_click_xy',
+  'browser_mouse_move_xy',
+  'browser_mouse_drag_xy',
+  'browser_scroll_capture',
+  'click',
+  'type',
+  'fill',
+  'fill_form',
+  'navigate',
+  'select_option',
+]);
+const INSPECT_SCOPE_TOOLS = new Set([
+  'browser_snapshot',
+  'browser_take_screenshot',
+  'browser_console_messages',
+  'browser_network_requests',
+  'browser_network_request',
+  'browser_extract',
+  'browser_inspect_page',
+  'browser_find',
+  'browser_pdf_save',
+  'browser_screenshot_diff',
+]);
+
+/**
+ * Resolves the required Local Browser capability scope for a given tool invocation.
+ *
+ * @param {string} toolName
+ * @param {string | null | undefined} [tabAction]
+ * @returns {'inspect' | 'interact' | 'eval' | 'storageWrite' | 'upload' | null}
+ */
+export function getRequiredBrowserScope(toolName, tabAction) {
+  const lower = String(toolName || '')
+    .trim()
+    .toLowerCase();
+  if (EVAL_SCOPE_TOOLS.has(lower)) return 'eval';
+  if (UPLOAD_SCOPE_TOOLS.has(lower)) return 'upload';
+  if (STORAGE_WRITE_SCOPE_TOOLS.has(lower)) return 'storageWrite';
+  if (lower === 'browser_tabs') {
+    const act = String(tabAction || '')
+      .trim()
+      .toLowerCase();
+    return act === 'new' || act === 'close' ? 'interact' : 'inspect';
+  }
+  if (INTERACT_SCOPE_TOOLS.has(lower)) return 'interact';
+  if (INSPECT_SCOPE_TOOLS.has(lower)) return 'inspect';
+  return null;
+}
+
+/**
+ * Evaluates granular Local Browser capability scopes (`inspect`, `interact`, `eval`,
+ * `storageWrite`, `upload`). Fails closed for opt-in scopes (`eval`, `storageWrite`, `upload`)
+ * when `policy.capabilities` is omitted.
+ *
+ * @param {string} toolName
+ * @param {Record<string, unknown> | null | undefined} args
+ * @param {ToolPolicyConfig} policy
+ * @param {string | null | undefined} [tabAction]
+ * @returns {{ code: string, scope: string, reason: string, remediation_hint: string } | null}
+ */
+export function checkCapabilityScopePolicy(toolName, args, policy, tabAction) {
+  const caps = { ...DEFAULT_CAPABILITY_SCOPES, ...(policy.capabilities ?? {}) };
+  const lower = String(toolName || '')
+    .trim()
+    .toLowerCase();
+
+  if (lower === 'browser_batch_steps' && args && Array.isArray(args.steps)) {
+    for (const rawStep of args.steps) {
+      if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
+      const step = /** @type {Record<string, unknown>} */ (rawStep);
+      const stepTool = typeof step.tool === 'string' ? step.tool : typeof step.action === 'string' ? step.action : '';
+      const stepArgs =
+        step.args && typeof step.args === 'object' && !Array.isArray(step.args)
+          ? /** @type {Record<string, unknown>} */ (step.args)
+          : step.arguments && typeof step.arguments === 'object' && !Array.isArray(step.arguments)
+            ? /** @type {Record<string, unknown>} */ (step.arguments)
+            : step;
+      const stepAction = typeof stepArgs.action === 'string' ? stepArgs.action : undefined;
+      const hit = checkCapabilityScopePolicy(stepTool, stepArgs, policy, stepAction);
+      if (hit) return hit;
+      if (Array.isArray(step.steps)) {
+        const nested = checkCapabilityScopePolicy('browser_batch_steps', { steps: step.steps }, policy);
+        if (nested) return nested;
+      }
+      if (Array.isArray(step.parallel)) {
+        const par = checkCapabilityScopePolicy('browser_batch_steps', { steps: step.parallel }, policy);
+        if (par) return par;
+      }
+    }
+    return null;
+  }
+
+  const required = getRequiredBrowserScope(toolName, tabAction);
+  if (required && !caps[required]) {
+    const remediation_hint = `Enable permission "${required}" in /browser dashboard settings to allow "${toolName}".`;
+    return {
+      code: POLICY_SCOPE_REQUIRED,
+      scope: required,
+      reason: `${POLICY_SCOPE_REQUIRED}: permission "${required}" is not enabled in Local Browser settings.`,
+      remediation_hint,
+    };
+  }
+  return null;
+}
 
 const SELECTOR_GUARDED_TOOLS = new Set([
   'browser_click',
@@ -361,6 +507,10 @@ export function matchesDomainPattern(hostname, pattern) {
  */
 export function checkUrlPolicy(rawUrl, policy) {
   const trimmed = String(rawUrl ?? '').trim();
+  // Allow explicit blank page unconditionally; block all other internal browser schemes.
+  if (trimmed.toLowerCase() === 'about:blank') {
+    return null;
+  }
   const normalizedInput = trimmed.startsWith('//') ? `http:${trimmed}` : trimmed;
   let parsed;
   try {
@@ -378,6 +528,9 @@ export function checkUrlPolicy(rawUrl, policy) {
   const protocol = parsed.protocol.toLowerCase();
   if (BLOCKED_SCHEMES.has(protocol)) {
     return `Blocked navigation to restricted scheme "${protocol}".`;
+  }
+  if (parsed.username || parsed.password) {
+    return 'Blocked credentialed URL containing embedded userinfo.';
   }
   if (policy.blockInternalUrls && protocol !== 'http:' && protocol !== 'https:') {
     return `Blocked navigation to non-HTTP(S) scheme "${protocol}".`;
@@ -684,6 +837,17 @@ export function evaluateToolCallPolicy(bodyText, policy) {
       };
     }
 
+    const scopeBlock = checkCapabilityScopePolicy(item.toolName, item.args, policy, item.tabAction);
+    if (scopeBlock) {
+      return {
+        action: 'block',
+        rpcErrorCode: -32001,
+        errorCode: scopeBlock.code,
+        remediationHint: scopeBlock.remediation_hint,
+        reason: `${scopeBlock.reason} Hint: ${scopeBlock.remediation_hint}`,
+      };
+    }
+
     for (const url of item.urls) {
       const urlBlock = checkUrlPolicy(url, policy);
       if (urlBlock) {
@@ -731,17 +895,6 @@ export async function evaluateToolCallPolicyAsync(bodyText, policy, lookupFn = c
 
   const items = extractToolCallItems(bodyText);
   for (const item of items) {
-    const oracleBlock = checkSelectorOraclePolicy(item.toolName, item.args);
-    if (oracleBlock) {
-      return {
-        action: 'block',
-        rpcErrorCode: -32001,
-        errorCode: oracleBlock.code,
-        remediationHint: oracleBlock.remediation_hint,
-        reason: `${oracleBlock.reason} Hint: ${oracleBlock.remediation_hint}`,
-      };
-    }
-
     for (const url of item.urls) {
       const dnsBlock = await checkUrlPolicyAsync(url, policy, lookupFn);
       if (dnsBlock) {

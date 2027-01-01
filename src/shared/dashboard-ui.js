@@ -295,6 +295,34 @@ export function renderDashboardHtml(navItems, opts = {}) {
                     </label>
                     <div class="field-desc">Drops images, media, and fonts during text-only extraction runs.</div>
                   </div>
+                  <div class="toggle-field danger-state">
+                    <label class="toggle-row" for="set-cap-eval">
+                      <span class="toggle-title">Allow JavaScript Evaluation (<code>eval</code>)</span>
+                      <span class="switch"><input id="set-cap-eval" type="checkbox" role="switch" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Enables <code>browser_evaluate</code> and <code>browser_run_code_unsafe</code> (OFF by default).</div>
+                  </div>
+                  <div class="toggle-field danger-state">
+                    <label class="toggle-row" for="set-cap-storage-write">
+                      <span class="toggle-title">Allow Storage Writes (<code>storageWrite</code>)</span>
+                      <span class="switch"><input id="set-cap-storage-write" type="checkbox" role="switch" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Allows mutating cookies, localStorage, or sessionStorage (OFF by default).</div>
+                  </div>
+                  <div class="toggle-field danger-state">
+                    <label class="toggle-row" for="set-cap-upload">
+                      <span class="toggle-title">Allow File Uploads (<code>upload</code>)</span>
+                      <span class="switch"><input id="set-cap-upload" type="checkbox" role="switch" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Enables <code>browser_file_upload</code> and <code>browser_drop</code> (OFF by default).</div>
+                  </div>
+                  <div class="toggle-field danger-state">
+                    <label class="toggle-row" for="set-cap-all-tabs">
+                      <span class="toggle-title">Allow Pre-Existing User Tabs (<code>allTabs</code>)</span>
+                      <span class="switch"><input id="set-cap-all-tabs" type="checkbox" role="switch" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">In Bridge mode, lets agents view/control tabs they did not open (OFF by default).</div>
+                  </div>
                 </div>
               </div>
               <div class="field">

@@ -313,6 +313,7 @@ describe('BrowserTaskAgent (core)', () => {
           allowedDomains: [],
           approvalEnabled: true,
           approvalTools: ['browser_evaluate'],
+          capabilities: { eval: true },
         }),
         getApprovalTimeoutMs: () => 5000,
         getScreenshotOptions: () => ({ enabled: true, format: 'jpeg', maxWidth: 640, quality: 75 }),

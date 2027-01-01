@@ -30,6 +30,7 @@ import {
   buildBrowserScopeKey,
   evaluateToolCallPolicyAsync,
   extractToolCallItems,
+  POLICY_SCOPE_REQUIRED,
   NON_GRANTABLE_BROWSER_TOOLS,
   READ_ONLY_ALLOWED_TOOLS,
 } from './policy-engine.js';
@@ -172,6 +173,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {(readOnly: boolean, scope?: 'browser' | 'global') => Promise<{ readOnlyMode: boolean, globalReadOnly: boolean }>} [onSetReadOnly]
  * @property {string} [dataDir] - Base data directory for browser profiles and storage states.
  * @property {() => string} [getBrowserEngine] - Returns the active browser engine name.
+ * @property {() => string} [getBrowserMode] - Returns the active browser mode (`extension`, `isolated`, `profile`, `cdp`).
  * @property {() => import('./recipe-store.js').RecipeStore | null} [getRecipeStore] - Returns the active semantic recipe store.
  * @property {(name: string, state: { cookies: unknown[], origins: unknown[] }) => Promise<boolean>} [onApplyStorageState]
  * @property {() => Promise<{ cookies: unknown[], origins: unknown[] }>} [onCaptureStorageState]
@@ -575,6 +577,7 @@ export class AuthProxyServer {
     this._onSetReadOnly = options.onSetReadOnly ?? null;
     this._dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
     this._getBrowserEngine = options.getBrowserEngine ?? (() => 'chrome');
+    this._getBrowserMode = options.getBrowserMode ?? (() => 'isolated');
     this._getRecipeStore = options.getRecipeStore ?? (() => null);
     this._onApplyStorageState = options.onApplyStorageState;
     this._onCaptureStorageState = options.onCaptureStorageState;
@@ -633,6 +636,8 @@ export class AuthProxyServer {
     this._sessionNonces = new Map();
     /** @type {Map<string, SessionElementRefRegistry>} */
     this._sessionRefRegistries = new Map();
+    /** @type {Map<string, Set<number>>} */
+    this._sessionOwnedTabs = new Map();
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
     /** @type {Map<string, http.ServerResponse>} */
@@ -970,6 +975,57 @@ export class AuthProxyServer {
   }
 
   /**
+   * Records or removes agent-owned tab indices after a `browser_tabs` `new`/`close` response
+   * (shared across both POST-SSE and buffered JSON response paths).
+   *
+   * @param {string} sessionKey
+   * @param {Buffer} reqBodyBuf
+   * @param {string} respText
+   */
+  _recordOwnedTabUpdate(sessionKey, reqBodyBuf, respText) {
+    try {
+      const reqObj = JSON.parse(reqBodyBuf.toString('utf8'));
+      const tabAct = String(reqObj?.params?.arguments?.action || '')
+        .trim()
+        .toLowerCase();
+      const ownedTabs = this._getOrCreateOwnedTabs(sessionKey);
+      if (tabAct === 'new') {
+        const curMatch = /(?:^|\n|\\n)\s*-\s*(\d+):\s*\(current\)/i.exec(respText);
+        if (curMatch?.[1]) {
+          ownedTabs.add(Number.parseInt(curMatch[1], 10));
+        }
+      } else if (tabAct === 'close') {
+        const idx = reqObj?.params?.arguments?.index;
+        if (typeof idx === 'number' && Number.isInteger(idx)) {
+          ownedTabs.delete(idx);
+        }
+      }
+    } catch {
+      // Ignore malformed JSON during tab-ownership bookkeeping.
+    }
+  }
+
+  /**
+   * Returns (or creates) the set of tab indices opened by `sessionKey` (bounded FIFO cap of 200 entries).
+   *
+   * @param {string} sessionKey
+   * @returns {Set<number>}
+   */
+  _getOrCreateOwnedTabs(sessionKey) {
+    const key = sessionKey || 'default';
+    const existing = this._sessionOwnedTabs.get(key);
+    if (existing) return existing;
+    /** @type {Set<number>} */
+    const tabs = new Set();
+    if (this._sessionOwnedTabs.size >= 200) {
+      const oldest = this._sessionOwnedTabs.keys().next().value;
+      if (oldest !== undefined) this._sessionOwnedTabs.delete(oldest);
+    }
+    this._sessionOwnedTabs.set(key, tabs);
+    return tabs;
+  }
+
+  /**
    * Builds shared `transformMcpResponsePayload` options for `tools/list` injection and capability gating.
    * Consolidates the legacy SSE, buffered-POST SSE, and buffered-POST JSON transformation paths.
    *
@@ -989,6 +1045,8 @@ export class AuthProxyServer {
     const nonceKey = meta.sessionNonceKey || clientSid || this._deriveInitCacheKey(req, req.socket?.remoteAddress);
     const sessionNonce = meta.sessionNonce || this._getOrCreateSessionNonce(nonceKey);
     const elementRefRegistry = this._getOrCreateRefRegistry(nonceKey);
+    const restrictToOwnedTabs = this._getBrowserMode() === 'extension' && !this._getPolicy().capabilities?.allTabs;
+    const ownedTabIndices = restrictToOwnedTabs ? this._getOrCreateOwnedTabs(nonceKey) : null;
     return {
       readOnlyMode: policy.readOnlyMode,
       disabledTools: policy.disabledTools,
@@ -1003,6 +1061,8 @@ export class AuthProxyServer {
       sessionNonce,
       stripHiddenText: Boolean(this._isStripHiddenTextEnabled()),
       elementRefRegistry,
+      restrictToOwnedTabs,
+      ownedTabIndices,
     };
   }
 
@@ -1430,6 +1490,55 @@ export class AuthProxyServer {
       const rawPolicySid = req.headers['mcp-session-id'];
       const policySessionKey =
         (Array.isArray(rawPolicySid) ? rawPolicySid[0] : rawPolicySid) || this._deriveInitCacheKey(req, clientIp);
+
+      // Tab-ownership isolation in Bridge/attached (`extension`) mode when `allTabs` is false
+      if (this._getBrowserMode() === 'extension' && !policy.capabilities?.allTabs) {
+        const ownedTabs = this._getOrCreateOwnedTabs(policySessionKey);
+        for (const item of batchCallItems) {
+          if (item.toolName !== 'browser_tabs') continue;
+          const act = String(item.tabAction || '')
+            .trim()
+            .toLowerCase();
+          if (act === 'select' || act === 'close') {
+            const rawIdx = item.args?.index;
+            const idx = typeof rawIdx === 'number' && Number.isInteger(rawIdx) ? rawIdx : null;
+            if (idx === null || !ownedTabs.has(idx)) {
+              const remediationHint =
+                'Enable permission "allTabs" in /browser dashboard settings to access pre-existing user tabs.';
+              const msg = `${POLICY_SCOPE_REQUIRED}: permission "allTabs" is not enabled in Local Browser settings. Tab ${idx === null ? '(unspecified)' : `#${idx}`} is not owned by this agent session. Hint: ${remediationHint}`;
+              this._telemetry?.recordOutcome('blocked');
+              sendJson(res, 403, {
+                jsonrpc: '2.0',
+                id: rpcInfo.rpcId,
+                error: {
+                  code: -32001,
+                  message: msg,
+                  data: { code: POLICY_SCOPE_REQUIRED, remediation_hint: remediationHint },
+                },
+              });
+              this._auditLog.record(
+                {
+                  clientIp,
+                  httpMethod,
+                  transport: parsed.endpoint,
+                  path: rawUrl,
+                  rpcMethod: rpcInfo.rpcMethod,
+                  toolName: rpcInfo.toolName,
+                  argsSummary: rpcInfo.argsSummary,
+                  argsPayload: rpcInfo.argsPayload,
+                  statusCode: 403,
+                  durationMs: Date.now() - startedAt,
+                  outcome: 'policy_blocked',
+                  note: msg,
+                },
+                activeToken
+              );
+              return;
+            }
+          }
+        }
+      }
+
       const refRegistry = this._sessionRefRegistries.get(policySessionKey);
       const checkStaleRefs = () => {
         if (!refRegistry || refRegistry.generation === 0) return null;
@@ -2514,6 +2623,9 @@ export class AuthProxyServer {
                       .join('\n')
                       .trim();
                     if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
+                      if (rpcInfo.toolName === 'browser_tabs' && !batchInfo?.isBatch) {
+                        this._recordOwnedTabUpdate(sessionNonceKey, bodyBuf, jsonStr);
+                      }
                       try {
                         const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', sseTxOpts);
                         bytesSavedTotal += transformed.bytesSaved;
@@ -2839,6 +2951,10 @@ export class AuthProxyServer {
       const respSidHeader = upstream.headers['mcp-session-id'];
       const respSidStr = Array.isArray(respSidHeader) ? respSidHeader[0] : respSidHeader;
       const sessionNonceKey = clientSessionId || respSidStr || initCacheKey;
+      // Track agent-opened tab indices so Bridge/extension ownership isolation allows acting on own tabs.
+      if (rpcInfo.toolName === 'browser_tabs' && !batchInfo?.isBatch) {
+        this._recordOwnedTabUpdate(sessionNonceKey, bodyBuf, finalBuf.toString('utf8'));
+      }
       const freshInitNonce =
         batchInfo?.hasInitialize && !recoveredSession && !respSidStr
           ? (() => {

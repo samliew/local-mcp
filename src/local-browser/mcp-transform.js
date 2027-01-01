@@ -1301,7 +1301,60 @@ export function wrapBrowserMcpText(text, options) {
  * @property {boolean} [wrapUntrusted]
  * @property {number} [maxSnapshotChars]
  * @property {import('./aria-resolver.js').SessionElementRefRegistry | null} [elementRefRegistry]
+ * @property {boolean} [restrictToOwnedTabs]
+ * @property {Set<number> | null} [ownedTabIndices]
  */
+
+/**
+ * Filters `### Open tabs` (and sectionless `browser_tabs` list) lines so only tab indices
+ * owned by the current agent session remain visible. Non-owned personal/internal tab titles
+ * and URLs are stripped and replaced with a count-only notice.
+ *
+ * @param {string} text
+ * @param {Set<number>} ownedTabIndices
+ * @returns {string}
+ */
+export function filterTabsForOwnership(text, ownedTabIndices) {
+  if (typeof text !== 'string' || !text) return text;
+  const tabLineRe = /^\s*-\s*(\d+):\s*(?:\(current\)\s*)?\[[^\]]*\]\([^)]*\)/;
+  const bareTabLineRe = /^\s*-\s*(\d+):\s*(?:\(current\)\s*)?/;
+  const lines = text.split('\n');
+  const hasOpenTabsHeader = lines.some((l) => /^###\s+open tabs\b/i.test(l.trim()));
+  /** @type {string[]} */
+  const out = [];
+  let inOpenTabs = !hasOpenTabsHeader;
+  let hiddenCount = 0;
+
+  const flushHidden = () => {
+    if (hiddenCount > 0) {
+      out.push(`- (${hiddenCount} non-agent tab(s) hidden; enable "allTabs" in Local Browser settings to access)`);
+      hiddenCount = 0;
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^###\s+/.test(trimmed)) {
+      if (inOpenTabs && hasOpenTabsHeader) flushHidden();
+      inOpenTabs = /^###\s+open tabs\b/i.test(trimmed);
+      out.push(line);
+      continue;
+    }
+    if (inOpenTabs) {
+      const m = tabLineRe.exec(line) || bareTabLineRe.exec(line);
+      if (m) {
+        const idx = Number.parseInt(m[1], 10);
+        if (!ownedTabIndices.has(idx)) {
+          hiddenCount += 1;
+          continue;
+        }
+      }
+    }
+    out.push(line);
+  }
+  flushHidden();
+  return out.join('\n');
+}
 
 /**
  * Transforms a single parsed JSON-RPC response object:
@@ -1419,6 +1472,14 @@ async function transformRpcObject(obj, ctx) {
         if (inlined !== null) {
           item.text = inlined;
           modified = true;
+        }
+        if (ctx.restrictToOwnedTabs && ctx.ownedTabIndices) {
+          const filtered = filterTabsForOwnership(currentText, ctx.ownedTabIndices);
+          if (filtered !== currentText) {
+            currentText = filtered;
+            item.text = filtered;
+            modified = true;
+          }
         }
         if (ctx.elementRefRegistry) {
           const secs = parseMcpSections(currentText);

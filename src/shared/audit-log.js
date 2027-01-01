@@ -60,7 +60,11 @@ const INLINE_CREDENTIAL_PATTERNS = [
   },
   {
     re: /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
-    replace: '$1$2:[REDACTED]@',
+    replace: '$1[REDACTED]@',
+  },
+  {
+    re: /\b((?:https?|ftp|wss?|socks[45]?):\/\/)[^:@/\s]+@/gi,
+    replace: '$1[REDACTED]@',
   },
   {
     re: /\b((?:sk|rk|pk|AIza|ya29|ghp|gho|ghu|ghs|ghr|xoxb|xoxp|github_pat|lmcp_at|lmcp_rt|lmcp_code)[-_A-Za-z0-9]{12,})\b/g,
@@ -321,7 +325,74 @@ function sanitizeValue(value, activeToken, depth = 0, limits = {}) {
 }
 
 const FORM_INPUT_TOOL_NAMES = new Set(['browser_type', 'browser_fill_form', 'type', 'fill', 'fill_form']);
+const EVAL_JS_TOOL_NAMES = new Set(['browser_evaluate', 'browser_run_code', 'browser_run_code_unsafe']);
+const EVAL_JS_ARG_KEYS = new Set(['function', 'script', 'code', 'expression']);
+const MAX_EVAL_JS_AUDIT_CHARS = 200;
 const BATCH_STEP_TOOL_NAMES = new Set(['browser_batch_steps', 'batch_steps']);
+
+/**
+ * Truncates JavaScript code arguments for `browser_evaluate` / `browser_run_code*` to
+ * `MAX_EVAL_JS_AUDIT_CHARS` (200 chars), recording full byte length alongside the preview.
+ *
+ * @template T
+ * @param {string | null | undefined} toolName
+ * @param {T} args
+ * @returns {T}
+ */
+export function truncateEvalJsArgs(toolName, args) {
+  if (!args || typeof args !== 'object') return args;
+  const primaryTool = typeof toolName === 'string' ? toolName.trim().toLowerCase().split(/\s+/)[0] : '';
+  if (Array.isArray(args)) {
+    return /** @type {T} */ (args.map((entry) => truncateEvalJsArgs(primaryTool, entry)));
+  }
+  const rec = /** @type {Record<string, unknown>} */ (args);
+  if (EVAL_JS_TOOL_NAMES.has(primaryTool)) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (EVAL_JS_ARG_KEYS.has(k.toLowerCase()) && typeof v === 'string') {
+        const byteLength = Buffer.byteLength(v, 'utf8');
+        if (v.length > MAX_EVAL_JS_AUDIT_CHARS) {
+          out[k] = v.slice(0, MAX_EVAL_JS_AUDIT_CHARS);
+          out[`${k}_truncated`] = true;
+        } else {
+          out[k] = v;
+        }
+        out[`${k}_bytes`] = byteLength;
+      } else {
+        out[k] = v;
+      }
+    }
+    return /** @type {T} */ (out);
+  }
+  if (BATCH_STEP_TOOL_NAMES.has(primaryTool) && Array.isArray(rec.steps)) {
+    /** @param {unknown} step @returns {unknown} */
+    const truncateEvalStep = (step) => {
+      if (!step || typeof step !== 'object') return step;
+      if (Array.isArray(step)) return step.map(truncateEvalStep);
+      const s = /** @type {Record<string, unknown>} */ (step);
+      const sTool = typeof s.tool === 'string' ? s.tool : typeof s.action === 'string' ? s.action : '';
+      const isEval = EVAL_JS_TOOL_NAMES.has(sTool.trim().toLowerCase());
+      /** @type {Record<string, unknown>} */
+      const out = {};
+      for (const [k, v] of Object.entries(s)) {
+        if ((k === 'args' || k === 'arguments') && isEval && v && typeof v === 'object') {
+          out[k] = truncateEvalJsArgs(sTool, v);
+        } else if ((k === 'steps' || k === 'parallel') && Array.isArray(v)) {
+          out[k] = v.map(truncateEvalStep);
+        } else {
+          out[k] = v;
+        }
+      }
+      return out;
+    };
+    return /** @type {T} */ ({
+      ...rec,
+      steps: rec.steps.map(truncateEvalStep),
+    });
+  }
+  return args;
+}
 
 /**
  * Checks whether a value is already a length-only redaction marker (`{ redacted: true, length: N }`).
@@ -464,7 +535,11 @@ function redactBatchStepEntry(step) {
 export function redactFormInputJsonText(toolName, jsonText) {
   if (typeof jsonText !== 'string' || !jsonText) return jsonText ?? null;
   const primaryTool = typeof toolName === 'string' ? toolName.trim().toLowerCase().split(/\s+/)[0] : '';
-  if (!FORM_INPUT_TOOL_NAMES.has(primaryTool) && !BATCH_STEP_TOOL_NAMES.has(primaryTool)) {
+  if (
+    !FORM_INPUT_TOOL_NAMES.has(primaryTool) &&
+    !BATCH_STEP_TOOL_NAMES.has(primaryTool) &&
+    !EVAL_JS_TOOL_NAMES.has(primaryTool)
+  ) {
     return jsonText;
   }
   const trimmed = jsonText.trim();
@@ -473,10 +548,10 @@ export function redactFormInputJsonText(toolName, jsonText) {
   }
   try {
     const parsed = JSON.parse(trimmed);
-    const redacted = redactFormInputArgs(primaryTool, parsed);
+    const redacted = truncateEvalJsArgs(primaryTool, redactFormInputArgs(primaryTool, parsed));
     return JSON.stringify(redacted);
   } catch {
-    // Truncated JSON summary for a form-input tool must never leak partial plaintext values.
+    // Truncated JSON summary for a form-input or eval tool must never leak partial plaintext values.
     return JSON.stringify({ redacted: true, truncated: true });
   }
 }
@@ -498,7 +573,9 @@ export function formatAuditArgs(argsSource, activeToken, options = {}) {
     return { argsSummary: null, argsPayload: null };
   }
   try {
-    const formRedacted = options.toolName ? redactFormInputArgs(options.toolName, argsSource) : argsSource;
+    const formRedacted = options.toolName
+      ? truncateEvalJsArgs(options.toolName, redactFormInputArgs(options.toolName, argsSource))
+      : argsSource;
     const summarySerialized = JSON.stringify(sanitizeValue(formRedacted, activeToken));
     const argsSummary =
       summarySerialized.length > MAX_ARGS_SUMMARY_LEN

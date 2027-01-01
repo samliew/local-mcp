@@ -362,6 +362,11 @@
     $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
     $('set-session-rec').checked = Boolean(s.sessionRecovery);
     $('set-shot-opt').checked = Boolean(s.screenshotOptimize);
+    const caps = (s.services && s.services.browser && s.services.browser.capabilities) || {};
+    if ($('set-cap-eval')) $('set-cap-eval').checked = Boolean(caps.eval);
+    if ($('set-cap-storage-write')) $('set-cap-storage-write').checked = Boolean(caps.storageWrite);
+    if ($('set-cap-upload')) $('set-cap-upload').checked = Boolean(caps.upload);
+    if ($('set-cap-all-tabs')) $('set-cap-all-tabs').checked = Boolean(caps.allTabs);
     if ($('set-block-ads')) $('set-block-ads').checked = Boolean(s.blockAdsAndTrackers);
     if ($('set-block-heavy')) $('set-block-heavy').checked = Boolean(s.blockHeavyResourcesInTextMode);
     setVal('set-blocked', (s.blockedDomains || []).join(', '));
@@ -442,6 +447,14 @@
     patch.services = {
       browser: {
         enableOpenApi: Boolean($('set-browser-openapi')?.checked),
+        capabilities: {
+          inspect: true,
+          interact: !state?.settings?.readOnlyMode && !$('set-readonly').checked,
+          eval: Boolean($('set-cap-eval')?.checked),
+          storageWrite: Boolean($('set-cap-storage-write')?.checked),
+          upload: Boolean($('set-cap-upload')?.checked),
+          allTabs: Boolean($('set-cap-all-tabs')?.checked),
+        },
         ...(!state?.settings?.readOnlyMode ? { readOnly: $('set-readonly').checked } : {}),
       },
     };

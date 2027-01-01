@@ -240,6 +240,7 @@ describe('PolicyEngine', () => {
       allowedDomains: [],
       approvalEnabled: true,
       approvalTools: ['browser_evaluate', 'browser_file_upload'],
+      capabilities: { inspect: true, interact: true, eval: true, upload: true },
     };
     const decision = evaluateToolCallPolicy(
       JSON.stringify({
@@ -375,5 +376,83 @@ describe('PolicyEngine', () => {
     assert.equal(isSelectorOracleBlocked('input[name="shipping"][value="express"]'), false);
     assert.equal(isSelectorOracleBlocked('button[value="submit"]'), false);
     assert.equal(checkSelectorOraclePolicy('browser_click', { selector: 'input[type="text"][value^="ok"]' }), null);
+  });
+
+  it('enforces default-closed granular capability scopes and blocks credentialed URLs & internal schemes', () => {
+    const defaultPolicy = {
+      readOnlyMode: false,
+      blockInternalUrls: true,
+      blockedDomains: [],
+      allowedDomains: [],
+      approvalEnabled: false,
+      approvalTools: [],
+    };
+
+    // eval, storageWrite, upload fail closed by default with POLICY_SCOPE_REQUIRED
+    for (const [toolName, scope] of [
+      ['browser_evaluate', 'eval'],
+      ['browser_run_code_unsafe', 'eval'],
+      ['browser_file_upload', 'upload'],
+      ['browser_drop', 'upload'],
+      ['browser_cookie_set', 'storageWrite'],
+    ]) {
+      const dec = evaluateToolCallPolicy(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: {} } }),
+        defaultPolicy
+      );
+      assert.equal(dec.action, 'block', `Expected ${toolName} to fail closed by default`);
+      assert.equal(dec.errorCode, 'POLICY_SCOPE_REQUIRED');
+      assert.match(String(dec.reason), new RegExp(`permission "${scope}" is not enabled`));
+      assert.ok(dec.remediationHint);
+    }
+
+    // Opt-in eval allows browser_evaluate
+    const evalOptIn = evaluateToolCallPolicy(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { function: '() => 1' } },
+      }),
+      { ...defaultPolicy, capabilities: { eval: true } }
+    );
+    assert.equal(evalOptIn.action, 'allow');
+
+    // Credentialed URLs and internal schemes blocked even when blockInternalUrls is false
+    const relaxedPolicy = { ...defaultPolicy, blockInternalUrls: false };
+    assert.match(String(checkUrlPolicy('https://alice:secret@example.com/', relaxedPolicy)), /credentialed URL/i);
+    assert.equal(String(checkUrlPolicy('https://alice:secret@example.com/', relaxedPolicy)).includes('secret'), false);
+    assert.ok(checkUrlPolicy('https://alice@example.com/', relaxedPolicy));
+    assert.ok(checkUrlPolicy('chrome://settings', relaxedPolicy));
+    assert.ok(checkUrlPolicy('edge://settings', relaxedPolicy));
+    assert.ok(checkUrlPolicy('view-source:https://example.com', relaxedPolicy));
+    assert.ok(checkUrlPolicy('about:config', relaxedPolicy));
+    assert.equal(checkUrlPolicy('about:blank', relaxedPolicy), null);
+
+    // Blocked across browser_extract and browser_batch_steps too
+    const batchInternal = evaluateToolCallPolicy(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'browser_batch_steps',
+          arguments: { steps: [{ tool: 'browser_navigate', args: { url: 'chrome://settings' } }] },
+        },
+      }),
+      relaxedPolicy
+    );
+    assert.equal(batchInternal.action, 'block');
+    const extractCred = evaluateToolCallPolicy(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'browser_extract', arguments: { url: 'https://alice:secret@example.com/' } },
+      }),
+      relaxedPolicy
+    );
+    assert.equal(extractCred.action, 'block');
+    assert.equal(String(extractCred.reason).includes('secret'), false);
   });
 });

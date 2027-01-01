@@ -467,4 +467,49 @@ describe('AuditLog in-memory query, telemetry fallback, and pruning edge cases',
     assert.equal(String(seen[0].argsPayload).includes(typeSecret), false);
     assert.deepEqual(JSON.parse(String(seen[0].argsPayload)).text, { redacted: true, length: typeSecret.length });
   });
+
+  it('truncates evaluated JS args to <=200 chars with byte length and scrubs credentialed URLs completely', () => {
+    const longJs = `() => { /* ${'é'.repeat(250)} */ return document.title; }`;
+    const evalRpc = parseMcpRpcSummary(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 77,
+        method: 'tools/call',
+        params: { name: 'browser_evaluate', arguments: { function: longJs } },
+      })
+    );
+    assert.ok(evalRpc.argsPayload && evalRpc.argsSummary);
+    const parsedPayload = JSON.parse(evalRpc.argsPayload);
+    assert.equal(parsedPayload.function.length, 200);
+    assert.equal(parsedPayload.function_truncated, true);
+    assert.equal(parsedPayload.function_bytes, Buffer.byteLength(longJs, 'utf8'));
+
+    // Credentialed URLs (both user:pass@ and user@) never leak username or password
+    assert.equal(
+      redactInlineCredentials('https://alice:secret@example.com/path'),
+      'https://[REDACTED]@example.com/path'
+    );
+    assert.equal(redactInlineCredentials('https://alice@example.com/path'), 'https://[REDACTED]@example.com/path');
+    assert.equal(redactInlineCredentials('mailto:alice@example.com'), 'mailto:alice@example.com');
+
+    // Nested parallel steps inside browser_batch_steps also truncate evaluated JS to <=200 chars
+    const nestedBatch = parseMcpRpcSummary(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 78,
+        method: 'tools/call',
+        params: {
+          name: 'browser_batch_steps',
+          arguments: {
+            steps: [{ parallel: [{ tool: 'browser_evaluate', args: { function: `() => {${'x'.repeat(300)}}` } }] }],
+          },
+        },
+      })
+    );
+    assert.ok(nestedBatch.argsPayload);
+    const nestedParsed = JSON.parse(nestedBatch.argsPayload);
+    assert.equal(nestedParsed.steps[0].parallel[0].args.function.length, 200);
+    assert.equal(nestedParsed.steps[0].parallel[0].args.function_truncated, true);
+    assert.equal(nestedParsed.steps[0].parallel[0].args.function_bytes, 308);
+  });
 });

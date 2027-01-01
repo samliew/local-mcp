@@ -120,11 +120,22 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  */
 
 /**
+ * @typedef {Object} BrowserCapabilityScopes
+ * @property {boolean} inspect
+ * @property {boolean} interact
+ * @property {boolean} eval
+ * @property {boolean} storageWrite
+ * @property {boolean} upload
+ * @property {boolean} allTabs
+ */
+
+/**
  * @typedef {Object} BrowserServiceSettings
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
  * @property {boolean} [enableOpenApi]
+ * @property {BrowserCapabilityScopes} [capabilities]
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
  */
@@ -800,6 +811,14 @@ export const DEFAULT_USER_SETTINGS = {
       trayEnabled: true,
       readOnly: false,
       enableOpenApi: false,
+      capabilities: {
+        inspect: true,
+        interact: true,
+        eval: false,
+        storageWrite: false,
+        upload: false,
+        allTabs: false,
+      },
       disabledTools: [],
       taskAgent: {
         ...DEFAULT_TASK_AGENT_SETTINGS,
@@ -2560,6 +2579,25 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof bp.trayEnabled === 'boolean') next.services.browser.trayEnabled = bp.trayEnabled;
       if (typeof bp.readOnly === 'boolean') next.services.browser.readOnly = bp.readOnly;
       if (typeof bp.enableOpenApi === 'boolean') next.services.browser.enableOpenApi = bp.enableOpenApi;
+      if (bp.capabilities && typeof bp.capabilities === 'object' && !Array.isArray(bp.capabilities)) {
+        const cp = /** @type {Record<string, unknown>} */ (bp.capabilities);
+        const curCaps = next.services.browser.capabilities ?? {
+          inspect: true,
+          interact: true,
+          eval: false,
+          storageWrite: false,
+          upload: false,
+          allTabs: false,
+        };
+        const mergedCaps = { ...curCaps };
+        if (typeof cp.inspect === 'boolean') mergedCaps.inspect = cp.inspect;
+        if (typeof cp.interact === 'boolean') mergedCaps.interact = cp.interact;
+        if (typeof cp.eval === 'boolean') mergedCaps.eval = cp.eval;
+        if (typeof cp.storageWrite === 'boolean') mergedCaps.storageWrite = cp.storageWrite;
+        if (typeof cp.upload === 'boolean') mergedCaps.upload = cp.upload;
+        if (typeof cp.allTabs === 'boolean') mergedCaps.allTabs = cp.allTabs;
+        next.services.browser.capabilities = mergedCaps;
+      }
       if (bp.disabledTools !== undefined) {
         next.services.browser.disabledTools = normalizeStringList(
           bp.disabledTools,
