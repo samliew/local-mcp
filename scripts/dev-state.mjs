@@ -383,6 +383,20 @@ export function seedDevState(options = {}) {
 
     if (relFile.endsWith('.db')) {
       copySqliteCleanly(srcPath, destPath);
+      if (relFile === 'audit.db') {
+        try {
+          const db = new DatabaseSync(destPath);
+          try {
+            db.exec('DELETE FROM agent_runs;');
+          } catch {
+            // Table may not exist in older audit.db files.
+          } finally {
+            db.close();
+          }
+        } catch {
+          // Non-fatal if SQLite cleanup is unavailable.
+        }
+      }
     } else {
       fs.mkdirSync(path.dirname(destPath), { recursive: true, mode: 0o700 });
       fs.copyFileSync(srcPath, destPath);

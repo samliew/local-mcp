@@ -562,6 +562,27 @@ export async function loadServiceInternal(orch, serviceId) {
       svc = inst;
       break;
     }
+    case 'agents': {
+      const { LocalAgentsService } = await import('../local-agents/service.js');
+      const agentsSettings = /** @type {any} */ (s.services).agents ?? {};
+      const inst = new LocalAgentsService({
+        enabled: Boolean(agentsSettings.enabled),
+        readOnly: Boolean(agentsSettings.readOnly),
+        disabledTools: Array.isArray(agentsSettings.disabledTools) ? agentsSettings.disabledTools : [],
+        dataDir: orch.config.dataDir,
+        auditLog: orch.auditLog,
+        auditStore: /** @type {any} */ (orch.auditLog)._store ?? null,
+        keyringStore: orch.keyringStore,
+        mountManager: orch.folderService?.mounts ?? null,
+        approvalQueue: orch.approvalQueue,
+        allowRepoProfiles: Boolean(agentsSettings.allowRepoProfiles),
+        maxConcurrentRuns: typeof agentsSettings.maxConcurrentRuns === 'number' ? agentsSettings.maxConcurrentRuns : 2,
+        isGlobalReadOnly: () => orch.settingsStore.getReadOnly().readOnlyMode,
+      });
+      orch.agentsService = inst;
+      svc = inst;
+      break;
+    }
     default: {
       const err = new Error(`Unknown service "${serviceId}".`);
       /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;

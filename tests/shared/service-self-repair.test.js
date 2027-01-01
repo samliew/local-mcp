@@ -70,7 +70,7 @@ function findCheck(res, id) {
 }
 
 describe('service-self-repair', () => {
-  it('exports all 9 service IDs and display labels', () => {
+  it('exports all 10 service IDs and display labels', () => {
     assert.deepEqual(SELF_REPAIR_SERVICE_IDS, [
       'browser',
       'folder',
@@ -81,6 +81,7 @@ describe('service-self-repair', () => {
       'db',
       'automation',
       'ssh',
+      'agents',
     ]);
     for (const id of SELF_REPAIR_SERVICE_IDS) {
       assert.equal(typeof SERVICE_LABELS[id], 'string');

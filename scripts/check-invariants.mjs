@@ -647,6 +647,7 @@ export async function checkInvariants() {
   const { renderSshDashboardHtml } = await import('../src/local-ssh/dashboard-view.js');
   const { renderDbDashboardView } = await import('../src/local-db/dashboard-view.js');
   const { renderAutomationDashboardView } = await import('../src/local-automation/dashboard-view.js');
+  const { renderAgentsDashboardView } = await import('../src/local-agents/dashboard-view.js');
 
   /** @type {Array<[string, string, string, string]>} */
   const serviceParityViews = [
@@ -718,6 +719,21 @@ export async function checkInvariants() {
       renderSshDashboardHtml({
         settings: {},
         status: { state: 'running', hosts: [] },
+        services: [],
+        globalReadOnly: true,
+      }),
+    ],
+    [
+      'agents',
+      'Local Agents',
+      'src/local-agents/dashboard-view.js',
+      renderAgentsDashboardView({
+        enabled: true,
+        state: 'running',
+        readOnly: false,
+        runs: [],
+        profiles: [],
+        adapters: [],
         services: [],
         globalReadOnly: true,
       }),

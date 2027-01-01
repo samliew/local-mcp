@@ -724,6 +724,10 @@ export class LocalBrowserMcpOrchestrator {
       getScreenshotOptions,
       isSessionRecoveryEnabled: () => this.settingsStore.getReadOnly().sessionRecovery,
       onPauseChange: () => {
+        if (this.proxy?.isPaused()) {
+          void this.agentsService?.cancelAllRuns?.();
+          void this.automationService?.getWorkflowRunner?.()?.cancelAll?.();
+        }
         this._syncTray();
         this._scheduleStateBroadcast();
       },
@@ -809,6 +813,8 @@ export class LocalBrowserMcpOrchestrator {
     this.sshService = /** @type {any} */ (null);
     /** @type {LocalAutomationService} */
     this.automationService = /** @type {any} */ (null);
+    /** @type {any} */
+    this.agentsService = /** @type {any} */ (null);
     /** @type {Map<string, Promise<import('./service-plugin.js').McpServicePlugin>>} */
     this._serviceLoadPromises = new Map();
 
@@ -1387,6 +1393,7 @@ export class LocalBrowserMcpOrchestrator {
         db: this.dbService,
         automation: this.automationService,
         ssh: this.sshService,
+        agents: this.agentsService,
       };
       for (const svcId of SERVICE_IDS) {
         if (
@@ -1464,6 +1471,7 @@ export class LocalBrowserMcpOrchestrator {
       this.dbService?.notifyToolsListChanged();
       this.automationService?.notifyToolsListChanged();
       this.sshService?.notifyToolsListChanged();
+      this.agentsService?.notifyToolsListChanged();
     }
     if ('dashboardLanEnabled' in patchObj || 'dashboardLanAllowlist' in patchObj) {
       this._syncDashboardLan(updated);
@@ -2567,6 +2575,7 @@ export class LocalBrowserMcpOrchestrator {
 
     await safeStop('gateway', () => this.gateway.stop());
     if (this.automationService) await safeStop('automationService', () => this.automationService.stop());
+    if (this.agentsService) await safeStop('agentsService', () => this.agentsService.stop());
     if (this.dbService) await safeStop('dbService', () => this.dbService.stop());
     if (this.sshService) await safeStop('sshService', () => this.sshService.stop());
     if (this.connectorService) await safeStop('connectorService', () => this.connectorService.stop());

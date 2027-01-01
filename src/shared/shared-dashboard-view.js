@@ -372,7 +372,7 @@ export function renderSharedDashboardView(state) {
               </h2>
               <div class="meta" id="overview-proxy-requests">Total requests: ${totalRequests}</div>
               <div class="controls">
-                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" aria-pressed="${isPaused ? 'true' : 'false'}" data-tooltip="Immediately pause or resume all incoming requests from AI services.">
+                <button type="button" class="btn ${isPaused ? 'primary' : 'danger'}" id="btn-global-pause" data-action="toggle-pause" data-paused="${isPaused ? 'false' : 'true'}" aria-pressed="${isPaused ? 'true' : 'false'}" data-tooltip="Immediately pause or resume all incoming AI requests. Pausing terminates active subagents and cancels in-flight workflows.">
                   ${isPaused ? ICONS.play : ICONS.pause}<span>${isPaused ? 'Resume Access' : 'Pause Access'}</span>
                 </button>
               </div>

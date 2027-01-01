@@ -30,6 +30,7 @@ export const SERVICE_LABELS = Object.freeze({
   db: 'Local DB',
   automation: 'Local Automation',
   ssh: 'Local SSH',
+  agents: 'Local Agents',
 });
 
 /** @type {Set<string>} */

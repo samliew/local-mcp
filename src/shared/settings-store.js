@@ -418,6 +418,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {DbServiceSettings} db
  * @property {AutomationServiceSettings} automation
  * @property {Record<string, any>} [ssh]
+ * @property {Record<string, any>} [agents]
  */
 
 /**
@@ -732,6 +733,16 @@ export const DEFAULT_SSH_SETTINGS = {
   enableOpenApi: false,
 };
 
+export const DEFAULT_AGENTS_SETTINGS = {
+  enabled: false,
+  trayEnabled: false,
+  readOnly: false,
+  disabledTools: /** @type {string[]} */ ([]),
+  enableOpenApi: false,
+  maxConcurrentRuns: 2,
+  allowRepoProfiles: false,
+};
+
 /** @type {DbServiceSettings} */
 export const DEFAULT_DB_SETTINGS = {
   enabled: false,
@@ -921,6 +932,10 @@ export const DEFAULT_USER_SETTINGS = {
     automation: {
       ...DEFAULT_AUTOMATION_SETTINGS,
       disabledTools: [...DEFAULT_AUTOMATION_SETTINGS.disabledTools],
+    },
+    agents: {
+      ...DEFAULT_AGENTS_SETTINGS,
+      disabledTools: [...DEFAULT_AGENTS_SETTINGS.disabledTools],
     },
   },
   browserMode: 'extension',
@@ -2500,6 +2515,10 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       connector: mergeConnectorSettings(base.services?.connector, DEFAULT_CONNECTOR_SETTINGS),
       db: mergeDbSettings(base.services?.db, DEFAULT_DB_SETTINGS),
       automation: mergeAutomationSettings(base.services?.automation, DEFAULT_AUTOMATION_SETTINGS),
+      agents: {
+        ...DEFAULT_AGENTS_SETTINGS,
+        .../** @type {any} */ (base.services?.agents ?? {}),
+      },
       ssh: {
         ...DEFAULT_SSH_SETTINGS,
         .../** @type {any} */ (base.services?.ssh ?? {}),

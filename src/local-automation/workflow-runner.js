@@ -33,10 +33,14 @@ import crypto from 'node:crypto';
 import pLimit from 'p-limit';
 import {
   DEFAULT_STEP_TIMEOUT_MS,
+  MAX_AGENT_STEP_TIMEOUT_MS,
   MAX_INTERMEDIATE_PAYLOAD_BYTES,
   MAX_PARALLEL_BRANCHES,
+  MAX_STEP_TIMEOUT_MS,
   MAX_WORKFLOW_TIMEOUT_MS,
 } from './schema.js';
+
+const NON_INTERACTIVE_TRIGGERS = new Set(['cron', 'webhook', 'file_watch', 'download_complete', 'connector_webhook']);
 import { evaluatePredicate, hasDynamicStepReference, interpolateValue } from './template-engine.js';
 
 /**
@@ -449,6 +453,16 @@ export class WorkflowRunner {
       }
     }
 
+    // 1b. Explicitly block agents.agent_run on non-interactive triggers even if allowUnattendedWrite is true.
+    if (NON_INTERACTIVE_TRIGGERS.has(trigger)) {
+      const blockedAgentStep = workflow.steps.find((s) => s.service === 'agents' && s.tool === 'agent_run');
+      if (blockedAgentStep) {
+        throw new Error(
+          `Blocked workflow "${workflow.id}": step "${blockedAgentStep.id}" (agents.agent_run) cannot run on non-interactive trigger "${trigger}" even when allowUnattendedWrite is true. Trigger this workflow interactively via MCP or the dashboard.`
+        );
+      }
+    }
+
     // 2. Read-Only preflight for write steps
     if (analysis.writeSteps.length > 0) {
       if (this._isReadOnly('automation')) {
@@ -654,7 +668,8 @@ export class WorkflowRunner {
         const stepAbort = new AbortController();
         const onRunAbort = () => stepAbort.abort(runController.signal.reason);
         runController.signal.addEventListener('abort', onRunAbort, { once: true });
-        const stepTimeout = step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+        const maxAllowedStepTimeout = step.service === 'agents' ? MAX_AGENT_STEP_TIMEOUT_MS : MAX_STEP_TIMEOUT_MS;
+        const stepTimeout = Math.min(maxAllowedStepTimeout, step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS);
         const stepTimer = setTimeout(() => {
           stepAbort.abort(new Error(`Step "${step.id}" timed out after ${stepTimeout}ms.`));
         }, stepTimeout);

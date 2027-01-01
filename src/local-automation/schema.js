@@ -11,10 +11,11 @@ export const WORKFLOW_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const STEP_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const MAX_WORKFLOW_STEPS = 20;
 export const MAX_STEP_TIMEOUT_MS = 120_000;
+export const MAX_AGENT_STEP_TIMEOUT_MS = 900_000; // 15 minutes
 export const DEFAULT_STEP_TIMEOUT_MS = 30_000;
 export const MAX_STEP_RETRIES = 2;
 export const MAX_PARALLEL_BRANCHES = 3;
-export const MAX_WORKFLOW_TIMEOUT_MS = 300_000; // 5 minutes
+export const MAX_WORKFLOW_TIMEOUT_MS = 1_800_000; // 30 minutes
 export const MAX_INTERMEDIATE_PAYLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB
 
 export const ALLOWED_TARGET_SERVICES = WORKFLOW_TARGET_SERVICE_IDS;
@@ -26,38 +27,48 @@ export const WorkflowInputSchema = z.object({
   default: z.unknown().optional(),
 });
 
-export const WorkflowStepSchema = z.object({
-  id: z.string().regex(STEP_ID_RE, 'Step id must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/'),
-  service: z.enum(
-    /** @type {[import('../shared/service-catalog.js').ServiceId, ...import('../shared/service-catalog.js').ServiceId[]]} */ (
-      ALLOWED_TARGET_SERVICES
-    )
-  ),
-  tool: z
-    .string()
-    .min(1)
-    .max(128)
-    .refine(
-      (name) => !name.startsWith('automation_') && !name.startsWith('macro_'),
-      'Workflow steps cannot recursively invoke automation_* or macro_* tools.'
+export const WorkflowStepSchema = z
+  .object({
+    id: z.string().regex(STEP_ID_RE, 'Step id must match /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/'),
+    service: z.enum(
+      /** @type {[import('../shared/service-catalog.js').ServiceId, ...import('../shared/service-catalog.js').ServiceId[]]} */ (
+        ALLOWED_TARGET_SERVICES
+      )
     ),
-  args: z.record(z.string(), z.unknown()).default({}),
-  dependsOn: z.array(z.string().regex(STEP_ID_RE)).max(MAX_WORKFLOW_STEPS).default([]),
-  when: z.string().max(500).optional(),
-  onError: z.enum(['fail', 'continue']).default('fail'),
-  onErrorStepId: z.string().regex(STEP_ID_RE).optional(),
-  retries: z.number().int().min(0).max(MAX_STEP_RETRIES).default(0),
-  retryBackoffMs: z.number().int().min(0).max(30_000).optional(),
-  forEach: z
-    .object({
-      items: z.string().min(1).max(300),
-      maxItems: z.number().int().min(1).max(50).default(20),
-      concurrency: z.number().int().min(1).max(MAX_PARALLEL_BRANCHES).default(1),
-    })
-    .optional(),
-  timeoutMs: z.number().int().min(1000).max(MAX_STEP_TIMEOUT_MS).default(DEFAULT_STEP_TIMEOUT_MS),
-  readOnlyHint: z.boolean().optional(),
-});
+    tool: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine(
+        (name) => !name.startsWith('automation_') && !name.startsWith('macro_'),
+        'Workflow steps cannot recursively invoke automation_* or macro_* tools.'
+      ),
+    args: z.record(z.string(), z.unknown()).default({}),
+    dependsOn: z.array(z.string().regex(STEP_ID_RE)).max(MAX_WORKFLOW_STEPS).default([]),
+    when: z.string().max(500).optional(),
+    onError: z.enum(['fail', 'continue']).default('fail'),
+    onErrorStepId: z.string().regex(STEP_ID_RE).optional(),
+    retries: z.number().int().min(0).max(MAX_STEP_RETRIES).default(0),
+    retryBackoffMs: z.number().int().min(0).max(30_000).optional(),
+    forEach: z
+      .object({
+        items: z.string().min(1).max(300),
+        maxItems: z.number().int().min(1).max(50).default(20),
+        concurrency: z.number().int().min(1).max(MAX_PARALLEL_BRANCHES).default(1),
+      })
+      .optional(),
+    timeoutMs: z.number().int().min(1000).max(MAX_AGENT_STEP_TIMEOUT_MS).default(DEFAULT_STEP_TIMEOUT_MS),
+    readOnlyHint: z.boolean().optional(),
+  })
+  .superRefine((step, ctx) => {
+    if (step.service !== 'agents' && step.timeoutMs > MAX_STEP_TIMEOUT_MS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Step timeoutMs cannot exceed ${MAX_STEP_TIMEOUT_MS}ms for service "${step.service}" (15m cap is scoped to "agents").`,
+        path: ['timeoutMs'],
+      });
+    }
+  });
 
 export const WorkflowScheduleSchema = z.object({
   enabled: z.boolean().default(false),

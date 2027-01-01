@@ -1,5 +1,7 @@
 # Local MCP: Feature & Engineering Pattern Implementation Plan
 
+> **Status:** Phases 1–4 implemented (`v4.0.0`); pending final CI verification & archival to `spec/done/`.
+
 This document outlines a phased technical implementation plan to introduce six new capabilities and six engineering patterns into **Local MCP** (`samliew/local-mcp`), grounded in the repository's actual module layout, tooling, and security invariants.
 
 All implementations strictly adhere to Local MCP's core stack and security posture:

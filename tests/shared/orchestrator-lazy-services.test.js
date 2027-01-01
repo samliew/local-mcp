@@ -61,15 +61,20 @@ describe('LocalBrowserMcpOrchestrator lazy service loading & hot-enable', () => 
     assert.equal(orch.desktopService, null);
     assert.equal(orch.downloadService, null);
     assert.equal(orch.automationService, null);
+    assert.equal(orch.agentsService, null);
     assert.equal(orch.browserService, null);
 
-    // Status snapshot still lists all 9 catalog services as stopped & disabled.
+    // Status snapshot still lists all 10 catalog services as stopped & disabled.
     const statusesBefore = orch._getServiceStatuses();
-    assert.equal(statusesBefore.length, 9);
+    assert.equal(statusesBefore.length, 10);
     const sshStatusBefore = statusesBefore.find((s) => s.id === 'ssh');
     assert.ok(sshStatusBefore);
     assert.equal(sshStatusBefore.enabled, false);
     assert.equal(sshStatusBefore.state, 'stopped');
+    const agentsStatusBefore = statusesBefore.find((s) => s.id === 'agents');
+    assert.ok(agentsStatusBefore);
+    assert.equal(agentsStatusBefore.enabled, false);
+    assert.equal(agentsStatusBefore.state, 'stopped');
 
     // (b) Toggling a disabled service ON hot-loads, registers, and starts it without restart.
     const ctrl = /** @type {any} */ (orch.dashboard)._controller;

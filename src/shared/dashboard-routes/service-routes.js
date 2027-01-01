@@ -8,6 +8,7 @@ import { renderDbDashboardView } from '../../local-db/dashboard-view.js';
 import { renderDesktopDashboardView } from '../../local-desktop/dashboard-view.js';
 import { renderDownloadDashboardView } from '../../local-download/dashboard-view.js';
 import { renderFolderDashboardView } from '../../local-folder/dashboard-view.js';
+import { renderAgentsDashboardView } from '../../local-agents/dashboard-view.js';
 import { renderSshDashboardHtml } from '../../local-ssh/dashboard-view.js';
 import { renderTerminalDashboardView } from '../../local-terminal/dashboard-view.js';
 import { GITHUB_REPO_URL, normalizeHubTab, renderDeveloperHubView } from '../dashboard-hub.js';
@@ -246,6 +247,22 @@ export function registerDashboardServiceRoutes(deps) {
     const html = renderSshDashboardHtml(
       /** @type {Parameters<typeof renderSshDashboardHtml>[0]} */ ({
         ...maybeRedactSsrState(await controller.getSshDashboardState()),
+        isSameMachine: sameMachine,
+        isLoopback: isSameMachineRequest(req),
+        canRunMaintenance: isMaintenanceAuthorized(req),
+      })
+    );
+    await sendDashboardHtml(req, res, 200, html);
+  });
+
+  on('GET', '/agents', async ({ req, res, sameMachine, maybeRedactSsrState }) => {
+    if (!controller.getAgentsDashboardState) {
+      await sendDashboardHtml(req, res, 501, renderDisabledServiceHtml('Local Agents service'));
+      return;
+    }
+    const html = renderAgentsDashboardView(
+      /** @type {Parameters<typeof renderAgentsDashboardView>[0]} */ ({
+        ...maybeRedactSsrState(await controller.getAgentsDashboardState()),
         isSameMachine: sameMachine,
         isLoopback: isSameMachineRequest(req),
         canRunMaintenance: isMaintenanceAuthorized(req),

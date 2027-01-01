@@ -43,13 +43,33 @@ export function createDashboardController(orch) {
   /** @type {DashboardController} */
   const controller = {
     getStatusSnapshot: () => orch.getStatusSnapshot(true, true),
+    getAgentsDashboardState: async () => ({
+      ...(orch.agentsService?.getDashboardState?.() ?? {
+        enabled: false,
+        state: 'stopped',
+        runs: [],
+        profiles: [],
+        adapters: [],
+      }),
+      services: orch.registry.list().map((p) => p.getStatus()),
+      paused: orch.proxy.isPaused(),
+      globalReadOnly: Boolean(orch.settingsStore.getReadOnly().readOnlyMode),
+    }),
     getMetricsSnapshot: () => orch.getMetricsSnapshot(),
     getActiveGatewayToken: () => (orch.keyringStore.keys.length > 0 ? orch.keyringStore.getActiveSecret() : ''),
     setPaused: async (paused) => {
       const next = paused === undefined ? !orch.proxy.isPaused() : paused;
       orch.proxy.setPaused(next);
+      if (next) {
+        await Promise.allSettled([
+          orch.agentsService?.cancelAllRuns?.(),
+          orch.automationService?.getWorkflowRunner?.()?.cancelAll?.(),
+        ]);
+      }
       orch._syncTray();
-      orch._log(`[proxy] Kill-Switch ${next ? 'ENGAGED (paused)' : 'RELEASED (resumed)'}.`);
+      orch._log(
+        `[proxy] Kill-Switch ${next ? 'ENGAGED (paused; cancelled active subagents/workflows)' : 'RELEASED (resumed)'}.`
+      );
       return orch.getStatusSnapshot(false, false);
     },
     setFunnelEnabled: async (enabled) => {

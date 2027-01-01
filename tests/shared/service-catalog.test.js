@@ -14,12 +14,23 @@ import {
 } from '../../src/shared/service-catalog.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const EXPECTED_IDS = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db', 'automation', 'ssh'];
+const EXPECTED_IDS = [
+  'browser',
+  'folder',
+  'terminal',
+  'desktop',
+  'download',
+  'connector',
+  'db',
+  'automation',
+  'ssh',
+  'agents',
+];
 
 describe('service-catalog', () => {
-  it('defines all 9 managed services in canonical order and freezes metadata', () => {
+  it('defines all 10 managed services in canonical order and freezes metadata', () => {
     assert.deepEqual(SERVICE_IDS, EXPECTED_IDS);
-    assert.equal(SERVICE_CATALOG.length, 9);
+    assert.equal(SERVICE_CATALOG.length, 10);
     assert.equal(Object.isFrozen(SERVICE_CATALOG), true);
     assert.equal(Object.isFrozen(SERVICE_IDS), true);
     assert.equal(Object.isFrozen(SERVICE_BY_ID), true);

@@ -192,6 +192,16 @@ export class AuditStore {
     this._listWorkflowRunsAllStmt = null;
     /** @type {import('node:sqlite').StatementSync | null} */
     this._listWorkflowRunsByWfStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._saveAgentRunStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._getAgentRunStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._listAgentRunsAllStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._listAgentRunsByStatusStmt = null;
+    /** @type {import('node:sqlite').StatementSync | null} */
+    this._pruneAgentRunsStmt = null;
     /** @type {Array<{ auditArgs: Array<string | number | null>, rollupArgs: Array<string | number> }>} */
     this._pendingBatch = [];
     /** @type {ReturnType<typeof setTimeout> | null} */
@@ -285,6 +295,17 @@ export class AuditStore {
       );
       CREATE INDEX IF NOT EXISTS idx_inbound_wh_conn_status_time
         ON inbound_webhook_events (connection_id, status, received_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        run_id TEXT PRIMARY KEY,
+        profile TEXT NOT NULL,
+        adapter TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        record_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs (started_at DESC);
     `);
 
     const cols = /** @type {Array<{ name: string }>} */ (this._db.prepare('PRAGMA table_info(audit_entries)').all());
@@ -327,6 +348,24 @@ export class AuditStore {
     );
     this._listWorkflowRunsByWfStmt = this._db.prepare(
       'SELECT record_json FROM workflow_runs WHERE workflow_id = ? ORDER BY started_at DESC LIMIT ?'
+    );
+    this._saveAgentRunStmt = this._db.prepare(
+      `INSERT OR REPLACE INTO agent_runs (
+        run_id, profile, adapter, status, started_at, finished_at, record_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    this._getAgentRunStmt = this._db.prepare('SELECT record_json FROM agent_runs WHERE run_id = ?');
+    this._listAgentRunsAllStmt = this._db.prepare(
+      'SELECT record_json FROM agent_runs ORDER BY started_at DESC LIMIT ?'
+    );
+    this._listAgentRunsByStatusStmt = this._db.prepare(
+      'SELECT record_json FROM agent_runs WHERE status = ? ORDER BY started_at DESC LIMIT ?'
+    );
+    this._pruneAgentRunsStmt = this._db.prepare(
+      `DELETE FROM agent_runs
+       WHERE run_id NOT IN (
+         SELECT run_id FROM agent_runs ORDER BY started_at DESC LIMIT ?
+       )`
     );
 
     this._insertAuditStmt = this._db.prepare(`
@@ -811,7 +850,74 @@ export class AuditStore {
   /** Clears all rows from the SQLite audit store. */
   clear() {
     this.flush();
-    this._db.exec('DELETE FROM audit_entries; DELETE FROM telemetry_rollups; DELETE FROM workflow_runs;');
+    this._db.exec(
+      'DELETE FROM audit_entries; DELETE FROM telemetry_rollups; DELETE FROM workflow_runs; DELETE FROM agent_runs;'
+    );
+  }
+
+  /**
+   * Saves a redacted subagent run record and prunes older runs beyond `maxRows`.
+   *
+   * @param {Record<string, any>} record
+   * @param {number} [maxRows]
+   */
+  saveAgentRun(record, maxRows = 200) {
+    const scrubbed = scrubSecretsDeep(record, null, { redactInline: true });
+    const runId = String(record.runId ?? record.run_id ?? '');
+    const startedAt = String(record.startedAt ?? record.started_at ?? new Date().toISOString());
+    const finishedAtRaw = record.finishedAt ?? record.finished_at ?? null;
+    this._saveAgentRunStmt?.run(
+      runId,
+      String(record.profile ?? ''),
+      String(record.adapter ?? ''),
+      String(record.status ?? 'queued'),
+      startedAt,
+      finishedAtRaw ? String(finishedAtRaw) : null,
+      JSON.stringify(scrubbed)
+    );
+    const keep = clampInt(maxRows, 10, 1000, 200);
+    this._pruneAgentRunsStmt?.run(keep);
+  }
+
+  /**
+   * Fetches a single stored subagent run record by `runId`, or `null` if absent.
+   *
+   * @param {string} runId
+   * @returns {Record<string, any> | null}
+   */
+  getAgentRun(runId) {
+    const row = /** @type {{ record_json: string } | undefined} */ (this._getAgentRunStmt?.get(String(runId)));
+    if (!row?.record_json) return null;
+    try {
+      return JSON.parse(row.record_json);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Lists stored subagent run records newest-first.
+   *
+   * @param {{ limit?: number, status?: string }} [opts]
+   * @returns {Array<Record<string, any>>}
+   */
+  listAgentRuns(opts = {}) {
+    const limit = clampInt(opts.limit, 1, 200, 50);
+    const rows = opts.status
+      ? /** @type {Array<{ record_json: string }>} */ (
+          this._listAgentRunsByStatusStmt?.all(String(opts.status), limit) ?? []
+        )
+      : /** @type {Array<{ record_json: string }>} */ (this._listAgentRunsAllStmt?.all(limit) ?? []);
+    /** @type {Array<Record<string, any>>} */
+    const out = [];
+    for (const r of rows) {
+      try {
+        out.push(JSON.parse(r.record_json));
+      } catch {
+        // skip corrupt row
+      }
+    }
+    return out;
   }
 
   /**

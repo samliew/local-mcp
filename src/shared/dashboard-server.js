@@ -159,6 +159,7 @@ const MAX_STREAM_BACKPRESSURE_BYTES = 1024 * 1024;
  * @property {(payload: Record<string, unknown>) => Promise<Record<string, unknown>>} [connectorCreateCredentialFromConnection]
  * @property {(id: string) => Promise<Record<string, unknown>>} [disconnectConnectorMcp]
  * @property {() => Promise<Record<string, unknown>>} [getDbDashboardState]
+ * @property {() => Promise<Record<string, unknown>>} [getAgentsDashboardState]
  * @property {() => Promise<Record<string, unknown>>} [getSshDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateSshSettings]
  * @property {(host: Record<string, unknown>) => Promise<Record<string, unknown>>} [sshUpsertHost]

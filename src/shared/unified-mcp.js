@@ -194,6 +194,7 @@ const VALID_SERVICE_IDS = [
   'db',
   'automation',
   'ssh',
+  'agents',
 ];
 
 const LOCALHOST_OPERATOR_TOOLS = [
@@ -1129,7 +1130,8 @@ export class UnifiedMcpGateway extends McpServiceBase {
         pluginId === 'connector' ||
         pluginId === 'db' ||
         pluginId === 'ssh' ||
-        pluginId === 'automation'
+        pluginId === 'automation' ||
+        pluginId === 'agents'
       );
     }
     if (profile === 'minimal') {

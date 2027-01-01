@@ -3482,6 +3482,9 @@ dialog.lmcp-diff-dialog {
 [data-service='ssh'] {
   --svc-accent: #2dd4bf;
 }
+[data-service='agents'] {
+  --svc-accent: #e879f9;
+}
 
 .lmcp-ico {
   flex-shrink: 0;

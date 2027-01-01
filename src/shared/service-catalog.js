@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Single source of truth for all 9 managed `local-mcp` services.
+ * Single source of truth for all 10 managed `local-mcp` services.
  *
  * Centralizes IDs, display labels, dashboard/MCP routes, settings keys,
  * accent colors (kept in sync with `src/shared/css/common.scss`), and
@@ -8,7 +8,7 @@
  */
 
 /**
- * @typedef {'browser' | 'folder' | 'terminal' | 'desktop' | 'download' | 'connector' | 'db' | 'automation' | 'ssh'} ServiceId
+ * @typedef {'browser' | 'folder' | 'terminal' | 'desktop' | 'download' | 'connector' | 'db' | 'automation' | 'ssh' | 'agents'} ServiceId
  */
 
 /**
@@ -115,6 +115,16 @@ export const SERVICE_CATALOG = Object.freeze([
     mcpPath: '/ssh',
     settingsKey: /** @type {const} */ ('ssh'),
     accentColor: '#2dd4bf',
+    supportsSelfRepair: true,
+    supportsWorkflowTarget: true,
+  }),
+  Object.freeze({
+    id: /** @type {const} */ ('agents'),
+    label: 'Local Agents',
+    route: '/agents',
+    mcpPath: '/agents',
+    settingsKey: /** @type {const} */ ('agents'),
+    accentColor: '#e879f9',
     supportsSelfRepair: true,
     supportsWorkflowTarget: true,
   }),

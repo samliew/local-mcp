@@ -107,6 +107,7 @@ const VALID_INIT_SERVICES = new Set([
   'db',
   'automation',
   'ssh',
+  'agents',
 ]);
 
 const VALID_TOOL_PROFILES = new Set([
@@ -350,6 +351,7 @@ export async function runInitWizard(opts) {
       { value: 'db', label: 'Local Database', hint: 'SQLite, PostgreSQL, MySQL, DuckDB, Redis' },
       { value: 'automation', label: 'Local Automation', hint: 'Cross-service DAG workflows & cron scheduler' },
       { value: 'ssh', label: 'Local SSH', hint: 'Managed SSH & SFTP with host-key pinning' },
+      { value: 'agents', label: 'Local Agents', hint: 'Opt-in external coding subagents (Claude Code, Codex)' },
     ],
     initialValues: ['browser', 'folder'],
     required: true,
