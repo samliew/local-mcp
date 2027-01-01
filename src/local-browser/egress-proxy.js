@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { matchesDomainPattern } from './policy-engine.js';
 
@@ -118,7 +118,7 @@ const DEFAULT_AD_TRACKER_SET = new Set(BUILTIN_AD_TRACKER_DOMAINS);
  * @param {string | null} [extraFilePath]
  * @returns {Set<string>}
  */
-export function loadAdTrackerBlocklist(extraFilePath = path.join(os.homedir(), '.local-mcp', 'adblock-domains.txt')) {
+export function loadAdTrackerBlocklist(extraFilePath = path.join(getDefaultDataDir(), 'adblock-domains.txt')) {
   const combined = new Set(DEFAULT_AD_TRACKER_SET);
   if (typeof extraFilePath === 'string' && extraFilePath.trim()) {
     try {

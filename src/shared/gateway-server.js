@@ -335,6 +335,7 @@ export class GatewayServer {
             jsonrpc: '2.0',
             id: null,
             error: { code: -32000, message: 'Server is paused by operator.' },
+            remediation_hint: 'Resume the server from the local-mcp dashboard (127.0.0.1:8933) or CLI.',
           },
           DEFAULT_SECURITY_HEADERS
         );
@@ -361,7 +362,10 @@ export class GatewayServer {
           },
           this.keyring.keys.map((k) => k.secret).filter(Boolean)
         );
-        sendJson(res, 503, { error: 'No enabled MCP services are currently running.' });
+        sendJson(res, 503, {
+          error: 'No enabled MCP services are currently running.',
+          remediation_hint: 'Enable at least one service in the local-mcp dashboard or config.',
+        });
         return;
       }
       const cleanSubPath = `/${rootEpMatch[1]}`;

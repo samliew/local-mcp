@@ -186,7 +186,9 @@ paths:
     );
     const byName = new Map(tools.map((t) => [t.name, t]));
     const filtered = /** @type {any} */ (
-      await byName.get('connection_action_list')?.handler({ connectionId: 'demo', query: 'inv' }, { isLocalhost: true })
+      await byName
+        .get('connection_action_list')
+        ?.handler({ connection_id: 'demo', query: 'inv' }, { isLocalhost: true })
     );
     assert.equal(filtered.count, 1);
     assert.equal(filtered.actions[0].id, 'list-invoices');
@@ -194,12 +196,12 @@ paths:
     const paged = /** @type {any} */ (
       await byName.get('connection_paginate')?.handler(
         {
-          connectionId: 'demo',
+          connection_id: 'demo',
           path: '/items',
-          nextMode: 'offset_limit',
-          pageSize: 2,
-          itemsField: 'items',
-          maxPages: 3,
+          next_mode: 'offset_limit',
+          page_size: 2,
+          items_field: 'items',
+          max_pages: 3,
         },
         { isLocalhost: true }
       )

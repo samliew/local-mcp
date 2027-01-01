@@ -12,8 +12,8 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveEnvDataDir } from '../shared/runtime-info.js';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { extractArchiveSafely } from './archive.js';
@@ -92,7 +92,7 @@ export function resolveDefaultMdmBinDir(env = process.env) {
   if (env.LOCAL_MCP_MDM_BIN_DIR) {
     return path.resolve(env.LOCAL_MCP_MDM_BIN_DIR);
   }
-  const dataDir = env.LOCAL_MCP_DATA_DIR || env.LBM_DATA_DIR || path.join(os.homedir(), '.local-mcp');
+  const dataDir = resolveEnvDataDir(env);
   return path.join(path.resolve(dataDir), 'bin', 'mdm');
 }
 

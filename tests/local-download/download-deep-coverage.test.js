@@ -447,7 +447,7 @@ describe('local-download tools deep coverage', () => {
     assert.equal(listRes.isError, false);
 
     const badChecksum = await callDlTool(dlSvc, 'download_verify_checksum', {
-      filePath: testFile,
+      file_path: testFile,
       expected: '0'.repeat(64),
       algorithm: 'sha256',
     });
@@ -455,7 +455,7 @@ describe('local-download tools deep coverage', () => {
     assert.equal(badChecksum.parsed?.match, false);
 
     const goodChecksum = await callDlTool(dlSvc, 'download_verify_checksum', {
-      filePath: testFile,
+      file_path: testFile,
       expected: sha256,
       algorithm: 'sha256',
     });

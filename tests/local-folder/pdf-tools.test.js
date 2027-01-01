@@ -79,7 +79,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
         {
           mount: 'work',
           path: 'form.pdf',
-          outputPath: 'filled.pdf',
+          output_path: 'filled.pdf',
           fields: { applicant_name: 'Sam Liew', agree_terms: true, role: 'Engineer', unknown_field: 'x' },
           flatten: false,
         },
@@ -108,7 +108,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
         {
           mount: 'work',
           inputs: [{ path: 'form.pdf' }, { path: 'extra.pdf', pageStart: 1, pageEnd: 1 }],
-          outputPath: 'merged.pdf',
+          output_path: 'merged.pdf',
         },
         makeCtx()
       )
@@ -122,7 +122,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
         {
           mount: 'work',
           path: 'merged.pdf',
-          outputPath: 'stamped.pdf',
+          output_path: 'stamped.pdf',
           text: 'CONFIDENTIAL',
           position: 'top-right',
           pages: [2],
@@ -145,7 +145,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
     await assert.rejects(
       () =>
         stamp.handler(
-          { mount: 'work', path: 'form.pdf', outputPath: 'blocked.pdf', text: 'DRAFT' },
+          { mount: 'work', path: 'form.pdf', output_path: 'blocked.pdf', text: 'DRAFT' },
           makeCtx({ readOnly: true })
         ),
       /Read-Only mode/i
@@ -179,7 +179,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
 
     await assert.rejects(
       () =>
-        stamp.handler({ mount: 'work', path: 'form.pdf', outputPath: 'denied.pdf', text: 'DRAFT' }, ctxWithApproval),
+        stamp.handler({ mount: 'work', path: 'form.pdf', output_path: 'denied.pdf', text: 'DRAFT' }, ctxWithApproval),
       /Operator denied pdf_stamp/i
     );
     assert.equal(captured.length, 1);
@@ -210,7 +210,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
     };
     const approvedStamp = /** @type {any} */ (
       await stamp.handler(
-        { mount: 'work', path: 'form.pdf', outputPath: 'approved-stamped.pdf', text: 'APPROVED' },
+        { mount: 'work', path: 'form.pdf', output_path: 'approved-stamped.pdf', text: 'APPROVED' },
         ctxApproved
       )
     );
@@ -308,21 +308,21 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
       await assert.rejects(
         () =>
           stamp.handler(
-            { mount: 'work', path: 'form.pdf', outputPath: 'out.pdf', text: 'DRAFT' },
+            { mount: 'work', path: 'form.pdf', output_path: 'out.pdf', text: 'DRAFT' },
             makeCtx({ getSecurity: () => ({ readOnly: true }) })
           ),
         /Read-Only mode/
       );
       await assert.rejects(
-        () => stamp.handler({ mount: 'ro', path: 'form.pdf', outputPath: 'out.pdf', text: 'DRAFT' }, makeCtx()),
+        () => stamp.handler({ mount: 'ro', path: 'form.pdf', output_path: 'out.pdf', text: 'DRAFT' }, makeCtx()),
         /read-only/
       );
       await assert.rejects(
-        () => stamp.handler({ mount: 'work', path: 'form.pdf', outputPath: '.env', text: 'DRAFT' }, makeCtx()),
+        () => stamp.handler({ mount: 'work', path: 'form.pdf', output_path: '.env', text: 'DRAFT' }, makeCtx()),
         /Secret Guard|blocked/i
       );
       await assert.rejects(
-        () => stamp.handler({ mount: 'work', path: 'form.pdf', outputPath: 'out.txt', text: 'DRAFT' }, makeCtx()),
+        () => stamp.handler({ mount: 'work', path: 'form.pdf', output_path: 'out.txt', text: 'DRAFT' }, makeCtx()),
         /\.pdf extension/
       );
 
@@ -330,7 +330,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
       await assert.rejects(
         () =>
           stamp.handler(
-            { mount: 'work', path: 'form.pdf', outputPath: 'out.pdf', text: 'DRAFT' },
+            { mount: 'work', path: 'form.pdf', output_path: 'out.pdf', text: 'DRAFT' },
             makeCtx({
               getSecurity: () => ({ readOnly: false, requireWriteApproval: true }),
               requestApproval: async () => ({ approved: false, reason: 'nope' }),
@@ -343,7 +343,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
       await assert.rejects(
         () =>
           stamp.handler(
-            { mount: 'work', path: 'form.pdf', outputPath: 'out.pdf', text: 'DRAFT' },
+            { mount: 'work', path: 'form.pdf', output_path: 'out.pdf', text: 'DRAFT' },
             makeCtx({
               getSecurity: () => {
                 callCount++;
@@ -361,7 +361,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
           {
             mount: 'work',
             path: 'form.pdf',
-            outputPath: 'filled.pdf',
+            output_path: 'filled.pdf',
             fields: { name: 'Sam', tier: 'gold', tags: ['a'], unknown_field: 'x' },
             flatten: true,
           },
@@ -374,7 +374,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
 
       // Overwrite existing filled.pdf with empty fields
       const f2 = /** @type {any} */ (
-        await fill.handler({ mount: 'work', path: 'form.pdf', outputPath: 'filled.pdf', fields: {} }, makeCtx())
+        await fill.handler({ mount: 'work', path: 'form.pdf', output_path: 'filled.pdf', fields: {} }, makeCtx())
       );
       assert.equal(f2.ok, true);
 
@@ -385,11 +385,11 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
             {
               mount: 'work',
               path: 'two.pdf',
-              outputPath: 'stamped.pdf',
+              output_path: 'stamped.pdf',
               text: `MARK-${position}`,
               position,
               pages: [1],
-              fontSize: 14,
+              font_size: 14,
               opacity: 0.5,
               rotation: 15,
             },
@@ -409,7 +409,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
               { path: 'form.pdf', pageStart: 1, pageEnd: 1 },
               { path: 'two.pdf', pageStart: 2, pageEnd: 2 },
             ],
-            outputPath: 'stamped.pdf',
+            output_path: 'stamped.pdf',
           },
           makeCtx()
         )
@@ -439,7 +439,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
       );
 
       const insp = /** @type {any} */ (
-        await inspect.handler({ mount: 'work', path: 'semi.csv', delimiter: ';', sampleRows: 0 }, makeCtx())
+        await inspect.handler({ mount: 'work', path: 'semi.csv', delimiter: ';', sample_rows: 0 }, makeCtx())
       );
       assert.equal(insp.rowCount, 2);
       assert.equal(insp.sampleRows.length, 0);
@@ -452,7 +452,7 @@ describe('local-folder pdf-tools (inspect, fill, merge, stamp)', () => {
 
       const qRes = /** @type {any} */ (
         await query.handler(
-          { mount: 'work', path: 'semi.csv', delimiter: ';', sql: 'SELECT * FROM data ORDER BY id', maxRows: 1 },
+          { mount: 'work', path: 'semi.csv', delimiter: ';', sql: 'SELECT * FROM data ORDER BY id', max_rows: 1 },
           makeCtx()
         )
       );

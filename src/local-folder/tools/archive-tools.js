@@ -206,10 +206,10 @@ export function createArchiveTools() {
             items: { type: 'string' },
             description: 'Relative file or directory paths within the mount to include.',
           },
-          outputPath: { type: 'string', description: 'Relative output archive path within the mount.' },
+          output_path: { type: 'string', description: 'Relative output archive path within the mount.' },
           format: { type: 'string', enum: ['zip', 'tar.gz'], description: 'Archive format (default: zip).' },
         },
-        required: ['mount', 'paths', 'outputPath'],
+        required: ['mount', 'paths', 'output_path'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
@@ -218,8 +218,8 @@ export function createArchiveTools() {
         const mountName = String(args.mount || '').trim();
         const rawPaths = Array.isArray(args.paths) ? args.paths.map((p) => String(p || '').trim()).filter(Boolean) : [];
         if (rawPaths.length === 0) throw new Error('At least one source path is required.');
-        const rawOutput = String(args.outputPath || '').trim();
-        if (!rawOutput) throw new Error('outputPath is required.');
+        const rawOutput = String(args.output_path || '').trim();
+        if (!rawOutput) throw new Error('output_path is required.');
         const format = args.format === 'tar.gz' || rawOutput.toLowerCase().endsWith('.tar.gz') ? 'tar.gz' : 'zip';
 
         const rootResolved = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
@@ -294,12 +294,12 @@ export function createArchiveTools() {
         type: 'object',
         properties: {
           mount: { type: 'string', description: 'Mount name.' },
-          archivePath: { type: 'string', description: 'Relative path to the archive inside the mount.' },
-          outputDir: { type: 'string', description: 'Relative destination directory inside the mount.' },
-          maxEntries: { type: 'number', description: 'Optional max entries cap (default: 2000).' },
-          maxTotalBytes: { type: 'number', description: 'Optional max decompressed byte cap (default: 200 MiB).' },
+          archive_path: { type: 'string', description: 'Relative path to the archive inside the mount.' },
+          output_dir: { type: 'string', description: 'Relative destination directory inside the mount.' },
+          max_entries: { type: 'number', description: 'Optional max entries cap (default: 2000).' },
+          max_total_bytes: { type: 'number', description: 'Optional max decompressed byte cap (default: 200 MiB).' },
         },
-        required: ['mount', 'archivePath', 'outputDir'],
+        required: ['mount', 'archive_path', 'output_dir'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
@@ -308,11 +308,11 @@ export function createArchiveTools() {
         const mountName = String(args.mount || '').trim();
         const archiveResolved = await ctx.mounts.resolvePath({
           mount: mountName,
-          path: String(args.archivePath || '').trim(),
+          path: String(args.archive_path || '').trim(),
         });
         const outResolved = await ctx.mounts.resolvePath({
           mount: mountName,
-          path: String(args.outputDir || '').trim(),
+          path: String(args.output_dir || '').trim(),
         });
         if (
           sgEnabled &&
@@ -340,11 +340,11 @@ export function createArchiveTools() {
 
         const maxEntries = Math.min(
           MAX_ARCHIVE_EXTRACT_ENTRIES,
-          Math.max(1, Number(args.maxEntries) || MAX_ARCHIVE_EXTRACT_ENTRIES)
+          Math.max(1, Number(args.max_entries) || MAX_ARCHIVE_EXTRACT_ENTRIES)
         );
         const maxTotalBytes = Math.min(
           MAX_ARCHIVE_EXTRACT_BYTES,
-          Math.max(1024, Number(args.maxTotalBytes) || MAX_ARCHIVE_EXTRACT_BYTES)
+          Math.max(1024, Number(args.max_total_bytes) || MAX_ARCHIVE_EXTRACT_BYTES)
         );
         const extracted = await extractArchiveSafely(archiveResolved.absPath, outResolved.absPath, {
           maxEntries,
@@ -386,10 +386,10 @@ export function createArchiveTools() {
         type: 'object',
         properties: {
           mount: { type: 'string', description: 'Mount name.' },
-          archivePath: { type: 'string', description: 'Relative path to the archive inside the mount.' },
-          maxEntries: { type: 'number', description: 'Optional max entries to return (default: 500, max: 2000).' },
+          archive_path: { type: 'string', description: 'Relative path to the archive inside the mount.' },
+          max_entries: { type: 'number', description: 'Optional max entries to return (default: 500, max: 2000).' },
         },
-        required: ['mount', 'archivePath'],
+        required: ['mount', 'archive_path'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
@@ -397,7 +397,7 @@ export function createArchiveTools() {
         const mountName = String(args.mount || '').trim();
         const archiveResolved = await ctx.mounts.resolvePath({
           mount: mountName,
-          path: String(args.archivePath || '').trim(),
+          path: String(args.archive_path || '').trim(),
         });
         if (sgEnabled && checkSecretGuard(archiveResolved.relPath).blocked) {
           throw new Error('Secret Guard blocked archive_list path.');
@@ -406,7 +406,7 @@ export function createArchiveTools() {
         // Reject trailing symlinks and non-regular files before inspecting.
         const mountObj = ctx.mounts?.getMount?.(mountName);
         if (mountObj?.rootPath) {
-          const rawCandidate = path.resolve(mountObj.rootPath, String(args.archivePath || '').trim());
+          const rawCandidate = path.resolve(mountObj.rootPath, String(args.archive_path || '').trim());
           const rawLst = await lstat(rawCandidate).catch(() => null);
           if (rawLst?.isSymbolicLink()) {
             throw new Error(`Archive source must not be a symlink: ${archiveResolved.relPath}`);
@@ -422,7 +422,7 @@ export function createArchiveTools() {
           await fh.close();
         }
 
-        const maxEntries = Math.min(MAX_ARCHIVE_EXTRACT_ENTRIES, Math.max(1, Number(args.maxEntries) || 500));
+        const maxEntries = Math.min(MAX_ARCHIVE_EXTRACT_ENTRIES, Math.max(1, Number(args.max_entries) || 500));
         const inspected = await listArchiveEntries(archiveResolved.absPath, { maxEntries });
 
         const unsafeEntries = [...inspected.unsafeEntries];

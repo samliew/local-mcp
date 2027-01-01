@@ -278,25 +278,25 @@ describe('local-download tools.js branch coverage', () => {
 
     // Schedule not wired & read-only
     await assert.rejects(
-      h.call('download_schedule_set', { enabled: true, startHour: 1, endHour: 5, timezone: 'UTC' }),
+      h.call('download_schedule_set', { enabled: true, start_hour: 1, end_hour: 5, timezone: 'UTC' }),
       /scheduler is not wired/i
     );
     h.settings.readOnly = true;
-    await assert.rejects(h.call('download_throttle_set', { maxBytesPerSec: 100 }), /Read-Only Mode/i);
-    await assert.rejects(h.call('download_transcribe', { filePath: testFile }), /Read-Only Mode/i);
+    await assert.rejects(h.call('download_throttle_set', { max_bytes_per_sec: 100 }), /Read-Only Mode/i);
+    await assert.rejects(h.call('download_transcribe', { file_path: testFile }), /Read-Only Mode/i);
     h.settings.readOnly = false;
 
     await assert.rejects(
-      () => h.call('download_throttle_set', { maxBytesPerSec: 100 }),
+      () => h.call('download_throttle_set', { max_bytes_per_sec: 100 }),
       (/** @type {any} */ err) => err?.code === 'UNSUPPORTED' && /UNSUPPORTED/i.test(String(err?.message))
     );
 
     // Transcribe disallowed path & denied approval
-    await assert.rejects(h.call('download_transcribe', { filePath: outsideFile }), /outside|allowed/i);
+    await assert.rejects(h.call('download_transcribe', { file_path: outsideFile }), /outside|allowed/i);
     await assert.rejects(
       h.call(
         'download_transcribe',
-        { filePath: testFile, format: 'srt', binary: 'whisper-cli' },
+        { file_path: testFile, format: 'srt', binary: 'whisper-cli' },
         {
           requestApproval: async () => ({ approved: false, reason: 'blocked' }),
         }
@@ -306,13 +306,15 @@ describe('local-download tools.js branch coverage', () => {
 
     // Checksum match and mismatch
     const ckOk = /** @type {any} */ (
-      await h.call('download_verify_checksum', { filePath: testFile, expected: sha256 })
+      await h.call('download_verify_checksum', { file_path: testFile, expected: sha256 })
     );
     assert.equal(ckOk.match, true);
-    const ckBad = /** @type {any} */ (await h.call('download_verify_checksum', { filePath: testFile, expected: '00' }));
+    const ckBad = /** @type {any} */ (
+      await h.call('download_verify_checksum', { file_path: testFile, expected: '00' })
+    );
     assert.equal(ckBad.match, false);
     await assert.rejects(
-      h.call('download_verify_checksum', { filePath: outsideFile, expected: '00' }),
+      h.call('download_verify_checksum', { file_path: outsideFile, expected: '00' }),
       /outside|allowed/i
     );
   });

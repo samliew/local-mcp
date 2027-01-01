@@ -1,7 +1,8 @@
 // @ts-check
 import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import net from 'node:net';
+import YAML from 'yaml';
 import {
   inspectMeshCentralWebCert,
   resolveMeshCentralEntry,
@@ -36,6 +37,39 @@ import { TailscaleManager } from './tailscale-manager.js';
  * @property {DoctorStatus} status
  * @property {string} detail
  */
+
+const CAMEL_CASE_ARG_RE = /^[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*$/;
+
+/**
+ * Recursively collects camelCase argument keys inside parsed workflow step `args`/`arguments`/`with` objects.
+ *
+ * @param {unknown} node
+ * @param {Set<string>} out
+ */
+function collectLegacyCamelCaseKeys(node, out) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectLegacyCamelCaseKeys(item, out);
+    return;
+  }
+  const obj = /** @type {Record<string, unknown>} */ (node);
+  for (const field of ['args', 'arguments', 'input']) {
+    const val = obj[field];
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      for (const k of Object.keys(/** @type {Record<string, unknown>} */ (val))) {
+        if (CAMEL_CASE_ARG_RE.test(k)) out.add(k);
+      }
+    }
+  }
+  if (Array.isArray(obj.steps)) {
+    for (const step of obj.steps) collectLegacyCamelCaseKeys(step, out);
+  }
+  if (obj.nodes && typeof obj.nodes === 'object') {
+    for (const n of Object.values(/** @type {Record<string, unknown>} */ (obj.nodes))) {
+      collectLegacyCamelCaseKeys(n, out);
+    }
+  }
+}
 
 /**
  * Checks whether a loopback port is currently accepting connections.
@@ -432,6 +466,52 @@ export async function runDoctor(config, deps = {}) {
           detail: `${verStr} ready (${bins.appBin}), cli=${bins.cliBin ? 'present' : 'missing'}, ipc=${ipcExists ? 'present' : 'inactive'}${warnSuffix}`,
         });
       }
+    }
+  }
+
+  // 10. Legacy camelCase workflow arguments check (read-only)
+  const workflowsDir = path.join(config.dataDir, 'automation', 'workflows');
+  if (!existsSync(workflowsDir)) {
+    checks.push({
+      name: 'Automation Workflows (snake_case)',
+      status: 'pass',
+      detail: `No persisted workflows directory at ${workflowsDir}`,
+    });
+  } else {
+    try {
+      const entries = await readdir(workflowsDir, { withFileTypes: true });
+      /** @type {string[]} */
+      const legacyFindings = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !/\.(ya?ml|json)$/i.test(entry.name)) continue;
+        const raw = await readFile(path.join(workflowsDir, entry.name), 'utf8');
+        const parsed = /\.json$/i.test(entry.name) ? JSON.parse(raw) : YAML.parse(raw);
+        /** @type {Set<string>} */
+        const keys = new Set();
+        collectLegacyCamelCaseKeys(parsed, keys);
+        if (keys.size > 0) {
+          legacyFindings.push(`${entry.name} (${[...keys].sort().join(', ')})`);
+        }
+      }
+      checks.push(
+        legacyFindings.length > 0
+          ? {
+              name: 'Automation Workflows (snake_case)',
+              status: 'warn',
+              detail: `Legacy camelCase tool args found in ${legacyFindings.length} workflow(s): ${legacyFindings.join('; ')}. Rename step args to snake_case for v4.0.0.`,
+            }
+          : {
+              name: 'Automation Workflows (snake_case)',
+              status: 'pass',
+              detail: `All persisted workflows in ${workflowsDir} use snake_case tool arguments`,
+            }
+      );
+    } catch (err) {
+      checks.push({
+        name: 'Automation Workflows (snake_case)',
+        status: 'warn',
+        detail: `Could not scan ${workflowsDir}: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   }
 

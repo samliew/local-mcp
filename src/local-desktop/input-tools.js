@@ -28,21 +28,21 @@ const desktopMouseSchema = z.object({
   action: z.enum(['move', 'click', 'double_click', 'down', 'up', 'drag', 'scroll']),
   x: z.number().finite().optional(),
   y: z.number().finite().optional(),
-  toX: z.number().finite().optional(),
-  toY: z.number().finite().optional(),
+  to_x: z.number().finite().optional(),
+  to_y: z.number().finite().optional(),
   button: z.enum(['left', 'right', 'middle']).optional(),
-  coordinateSpace: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
-  displayBounds: displayBoundsSchema.optional(),
-  expectedBounds: boundsSchema.optional(),
+  coordinate_space: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
+  display_bounds: displayBoundsSchema.optional(),
+  expected_bounds: boundsSchema.optional(),
   steps: z.number().int().min(1).max(50).optional(),
-  deltaY: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
-  deltaX: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
+  delta_y: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
+  delta_x: z.number().int().min(-MAX_SCROLL_NOTCHES).max(MAX_SCROLL_NOTCHES).optional(),
 });
 
 const desktopKeyboardSchema = z.object({
   action: z.enum(['type', 'press', 'hotkey', 'down', 'up']),
   text: z.string().max(MAX_TYPE_CHARS).optional(),
-  delayMs: z.number().int().min(0).max(MAX_TYPE_DELAY_MS).optional(),
+  delay_ms: z.number().int().min(0).max(MAX_TYPE_DELAY_MS).optional(),
   key: z.string().min(1).max(32).optional(),
   modifiers: z
     .array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd']))
@@ -99,8 +99,8 @@ const postScreenshotSchema = z.union([
 
 const desktopInputBatchSchema = z.object({
   steps: z.array(batchStepSchema).min(1).max(MAX_BATCH_STEPS),
-  stopOnError: z.boolean().optional(),
-  postScreenshot: postScreenshotSchema.optional(),
+  stop_on_error: z.boolean().optional(),
+  post_screenshot: postScreenshotSchema.optional(),
 });
 
 /**
@@ -149,8 +149,8 @@ function buildDesktopApprovalArgs(toolName, args, actionClass) {
       }
     }
     const postShot =
-      args.postScreenshot && typeof args.postScreenshot === 'object'
-        ? /** @type {Record<string, unknown>} */ (args.postScreenshot)
+      args.post_screenshot && typeof args.post_screenshot === 'object'
+        ? /** @type {Record<string, unknown>} */ (args.post_screenshot)
         : null;
     const targetScreen = typeof postShot?.screen === 'string' && postShot.screen ? postShot.screen : undefined;
     /** @type {Record<string, unknown>} */
@@ -161,8 +161,8 @@ function buildDesktopApprovalArgs(toolName, args, actionClass) {
     if (shortcuts.length > 0) ordered.shortcuts = shortcuts;
     if (typedChars > 0) ordered.typedChars = typedChars;
     if (targetScreen) ordered.targetScreen = targetScreen;
-    if (args.stopOnError !== undefined) ordered.stopOnError = args.stopOnError;
-    if (args.postScreenshot !== undefined) ordered.postScreenshot = args.postScreenshot;
+    if (args.stop_on_error !== undefined) ordered.stop_on_error = args.stop_on_error;
+    if (args.post_screenshot !== undefined) ordered.post_screenshot = args.post_screenshot;
     ordered.steps = args.steps;
     return ordered;
   }
@@ -180,7 +180,7 @@ function buildDesktopApprovalArgs(toolName, args, actionClass) {
       ordered.modifiers = args.modifiers;
     }
     if (args.key !== undefined) ordered.key = args.key;
-    if (args.delayMs !== undefined) ordered.delayMs = args.delayMs;
+    if (args.delay_ms !== undefined) ordered.delay_ms = args.delay_ms;
     if (args.text !== undefined) ordered.text = args.text;
     return ordered;
   }
@@ -189,14 +189,14 @@ function buildDesktopApprovalArgs(toolName, args, actionClass) {
     /** @type {Record<string, unknown>} */
     const ordered = { actionClass };
     if (args.button !== undefined) ordered.button = args.button;
-    if (args.coordinateSpace !== undefined) ordered.coordinateSpace = args.coordinateSpace;
+    if (args.coordinate_space !== undefined) ordered.coordinate_space = args.coordinate_space;
     if (args.x !== undefined) ordered.x = args.x;
     if (args.y !== undefined) ordered.y = args.y;
-    if (args.toX !== undefined) ordered.toX = args.toX;
-    if (args.toY !== undefined) ordered.toY = args.toY;
-    if (args.deltaY !== undefined) ordered.deltaY = args.deltaY;
-    if (args.displayBounds !== undefined) ordered.displayBounds = args.displayBounds;
-    if (args.expectedBounds !== undefined) ordered.expectedBounds = args.expectedBounds;
+    if (args.to_x !== undefined) ordered.to_x = args.to_x;
+    if (args.to_y !== undefined) ordered.to_y = args.to_y;
+    if (args.delta_y !== undefined) ordered.delta_y = args.delta_y;
+    if (args.display_bounds !== undefined) ordered.display_bounds = args.display_bounds;
+    if (args.expected_bounds !== undefined) ordered.expected_bounds = args.expected_bounds;
     if (args.steps !== undefined) ordered.steps = args.steps;
     return ordered;
   }
@@ -315,14 +315,14 @@ export function createDesktopInputTools(options) {
           action: /** @type {any} */ (args.action),
           x: typeof args.x === 'number' ? args.x : undefined,
           y: typeof args.y === 'number' ? args.y : undefined,
-          toX: typeof args.toX === 'number' ? args.toX : undefined,
-          toY: typeof args.toY === 'number' ? args.toY : undefined,
+          toX: typeof args.to_x === 'number' ? args.to_x : undefined,
+          toY: typeof args.to_y === 'number' ? args.to_y : undefined,
           button: /** @type {any} */ (args.button),
-          coordinateSpace: /** @type {any} */ (args.coordinateSpace),
-          displayBounds: /** @type {any} */ (args.displayBounds),
-          expectedBounds: /** @type {any} */ (args.expectedBounds),
+          coordinateSpace: /** @type {any} */ (args.coordinate_space),
+          displayBounds: /** @type {any} */ (args.display_bounds),
+          expectedBounds: /** @type {any} */ (args.expected_bounds),
           steps: typeof args.steps === 'number' ? args.steps : undefined,
-          deltaY: typeof args.deltaY === 'number' ? args.deltaY : undefined,
+          deltaY: typeof args.delta_y === 'number' ? args.delta_y : undefined,
           signal: ctx?.signal,
         });
       },
@@ -345,7 +345,7 @@ export function createDesktopInputTools(options) {
           allowElevated: approvedElevated,
           action: /** @type {any} */ (args.action),
           text: typeof args.text === 'string' ? args.text : undefined,
-          delayMs: typeof args.delayMs === 'number' ? args.delayMs : undefined,
+          delayMs: typeof args.delay_ms === 'number' ? args.delay_ms : undefined,
           key: typeof args.key === 'string' ? args.key : undefined,
           modifiers: Array.isArray(args.modifiers) ? args.modifiers.map(String) : undefined,
           signal: ctx?.signal,
@@ -364,7 +364,7 @@ export function createDesktopInputTools(options) {
       handler: async (args, ctx) => {
         const adapter = getAdapter();
         const steps = Array.isArray(args.steps) ? args.steps : [];
-        const stopOnError = args.stopOnError !== false;
+        const stopOnError = args.stop_on_error !== false;
         const approvedElevated = adapter.isElevated;
 
         // Pre-flight validation BEFORE operator approval so invalid/blocked batches never prompt.
@@ -472,12 +472,12 @@ export function createDesktopInputTools(options) {
           results,
         };
 
-        if (args.postScreenshot && typeof captureScreen === 'function') {
+        if (args.post_screenshot && typeof captureScreen === 'function') {
           try {
             const shotArgs =
-              typeof args.postScreenshot === 'object'
-                ? { skipUnchanged: true, ...args.postScreenshot }
-                : { skipUnchanged: true, drawCursor: true };
+              typeof args.post_screenshot === 'object'
+                ? { skip_unchanged: true, ...args.post_screenshot }
+                : { skip_unchanged: true, draw_cursor: true };
             const shot = await captureScreen(shotArgs, ctx);
             if (shot && typeof shot === 'object') {
               if (shot.__imageBlock) {

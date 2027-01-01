@@ -186,16 +186,16 @@ export function createDocTools() {
       category: 'read',
       requiredScope: 'folder:read',
       description:
-        'Extract text or Markdown and metadata from a local PDF, Office document (.docx, .xlsx, .pptx, .odt, .ods, .odp, .rtf), or text document under a mounted root, with bounded reads, PDF page range slicing, maxChars pagination, and optional OCR fallback for scanned PDFs.',
+        'Extract text/Markdown and metadata from a local PDF, Office, or text document under a mount with bounded reads, PDF page slicing, max_chars pagination, and optional OCR for scanned PDFs.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
           mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
           path: { type: 'string', description: 'Relative path to the PDF, Office, or text document.' },
-          pageStart: { type: 'integer', minimum: 1, description: 'First 1-based page to return (PDF).' },
-          pageEnd: { type: 'integer', minimum: 1, description: 'Last 1-based page to return (PDF).' },
-          maxChars: { type: 'integer', minimum: 200, maximum: 200000, description: 'Maximum characters to return.' },
+          page_start: { type: 'integer', minimum: 1, description: 'First 1-based page to return (PDF).' },
+          page_end: { type: 'integer', minimum: 1, description: 'Last 1-based page to return (PDF).' },
+          max_chars: { type: 'integer', minimum: 200, maximum: 200000, description: 'Maximum characters to return.' },
           format: {
             type: 'string',
             enum: ['text', 'markdown'],
@@ -211,9 +211,9 @@ export function createDocTools() {
       zodSchema: z.object({
         mount: z.string().optional(),
         path: z.string().min(1),
-        pageStart: z.number().int().min(1).optional(),
-        pageEnd: z.number().int().min(1).optional(),
-        maxChars: z.number().int().min(200).max(200_000).optional(),
+        page_start: z.number().int().min(1).optional(),
+        page_end: z.number().int().min(1).optional(),
+        max_chars: z.number().int().min(200).max(200_000).optional(),
         format: z.enum(['text', 'markdown']).optional(),
         ocr: z.boolean().optional(),
       }),
@@ -235,7 +235,7 @@ export function createDocTools() {
           throw new Error(`Document exceeds ${MAX_DOCUMENT_BYTES} byte limit (${info.size} bytes).`);
         }
 
-        const maxChars = Number(args.maxChars ?? 30_000);
+        const maxChars = Number(args.max_chars ?? 30_000);
         const outputFormat = args.format === 'markdown' ? 'markdown' : 'text';
         const ocr = args.ocr === true;
         const ext = path.extname(absPath).toLowerCase();
@@ -287,8 +287,8 @@ export function createDocTools() {
         const extracted = await extractDocumentInWorker({
           kind: 'pdf',
           buffer: buf,
-          pageStart: args.pageStart !== undefined ? Number(args.pageStart) : undefined,
-          pageEnd: args.pageEnd !== undefined ? Number(args.pageEnd) : undefined,
+          pageStart: args.page_start !== undefined ? Number(args.page_start) : undefined,
+          pageEnd: args.page_end !== undefined ? Number(args.page_end) : undefined,
           maxChars,
           format: outputFormat,
           ocr,

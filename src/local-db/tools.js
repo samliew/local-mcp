@@ -201,19 +201,19 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID (from db_list_connections).' },
+          connection_id: { type: 'string', description: 'Connection slug ID (from db_list_connections).' },
         },
-        required: ['connectionId'],
+        required: ['connection_id'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         try {
           const res = await withDbAuthCooldown(conn, getAuthCooldown(), () => testDbConnection(conn));
           store.recordTestResult(conn.id, true, null, res.version);
@@ -245,19 +245,19 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          connection_id: { type: 'string', description: 'Connection slug ID.' },
         },
-        required: ['connectionId'],
+        required: ['connection_id'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const cacheKey = `${conn.id}:schemas`;
         let objects = /** @type {Awaited<ReturnType<typeof listDbSchemas>> | undefined} */ (schemaCache.get(cacheKey));
         const cached = objects !== undefined;
@@ -294,26 +294,26 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         table: z.string().min(1).max(128),
         schema: z.string().min(1).max(128).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          connection_id: { type: 'string', description: 'Connection slug ID.' },
           table: { type: 'string', description: 'Table or view name.' },
           schema: {
             type: 'string',
             description: 'Optional schema name (defaults to public on Postgres, main on SQLite).',
           },
         },
-        required: ['connectionId', 'table'],
+        required: ['connection_id', 'table'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const tableName = String(args.table);
         const schemaName = typeof args.schema === 'string' ? args.schema : undefined;
         const blocked = new Set((conn.blockedTables ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
@@ -352,41 +352,41 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         sql: z.string().min(1).max(32_768),
         params: z
           .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
           .max(100)
           .optional(),
-        maxRows: z.number().int().min(1).max(MAX_QUERY_ROWS).optional(),
+        max_rows: z.number().int().min(1).max(MAX_QUERY_ROWS).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          connection_id: { type: 'string', description: 'Connection slug ID.' },
           sql: { type: 'string', description: 'Single-statement read-only SELECT or WITH SQL query.' },
           params: {
             type: 'array',
             items: { type: ['string', 'number', 'boolean', 'null'] },
             description: 'Optional positional query parameters.',
           },
-          maxRows: {
+          max_rows: {
             type: 'integer',
             minimum: 1,
             maximum: MAX_QUERY_ROWS,
             description: 'Maximum rows to return (default connection maxRows, cap 1,000).',
           },
         },
-        required: ['connectionId', 'sql'],
+        required: ['connection_id', 'sql'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
           queryDb(conn, String(args.sql), {
             params: Array.isArray(args.params) ? args.params : [],
-            maxRows: typeof args.maxRows === 'number' ? args.maxRows : undefined,
+            maxRows: typeof args.max_rows === 'number' ? args.max_rows : undefined,
             mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
           })
         );
@@ -416,7 +416,7 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         sql: z.string().min(1).max(32_768),
         params: z
           .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
@@ -426,7 +426,7 @@ export function createDbTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          connection_id: { type: 'string', description: 'Connection slug ID.' },
           sql: { type: 'string', description: 'Single-statement read-only SELECT or WITH SQL query to explain.' },
           params: {
             type: 'array',
@@ -434,12 +434,12 @@ export function createDbTools(deps) {
             description: 'Optional positional query parameters.',
           },
         },
-        required: ['connectionId', 'sql'],
+        required: ['connection_id', 'sql'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const plan = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
           explainDb(conn, String(args.sql), Array.isArray(args.params) ? args.params : [], {
             mountedRoots: conn.driver === 'duckdb' && conn.allowMountedFiles ? getMountedRootPaths() : [],
@@ -470,7 +470,7 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         sql: z.string().min(1).max(32_768),
         params: z
           .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
@@ -480,7 +480,7 @@ export function createDbTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID (must have allowWrites enabled).' },
+          connection_id: { type: 'string', description: 'Connection slug ID (must have allowWrites enabled).' },
           sql: { type: 'string', description: 'Single SQL write statement (INSERT, UPDATE, DELETE, CREATE, etc.).' },
           params: {
             type: 'array',
@@ -488,7 +488,7 @@ export function createDbTools(deps) {
             description: 'Optional positional parameters.',
           },
         },
-        required: ['connectionId', 'sql'],
+        required: ['connection_id', 'sql'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
@@ -497,7 +497,7 @@ export function createDbTools(deps) {
           throw new Error('Local DB is currently in Read-Only mode. Disable Read-Only mode to execute SQL writes.');
         }
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         if (!conn.allowWrites) {
           onMetric('writeBlocked');
           throw new Error(
@@ -588,23 +588,23 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         sql: z.string().min(1).max(32_768),
         params: z
           .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
           .max(100)
           .optional(),
         format: z.enum(['csv', 'tsv', 'json', 'jsonl']).optional(),
-        escapeFormulas: z.boolean().optional(),
+        escape_formulas: z.boolean().optional(),
         mount: z.string().min(1).max(128),
         path: z.string().min(1).max(1024),
-        maxRows: z.number().int().min(1).max(MAX_EXPORT_ROWS).optional(),
+        max_rows: z.number().int().min(1).max(MAX_EXPORT_ROWS).optional(),
         overwrite: z.boolean().optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Connection slug ID.' },
+          connection_id: { type: 'string', description: 'Connection slug ID.' },
           sql: { type: 'string', description: 'Single-statement read-only SELECT or WITH SQL query.' },
           params: {
             type: 'array',
@@ -616,13 +616,13 @@ export function createDbTools(deps) {
             enum: ['csv', 'tsv', 'json', 'jsonl'],
             description: 'Export format (default: csv).',
           },
-          escapeFormulas: {
+          escape_formulas: {
             type: 'boolean',
             description: 'Neutralise spreadsheet formula injection in CSV/TSV cells (default: true).',
           },
           mount: { type: 'string', description: 'Target Local Folder mount name.' },
           path: { type: 'string', description: 'Relative output path inside the mount (e.g. "exports/report.csv").' },
-          maxRows: {
+          max_rows: {
             type: 'integer',
             minimum: 1,
             maximum: MAX_EXPORT_ROWS,
@@ -630,7 +630,7 @@ export function createDbTools(deps) {
           },
           overwrite: { type: 'boolean', description: 'Overwrite destination file if it exists (default: false).' },
         },
-        required: ['connectionId', 'sql', 'mount', 'path'],
+        required: ['connection_id', 'sql', 'mount', 'path'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
@@ -643,7 +643,7 @@ export function createDbTools(deps) {
           throw new Error('Local Folder mounts are unavailable; enable Local Folder with at least one writable mount.');
         }
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const sql = String(args.sql);
         const check = validateReadOnlySql(sql, {
           allowExplain: false,
@@ -674,9 +674,9 @@ export function createDbTools(deps) {
             if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
           }
         }
-        const maxRows = typeof args.maxRows === 'number' ? Math.min(MAX_EXPORT_ROWS, args.maxRows) : 2000;
+        const maxRows = typeof args.max_rows === 'number' ? Math.min(MAX_EXPORT_ROWS, args.max_rows) : 2000;
         const format = args.format === 'json' || args.format === 'jsonl' || args.format === 'tsv' ? args.format : 'csv';
-        const escapeFormulas = args.escapeFormulas !== false;
+        const escapeFormulas = args.escape_formulas !== false;
 
         const result = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
           queryDb(conn, sql, {
@@ -755,32 +755,32 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         match: z.string().min(1).max(256).optional(),
         count: z.number().int().min(1).max(200).optional(),
-        maxKeys: z.number().int().min(1).max(1000).optional(),
+        max_keys: z.number().int().min(1).max(1000).optional(),
         cursor: z.string().min(1).max(64).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Redis connection slug ID.' },
+          connection_id: { type: 'string', description: 'Redis connection slug ID.' },
           match: { type: 'string', description: 'Optional glob pattern (default "*").' },
           count: { type: 'integer', minimum: 1, maximum: 200, description: 'Per-iteration SCAN COUNT hint (max 200).' },
-          maxKeys: { type: 'integer', minimum: 1, maximum: 1000, description: 'Maximum keys to return (max 1,000).' },
+          max_keys: { type: 'integer', minimum: 1, maximum: 1000, description: 'Maximum keys to return (max 1,000).' },
           cursor: { type: 'string', description: 'Optional cursor to resume from a previous scan.' },
         },
-        required: ['connectionId'],
+        required: ['connection_id'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const res = await withDbAuthCooldown(conn, getAuthCooldown(), () =>
           scanRedisDb(conn, {
             match: typeof args.match === 'string' ? args.match : undefined,
             count: typeof args.count === 'number' ? args.count : undefined,
-            maxKeys: typeof args.maxKeys === 'number' ? args.maxKeys : undefined,
+            maxKeys: typeof args.max_keys === 'number' ? args.max_keys : undefined,
             cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
           })
         );
@@ -810,7 +810,7 @@ export function createDbTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).max(64),
+        connection_id: z.string().min(1).max(64),
         command: z.string().min(1).max(32),
         args: z
           .array(z.union([z.string(), z.number(), z.boolean()]))
@@ -820,7 +820,7 @@ export function createDbTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Redis connection slug ID.' },
+          connection_id: { type: 'string', description: 'Redis connection slug ID.' },
           command: {
             type: 'string',
             description:
@@ -832,12 +832,12 @@ export function createDbTools(deps) {
             description: 'Command arguments.',
           },
         },
-        required: ['connectionId', 'command'],
+        required: ['connection_id', 'command'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
-        const conn = requireEnabledConnection(store, String(args.connectionId), ctx, isEnforceRemoteTargetOptIn());
+        const conn = requireEnabledConnection(store, String(args.connection_id), ctx, isEnforceRemoteTargetOptIn());
         const cmdArgs = Array.isArray(args.args) ? args.args : [];
         const classified = classifyRedisCommand(String(args.command));
 
@@ -927,7 +927,7 @@ export function createDbTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       zodSchema: z
         .object({
-          connectionId: z.string().min(1).max(64),
+          connection_id: z.string().min(1).max(64),
           statements: z
             .array(
               z
@@ -939,13 +939,13 @@ export function createDbTools(deps) {
             )
             .min(1)
             .max(50),
-          dryRun: z.boolean().optional(),
+          dry_run: z.boolean().optional(),
         })
         .strict(),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string' },
+          connection_id: { type: 'string' },
           statements: {
             type: 'array',
             items: {
@@ -958,13 +958,13 @@ export function createDbTools(deps) {
               additionalProperties: false,
             },
           },
-          dryRun: { type: 'boolean', description: 'Execute statements then ROLLBACK without committing.' },
+          dry_run: { type: 'boolean', description: 'Execute statements then ROLLBACK without committing.' },
         },
-        required: ['connectionId', 'statements'],
+        required: ['connection_id', 'statements'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
-        const dryRun = Boolean(args.dryRun);
+        const dryRun = Boolean(args.dry_run);
         if (!dryRun && getReadOnly()) {
           onMetric('writeBlocked');
           throw new Error('Read-Only Mode is active. db_transaction is blocked.');
@@ -972,7 +972,7 @@ export function createDbTools(deps) {
         const store = getStore();
         const conn = requireEnabledConnection(
           store,
-          String(args.connectionId || ''),
+          String(args.connection_id || ''),
           ctx,
           isEnforceRemoteTargetOptIn()
         );
@@ -1056,16 +1056,16 @@ export function createDbTools(deps) {
       readOnlyAllowed: true,
       description: 'List saved parameterised SQL queries, optionally filtered by connectionId.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      zodSchema: z.object({ connectionId: z.string().max(64).optional() }).strict(),
+      zodSchema: z.object({ connection_id: z.string().max(64).optional() }).strict(),
       inputSchema: {
         type: 'object',
-        properties: { connectionId: { type: 'string' } },
+        properties: { connection_id: { type: 'string' } },
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
         const enforceRemote = isEnforceRemoteTargetOptIn();
-        const connFilter = typeof args.connectionId === 'string' ? args.connectionId.trim() : '';
+        const connFilter = typeof args.connection_id === 'string' ? args.connection_id.trim() : '';
         if (connFilter) {
           requireEnabledConnection(store, connFilter, ctx, enforceRemote);
         }
@@ -1089,7 +1089,7 @@ export function createDbTools(deps) {
       zodSchema: z
         .object({
           id: z.string().max(64).optional(),
-          connectionId: z.string().min(1).max(64),
+          connection_id: z.string().min(1).max(64),
           name: z.string().min(1).max(120),
           sql: z.string().min(1).max(MAX_SAVED_QUERY_SQL_BYTES),
           description: z.string().max(240).optional(),
@@ -1099,12 +1099,12 @@ export function createDbTools(deps) {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Optional saved query slug ID.' },
-          connectionId: { type: 'string' },
+          connection_id: { type: 'string' },
           name: { type: 'string' },
           sql: { type: 'string' },
           description: { type: 'string' },
         },
-        required: ['connectionId', 'name', 'sql'],
+        required: ['connection_id', 'name', 'sql'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
@@ -1112,7 +1112,7 @@ export function createDbTools(deps) {
         const store = getStore();
         const conn = requireEnabledConnection(
           store,
-          String(args.connectionId || ''),
+          String(args.connection_id || ''),
           ctx,
           isEnforceRemoteTargetOptIn()
         );
@@ -1285,24 +1285,24 @@ export function createDbTools(deps) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          connectionId: z.string().min(1).max(64),
-          compareConnectionId: z.string().min(1).max(64).optional(),
+          connection_id: z.string().min(1).max(64),
+          compare_connection_id: z.string().min(1).max(64).optional(),
         })
         .strict(),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Primary database connection ID.' },
-          compareConnectionId: { type: 'string', description: 'Optional second connection ID to diff against.' },
+          connection_id: { type: 'string', description: 'Primary database connection ID.' },
+          compare_connection_id: { type: 'string', description: 'Optional second connection ID to diff against.' },
         },
-        required: ['connectionId'],
+        required: ['connection_id'],
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
         const store = getStore();
         const connA = requireEnabledConnection(
           store,
-          String(args.connectionId || ''),
+          String(args.connection_id || ''),
           ctx,
           isEnforceRemoteTargetOptIn()
         );
@@ -1356,7 +1356,7 @@ export function createDbTools(deps) {
         }
         const mermaid = erLines.join('\n');
 
-        if (!args.compareConnectionId) {
+        if (!args.compare_connection_id) {
           return {
             connectionId: connA.id,
             tableCount: Object.keys(snapA.tables).length,
@@ -1367,7 +1367,7 @@ export function createDbTools(deps) {
 
         const connB = requireEnabledConnection(
           store,
-          String(args.compareConnectionId),
+          String(args.compare_connection_id),
           ctx,
           isEnforceRemoteTargetOptIn()
         );
@@ -1413,12 +1413,12 @@ export function createDbTools(deps) {
           id: z.string().min(1).max(64),
           name: z.string().max(120).optional(),
           driver: z.enum(['sqlite', 'postgres', 'mysql', 'duckdb', 'redis']),
-          filePath: z.string().max(1024).optional(),
+          file_path: z.string().max(1024).optional(),
           host: z.string().max(255).optional(),
           port: z.number().int().min(1).max(65_535).optional(),
           database: z.string().max(128).optional(),
           username: z.string().max(128).optional(),
-          allowWrites: z.boolean().optional(),
+          allow_writes: z.boolean().optional(),
         })
         .strict(),
       inputSchema: {
@@ -1427,12 +1427,12 @@ export function createDbTools(deps) {
           id: { type: 'string' },
           name: { type: 'string' },
           driver: { type: 'string', enum: ['sqlite', 'postgres', 'mysql', 'duckdb', 'redis'] },
-          filePath: { type: 'string' },
+          file_path: { type: 'string' },
           host: { type: 'string' },
           port: { type: 'number' },
           database: { type: 'string' },
           username: { type: 'string' },
-          allowWrites: { type: 'boolean' },
+          allow_writes: { type: 'boolean' },
         },
         required: ['id', 'driver'],
         additionalProperties: false,
@@ -1451,7 +1451,12 @@ export function createDbTools(deps) {
           getReadOnly,
         });
         const store = getStore();
-        const saved = await store.upsert(args);
+        const { file_path, allow_writes, ...rest } = args;
+        const saved = await store.upsert({
+          ...rest,
+          ...(file_path !== undefined ? { filePath: file_path } : {}),
+          ...(allow_writes !== undefined ? { allowWrites: allow_writes } : {}),
+        });
         return { ok: true, connection: saved };
       },
     },

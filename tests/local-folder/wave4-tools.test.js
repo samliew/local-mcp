@@ -52,12 +52,12 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     // Create a zip via archive_create (which skips .env)
     await svc.callTool(
       'archive_create',
-      { mount: 'ws', paths: ['readme.txt', 'notes.md'], outputPath: 'bundle.zip', format: 'zip' },
+      { mount: 'ws', paths: ['readme.txt', 'notes.md'], output_path: 'bundle.zip', format: 'zip' },
       FULL_AUTH
     );
 
     const zipList = /** @type {any} */ (
-      await svc.callTool('archive_list', { mount: 'ws', archivePath: 'bundle.zip' }, READ_AUTH)
+      await svc.callTool('archive_list', { mount: 'ws', archive_path: 'bundle.zip' }, READ_AUTH)
     );
     assert.equal(zipList.ok, true);
     assert.equal(zipList.format, 'zip');
@@ -68,7 +68,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     // Create a tar.gz containing a Secret Guard entry (.env) directly via tar
     execFileSync('tar', ['-czf', path.join(dir, 'with-secret.tar.gz'), '-C', dir, 'readme.txt', '.env']);
     const tgzList = /** @type {any} */ (
-      await svc.callTool('archive_list', { mount: 'ws', archivePath: 'with-secret.tar.gz' }, READ_AUTH)
+      await svc.callTool('archive_list', { mount: 'ws', archive_path: 'with-secret.tar.gz' }, READ_AUTH)
     );
     assert.equal(tgzList.ok, true);
     assert.equal(tgzList.format, 'tar.gz');
@@ -82,7 +82,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     // Trailing symlink rejected
     const linkPath = path.join(dir, 'link.zip');
     await symlink(path.join(dir, 'bundle.zip'), linkPath);
-    await assert.rejects(() => svc.callTool('archive_list', { mount: 'ws', archivePath: 'link.zip' }, READ_AUTH));
+    await assert.rejects(() => svc.callTool('archive_list', { mount: 'ws', archive_path: 'link.zip' }, READ_AUTH));
   });
 
   it('archive_list works in read-only mode', async (t) => {
@@ -101,7 +101,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     });
 
     const res = /** @type {any} */ (
-      await svc.callTool('archive_list', { mount: 'ro', archivePath: 'a.tar' }, READ_AUTH)
+      await svc.callTool('archive_list', { mount: 'ro', archive_path: 'a.tar' }, READ_AUTH)
     );
     assert.equal(res.ok, true);
     assert.equal(res.format, 'tar');
@@ -126,7 +126,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     const rangeRes = /** @type {any} */ (
       await svc.callTool(
         'pdf_split',
-        { mount: 'ws', path: 'src.pdf', outputPath: 'part1.pdf', pages: '1-3' },
+        { mount: 'ws', path: 'src.pdf', output_path: 'part1.pdf', pages: '1-3' },
         FULL_AUTH
       )
     );
@@ -138,7 +138,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     const discreteRes = /** @type {any} */ (
       await svc.callTool(
         'pdf_split',
-        { mount: 'ws', path: 'src.pdf', outputPath: 'part2.pdf', startPage: 4, endPage: 5 },
+        { mount: 'ws', path: 'src.pdf', output_path: 'part2.pdf', start_page: 4, end_page: 5 },
         FULL_AUTH
       )
     );
@@ -153,7 +153,8 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
 
     // Invalid range rejected
     await assert.rejects(
-      () => svc.callTool('pdf_split', { mount: 'ws', path: 'src.pdf', outputPath: 'bad.pdf', pages: '2-9' }, FULL_AUTH),
+      () =>
+        svc.callTool('pdf_split', { mount: 'ws', path: 'src.pdf', output_path: 'bad.pdf', pages: '2-9' }, FULL_AUTH),
       /Invalid page range/
     );
 
@@ -162,7 +163,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
     await assert.rejects(() =>
       svc.callTool(
         'pdf_split',
-        { mount: 'ws', path: 'src-link.pdf', outputPath: 'fromlink.pdf', pages: '1' },
+        { mount: 'ws', path: 'src-link.pdf', output_path: 'fromlink.pdf', pages: '1' },
         FULL_AUTH
       )
     );
@@ -182,7 +183,8 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
       await roSvc.stop();
     });
     await assert.rejects(
-      () => roSvc.callTool('pdf_split', { mount: 'ro', path: 'src.pdf', outputPath: 'out.pdf', pages: '1' }, FULL_AUTH),
+      () =>
+        roSvc.callTool('pdf_split', { mount: 'ro', path: 'src.pdf', output_path: 'out.pdf', pages: '1' }, FULL_AUTH),
       /read-only/i
     );
 
@@ -200,7 +202,7 @@ describe('local-folder Wave 4 tools (archive_list, pdf_split)', () => {
       () =>
         approvalSvc.callTool(
           'pdf_split',
-          { mount: 'ws', path: 'src.pdf', outputPath: 'out.pdf', pages: '1' },
+          { mount: 'ws', path: 'src.pdf', output_path: 'out.pdf', pages: '1' },
           FULL_AUTH
         ),
       /denied/i
@@ -293,7 +295,7 @@ describe('Phase 4.3 — read_document upgrades', () => {
     const txtRes = /** @type {any} */ (
       await svc.callTool(
         'read_document',
-        { mount: 'ws', path: 'big.txt', maxChars: 250, format: 'markdown' },
+        { mount: 'ws', path: 'big.txt', max_chars: 250, format: 'markdown' },
         READ_AUTH
       )
     );
@@ -305,7 +307,7 @@ describe('Phase 4.3 — read_document upgrades', () => {
     const pdfRes = /** @type {any} */ (
       await svc.callTool(
         'read_document',
-        { mount: 'ws', path: 'multi.pdf', pageStart: 2, pageEnd: 3, format: 'markdown' },
+        { mount: 'ws', path: 'multi.pdf', page_start: 2, page_end: 3, format: 'markdown' },
         READ_AUTH
       )
     );
@@ -449,7 +451,7 @@ describe('Audit fixes — Secret Guard write protection, DuckDB lockdown, and sc
       () =>
         svc.callTool(
           'git_diff_apply',
-          { mount: 'ws', patch: statePatch, checkOnly: true },
+          { mount: 'ws', patch: statePatch, check_only: true },
           { scopes: ['folder:read', 'folder:write'] }
         ),
       /storageState|Secret Guard/i
@@ -469,7 +471,7 @@ describe('Audit fixes — Secret Guard write protection, DuckDB lockdown, and sc
       () =>
         svc.callTool(
           'git_diff_apply',
-          { mount: 'ws', patch: hookPatch, checkOnly: true },
+          { mount: 'ws', patch: hookPatch, check_only: true },
           { scopes: ['folder:read', 'folder:write'] }
         ),
       /\.git\/|Secret Guard/i

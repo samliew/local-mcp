@@ -93,7 +93,7 @@ test('LocalDesktopService handles clipboard, sharp screen capture, displays, act
   const disp = await client.callTool({ name: 'screen_displays', arguments: {} });
   assert.equal(/** @type {{ displays: unknown[] }} */ (disp.structuredContent).displays.length, 1);
 
-  const cap = await client.callTool({ name: 'screen_capture', arguments: { maxWidth: 800, format: 'jpeg' } });
+  const cap = await client.callTool({ name: 'screen_capture', arguments: { max_width: 800, format: 'jpeg' } });
   const content = /** @type {Array<{ type: string, mimeType?: string, data?: string }>} */ (cap.content);
   assert.equal(content[0].type, 'image');
   assert.equal(content[0].mimeType, 'image/jpeg');
@@ -217,7 +217,7 @@ test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_t
     () =>
       svc.callTool(
         'clipboard_transform',
-        { instruction: 'Convert CSV to JSON', writeBack: true },
+        { instruction: 'Convert CSV to JSON', write_back: true },
         { scopes: ['desktop:read'] }
       ),
     /Insufficient scope/
@@ -226,7 +226,7 @@ test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_t
   const clipRes = /** @type {any} */ (
     await svc.callTool(
       'clipboard_transform',
-      { instruction: 'Convert CSV to JSON', writeBack: true },
+      { instruction: 'Convert CSV to JSON', write_back: true },
       { scopes: ['desktop:read', 'desktop:write'] }
     )
   );
@@ -236,7 +236,7 @@ test('LocalDesktopService Task Agent tools handle analyze_screen and clipboard_t
   svc.readOnly = true;
   await assert.rejects(
     () =>
-      svc.callTool('clipboard_transform', { instruction: 'Convert', writeBack: true }, { scopes: ['desktop:read'] }),
+      svc.callTool('clipboard_transform', { instruction: 'Convert', write_back: true }, { scopes: ['desktop:read'] }),
     /Read-Only/
   );
   await svc.stop();
@@ -343,7 +343,7 @@ test('LocalDesktopService records screen_capture into isolated ScreenshotGallery
     },
   });
   await svc.start();
-  await svc.callTool('screen_capture', { maxWidth: 320, format: 'jpeg' }, { scopes: ['desktop:read'] });
+  await svc.callTool('screen_capture', { max_width: 320, format: 'jpeg' }, { scopes: ['desktop:read'] });
   await svc.stop();
 
   const deskShots = gallery.list('desktop');
@@ -462,12 +462,12 @@ test('createDesktopTaskAgentTools covers missing router, disabled tools, read-on
   });
 
   replyText = 'An installer window is open';
-  const analyzeRes = await analyze.handler({ question: 'describe', screen: '1', maxWidth: 800, quality: 70 }, {});
+  const analyzeRes = await analyze.handler({ question: 'describe', screen: '1', max_width: 800, quality: 70 }, {});
   assert.equal(analyzeRes.answer, 'An installer window is open');
   assert.equal(analyzeRes.activeWindow, null);
 
   replyText = '{"matched":true,"observation":"finished"}';
-  const watchRes = await watch.handler({ condition: 'finished', timeoutMs: 2000, intervalMs: 1500 }, {});
+  const watchRes = await watch.handler({ condition: 'finished', timeout_ms: 2000, interval_ms: 1500 }, {});
   assert.equal(watchRes.matched, true);
   assert.equal(watchRes.observation, 'finished');
 
@@ -476,17 +476,17 @@ test('createDesktopTaskAgentTools covers missing router, disabled tools, read-on
   disabled.delete('clipboard_read');
 
   readOnly = true;
-  await assert.rejects(() => transform.handler({ instruction: 'trim', writeBack: true }, {}), /Read-Only/);
+  await assert.rejects(() => transform.handler({ instruction: 'trim', write_back: true }, {}), /Read-Only/);
   readOnly = false;
 
   await assert.rejects(
-    () => transform.handler({ instruction: 'trim', writeBack: true }, { scopes: ['desktop:read'] }),
+    () => transform.handler({ instruction: 'trim', write_back: true }, { scopes: ['desktop:read'] }),
     /Insufficient scope/
   );
 
   disabled.add('clipboard_write');
   await assert.rejects(
-    () => transform.handler({ instruction: 'trim', writeBack: true }, { scopes: ['desktop:read', 'desktop:write'] }),
+    () => transform.handler({ instruction: 'trim', write_back: true }, { scopes: ['desktop:read', 'desktop:write'] }),
     /disabled/
   );
   disabled.delete('clipboard_write');
@@ -644,11 +644,11 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
 
   const snap = await snapshotTool.handler(
     {
-      includeDisplays: true,
-      includeActiveWindow: true,
-      includeWindows: true,
-      includeClipboard: true,
-      includeScreenshot: true,
+      include_displays: true,
+      include_active_window: true,
+      include_windows: true,
+      include_clipboard: true,
+      include_screenshot: true,
       format: 'png',
     },
     rwCtx
@@ -671,7 +671,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
     }),
   });
   const blockedSnap = await snapshotTool.handler(
-    { includeDisplays: false, includeActiveWindow: false, includeWindows: false, includeScreenshot: true },
+    { include_displays: false, include_active_window: false, include_windows: false, include_screenshot: true },
     noCapCtx
   );
   assert.match(blockedSnap.errors.screenshot, /disabled/i);
@@ -751,7 +751,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       const byName = new Map(tools.map((t) => [t.name, t]));
 
       const readRes = await /** @type {any} */ (byName.get('clipboard_read')).handler(
-        { maxChars: 120 },
+        { max_chars: 120 },
         makeDesktopCtx()
       );
       assert.equal(readRes.truncated, true);
@@ -905,7 +905,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
 
       // desktop_snapshot
       const snap = await /** @type {any} */ (byName.get('desktop_snapshot')).handler(
-        { includeClipboard: true, includeWindows: true, includeDisplays: true },
+        { include_clipboard: true, include_windows: true, include_displays: true },
         makeDesktopCtx()
       );
       assert.ok(snap && typeof snap === 'object');
@@ -998,7 +998,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       };
 
       // 1. First capture with drawCursor + showGrid + skipUnchanged -> returns full image & sets viewport
-      const first = await sc.handler({ format: 'png', drawCursor: true, showGrid: true, skipUnchanged: true }, ctx);
+      const first = await sc.handler({ format: 'png', draw_cursor: true, show_grid: true, skip_unchanged: true }, ctx);
       assert.equal(first.unchanged, false);
       assert.ok(first.__imageBlock?.data);
       assert.equal(first.width, 400);
@@ -1006,7 +1006,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       assert.ok(capturedViewport);
 
       // 2. Second identical capture with skipUnchanged -> omits __imageBlock
-      const second = await sc.handler({ format: 'png', drawCursor: true, showGrid: true, skipUnchanged: true }, ctx);
+      const second = await sc.handler({ format: 'png', draw_cursor: true, show_grid: true, skip_unchanged: true }, ctx);
       assert.equal(second.unchanged, true);
       assert.equal(second.__imageBlock, undefined);
       assert.equal(second.bytes, 0);
@@ -1014,7 +1014,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
 
       // 3. Frame changes -> returns new image
       currentFrame = frameB;
-      const third = await sc.handler({ format: 'png', skipUnchanged: true }, ctx);
+      const third = await sc.handler({ format: 'png', skip_unchanged: true }, ctx);
       assert.equal(third.unchanged, false);
       assert.ok(third.__imageBlock?.data);
       assert.notEqual(third.frameHash, first.frameHash);
@@ -1027,7 +1027,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       assert.equal(cropped.viewport.physicalTop, 10);
 
       // 5. activeWindowOnly crop
-      const winCropped = await sc.handler({ format: 'png', activeWindowOnly: true }, ctx);
+      const winCropped = await sc.handler({ format: 'png', active_window_only: true }, ctx);
       assert.equal(winCropped.width, 200);
       assert.equal(winCropped.height, 100);
       assert.equal(winCropped.viewport.physicalLeft, 50);
@@ -1086,21 +1086,21 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
       };
 
       // Full-screen capture updates global viewport and keys cache by quality
-      const q60 = await sc.handler({ format: 'jpeg', quality: 60, maxWidth: 800, skipUnchanged: true }, ctx);
+      const q60 = await sc.handler({ format: 'jpeg', quality: 60, max_width: 800, skip_unchanged: true }, ctx);
       assert.equal(q60.unchanged, false);
       assert.equal(recordedViewports.length, 1);
 
-      const q90 = await sc.handler({ format: 'jpeg', quality: 90, maxWidth: 800, skipUnchanged: true }, ctx);
+      const q90 = await sc.handler({ format: 'jpeg', quality: 90, max_width: 800, skip_unchanged: true }, ctx);
       assert.equal(q90.unchanged, false);
       assert.equal(recordedViewports.length, 2);
 
-      const q90Repeat = await sc.handler({ format: 'jpeg', quality: 90, maxWidth: 800, skipUnchanged: true }, ctx);
+      const q90Repeat = await sc.handler({ format: 'jpeg', quality: 90, max_width: 800, skip_unchanged: true }, ctx);
       assert.equal(q90Repeat.unchanged, true);
       assert.equal(recordedViewports.length, 3);
 
       // Region inspection capture returns viewport explicitly but does NOT overwrite global viewport
       const regionShot = await sc.handler(
-        { format: 'png', region: { left: 40, top: 20, width: 200, height: 100 }, maxWidth: 800 },
+        { format: 'png', region: { left: 40, top: 20, width: 200, height: 100 }, max_width: 800 },
         ctx
       );
       assert.equal(regionShot.width, 200);
@@ -1110,7 +1110,7 @@ test('desktop_snapshot, window_batch_manage, and terminateOcrWorkers work with s
 
       // activeWindowOnly scales logical wb (200x100 at 150,75) by 2x to physical (400x200 at 100,50)
       // and does NOT overwrite global viewport
-      const winShot = await sc.handler({ format: 'png', activeWindowOnly: true, maxWidth: 800 }, ctx);
+      const winShot = await sc.handler({ format: 'png', active_window_only: true, max_width: 800 }, ctx);
       assert.equal(winShot.width, 400);
       assert.equal(winShot.height, 200);
       assert.deepEqual(

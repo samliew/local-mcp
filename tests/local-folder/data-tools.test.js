@@ -52,7 +52,7 @@ describe('local-folder data-tools (data_inspect & data_query)', () => {
     assert.ok(inspect);
 
     const csv = /** @type {any} */ (
-      await inspect.handler({ mount: 'work', path: 'sales.csv', sampleRows: 2 }, makeCtx())
+      await inspect.handler({ mount: 'work', path: 'sales.csv', sample_rows: 2 }, makeCtx())
     );
     assert.equal(csv.format, 'csv');
     assert.equal(csv.rowCount, 3);
@@ -181,7 +181,7 @@ describe('data-tools branch coverage', () => {
   it('inspects custom-delimiter CSV with sampleRows=0 and NDJSON files', async () => {
     assert.ok(inspectTool);
     const csvRes = /** @type {Record<string, any>} */ (
-      await inspectTool.handler({ mount: 'primary', path: 'items.csv', delimiter: ';', sampleRows: 0 }, makeCtx())
+      await inspectTool.handler({ mount: 'primary', path: 'items.csv', delimiter: ';', sample_rows: 0 }, makeCtx())
     );
     assert.equal(csvRes.mount, 'primary');
     assert.equal(csvRes.path, 'items.csv');
@@ -217,7 +217,7 @@ describe('data-tools branch coverage', () => {
           path: 'items.csv',
           delimiter: ';',
           sql: 'SELECT id, name FROM data ORDER BY id',
-          maxRows: 1,
+          max_rows: 1,
         },
         ctx
       )

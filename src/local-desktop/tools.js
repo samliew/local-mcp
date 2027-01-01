@@ -1,6 +1,5 @@
 // @ts-check
 import { execFile } from 'node:child_process';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import clipboard from 'clipboardy';
@@ -13,6 +12,7 @@ import { z } from 'zod';
 import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { createTtlCache } from '../shared/cache.js';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { loadOptionalPackage } from '../shared/optional-runtime.js';
 import { buildScrubbedEnv } from '../shared/preset-runner.js';
 import {
@@ -635,7 +635,7 @@ export async function terminateOcrWorkers() {
 async function defaultRecognizeImage(imageBuf, language = 'eng', opts = {}) {
   let entry = _ocrWorkerPool.get(language);
   if (!entry) {
-    const cachePath = path.join(os.homedir(), '.local-mcp', 'tessdata');
+    const cachePath = path.join(getDefaultDataDir(), 'tessdata');
     const workerPromise = withTimeout(
       loadOptionalPackage('tesseract.js', { autoInstall: true }).then((mod) => {
         const createWorker = mod.createWorker ?? mod.default?.createWorker;
@@ -766,7 +766,7 @@ export function createDesktopTools(providers = {}) {
       inputSchema: {
         type: 'object',
         properties: {
-          maxChars: { type: 'number' },
+          max_chars: { type: 'number' },
           redact: {
             type: 'boolean',
             description: 'Redact inline credentials (default: true). Setting false requires operator approval.',
@@ -774,7 +774,7 @@ export function createDesktopTools(providers = {}) {
         },
       },
       zodSchema: z.object({
-        maxChars: z.number().finite().positive().optional(),
+        max_chars: z.number().finite().positive().optional(),
         redact: z.boolean().optional(),
       }),
       outputSchema: {
@@ -798,7 +798,7 @@ export function createDesktopTools(providers = {}) {
           });
         }
         const raw = await clip.read();
-        const maxChars = Math.min(128_000, Math.max(100, Number(args.maxChars) || 32_000));
+        const maxChars = Math.min(128_000, Math.max(100, Number(args.max_chars) || 32_000));
         const slice = raw.slice(0, maxChars);
         return {
           text: shouldRedact ? redactInlineCredentials(slice) : slice,
@@ -875,7 +875,7 @@ export function createDesktopTools(providers = {}) {
         properties: {
           screen: { type: 'string', description: 'Optional display ID from screen_displays.' },
           format: { type: 'string', enum: ['jpeg', 'png', 'webp'] },
-          maxWidth: { type: 'number' },
+          max_width: { type: 'number' },
           quality: { type: 'number' },
           region: {
             type: 'object',
@@ -888,19 +888,19 @@ export function createDesktopTools(providers = {}) {
             },
             required: ['left', 'top', 'width', 'height'],
           },
-          activeWindowOnly: {
+          active_window_only: {
             type: 'boolean',
             description: 'When true, crops to the foreground window bounds if available.',
           },
-          drawCursor: {
+          draw_cursor: {
             type: 'boolean',
             description: 'When true, overlays an electric-blue cursor ring + crosshair at the live cursor position.',
           },
-          showGrid: {
+          show_grid: {
             type: 'boolean',
             description: 'When true, overlays a 10x10 0..1000 coordinate grid for precise visual targeting.',
           },
-          skipUnchanged: {
+          skip_unchanged: {
             type: 'boolean',
             description:
               'When true, omits the image payload and returns { unchanged: true } if the 64-bit frame hash matches the previous capture.',
@@ -910,7 +910,7 @@ export function createDesktopTools(providers = {}) {
       zodSchema: z.object({
         screen: z.string().min(1).max(64).optional(),
         format: z.enum(['jpeg', 'png', 'webp']).optional(),
-        maxWidth: z.number().finite().min(320).max(3840).optional(),
+        max_width: z.number().finite().min(320).max(3840).optional(),
         quality: z.number().finite().min(20).max(100).optional(),
         region: z
           .object({
@@ -920,10 +920,10 @@ export function createDesktopTools(providers = {}) {
             height: z.number().finite().positive(),
           })
           .optional(),
-        activeWindowOnly: z.boolean().optional(),
-        drawCursor: z.boolean().optional(),
-        showGrid: z.boolean().optional(),
-        skipUnchanged: z.boolean().optional(),
+        active_window_only: z.boolean().optional(),
+        draw_cursor: z.boolean().optional(),
+        show_grid: z.boolean().optional(),
+        skip_unchanged: z.boolean().optional(),
       }),
       outputSchema: {
         type: 'object',
@@ -953,7 +953,7 @@ export function createDesktopTools(providers = {}) {
           args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
         );
         const fmt = args.format === 'png' ? 'png' : args.format === 'webp' ? 'webp' : 'jpeg';
-        const maxWidth = Math.min(3840, Math.max(320, Number(args.maxWidth) || sec.maxImageWidth || 1280));
+        const maxWidth = Math.min(3840, Math.max(320, Number(args.max_width) || sec.maxImageWidth || 1280));
         const quality = Math.min(100, Math.max(20, Number(args.quality) || sec.imageQuality || 80));
 
         /** @type {{ left: number, top: number, width: number, height: number } | undefined} */
@@ -994,7 +994,7 @@ export function createDesktopTools(providers = {}) {
         let cropRegion = null;
         if (args.region && typeof args.region === 'object') {
           cropRegion = clampRegion(/** @type {any} */ (args.region), rawWidth, rawHeight);
-        } else if (args.activeWindowOnly) {
+        } else if (args.active_window_only) {
           try {
             const fg = await getActiveWin(ctx?.signal);
             const wb = /** @type {{ bounds?: import('./capture-helpers.js').CaptureRegion } | null} */ (fg)?.bounds;
@@ -1035,7 +1035,7 @@ export function createDesktopTools(providers = {}) {
           imageWidth: resizedInfo.width,
           imageHeight: resizedInfo.height,
         });
-        const isInspectionCapture = Boolean(args.region || args.activeWindowOnly || cropRegion);
+        const isInspectionCapture = Boolean(args.region || args.active_window_only || cropRegion);
         if (!isInspectionCapture) {
           ctx.inputAdapter?.setLastCaptureViewport?.(viewport);
         }
@@ -1044,7 +1044,7 @@ export function createDesktopTools(providers = {}) {
         const frameHash = computeFrameHash(rawPixels);
         const cacheKey = `${args.screen ?? 'default'}:${cropRegion ? `${cropRegion.left},${cropRegion.top},${cropRegion.width},${cropRegion.height}` : 'full'}:${maxWidth}:${fmt}:${quality}`;
         const prevFrame = lastFrameByKey.get(cacheKey);
-        if (args.skipUnchanged && prevFrame && prevFrame.frameHash === frameHash) {
+        if (args.skip_unchanged && prevFrame && prevFrame.frameHash === frameHash) {
           return {
             unchanged: true,
             frameHash,
@@ -1062,7 +1062,7 @@ export function createDesktopTools(providers = {}) {
 
         /** @type {{ x: number, y: number, inBounds: boolean } | null} */
         let cursorImage = null;
-        if (args.drawCursor) {
+        if (args.draw_cursor) {
           try {
             const getCursor = providers.getCursorPosition ?? (() => ctx.inputAdapter?.getCursorPosition?.());
             const pos = await getCursor();
@@ -1084,7 +1084,7 @@ export function createDesktopTools(providers = {}) {
         const overlaySvg = buildCaptureOverlaySvg({
           width: resizedInfo.width,
           height: resizedInfo.height,
-          showGrid: Boolean(args.showGrid),
+          showGrid: Boolean(args.show_grid),
           cursor: cursorImage,
         });
         if (overlaySvg) {
@@ -1182,11 +1182,11 @@ export function createDesktopTools(providers = {}) {
             },
             required: ['left', 'top', 'width', 'height'],
           },
-          activeWindowOnly: {
+          active_window_only: {
             type: 'boolean',
             description: 'When true, crops to the foreground window bounds if available.',
           },
-          includeBoxes: {
+          include_boxes: {
             type: 'boolean',
             description: 'When true, returns word bounding boxes { text, confidence, x0, y0, x1, y1 }.',
           },
@@ -1212,8 +1212,8 @@ export function createDesktopTools(providers = {}) {
             height: z.number().finite().positive(),
           })
           .optional(),
-        activeWindowOnly: z.boolean().optional(),
-        includeBoxes: z.boolean().optional(),
+        active_window_only: z.boolean().optional(),
+        include_boxes: z.boolean().optional(),
         redact: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
@@ -1234,7 +1234,7 @@ export function createDesktopTools(providers = {}) {
         let ocrBuf = await scr.capture(
           args.screen !== undefined ? { screen: args.screen, format: 'png' } : { format: 'png' }
         );
-        if (args.region || args.activeWindowOnly) {
+        if (args.region || args.active_window_only) {
           try {
             const sharpFn = await loadSharp();
             const rawMeta = await sharpFn(ocrBuf).metadata();
@@ -1243,7 +1243,7 @@ export function createDesktopTools(providers = {}) {
             let cropRegion = null;
             if (args.region && typeof args.region === 'object') {
               cropRegion = clampRegion(/** @type {any} */ (args.region), rawWidth, rawHeight);
-            } else if (args.activeWindowOnly) {
+            } else if (args.active_window_only) {
               const fg = await getActiveWin(ctx?.signal);
               const wb = /** @type {{ bounds?: import('./capture-helpers.js').CaptureRegion } | null} */ (fg)?.bounds;
               if (wb && wb.width > 0 && wb.height > 0) {
@@ -1261,7 +1261,7 @@ export function createDesktopTools(providers = {}) {
         if (!/^[a-zA-Z0-9_]+(\+[a-zA-Z0-9_]+)*$/.test(lang)) {
           throw new Error(`Invalid Tesseract language code "${lang}".`);
         }
-        const includeBoxes = args.includeBoxes === true;
+        const includeBoxes = args.include_boxes === true;
         const ocrRes = await recognizeImage(ocrBuf, lang, includeBoxes ? { includeBoxes: true } : undefined);
         const text = String(ocrRes.text ?? '');
         const out = {
@@ -1441,34 +1441,34 @@ export function createDesktopTools(providers = {}) {
       inputSchema: {
         type: 'object',
         properties: {
-          includeDisplays: { type: 'boolean', default: true },
-          includeActiveWindow: { type: 'boolean', default: true },
-          includeWindows: { type: 'boolean', default: true },
-          includeClipboard: { type: 'boolean', default: false },
-          includeScreenshot: { type: 'boolean', default: false },
+          include_displays: { type: 'boolean', default: true },
+          include_active_window: { type: 'boolean', default: true },
+          include_windows: { type: 'boolean', default: true },
+          include_clipboard: { type: 'boolean', default: false },
+          include_screenshot: { type: 'boolean', default: false },
           display: { type: 'integer', minimum: 0 },
           format: { type: 'string', enum: ['png', 'jpeg', 'webp'] },
-          maxWidth: { type: 'integer', minimum: 320, maximum: 3840 },
-          skipUnchanged: { type: 'boolean', default: false },
+          max_width: { type: 'integer', minimum: 320, maximum: 3840 },
+          skip_unchanged: { type: 'boolean', default: false },
         },
       },
       zodSchema: z.object({
-        includeDisplays: z.boolean().optional(),
-        includeActiveWindow: z.boolean().optional(),
-        includeWindows: z.boolean().optional(),
-        includeClipboard: z.boolean().optional(),
-        includeScreenshot: z.boolean().optional(),
+        include_displays: z.boolean().optional(),
+        include_active_window: z.boolean().optional(),
+        include_windows: z.boolean().optional(),
+        include_clipboard: z.boolean().optional(),
+        include_screenshot: z.boolean().optional(),
         display: z.number().int().min(0).optional(),
         format: z.enum(['png', 'jpeg', 'webp']).optional(),
-        maxWidth: z.number().int().min(320).max(3840).optional(),
-        skipUnchanged: z.boolean().optional(),
+        max_width: z.number().int().min(320).max(3840).optional(),
+        skip_unchanged: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
-        const includeDisplays = args.includeDisplays !== false;
-        const includeActiveWindow = args.includeActiveWindow !== false;
-        const includeWindows = args.includeWindows !== false;
-        const includeClipboard = args.includeClipboard === true;
-        const includeScreenshot = args.includeScreenshot === true;
+        const includeDisplays = args.include_displays !== false;
+        const includeActiveWindow = args.include_active_window !== false;
+        const includeWindows = args.include_windows !== false;
+        const includeClipboard = args.include_clipboard === true;
+        const includeScreenshot = args.include_screenshot === true;
         const sec = ctx.getDesktopSecurity();
 
         /** @type {Record<string, string>} */
@@ -1537,7 +1537,7 @@ export function createDesktopTools(providers = {}) {
           } else {
             const fmt = args.format === 'jpeg' ? 'jpeg' : args.format === 'webp' ? 'webp' : 'png';
             const mimeType = fmt === 'jpeg' ? 'image/jpeg' : fmt === 'webp' ? 'image/webp' : 'image/png';
-            const snapMaxWidth = Math.min(3840, Math.max(320, Number(args.maxWidth) || 1280));
+            const snapMaxWidth = Math.min(3840, Math.max(320, Number(args.max_width) || 1280));
             tasks.push(
               getScreen()
                 .then((scr) =>
@@ -1571,7 +1571,7 @@ export function createDesktopTools(providers = {}) {
                   const frameHash = computeFrameHash(hashInput);
                   const snapKey = `snapshot:${args.display ?? 'default'}:${snapMaxWidth}:${fmt}`;
                   const prev = lastFrameByKey.get(snapKey);
-                  if (args.skipUnchanged && prev && prev.frameHash === frameHash) {
+                  if (args.skip_unchanged && prev && prev.frameHash === frameHash) {
                     out.screenshot = { mimeType, unchanged: true, frameHash, bytes: 0 };
                     return;
                   }
@@ -1644,7 +1644,7 @@ export function createDesktopTools(providers = {}) {
               required: ['action'],
             },
           },
-          stopOnError: { type: 'boolean', default: false },
+          stop_on_error: { type: 'boolean', default: false },
         },
         required: ['operations'],
       },
@@ -1671,7 +1671,7 @@ export function createDesktopTools(providers = {}) {
           )
           .min(1)
           .max(12),
-        stopOnError: z.boolean().optional(),
+        stop_on_error: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
         const sec = ctx.getDesktopSecurity();
@@ -1705,7 +1705,7 @@ export function createDesktopTools(providers = {}) {
           },
         });
 
-        const stopOnError = args.stopOnError === true;
+        const stopOnError = args.stop_on_error === true;
         /** @type {Array<Record<string, unknown>>} */
         const results = [];
         let succeeded = 0;
@@ -1789,18 +1789,18 @@ export function createDesktopTools(providers = {}) {
       inputSchema: {
         type: 'object',
         properties: {
-          windowTitle: { type: 'string', description: 'Optional window title filter.' },
-          maxDepth: { type: 'number', description: 'Max tree traversal depth (1-8, default: 4).' },
-          maxNodes: { type: 'number', description: 'Max total nodes returned (1-500, default: 200).' },
-          includeBounds: { type: 'boolean', description: 'Include screen bounding boxes (default: true).' },
+          window_title: { type: 'string', description: 'Optional window title filter.' },
+          max_depth: { type: 'number', description: 'Max tree traversal depth (1-8, default: 4).' },
+          max_nodes: { type: 'number', description: 'Max total nodes returned (1-500, default: 200).' },
+          include_bounds: { type: 'boolean', description: 'Include screen bounding boxes (default: true).' },
         },
       },
       handler: async (args, ctx) => {
         return queryOsUiTree({
-          windowTitle: typeof args.windowTitle === 'string' ? args.windowTitle : undefined,
-          maxDepth: args.maxDepth !== undefined ? Number(args.maxDepth) : 4,
-          maxNodes: args.maxNodes !== undefined ? Number(args.maxNodes) : 200,
-          includeBounds: args.includeBounds !== false,
+          windowTitle: typeof args.window_title === 'string' ? args.window_title : undefined,
+          maxDepth: args.max_depth !== undefined ? Number(args.max_depth) : 4,
+          maxNodes: args.max_nodes !== undefined ? Number(args.max_nodes) : 200,
+          includeBounds: args.include_bounds !== false,
           signal: ctx?.signal,
         });
       },
@@ -1816,7 +1816,7 @@ export function createDesktopTools(providers = {}) {
         type: 'object',
         properties: {
           text: { type: 'string', description: 'Visible label text to locate and click.' },
-          matchMode: {
+          match_mode: {
             type: 'string',
             enum: ['exact', 'contains'],
             description: 'Text match mode (default: contains).',
@@ -1835,7 +1835,7 @@ export function createDesktopTools(providers = {}) {
         }
         const text = String(args.text || '').trim();
         if (!text) throw new Error('text is required.');
-        const matchMode = args.matchMode === 'exact' ? 'exact' : 'contains';
+        const matchMode = args.match_mode === 'exact' ? 'exact' : 'contains';
         const button = args.button === 'right' || args.button === 'double' ? args.button : 'left';
         const tree = await queryOsUiTree({ includeBounds: true, signal: ctx?.signal });
         if (!tree.supported) {

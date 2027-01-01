@@ -12,8 +12,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
+import { resolveEnvDataDir } from './runtime-info.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveNpmInvocation } from './update-manager.js';
 
@@ -86,7 +86,7 @@ export function getOptionalDepsDir(env = process.env) {
   if (override) {
     return path.resolve(override);
   }
-  return path.join(os.homedir(), '.local-mcp', 'optional-deps');
+  return path.join(resolveEnvDataDir(env), 'optional-deps');
 }
 
 /**

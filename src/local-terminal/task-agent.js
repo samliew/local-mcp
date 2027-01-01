@@ -61,19 +61,19 @@ export function createTerminalTaskAgentTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       zodSchema: z.object({
         goal: z.string().min(1),
-        sessionId: z.string().optional(),
+        session_id: z.string().optional(),
         cwd: z.string().optional(),
         shell: z.string().optional(),
-        maxSteps: z.number().int().min(1).max(30).optional(),
+        max_steps: z.number().int().min(1).max(30).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
           goal: { type: 'string', description: 'Goal to accomplish in the terminal.' },
-          sessionId: { type: 'string', description: 'Optional existing PTY sessionId to reuse.' },
+          session_id: { type: 'string', description: 'Optional existing PTY session_id to reuse.' },
           cwd: { type: 'string', description: 'Optional working directory for a new session.' },
           shell: { type: 'string', description: 'Optional shell binary name.' },
-          maxSteps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
+          max_steps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
         },
         required: ['goal'],
       },
@@ -101,7 +101,7 @@ export function createTerminalTaskAgentTools(deps) {
           });
         }
 
-        let lastSessionId = typeof args.sessionId === 'string' ? args.sessionId : null;
+        let lastSessionId = typeof args.session_id === 'string' ? args.session_id : null;
 
         const contextHints = [
           lastSessionId ? `Existing sessionId: ${lastSessionId}` : '',
@@ -118,7 +118,7 @@ export function createTerminalTaskAgentTools(deps) {
           systemPrompt: `You are Local Terminal Task Agent. Drive the PTY tools to achieve the user's goal cleanly and concisely. Always verify command output via terminal_read or terminal_exec before concluding.${contextHints ? `\n${contextHints}` : ''}`,
           userPrompt: goal,
           tools: llmTools,
-          maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : ta.maxSteps,
+          maxSteps: typeof args.max_steps === 'number' ? args.max_steps : ta.maxSteps,
           timeoutMs: ta.timeoutMs,
           signal: ctx?.signal,
           executeTool: async (name, toolArgs, signal) => {
@@ -208,40 +208,45 @@ export function createTerminalTaskAgentTools(deps) {
         'Polls a PTY session buffer and uses the Task Agent LLM to detect when a target condition or error occurs, returning only the relevant summary.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z.object({
-        sessionId: z.string().min(1),
+        session_id: z.string().min(1),
         condition: z.string().min(1),
-        timeoutMs: z.number().int().min(1000).max(600_000).optional(),
-        pollIntervalMs: z.number().int().min(500).max(30_000).optional(),
+        timeout_ms: z.number().int().min(1000).max(600_000).optional(),
+        poll_interval_ms: z.number().int().min(500).max(30_000).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          sessionId: { type: 'string', description: 'Active PTY sessionId to watch.' },
+          session_id: { type: 'string', description: 'Active PTY session_id to watch.' },
           condition: {
             type: 'string',
             description: 'Condition to watch for (e.g. "server listening" or "build failed").',
           },
-          timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'Watch timeout in milliseconds.' },
-          pollIntervalMs: {
+          timeout_ms: {
+            type: 'integer',
+            minimum: 1000,
+            maximum: 600000,
+            description: 'Watch timeout in milliseconds.',
+          },
+          poll_interval_ms: {
             type: 'integer',
             minimum: 500,
             maximum: 30000,
             description: 'Poll interval in milliseconds.',
           },
         },
-        required: ['sessionId', 'condition'],
+        required: ['session_id', 'condition'],
       },
       handler: async (args, ctx) => {
         const llmRouter = deps.getLlmRouter();
         if (!llmRouter) throw new Error('Task Agent LLM router is not configured.');
-        const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+        const sessionId = typeof args.session_id === 'string' ? args.session_id.trim() : '';
         const condition = typeof args.condition === 'string' ? args.condition.trim() : '';
-        if (!sessionId || !condition) throw new Error('sessionId and condition are required.');
+        if (!sessionId || !condition) throw new Error('session_id and condition are required.');
 
         const ta = deps.getTaskAgentSettings();
-        const rawTimeout = Number(args.timeoutMs ?? ta.timeoutMs);
+        const rawTimeout = Number(args.timeout_ms ?? ta.timeoutMs);
         const maxWait = Math.min(ta.timeoutMs, Math.max(1000, Number.isFinite(rawTimeout) ? rawTimeout : ta.timeoutMs));
-        const rawPoll = Number(args.pollIntervalMs ?? 1500);
+        const rawPoll = Number(args.poll_interval_ms ?? 1500);
         const pollMs = Math.max(500, Math.min(30_000, Number.isFinite(rawPoll) ? rawPoll : 1500));
         const startedAt = Date.now();
         let offset = 0;
@@ -318,18 +323,18 @@ export function createTerminalTaskAgentTools(deps) {
         'Analyzes recent PTY session output or a failed command log via the Task Agent LLM to identify root cause and suggested fix.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z.object({
-        sessionId: z.string().optional(),
+        session_id: z.string().optional(),
         output: z.string().optional(),
         command: z.string().optional(),
-        exitCode: z.number().int().optional(),
+        exit_code: z.number().int().optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          sessionId: { type: 'string', description: 'Optional PTY sessionId to read output from.' },
+          session_id: { type: 'string', description: 'Optional PTY session_id to read output from.' },
           output: { type: 'string', description: 'Optional raw terminal output/stderr to diagnose.' },
           command: { type: 'string', description: 'Optional command that failed.' },
-          exitCode: { type: 'integer', description: 'Optional process exit code.' },
+          exit_code: { type: 'integer', description: 'Optional process exit code.' },
         },
       },
       handler: async (args, ctx) => {
@@ -338,15 +343,15 @@ export function createTerminalTaskAgentTools(deps) {
         const ta = deps.getTaskAgentSettings();
 
         let text = typeof args.output === 'string' ? args.output : '';
-        if (!text && typeof args.sessionId === 'string' && args.sessionId.trim()) {
-          const snap = ctx.pty.readSession(args.sessionId.trim(), { offset: 0, strip: true });
+        if (!text && typeof args.session_id === 'string' && args.session_id.trim()) {
+          const snap = ctx.pty.readSession(args.session_id.trim(), { offset: 0, strip: true });
           text = String(snap?.output ?? '');
         }
-        if (!text.trim()) throw new Error('Provide either sessionId with output or non-empty output.');
+        if (!text.trim()) throw new Error('Provide either session_id with output or non-empty output.');
 
         const meta = [
           typeof args.command === 'string' && args.command.trim() ? `Command: ${args.command.trim()}` : '',
-          typeof args.exitCode === 'number' ? `Exit code: ${args.exitCode}` : '',
+          typeof args.exit_code === 'number' ? `Exit code: ${args.exit_code}` : '',
         ]
           .filter(Boolean)
           .join('\n');

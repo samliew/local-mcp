@@ -84,7 +84,7 @@ test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_d
 
     // Root rm is blocked
     await assert.rejects(
-      () => svc.callTool('ssh_remote_fs', { host: 'h1', action: 'rm', remotePath: '/' }, auth),
+      () => svc.callTool('ssh_remote_fs', { host: 'h1', action: 'rm', remote_path: '/' }, auth),
       /remote root/i
     );
 
@@ -92,7 +92,7 @@ test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_d
     const tailRes = /** @type {any} */ (
       await svc.callTool(
         'ssh_remote_fs',
-        { host: 'h1', action: 'tail', remotePath: '/var/log/app.log', lines: 10 },
+        { host: 'h1', action: 'tail', remote_path: '/var/log/app.log', lines: 10 },
         auth
       )
     );
@@ -101,7 +101,7 @@ test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_d
 
     // Batch read respects byte cap
     const batchRes = /** @type {any} */ (
-      await svc.callTool('ssh_read_batch', { host: 'h1', paths: ['/a', '/b', '/c'], maxTotalBytes: 2048 }, auth)
+      await svc.callTool('ssh_read_batch', { host: 'h1', paths: ['/a', '/b', '/c'], max_total_bytes: 2048 }, auth)
     );
     assert.equal(batchRes.ok, true);
     assert.ok(batchRes.totalBytes <= 2048);
@@ -110,7 +110,7 @@ test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_d
     const syncRes = /** @type {any} */ (
       await svc.callTool(
         'ssh_sync_dir',
-        { host: 'h1', mount: 'ws', localDir: '', remoteDir: '/srv/app', direction: 'upload', dryRun: true },
+        { host: 'h1', mount: 'ws', local_dir: '', remote_dir: '/srv/app', direction: 'upload', dry_run: true },
         auth
       )
     );
@@ -120,7 +120,7 @@ test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_d
     assert.deepEqual(syncRes.skippedSecrets, ['.env']);
 
     // Tunnel open/list/close via MCP tools + shutdown cleanup
-    const openRes = /** @type {any} */ (await svc.callTool('ssh_tunnel_open', { host: 'h1', remotePort: 5432 }, auth));
+    const openRes = /** @type {any} */ (await svc.callTool('ssh_tunnel_open', { host: 'h1', remote_port: 5432 }, auth));
     assert.equal(openRes.localHost, '127.0.0.1');
     const listRes = /** @type {any} */ (await svc.callTool('ssh_tunnel_list', {}, auth));
     assert.equal(listRes.count, 1);

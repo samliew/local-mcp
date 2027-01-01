@@ -1,12 +1,11 @@
 // @ts-check
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { PayloadTooLargeError, readBoundedRawBody, sendJson } from '../shared/http-utils.js';
 import { extractClientIp } from '../shared/rate-limiter.js';
 
-const DEFAULT_SECRETS_PATH = path.join(os.homedir(), '.local-mcp', 'automation', 'webhook-secrets.json');
 const DEFAULT_REPLAY_CACHE_TTL_MS = 5 * 60_000;
 const MAX_REPLAY_CACHE_TTL_MS = 3_600_000;
 const REPLAY_CACHE_MAX_ENTRIES = 1024;
@@ -28,8 +27,8 @@ export class WebhookSecretStore {
    *   getAuditStore?: () => import('../shared/audit-store.js').AuditStore | null,
    * }} [opts]
    */
-  constructor(filePath = DEFAULT_SECRETS_PATH, opts = {}) {
-    this.filePath = filePath;
+  constructor(filePath, opts = {}) {
+    this.filePath = filePath ?? path.join(getDefaultDataDir(), 'automation', 'webhook-secrets.json');
     /** @type {() => import('../shared/audit-store.js').AuditStore | null} */
     this._getAuditStore = opts.getAuditStore ?? (() => opts.auditStore ?? null);
     /** @type {Map<string, string>} */

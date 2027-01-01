@@ -8,7 +8,7 @@
 - Symbol/route/tool locator (use before reading files >500 L): `node scripts/find-symbol.mjs <file> [query]`
 - Compact coverage / context-budget reports: `node .agents/skills/local-mcp-dev/scripts/coverage-summary.mjs`, `node scripts/context-budget-report.mjs`
 - Standard npm scripts: `npm run build`, `npm run format`, `npm run ci`, `npm run test:integration`
-- Daemon restart (Windows): Run `node bin/local-mcp.js stop`, start `node bin/local-mcp.js start` as a daemon (never `--daemon` in a non-daemon shell — Windows kills the child tree), then verify `node bin/local-mcp.js status`.
+- Daemon restart (Windows): `node bin/local-mcp.js stop`, start `node bin/local-mcp.js start` as a daemon (never `--daemon` in a non-daemon shell), then `node bin/local-mcp.js status`.
 
 ## On-Demand Context Index
 
@@ -17,7 +17,8 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 | When touching... | Read / Use |
 | --- | --- |
 | Files >500 lines (`orchestrator.js`, `browser-agent.js`, `browser-proxy.js`, `dashboard-server.js`, `settings-store.js`) | `node scripts/find-symbol.mjs <file> [query]` before reading whole files |
-| New services, modules, or gateway wiring | `spec/architecture.md` (update only for structural changes) |
+| New services, modules, or gateway wiring | `spec/architecture.md` (structural changes only) |
+| Core invariants or canonical terms | `spec/architecture.md` (§6 Core Invariants, §7 Shared Glossary) |
 | Security boundaries, auth, SSRF, subprocesses, tunnels | `spec/rules.md` + `.agents/skills/service-hardening/SKILL.md` |
 | Product scope or active roadmap | `spec/requirements.md`, `spec/task.md` (history in `spec/archive/`) |
 | Recent session history | `spec/context.md` (rolling `<12 KB`; archive older entries) |
@@ -39,8 +40,8 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 
 Automated static rules (doc budgets, security, UI/dashboard parity, `no-cross-service-import`, `no-edge-test-files`, `no-raw-mkdtemp`, `no-versioned-plan-filename`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`, `validate-outbound-url-checked`, `.bat`, and MCP tool contracts) are enforced by `npm run check:invariants`.
 
-- **Anti-bloat rule**: Every addition to `AGENTS.md`, `spec/rules.md`, or `.agents/skills/*/SKILL.md` must trim, deduplicate, or graduate an equal-or-larger amount of prose into a domain spec, script, or `check-invariants.mjs` rule.
-- **Scope & native-first**: Modify only repo files (and `~/.local-mcp/` when running the CLI). Prefer native Node.js APIs over new dependencies.
+- **Anti-bloat rule**: Any addition to `AGENTS.md`, `spec/rules.md`, or `.agents/skills/*/SKILL.md` must trim or graduate equal prose elsewhere.
+- **Scope & native-first**: Modify only repo files (and `~/.local-mcp/` via CLI). Prefer native Node APIs over new deps.
 - **No silent bypasses**: Never disable checks, security guards, or validation rules. After 5 consecutive check failures, stop, log diagnostics in `spec/context.md`, and yield.
 - **Lifecycle parity**: When adding/changing a managed child server port, update `state.json` (`_writeStateFile()`), `stop.bat`, and `forceKillPort()` together. Track running bind state separately from mutable `_settings`.
 - **Node 22 timer `.unref()`**: Never call `.unref()` on short-lived, `finally`-cleared timers backing an awaited `Promise`.

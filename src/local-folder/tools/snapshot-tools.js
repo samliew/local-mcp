@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { homedir } from 'node:os';
 import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
+import { getDefaultDataDir } from '../../shared/runtime-info.js';
 import { checkSecretGuard } from '../secret-guard.js';
 
 const MAX_DIFF_PREVIEW_CHARS = 16 * 1024;
@@ -14,10 +15,15 @@ const MAX_DIFF_PREVIEW_CHARS = 16 * 1024;
  * @returns {boolean}
  */
 function isInsideLocalMcpDataDir(absPath) {
-  const dataDir = path.resolve(homedir(), '.local-mcp');
   const normalized = path.resolve(absPath);
-  const rel = path.relative(dataDir, normalized);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const dirs = new Set([path.resolve(homedir(), '.local-mcp'), getDefaultDataDir()]);
+  for (const dataDir of dirs) {
+    const rel = path.relative(dataDir, normalized);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -38,12 +44,12 @@ export function createSnapshotTools() {
         type: 'object',
         properties: {
           limit: { type: 'number', description: 'Maximum snapshots to return (1-100, default: 25).' },
-          pathPrefix: { type: 'string', description: 'Optional relative path prefix filter.' },
+          path_prefix: { type: 'string', description: 'Optional relative path prefix filter.' },
         },
       },
       handler: async (args, ctx) => {
         const limit = Math.min(100, Math.max(1, Number(args.limit) || 25));
-        const prefix = typeof args.pathPrefix === 'string' ? args.pathPrefix.trim().replace(/\\/g, '/') : '';
+        const prefix = typeof args.path_prefix === 'string' ? args.path_prefix.trim().replace(/\\/g, '/') : '';
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
         const all = ctx.snapshots.list(100);
@@ -123,7 +129,7 @@ export function createSnapshotTools() {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Snapshot ID to revert.' },
-          dryRun: { type: 'boolean', description: 'Preview the revert action without modifying disk.' },
+          dry_run: { type: 'boolean', description: 'Preview the revert action without modifying disk.' },
           force: { type: 'boolean', description: 'Force revert even if the file changed externally.' },
         },
         required: ['id'],
@@ -160,7 +166,7 @@ export function createSnapshotTools() {
         // Ensure target still resolves inside its mounted root.
         await ctx.mounts.resolvePath({ mount: rec.mountName, path: rec.relPath });
 
-        if (args.dryRun === true) {
+        if (args.dry_run === true) {
           const plannedAction =
             rec.tool === 'move_file' && rec.movedFromAbs ? 'moved_back' : rec.existedBefore ? 'restored' : 'deleted';
           return {

@@ -74,7 +74,7 @@ test('LocalFolderService supports read/write/edit, 1-click Undo snapshots, and s
       const editRes = /** @type {any} */ (
         await svc.callTool(
           'edit_file',
-          { mount: 'my-repo', path: 'hello.txt', oldText: 'hello world', newText: 'hello local-mcp' },
+          { mount: 'my-repo', path: 'hello.txt', old_text: 'hello world', new_text: 'hello local-mcp' },
           auth
         )
       );
@@ -184,8 +184,8 @@ test('LocalFolderService supports 3-pass edit_file, batch edits[], move_file und
       {
         mount: 'app',
         path: 'code.js',
-        oldText: 'const x = 1;\nreturn x;',
-        newText: 'const x = 42;\n  return x;',
+        old_text: 'const x = 1;\nreturn x;',
+        new_text: 'const x = 42;\n  return x;',
       },
       auth
     );

@@ -259,7 +259,7 @@ const CONFIG_INSTALL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.
 /**
  * Resolves the Local MCP data directory and whether Portable Data Mode is active.
  * Precedence: `--data-dir` CLI flag > `LOCAL_MCP_DATA_DIR` / `LBM_DATA_DIR` >
- * `<installRoot>/data` (when that directory already exists) > `~/.local-mcp`.
+ * `LOCAL_MCP_HOME` > `<installRoot>/data` (when that directory already exists) > `~/.local-mcp`.
  *
  * @param {{
  *   mainArgs?: string[],
@@ -286,8 +286,9 @@ export function resolveDataDir(options = {}) {
   if (cliDataDir) {
     return { dataDir: cliDataDir, portableMode: false };
   }
-  if (env.LOCAL_MCP_DATA_DIR || env.LBM_DATA_DIR) {
-    return { dataDir: path.resolve(String(env.LOCAL_MCP_DATA_DIR || env.LBM_DATA_DIR)), portableMode: false };
+  const envDataDir = env.LOCAL_MCP_DATA_DIR?.trim() || env.LBM_DATA_DIR?.trim() || env.LOCAL_MCP_HOME?.trim();
+  if (envDataDir) {
+    return { dataDir: path.resolve(envDataDir), portableMode: false };
   }
   const portableDir = path.join(installRoot, 'data');
   try {

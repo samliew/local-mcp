@@ -229,12 +229,12 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       await Promise.all([
         service.callTool(
           'connection_call_api',
-          { connectionId: 'svc-a', method: 'GET', path: '/api/ping' },
+          { connection_id: 'svc-a', method: 'GET', path: '/api/ping' },
           { scopes: ['connector:write'] }
         ),
         service.callTool(
           'connection_call_api',
-          { connectionId: 'svc-b', method: 'GET', path: '/api/ping' },
+          { connection_id: 'svc-b', method: 'GET', path: '/api/ping' },
           { scopes: ['connector:write'] }
         ),
       ])
@@ -259,14 +259,14 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
     // Secret rotation invalidates HTTP cache and scrub list on referencing connections
     const cachedHit = await callTool(
       'connection_call_api',
-      { connectionId: 'svc-a', method: 'GET', path: '/api/ping' },
+      { connection_id: 'svc-a', method: 'GET', path: '/api/ping' },
       { scopes: ['connector:write'] }
     );
     assert.equal(cachedHit.cache, 'HIT');
     await service.setCredentialProfileSecrets('shared-oauth', { clientSecret: 'rotated-secret-999' });
     const postRotate = await callTool(
       'connection_call_api',
-      { connectionId: 'svc-a', method: 'GET', path: '/api/ping' },
+      { connection_id: 'svc-a', method: 'GET', path: '/api/ping' },
       { scopes: ['connector:write'] }
     );
     assert.equal(postRotate.cache, 'MISS');
@@ -305,7 +305,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       () =>
         service.callTool(
           'connection_upload_file',
-          { connectionId: 'svc-a', path: '/api/upload', mount: 'mount', filePath: 'sample.txt', mode: 'binary' },
+          { connection_id: 'svc-a', path: '/api/upload', mount: 'mount', file_path: 'sample.txt', mode: 'binary' },
           { scopes: ['connector:write'] }
         ),
       /requires scopes \[connector:write, folder:read\]/i
@@ -316,7 +316,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       () =>
         service.callTool(
           'connection_upload_file',
-          { connectionId: 'svc-a', path: '/api/upload', mount: 'mount', filePath: '.env', mode: 'binary' },
+          { connection_id: 'svc-a', path: '/api/upload', mount: 'mount', file_path: '.env', mode: 'binary' },
           { scopes: ['connector:write', 'folder:read'] }
         ),
       /secret/i
@@ -335,7 +335,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
         () =>
           service.callTool(
             'connection_upload_file',
-            { connectionId: 'svc-a', path: '/api/upload', mount: 'mount', filePath: 'link-out.txt', mode: 'binary' },
+            { connection_id: 'svc-a', path: '/api/upload', mount: 'mount', file_path: 'link-out.txt', mode: 'binary' },
             { scopes: ['connector:write', 'folder:read'] }
           ),
         /outside|escape|mount/i
@@ -345,7 +345,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
     // Binary streaming upload succeeds with exact Content-Length
     const binRes = await callTool(
       'connection_upload_file',
-      { connectionId: 'svc-a', path: '/api/upload', mount: 'mount', filePath: 'sample.txt', mode: 'binary' },
+      { connection_id: 'svc-a', path: '/api/upload', mount: 'mount', file_path: 'sample.txt', mode: 'binary' },
       { scopes: ['connector:write', 'folder:read'] }
     );
     assert.equal(binRes.ok, true);
@@ -358,13 +358,13 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
     const mpRes = await callTool(
       'connection_upload_file',
       {
-        connectionId: 'svc-a',
+        connection_id: 'svc-a',
         path: '/api/upload',
         mount: 'mount',
-        filePath: 'sample.txt',
+        file_path: 'sample.txt',
         mode: 'multipart',
-        fieldName: 'document',
-        extraFields: { tag: 'v1' },
+        field_name: 'document',
+        extra_fields: { tag: 'v1' },
       },
       { scopes: ['connector:write', 'folder:read'] }
     );
@@ -380,7 +380,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       () =>
         service.callTool(
           'connection_download_file',
-          { connectionId: 'svc-a', path: '/api/download', mount: 'mount', filePath: 'out.bin' },
+          { connection_id: 'svc-a', path: '/api/download', mount: 'mount', file_path: 'out.bin' },
           { scopes: ['connector:read'] }
         ),
       /requires scopes \[connector:read, folder:write\]/i
@@ -392,7 +392,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       () =>
         service.callTool(
           'connection_download_file',
-          { connectionId: 'svc-a', path: '/api/download', mount: 'mount', filePath: 'out.bin' },
+          { connection_id: 'svc-a', path: '/api/download', mount: 'mount', file_path: 'out.bin' },
           { scopes: ['connector:read', 'folder:write'] }
         ),
       /Read-Only Mode/i
@@ -404,7 +404,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       () =>
         service.callTool(
           'connection_download_file',
-          { connectionId: 'svc-a', path: '/api/download', mount: 'mount', filePath: '.env', overwrite: true },
+          { connection_id: 'svc-a', path: '/api/download', mount: 'mount', file_path: '.env', overwrite: true },
           { scopes: ['connector:read', 'folder:write'] }
         ),
       /secret/i
@@ -413,7 +413,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
     // Successful atomic download returns metadata + exact SHA-256
     const dlRes = await callTool(
       'connection_download_file',
-      { connectionId: 'svc-a', path: '/api/download', mount: 'mount', filePath: 'nested/out.bin' },
+      { connection_id: 'svc-a', path: '/api/download', mount: 'mount', file_path: 'nested/out.bin' },
       { scopes: ['connector:read', 'folder:write'] }
     );
     const expectedPayload = Buffer.from('downloaded-binary-payload-0123456789', 'utf8');
@@ -429,7 +429,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
       () =>
         service.callTool(
           'connection_download_file',
-          { connectionId: 'svc-a', path: '/api/download', mount: 'mount', filePath: 'nested/out.bin' },
+          { connection_id: 'svc-a', path: '/api/download', mount: 'mount', file_path: 'nested/out.bin' },
           { scopes: ['connector:read', 'folder:write'] }
         ),
       /already exists/i
@@ -441,11 +441,11 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
         service.callTool(
           'connection_download_file',
           {
-            connectionId: 'svc-a',
+            connection_id: 'svc-a',
             path: '/api/download-huge',
             mount: 'mount',
-            filePath: 'nested/huge.bin',
-            maxDownloadBytes: 1024,
+            file_path: 'nested/huge.bin',
+            max_download_bytes: 1024,
           },
           { scopes: ['connector:read', 'folder:write'] }
         ),
@@ -460,7 +460,7 @@ describe('Stage 5: Shared Credential Profiles & Streaming File Bridge', () => {
     // Non-2xx returns ok: false without leaving .part-*
     const failRes = await callTool(
       'connection_download_file',
-      { connectionId: 'svc-a', path: '/api/download-fail', mount: 'mount', filePath: 'nested/fail.bin' },
+      { connection_id: 'svc-a', path: '/api/download-fail', mount: 'mount', file_path: 'nested/fail.bin' },
       { scopes: ['connector:read', 'folder:write'] }
     );
     assert.equal(failRes.ok, false);

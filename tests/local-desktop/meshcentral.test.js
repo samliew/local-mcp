@@ -775,7 +775,7 @@ http.createServer((_req, res) => { res.writeHead(200); res.end('{}'); }).listen(
         const roRevokeRes = await fetch(`${base}/desktop/call/remote_desktop_share_revoke`, {
           method: 'POST',
           headers: authHeaders,
-          body: JSON.stringify({ shareId: 'sh_rest01' }),
+          body: JSON.stringify({ share_id: 'sh_rest01' }),
         });
         assert.equal(roRevokeRes.status, 200);
         assert.equal(revokedViaRest, true);

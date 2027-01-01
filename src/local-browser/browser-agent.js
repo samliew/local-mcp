@@ -2,13 +2,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 const _require = createRequire(import.meta.url);
 import { createTwoFilesPatch } from 'diff';
 import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-resolver.js';
 import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanConfig, sleepHuman } from './humanize.js';
 import { isVisionCapableModel } from '../shared/llm-providers.js';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { resolveTaskAgentSettings } from '../shared/settings-store.js';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
@@ -406,9 +406,7 @@ export const BROWSER_RUN_TASK_TOOL = {
   name: 'browser_run_task',
   title: 'Run Browser Task (Local/Cloud LLM)',
   description:
-    'Execute a multi-step browser workflow locally in one call using the configured fast local LLM (or cloud fallback). ' +
-    'Describe the task in plain language (e.g. "Login with username {{username}} and password {{password}}, then download the latest invoice from the payments page"). ' +
-    'Pass sensitive credentials in the optional `secrets` object and reference them as {{key}} placeholders in `task` so they are never logged or sent to the LLM.',
+    'Run a multi-step browser workflow locally via the configured LLM (or cloud fallback). Reference optional `secrets` values as {{key}} in `task` so credentials are never logged or sent to the LLM.',
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -427,11 +425,11 @@ export const BROWSER_RUN_TASK_TOOL = {
         type: 'string',
         description: 'Plain-language instructions describing the browser task to complete.',
       },
-      startUrl: {
+      start_url: {
         type: 'string',
         description: 'Optional initial URL to navigate to before running the task loop.',
       },
-      maxSteps: {
+      max_steps: {
         type: 'integer',
         minimum: 1,
         maximum: 30,
@@ -443,16 +441,16 @@ export const BROWSER_RUN_TASK_TOOL = {
         description:
           'Optional map of sensitive values (e.g. {"username": "ABC", "password": "123"}) referenced as {{key}} in task. Substituted only when calling Playwright.',
       },
-      useVision: {
+      use_vision: {
         type: 'boolean',
         description:
           'Optional override to attach compressed screenshots during steps when using a vision-capable model.',
       },
-      returnSnapshot: {
+      return_snapshot: {
         type: 'boolean',
         description: 'When true, include the final page accessibility snapshot in the result.',
       },
-      humanizeMode: {
+      humanize_mode: {
         type: 'string',
         enum: ['off', 'default', 'careful'],
         description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
@@ -471,10 +469,7 @@ export const BROWSER_BATCH_STEPS_TOOL = {
   name: 'browser_batch_steps',
   title: 'Run Deterministic Browser Steps',
   description:
-    'Execute multiple Playwright MCP tool calls locally in a single round-trip with zero LLM latency. ' +
-    'Supports dynamic semantic `match: { role?, text?, index? }` selectors to resolve live element refs across page navigations without hardcoded refs, ' +
-    '`optional: true` steps (e.g. cookie banners), `waitMs` auto-retry polling, consecutive `parallel: true` concurrent groups, ' +
-    '`fallbackToAgent: true` automatic escalation to the local LLM if a step fails, and `secrets` with {{key}} substitution.',
+    'Run Playwright MCP calls in one round-trip with zero LLM latency. Supports semantic `match` selectors, `optional` steps, `parallel` groups, `fallback_to_agent`, and `secrets` {{key}} placeholders.',
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -541,18 +536,18 @@ export const BROWSER_BATCH_STEPS_TOOL = {
           additionalProperties: false,
         },
       },
-      stopOnError: {
+      stop_on_error: {
         type: 'boolean',
         description: 'Stop executing remaining steps if a step fails or is blocked (default: true).',
       },
-      fallbackToAgent: {
+      fallback_to_agent: {
         type: 'boolean',
         description:
           'When true, automatically escalate remaining steps to the local/cloud LLM agent if a deterministic step fails.',
       },
-      taskDescription: {
+      task_description: {
         type: 'string',
-        description: 'Optional plain-language goal description used if `fallbackToAgent` escalates to the LLM.',
+        description: 'Optional plain-language goal description used if `fallback_to_agent` escalates to the LLM.',
       },
       secrets: {
         type: 'object',
@@ -560,20 +555,20 @@ export const BROWSER_BATCH_STEPS_TOOL = {
         description:
           'Optional map of sensitive values substituted for {{key}} placeholders only at Playwright execution time.',
       },
-      includeFinalSnapshot: {
+      include_final_snapshot: {
         type: 'boolean',
         description: 'When true, append a final browser_snapshot if the last step did not already return one.',
       },
-      includeFinalScreenshot: {
+      include_final_screenshot: {
         type: 'boolean',
         description: 'When true, capture and return an optimized final screenshot image in the response.',
       },
-      extractJs: {
+      extract_js: {
         type: 'string',
         description:
           'Optional JS function string (e.g. "() => document.title") evaluated via browser_evaluate after all steps complete.',
       },
-      humanizeMode: {
+      humanize_mode: {
         type: 'string',
         enum: ['off', 'default', 'careful'],
         description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
@@ -602,16 +597,16 @@ export const BROWSER_INSPECT_PAGE_TOOL = {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'Optional URL to navigate to before inspecting.' },
-      includeSnapshot: { type: 'boolean', description: 'Include ARIA snapshot (default: true).' },
+      include_snapshot: { type: 'boolean', description: 'Include ARIA snapshot (default: true).' },
       viewport_only: {
         type: 'boolean',
         description:
           'When true, filters the ARIA snapshot to nodes intersecting the current viewport plus landmark ancestors (default: false).',
       },
-      includeScreenshot: { type: 'boolean', description: 'Include optimized viewport screenshot (default: true).' },
-      includeConsole: { type: 'boolean', description: 'Include console messages (default: true).' },
-      includeNetwork: { type: 'boolean', description: 'Include network requests (default: true).' },
-      waitMs: {
+      include_screenshot: { type: 'boolean', description: 'Include optimized viewport screenshot (default: true).' },
+      include_console: { type: 'boolean', description: 'Include console messages (default: true).' },
+      include_network: { type: 'boolean', description: 'Include network requests (default: true).' },
+      wait_ms: {
         type: 'integer',
         minimum: 0,
         maximum: 10000,
@@ -640,19 +635,19 @@ export const BROWSER_EXTRACT_TOOL = {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'Optional URL to navigate to before extracting.' },
-      waitForSelector: { type: 'string', description: 'Optional CSS selector to wait for (up to 5s).' },
+      wait_for_selector: { type: 'string', description: 'Optional CSS selector to wait for (up to 5s).' },
       selectors: {
         type: 'object',
         additionalProperties: { type: 'string' },
         description: 'Optional map of output key -> CSS selector (extracts trimmed textContent).',
       },
-      includeLinks: { type: 'boolean', description: 'Include page links [{ text, href }] (default: false).' },
-      includeTables: { type: 'boolean', description: 'Include HTML tables as 2D string arrays (default: false).' },
-      includeMeta: {
+      include_links: { type: 'boolean', description: 'Include page links [{ text, href }] (default: false).' },
+      include_tables: { type: 'boolean', description: 'Include HTML tables as 2D string arrays (default: false).' },
+      include_meta: {
         type: 'boolean',
         description: 'Include title, URL, description, and OpenGraph tags (default: true).',
       },
-      maxTextChars: {
+      max_text_chars: {
         type: 'integer',
         minimum: 0,
         maximum: 50000,
@@ -664,7 +659,7 @@ export const BROWSER_EXTRACT_TOOL = {
         description:
           'Output mode: "json" (default structured extraction), "reader" (Readability article extraction), or "markdown" (GFM Markdown conversion).',
       },
-      maxDepth: {
+      max_depth: {
         type: 'integer',
         minimum: 0,
         maximum: 3,
@@ -689,7 +684,7 @@ export const BROWSER_READ_ARTICLE_TOOL = {
   name: 'browser_read_article',
   title: 'Read Main Article (Markdown / Text)',
   description:
-    'Extract the primary <article> or <main> content from the current (or given) page, stripping nav, aside, footer, ads, cookie banners, and hidden nodes. Returns clean Markdown or plain text wrapped in <untrusted-page-content> (safe in Read-Only Mode).',
+    'Extract primary <article>/<main> content from the current or given page, stripping chrome and hidden nodes. Returns Markdown or text wrapped in <untrusted-page-content> (Read-Only safe).',
   annotations: {
     readOnlyHint: true,
     destructiveHint: false,
@@ -735,15 +730,15 @@ export const BROWSER_SCROLL_CAPTURE_TOOL = {
     properties: {
       url: { type: 'string', description: 'Optional URL to navigate to first.' },
       steps: { type: 'integer', minimum: 1, maximum: 12, description: 'Viewport scroll increments (default: 4).' },
-      waitBetweenMs: {
+      wait_between_ms: {
         type: 'integer',
         minimum: 100,
         maximum: 3000,
         description: 'Delay per scroll step in ms (default: 350).',
       },
-      fullPage: { type: 'boolean', description: 'Capture full-page screenshot (default: true).' },
-      includeSnapshot: { type: 'boolean', description: 'Also return ARIA snapshot (default: true).' },
-      humanizeMode: {
+      full_page: { type: 'boolean', description: 'Capture full-page screenshot (default: true).' },
+      include_snapshot: { type: 'boolean', description: 'Also return ARIA snapshot (default: true).' },
+      humanize_mode: {
         type: 'string',
         enum: ['off', 'default', 'careful'],
         description: 'Optional override for behavioral humanization mode (default from dashboard settings).',
@@ -909,10 +904,10 @@ export const BROWSER_APP_SET_READ_ONLY_TOOL = {
   inputSchema: {
     type: 'object',
     properties: {
-      readOnly: { type: 'boolean', description: 'Target Read-Only state.' },
+      read_only: { type: 'boolean', description: 'Target Read-Only state.' },
       scope: { type: 'string', enum: ['browser', 'global'], description: 'Target scope (default browser).' },
     },
-    required: ['readOnly'],
+    required: ['read_only'],
     additionalProperties: false,
   },
 };
@@ -1246,8 +1241,7 @@ export class BrowserTaskAgent {
     this._getPolicy = options.getPolicy;
     this._getApprovalTimeoutMs = options.getApprovalTimeoutMs;
     this._getScreenshotOptions = options.getScreenshotOptions;
-    this._getPlaywrightOutputDir =
-      options.getPlaywrightOutputDir ?? (() => path.join(os.homedir(), '.local-mcp', 'output'));
+    this._getPlaywrightOutputDir = options.getPlaywrightOutputDir ?? (() => path.join(getDefaultDataDir(), 'output'));
     this._approvalQueue = options.approvalQueue;
     this._auditLog = options.auditLog;
     this._screenshotGallery = options.screenshotGallery;
@@ -1377,7 +1371,7 @@ export class BrowserTaskAgent {
    * @returns {import('./humanize.js').HumanConfig | null}
    */
   _resolveHumanizeConfig(args) {
-    const rawOverride = args && typeof args.humanizeMode === 'string' ? args.humanizeMode.trim().toLowerCase() : '';
+    const rawOverride = args && typeof args.humanize_mode === 'string' ? args.humanize_mode.trim().toLowerCase() : '';
     const mode =
       rawOverride === 'off' || rawOverride === 'default' || rawOverride === 'careful'
         ? rawOverride
@@ -1981,7 +1975,7 @@ export class BrowserTaskAgent {
       const durationMs = Date.now() - t0;
       let safeText = redactSecretsInText(parsed.text, secrets, activeToken);
       if (safeText.includes('[Snapshot](') || safeText.includes('New console entries:')) {
-        const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
+        const outputDir = this._getPlaywrightOutputDir() || path.join(getDefaultDataDir(), 'output');
         const inlined = await inlineSavedSnapshotsInText(safeText, [outputDir]);
         if (inlined !== null) {
           safeText = redactSecretsInText(inlined, secrets, activeToken);
@@ -2426,12 +2420,12 @@ export class BrowserTaskAgent {
       };
     }
 
-    const stopOnError = args.stopOnError !== false;
-    const includeFinalSnapshot = Boolean(args.includeFinalSnapshot);
-    const includeFinalScreenshot = Boolean(args.includeFinalScreenshot);
-    const extractJs = typeof args.extractJs === 'string' && args.extractJs.trim() ? args.extractJs.trim() : null;
-    const fallbackToAgent = Boolean(args.fallbackToAgent);
-    const taskDescription = typeof args.taskDescription === 'string' ? args.taskDescription.trim() : '';
+    const stopOnError = args.stop_on_error !== false;
+    const includeFinalSnapshot = Boolean(args.include_final_snapshot);
+    const includeFinalScreenshot = Boolean(args.include_final_screenshot);
+    const extractJs = typeof args.extract_js === 'string' && args.extract_js.trim() ? args.extract_js.trim() : null;
+    const fallbackToAgent = Boolean(args.fallback_to_agent);
+    const taskDescription = typeof args.task_description === 'string' ? args.task_description.trim() : '';
 
     /** @type {Record<string, string>} */
     const secrets = Object.create(null);
@@ -2528,7 +2522,7 @@ export class BrowserTaskAgent {
           task: recoveryGoal,
           secrets,
           returnSnapshot: includeFinalSnapshot,
-          ...(args.humanizeMode !== undefined ? { humanizeMode: args.humanizeMode } : {}),
+          ...(args.humanize_mode !== undefined ? { humanize_mode: args.humanize_mode } : {}),
           _skipFastPath: true,
         },
       });
@@ -2690,14 +2684,14 @@ export class BrowserTaskAgent {
   async runInspectPage(ctx) {
     const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
     const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
-    const includeSnapshot = args.includeSnapshot !== false;
+    const includeSnapshot = args.include_snapshot !== false;
     const viewportOnly = args.viewport_only === true;
-    const includeScreenshot = args.includeScreenshot !== false;
-    const includeConsole = args.includeConsole !== false;
-    const includeNetwork = args.includeNetwork !== false;
+    const includeScreenshot = args.include_screenshot !== false;
+    const includeConsole = args.include_console !== false;
+    const includeNetwork = args.include_network !== false;
     const waitMs =
-      typeof args.waitMs === 'number' && Number.isFinite(args.waitMs)
-        ? Math.min(10_000, Math.max(0, Math.round(args.waitMs)))
+      typeof args.wait_ms === 'number' && Number.isFinite(args.wait_ms)
+        ? Math.min(10_000, Math.max(0, Math.round(args.wait_ms)))
         : 0;
 
     if (ctx.signal?.aborted || this._isPaused()) {
@@ -2815,14 +2809,16 @@ export class BrowserTaskAgent {
     const args = ctx.args && typeof ctx.args === 'object' ? ctx.args : {};
     const url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : null;
     const waitForSelector =
-      typeof args.waitForSelector === 'string' && args.waitForSelector.trim() ? args.waitForSelector.trim() : null;
+      typeof args.wait_for_selector === 'string' && args.wait_for_selector.trim()
+        ? args.wait_for_selector.trim()
+        : null;
     const selectors =
       args.selectors && typeof args.selectors === 'object' && !Array.isArray(args.selectors)
         ? /** @type {Record<string, string>} */ (args.selectors)
         : {};
-    const includeLinks = Boolean(args.includeLinks);
-    const includeTables = Boolean(args.includeTables);
-    const includeMeta = args.includeMeta !== false;
+    const includeLinks = Boolean(args.include_links);
+    const includeTables = Boolean(args.include_tables);
+    const includeMeta = args.include_meta !== false;
     const format = args.format === 'reader' || args.format === 'markdown' ? args.format : 'json';
     const engine = args.engine === 'cdp-headless' ? 'cdp-headless' : 'default';
     if (engine === 'cdp-headless' && !this._getHeadlessCdpEndpoint()) {
@@ -2834,12 +2830,12 @@ export class BrowserTaskAgent {
       };
     }
     const maxDepth =
-      typeof args.maxDepth === 'number' && Number.isFinite(args.maxDepth)
-        ? Math.min(3, Math.max(0, Math.round(args.maxDepth)))
+      typeof args.max_depth === 'number' && Number.isFinite(args.max_depth)
+        ? Math.min(3, Math.max(0, Math.round(args.max_depth)))
         : 3;
     const maxTextChars =
-      typeof args.maxTextChars === 'number' && Number.isFinite(args.maxTextChars)
-        ? Math.min(50_000, Math.max(0, Math.round(args.maxTextChars)))
+      typeof args.max_text_chars === 'number' && Number.isFinite(args.max_text_chars)
+        ? Math.min(50_000, Math.max(0, Math.round(args.max_text_chars)))
         : 4000;
 
     if (ctx.signal?.aborted || this._isPaused()) {
@@ -3498,11 +3494,11 @@ export class BrowserTaskAgent {
     const steps =
       typeof args.steps === 'number' && Number.isInteger(args.steps) ? Math.min(12, Math.max(1, args.steps)) : 4;
     const waitBetweenMs =
-      typeof args.waitBetweenMs === 'number' && Number.isFinite(args.waitBetweenMs)
-        ? Math.min(3000, Math.max(100, Math.round(args.waitBetweenMs)))
+      typeof args.wait_between_ms === 'number' && Number.isFinite(args.wait_between_ms)
+        ? Math.min(3000, Math.max(100, Math.round(args.wait_between_ms)))
         : 350;
-    const fullPage = args.fullPage !== false;
-    const includeSnapshot = args.includeSnapshot !== false;
+    const fullPage = args.full_page !== false;
+    const includeSnapshot = args.include_snapshot !== false;
 
     if (ctx.signal?.aborted || this._isPaused()) {
       return {
@@ -3829,12 +3825,12 @@ export class BrowserTaskAgent {
     // Never pass raw secret values into the LLM prompt even if caller duplicated them
     const taSettings = resolveTaskAgentSettings(settings, 'browser');
     const safeTask = redactSecretsInText(rawTask, secrets, ctx.activeToken);
-    const startUrl = typeof args.startUrl === 'string' && args.startUrl.trim() ? args.startUrl.trim() : null;
+    const startUrl = typeof args.start_url === 'string' && args.start_url.trim() ? args.start_url.trim() : null;
     const requestedSteps =
-      typeof args.maxSteps === 'number' && Number.isInteger(args.maxSteps) ? args.maxSteps : taSettings.maxSteps;
+      typeof args.max_steps === 'number' && Number.isInteger(args.max_steps) ? args.max_steps : taSettings.maxSteps;
     const maxSteps = Math.max(1, Math.min(30, requestedSteps));
-    const explicitVision = typeof args.useVision === 'boolean' ? args.useVision : false;
-    const returnSnapshot = Boolean(args.returnSnapshot);
+    const explicitVision = typeof args.use_vision === 'boolean' ? args.use_vision : false;
+    const returnSnapshot = Boolean(args.return_snapshot);
     const deadlineMs = Date.now() + taSettings.timeoutMs;
 
     const taskAbortController = new AbortController();

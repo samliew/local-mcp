@@ -3,8 +3,8 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { diffLines } from 'diff';
 import { LRUCache } from 'lru-cache';
 /** @type {Promise<typeof import('sharp')> | null} */
@@ -36,7 +36,7 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'ima
  *
  * @returns {string[]}
  */
-export const DEFAULT_ALLOWED_OUTPUT_ROOTS = () => [path.join(os.homedir(), '.local-mcp', 'output')];
+export const DEFAULT_ALLOWED_OUTPUT_ROOTS = () => [path.join(getDefaultDataDir(), 'output')];
 
 const SCREENSHOT_MIME_BY_EXT = new Map([
   ['.png', 'image/png'],
@@ -1806,7 +1806,90 @@ export function wrapBrowserMcpText(text, options) {
  * @property {SnapshotBaselineCache | null} [snapshotCache]
  * @property {string} [snapshotCacheKey]
  * @property {import('../shared/telemetry.js').TelemetryTracker | null} [telemetry]
+ * @property {Map<string, Map<string, string>> | null} [upstreamToolKeyMaps]
  */
+
+/**
+ * Converts a `camelCase` or `PascalCase` property name into `snake_case`.
+ * Leaves already-`snake_case` names unchanged.
+ *
+ * @param {string} key
+ * @returns {string}
+ */
+export function camelToSnakeKey(key) {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
+}
+
+/**
+ * Rewrites top-level `camelCase` input schema property keys (and `required` entries)
+ * to `snake_case`, returning a `snake_case -> originalKey` map for reverse translation
+ * during `tools/call`.
+ *
+ * @param {Record<string, unknown>} schema
+ * @returns {{ keyMap: Map<string, string>, changed: boolean }}
+ */
+export function normalizeInputSchemaToSnakeCase(schema) {
+  /** @type {Map<string, string>} */
+  const keyMap = new Map();
+  let changed = false;
+  if (!schema || typeof schema !== 'object') {
+    return { keyMap, changed };
+  }
+  const props = schema.properties;
+  if (props && typeof props === 'object' && !Array.isArray(props)) {
+    const propsRec = /** @type {Record<string, unknown>} */ (props);
+    /** @type {Record<string, unknown>} */
+    const nextProps = {};
+    for (const [origKey, val] of Object.entries(propsRec)) {
+      const snakeKey = camelToSnakeKey(origKey);
+      if (snakeKey !== origKey && !Object.prototype.hasOwnProperty.call(propsRec, snakeKey)) {
+        keyMap.set(snakeKey, origKey);
+        nextProps[snakeKey] = val;
+        changed = true;
+      } else {
+        nextProps[origKey] = val;
+      }
+    }
+    if (changed) {
+      schema.properties = nextProps;
+    }
+  }
+  if (changed && Array.isArray(schema.required)) {
+    /** @type {Map<string, string>} */
+    const reverseMap = new Map();
+    for (const [snakeKey, origKey] of keyMap.entries()) {
+      reverseMap.set(origKey, snakeKey);
+    }
+    schema.required = schema.required.map((r) => (typeof r === 'string' && reverseMap.has(r) ? reverseMap.get(r) : r));
+  }
+  return { keyMap, changed };
+}
+
+/**
+ * Translates incoming `snake_case` `tools/call` arguments back to upstream
+ * `camelCase` keys using a previously recorded `keyMap`. Mutates `args` in place.
+ *
+ * @param {Record<string, unknown>} args
+ * @param {Map<string, string> | undefined | null} keyMap
+ * @returns {boolean} `true` if any key was translated.
+ */
+export function translateArgsToUpstreamCase(args, keyMap) {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !keyMap || keyMap.size === 0) {
+    return false;
+  }
+  let changed = false;
+  for (const [snakeKey, origKey] of keyMap.entries()) {
+    if (Object.prototype.hasOwnProperty.call(args, snakeKey) && !Object.prototype.hasOwnProperty.call(args, origKey)) {
+      args[origKey] = args[snakeKey];
+      delete args[snakeKey];
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 /**
  * Filters `### Open tabs` (and sectionless `browser_tabs` list) lines so only tab indices
@@ -2019,6 +2102,26 @@ async function transformRpcObject(obj, ctx) {
             },
           };
           modified = true;
+        }
+      }
+    }
+  }
+
+  // 1c. Dynamically normalize upstream @playwright/mcp camelCase input properties to snake_case
+  //     regardless of whether synthetic extraTools were injected.
+  if (Array.isArray(resObj.tools)) {
+    for (const tool of resObj.tools) {
+      if (!tool || typeof tool !== 'object') continue;
+      const tRec = /** @type {Record<string, unknown>} */ (tool);
+      const toolNameStr = typeof tRec.name === 'string' ? tRec.name : '';
+      if (tRec.inputSchema && typeof tRec.inputSchema === 'object') {
+        const schema = /** @type {Record<string, unknown>} */ (tRec.inputSchema);
+        const { keyMap, changed } = normalizeInputSchemaToSnakeCase(schema);
+        if (changed) {
+          modified = true;
+        }
+        if (keyMap.size > 0 && ctx.upstreamToolKeyMaps) {
+          ctx.upstreamToolKeyMaps.set(toolNameStr, keyMap);
         }
       }
     }

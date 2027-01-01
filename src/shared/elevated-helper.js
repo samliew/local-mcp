@@ -4,12 +4,12 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { chmod, rename, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isElevated, isInteractiveSession, spawnElevatedDetached } from './elevation.js';
 import { computeWorkerAuthHmac } from './elevated-worker.js';
 import { createNdjsonParser, hardenPrivateDir, writeNdjson } from './ndjson-ipc.js';
+import { getDefaultDataDir } from './runtime-info.js';
 import { processRegistry } from './process-registry.js';
 import {
   ALL_WORKER_CAPABILITIES,
@@ -121,7 +121,7 @@ export class ElevatedHelper extends EventEmitter {
   constructor(options = {}) {
     super();
     this._platform = options.platform ?? process.platform;
-    this._runtimeDir = options.runtimeDir ?? path.join(os.homedir(), '.local-mcp', 'runtime');
+    this._runtimeDir = options.runtimeDir ?? path.join(getDefaultDataDir(), 'runtime');
     this._workerScriptPath = options.workerScriptPath ?? path.join(__dirname, 'elevated-worker.js');
     this._nodeBin = options.nodeBin ?? process.execPath;
     this._taskName = options.taskName ?? ELEVATED_WORKER_TASK_NAME;

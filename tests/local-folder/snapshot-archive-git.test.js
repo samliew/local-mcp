@@ -28,7 +28,7 @@ test('Phase 5: snapshot_list, snapshot_get, snapshot_revert (dryRun + restore) &
     const editRes = /** @type {any} */ (
       await svc.callTool(
         'edit_file',
-        { mount: 'ws', path: 'hello.txt', oldText: 'line 2', newText: 'line 2 edited' },
+        { mount: 'ws', path: 'hello.txt', old_text: 'line 2', new_text: 'line 2 edited' },
         FULL_AUTH
       )
     );
@@ -42,14 +42,14 @@ test('Phase 5: snapshot_list, snapshot_get, snapshot_revert (dryRun + restore) &
     assert.match(getRes.diff, /line 2 edited/);
 
     const dryRes = /** @type {any} */ (
-      await svc.callTool('snapshot_revert', { id: editRes.snapshotId, dryRun: true }, FULL_AUTH)
+      await svc.callTool('snapshot_revert', { id: editRes.snapshotId, dry_run: true }, FULL_AUTH)
     );
     assert.equal(dryRes.dryRun, true);
     assert.equal(dryRes.action, 'restored');
     assert.match(readFileSync(path.join(dir, 'hello.txt'), 'utf8'), /line 2 edited/);
 
     const revRes = /** @type {any} */ (
-      await svc.callTool('snapshot_revert', { id: editRes.snapshotId, dryRun: false }, FULL_AUTH)
+      await svc.callTool('snapshot_revert', { id: editRes.snapshotId, dry_run: false }, FULL_AUTH)
     );
     assert.equal(revRes.ok, true);
     assert.equal(readFileSync(path.join(dir, 'hello.txt'), 'utf8'), 'line 1\nline 2\n');
@@ -58,7 +58,7 @@ test('Phase 5: snapshot_list, snapshot_get, snapshot_revert (dryRun + restore) &
     const archRes = /** @type {any} */ (
       await svc.callTool(
         'archive_create',
-        { mount: 'ws', paths: ['hello.txt', '.env'], outputPath: 'bundle.zip', format: 'zip' },
+        { mount: 'ws', paths: ['hello.txt', '.env'], output_path: 'bundle.zip', format: 'zip' },
         FULL_AUTH
       )
     );
@@ -70,7 +70,7 @@ test('Phase 5: snapshot_list, snapshot_get, snapshot_revert (dryRun + restore) &
     const extRes = /** @type {any} */ (
       await svc.callTool(
         'archive_extract',
-        { mount: 'ws', archivePath: 'bundle.zip', outputDir: 'extracted' },
+        { mount: 'ws', archive_path: 'bundle.zip', output_dir: 'extracted' },
         FULL_AUTH
       )
     );
@@ -102,13 +102,13 @@ test('Phase 5: git write tools (stage, unstage, commit, checkout, stash, blame, 
 
     // git_blame
     const blame = /** @type {any} */ (
-      await svc.callTool('git_blame', { mount: 'repo', path: 'app.txt', startLine: 1, endLine: 2 }, FULL_AUTH)
+      await svc.callTool('git_blame', { mount: 'repo', path: 'app.txt', start_line: 1, end_line: 2 }, FULL_AUTH)
     );
     assert.match(blame.output, /Test User/);
 
     // git_checkout -b
     const co = /** @type {any} */ (
-      await svc.callTool('git_checkout', { mount: 'repo', ref: 'feat/test', createBranch: true }, FULL_AUTH)
+      await svc.callTool('git_checkout', { mount: 'repo', ref: 'feat/test', create_branch: true }, FULL_AUTH)
     );
     assert.equal(co.ok, true);
 
@@ -143,7 +143,7 @@ test('Phase 5: git write tools (stage, unstage, commit, checkout, stash, blame, 
     const patch = execFileSync('git', ['diff'], { cwd: dir, encoding: 'utf8' });
     execFileSync('git', ['checkout', '--', 'app.txt'], { cwd: dir });
     const check = /** @type {any} */ (
-      await svc.callTool('git_diff_apply', { mount: 'repo', patch, checkOnly: true }, FULL_AUTH)
+      await svc.callTool('git_diff_apply', { mount: 'repo', patch, check_only: true }, FULL_AUTH)
     );
     assert.equal(check.ok, true);
     assert.equal(check.checkOnly, true);

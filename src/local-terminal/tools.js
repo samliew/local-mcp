@@ -129,10 +129,10 @@ async function validatePresetCwd(cwd) {
 
 const terminalListSchema = z.object({});
 const terminalReadSchema = z.object({
-  sessionId: z.string().min(1),
+  session_id: z.string().min(1),
   offset: z.number().int().min(0).optional(),
-  maxChars: z.number().int().min(256).max(64_000).optional(),
-  stripAnsi: z.boolean().optional(),
+  max_chars: z.number().int().min(256).max(64_000).optional(),
+  strip_ansi: z.boolean().optional(),
 });
 const terminalCreateSchema = z.object({
   shell: z.string().optional(),
@@ -142,18 +142,18 @@ const terminalCreateSchema = z.object({
   elevated: z.boolean().optional(),
 });
 const terminalWriteSchema = z.object({
-  sessionId: z.string().min(1),
+  session_id: z.string().min(1),
   input: z.string(),
-  waitMs: z.number().min(0).max(10_000).optional(),
-  stripAnsi: z.boolean().optional(),
+  wait_ms: z.number().min(0).max(10_000).optional(),
+  strip_ansi: z.boolean().optional(),
 });
 const terminalResizeSchema = z.object({
-  sessionId: z.string().min(1),
+  session_id: z.string().min(1),
   cols: z.number().int().min(10).max(500),
   rows: z.number().int().min(4).max(200),
 });
 const terminalKillSchema = z.object({
-  sessionId: z.string().min(1),
+  session_id: z.string().min(1),
 });
 const ALLOWED_TERMINAL_SIGNALS = /** @type {const} */ ([
   'SIGINT',
@@ -165,18 +165,18 @@ const ALLOWED_TERMINAL_SIGNALS = /** @type {const} */ ([
   'SIGCONT',
 ]);
 const terminalSignalSchema = z.object({
-  sessionId: z.string().min(1),
+  session_id: z.string().min(1),
   signal: z.enum(ALLOWED_TERMINAL_SIGNALS),
 });
 const terminalExecSchema = z.object({
   command: z.string().min(1),
   cwd: z.string().optional(),
-  timeoutMs: z.number().int().min(500).max(120_000).optional(),
-  stripAnsi: z.boolean().optional(),
+  timeout_ms: z.number().int().min(500).max(120_000).optional(),
+  strip_ansi: z.boolean().optional(),
   elevated: z.boolean().optional(),
 });
 const terminalRunPresetSchema = z.object({
-  presetId: z.string().min(1),
+  preset_id: z.string().min(1),
   cwd: z.string().optional(),
   params: z.record(z.string(), z.string()).optional(),
 });
@@ -197,8 +197,8 @@ const terminalReadBatchSchema = z.object({
     )
     .min(1)
     .max(20),
-  stripAnsi: z.boolean().optional(),
-  maxTotalChars: z.number().int().min(1_024).max(128_000).optional(),
+  strip_ansi: z.boolean().optional(),
+  max_total_chars: z.number().int().min(1_024).max(128_000).optional(),
 });
 const terminalExecBatchSchema = z.object({
   commands: z
@@ -214,12 +214,12 @@ const terminalExecBatchSchema = z.object({
     .min(1)
     .max(12),
   cwd: z.string().optional(),
-  timeoutMs: z.number().int().min(500).max(120_000).optional(),
+  timeout_ms: z.number().int().min(500).max(120_000).optional(),
   concurrency: z.number().int().min(1).max(6).optional(),
-  stopOnError: z.boolean().optional(),
-  stripAnsi: z.boolean().optional(),
+  stop_on_error: z.boolean().optional(),
+  strip_ansi: z.boolean().optional(),
   elevated: z.boolean().optional(),
-  maxTotalChars: z.number().int().min(2_000).max(200_000).optional(),
+  max_total_chars: z.number().int().min(2_000).max(200_000).optional(),
 });
 const terminalRunChecksSchema = z.object({
   cwd: z.string().optional(),
@@ -237,8 +237,8 @@ const terminalRunChecksSchema = z.object({
     .min(1)
     .max(12),
   concurrency: z.number().int().min(1).max(8).optional(),
-  timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
-  outputMode: z.enum(['compact', 'full']).optional(),
+  timeout_ms: z.number().int().min(1_000).max(120_000).optional(),
+  output_mode: z.enum(['compact', 'full']).optional(),
 });
 
 /**
@@ -288,10 +288,10 @@ export function createTerminalTools(options = {}) {
         required: ['id', 'output', 'nextOffset', 'truncated', 'alive'],
       },
       handler: async (args, ctx) => {
-        return ctx.pty.readSession(String(args.sessionId || ''), {
+        return ctx.pty.readSession(String(args.session_id || ''), {
           offset: args.offset !== undefined ? Number(args.offset) : undefined,
-          maxChars: args.maxChars !== undefined ? Number(args.maxChars) : undefined,
-          strip: args.stripAnsi !== false,
+          maxChars: args.max_chars !== undefined ? Number(args.max_chars) : undefined,
+          strip: args.strip_ansi !== false,
         });
       },
     },
@@ -344,9 +344,9 @@ export function createTerminalTools(options = {}) {
       },
       handler: async (args, ctx) => {
         await ctx.requireApproval('terminal_write', args);
-        return ctx.pty.writeSession(String(args.sessionId || ''), String(args.input ?? ''), {
-          waitMs: args.waitMs !== undefined ? Number(args.waitMs) : undefined,
-          strip: args.stripAnsi !== false,
+        return ctx.pty.writeSession(String(args.session_id || ''), String(args.input ?? ''), {
+          waitMs: args.wait_ms !== undefined ? Number(args.wait_ms) : undefined,
+          strip: args.strip_ansi !== false,
         });
       },
     },
@@ -366,7 +366,7 @@ export function createTerminalTools(options = {}) {
       handler: async (args, ctx) => {
         const cols = Number(args.cols);
         const rows = Number(args.rows);
-        const applied = ctx.pty.resizeSession(String(args.sessionId || ''), cols, rows);
+        const applied = ctx.pty.resizeSession(String(args.session_id || ''), cols, rows);
         return { ok: true, cols: applied.cols, rows: applied.rows };
       },
     },
@@ -384,7 +384,7 @@ export function createTerminalTools(options = {}) {
         required: ['ok', 'killed'],
       },
       handler: async (args, ctx) => {
-        const killed = await ctx.pty.killSession(String(args.sessionId || ''));
+        const killed = await ctx.pty.killSession(String(args.session_id || ''));
         return { ok: true, killed };
       },
     },
@@ -416,7 +416,7 @@ export function createTerminalTools(options = {}) {
         if (ctx?.getSecurity?.().readOnly) {
           throw new Error('Read-Only Mode is active. terminal_signal is blocked.');
         }
-        const sessionId = String(args.sessionId || '');
+        const sessionId = String(args.session_id || '');
         const signal = /** @type {'SIGINT' | 'EOF' | 'SIGTERM' | 'SIGKILL' | 'SIGHUP' | 'SIGTSTP' | 'SIGCONT'} */ (
           args.signal
         );
@@ -450,8 +450,8 @@ export function createTerminalTools(options = {}) {
         await ctx.requireApproval('terminal_exec', args);
         return ctx.pty.execOneShot(String(args.command || ''), {
           cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
-          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : undefined,
-          strip: args.stripAnsi !== false,
+          timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : undefined,
+          strip: args.strip_ansi !== false,
           ...(args.elevated ? { elevated: true } : {}),
           signal: ctx.signal,
         });
@@ -477,7 +477,7 @@ export function createTerminalTools(options = {}) {
         required: ['ok', 'preset', 'cwd', 'stdout', 'stderr'],
       },
       handler: async (args, ctx) => {
-        const presetId = String(args.presetId || '').trim();
+        const presetId = String(args.preset_id || '').trim();
         const preset = getPresets().find((p) => p.id === presetId || p.name === presetId);
         if (!preset) {
           throw new Error(`Unknown command preset "${presetId}".`);
@@ -581,8 +581,8 @@ export function createTerminalTools(options = {}) {
         const defaultCwdRaw = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
         const defaultCwd = await validatePresetCwd(defaultCwdRaw);
         const concurrency = Math.min(8, Math.max(1, Number(args.concurrency) || 4));
-        const timeoutMs = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 60_000));
-        const outputMode = args.outputMode === 'full' ? 'full' : 'compact';
+        const timeoutMs = Math.min(120_000, Math.max(1_000, Number(args.timeout_ms) || 60_000));
+        const outputMode = args.output_mode === 'full' ? 'full' : 'compact';
         const presets = getPresets();
 
         /** @type {Array<{ name: string, bin: string, args: string[], cwd: string }>} */
@@ -665,8 +665,8 @@ export function createTerminalTools(options = {}) {
       },
       handler: async (args, ctx) => {
         const items = Array.isArray(args.sessions) ? args.sessions : [];
-        const maxTotalChars = Math.min(128_000, Math.max(1_024, Number(args.maxTotalChars) || 64_000));
-        const defaultStrip = args.stripAnsi !== false;
+        const maxTotalChars = Math.min(128_000, Math.max(1_024, Number(args.max_total_chars) || 64_000));
+        const defaultStrip = args.strip_ansi !== false;
         /** @type {Array<Record<string, unknown>>} */
         const results = [];
         let totalChars = 0;
@@ -724,9 +724,9 @@ export function createTerminalTools(options = {}) {
         await ctx.requireApproval('terminal_exec_batch', args);
 
         const defaultCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined;
-        const defaultTimeout = args.timeoutMs !== undefined ? Number(args.timeoutMs) : undefined;
-        const defaultStrip = args.stripAnsi !== false;
-        const stopOnError = args.stopOnError === true;
+        const defaultTimeout = args.timeout_ms !== undefined ? Number(args.timeout_ms) : undefined;
+        const defaultStrip = args.strip_ansi !== false;
+        const stopOnError = args.stop_on_error === true;
         const concurrency = stopOnError ? 1 : Math.min(6, Math.max(1, Number(args.concurrency) || 3));
 
         /** @type {Array<Record<string, unknown>>} */
@@ -734,7 +734,7 @@ export function createTerminalTools(options = {}) {
         let succeeded = 0;
         let failed = 0;
         let stoppedEarly = false;
-        const maxTotalChars = Math.min(200_000, Math.max(2000, Number(args.maxTotalChars) || 48_000));
+        const maxTotalChars = Math.min(200_000, Math.max(2000, Number(args.max_total_chars) || 48_000));
         let usedChars = 0;
 
         const runOne = async (/** @type {number} */ idx) => {
@@ -848,11 +848,11 @@ export function createTerminalTools(options = {}) {
       requiredScope: 'terminal:write',
       description: 'Delete a configured terminal command preset by ID.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      zodSchema: z.object({ presetId: z.string().min(1) }).strict(),
+      zodSchema: z.object({ preset_id: z.string().min(1) }).strict(),
       inputSchema: {
         type: 'object',
-        properties: { presetId: { type: 'string', description: 'ID of the preset to delete.' } },
-        required: ['presetId'],
+        properties: { preset_id: { type: 'string', description: 'ID of the preset to delete.' } },
+        required: ['preset_id'],
       },
       outputSchema: {
         type: 'object',
@@ -860,7 +860,7 @@ export function createTerminalTools(options = {}) {
         required: ['ok', 'presetId', 'deleted'],
       },
       handler: async (args, ctx) => {
-        const presetId = String(args.presetId || '').trim();
+        const presetId = String(args.preset_id || '').trim();
         if (!presetId) throw new Error('presetId is required.');
         if (typeof ctx?.requireApproval === 'function') {
           await ctx.requireApproval('terminal_delete_preset', { presetId });
@@ -884,29 +884,29 @@ export function createTerminalTools(options = {}) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          sessionId: z.string().min(1),
+          session_id: z.string().min(1),
           query: z.string().min(1).max(256),
-          isRegex: z.boolean().optional(),
+          is_regex: z.boolean().optional(),
           mode: z.enum(['substring', 'regex', 'fuzzy']).optional(),
-          maxMatches: z.number().int().min(1).max(200).optional(),
-          contextLines: z.number().int().min(0).max(5).optional(),
+          max_matches: z.number().int().min(1).max(200).optional(),
+          context_lines: z.number().int().min(0).max(5).optional(),
         })
         .strict(),
       inputSchema: {
         type: 'object',
         properties: {
-          sessionId: { type: 'string' },
+          session_id: { type: 'string' },
           query: { type: 'string' },
-          isRegex: { type: 'boolean' },
+          is_regex: { type: 'boolean' },
           mode: {
             type: 'string',
             enum: ['substring', 'regex', 'fuzzy'],
             description: 'Search mode: substring (default), regex, or fuzzy (linear-time typo-tolerant via uFuzzy).',
           },
-          maxMatches: { type: 'number', description: 'Max matching lines to return (1-200, default: 50).' },
-          contextLines: { type: 'number', description: 'Context lines around each match (0-5, default: 0).' },
+          max_matches: { type: 'number', description: 'Max matching lines to return (1-200, default: 50).' },
+          context_lines: { type: 'number', description: 'Context lines around each match (0-5, default: 0).' },
         },
-        required: ['sessionId', 'query'],
+        required: ['session_id', 'query'],
       },
       outputSchema: {
         type: 'object',
@@ -914,16 +914,16 @@ export function createTerminalTools(options = {}) {
         required: ['sessionId', 'matchCount', 'matches'],
       },
       handler: async (args, ctx) => {
-        const sessionId = String(args.sessionId || '').trim();
+        const sessionId = String(args.session_id || '').trim();
         const query = String(args.query || '');
-        if (!sessionId || !query) throw new Error('sessionId and query are required.');
+        if (!sessionId || !query) throw new Error('session_id and query are required.');
         if (query.length > 256) throw new Error('Search query exceeds 256 characters.');
         const explicitMode =
           args.mode === 'fuzzy' || args.mode === 'regex' || args.mode === 'substring' ? args.mode : undefined;
-        const mode = explicitMode ?? (args.isRegex ? 'regex' : 'substring');
+        const mode = explicitMode ?? (args.is_regex ? 'regex' : 'substring');
         const isRegex = mode === 'regex';
-        const maxMatches = Math.min(200, Math.max(1, Math.floor(Number(args.maxMatches) || 50)));
-        const contextLines = Math.min(5, Math.max(0, Math.floor(Number(args.contextLines) || 0)));
+        const maxMatches = Math.min(200, Math.max(1, Math.floor(Number(args.max_matches) || 50)));
+        const contextLines = Math.min(5, Math.max(0, Math.floor(Number(args.context_lines) || 0)));
         const readRes = ctx.pty.readSession(sessionId, {
           offset: 0,
           maxChars: 256_000,
@@ -982,19 +982,19 @@ export function createTerminalTools(options = {}) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          sessionId: z.string().min(1),
+          session_id: z.string().min(1),
           format: z.enum(['text', 'asciicast']).optional(),
-          maxBytes: z.number().int().min(1024).max(262144).optional(),
+          max_bytes: z.number().int().min(1024).max(262144).optional(),
         })
         .strict(),
       inputSchema: {
         type: 'object',
         properties: {
-          sessionId: { type: 'string' },
+          session_id: { type: 'string' },
           format: { type: 'string', enum: ['text', 'asciicast'], description: 'Export format (default: text).' },
-          maxBytes: { type: 'number', description: 'Max transcript bytes (default: 131072, max: 262144).' },
+          max_bytes: { type: 'number', description: 'Max transcript bytes (default: 131072, max: 262144).' },
         },
-        required: ['sessionId'],
+        required: ['session_id'],
       },
       outputSchema: {
         type: 'object',
@@ -1007,10 +1007,10 @@ export function createTerminalTools(options = {}) {
         required: ['sessionId', 'format', 'bytes', 'transcript'],
       },
       handler: async (args, ctx) => {
-        const sessionId = String(args.sessionId || '').trim();
-        if (!sessionId) throw new Error('sessionId is required.');
+        const sessionId = String(args.session_id || '').trim();
+        if (!sessionId) throw new Error('session_id is required.');
         const format = args.format === 'asciicast' ? 'asciicast' : 'text';
-        const maxBytes = Math.min(262_144, Math.max(1024, Math.floor(Number(args.maxBytes) || 131_072)));
+        const maxBytes = Math.min(262_144, Math.max(1024, Math.floor(Number(args.max_bytes) || 131_072)));
         const readRes = ctx.pty.readSession(sessionId, {
           offset: 0,
           maxChars: maxBytes,

@@ -182,32 +182,32 @@ describe('secret-guard branch coverage', () => {
 
         // Nested quantifier ReDoS rejection
         await assert.rejects(
-          () => searchTool.handler({ mount: mount.name, query: '(a+)+', isRegex: true }, ctx),
+          () => searchTool.handler({ mount: mount.name, query: '(a+)+', is_regex: true }, ctx),
           /nested-quantifier|rejected/i
         );
 
         // Adjacent unbounded quantifiers rejection
         await assert.rejects(
-          () => searchTool.handler({ mount: mount.name, query: 'a++', isRegex: true }, ctx),
+          () => searchTool.handler({ mount: mount.name, query: 'a++', is_regex: true }, ctx),
           /Adjacent unbounded|rejected/i
         );
 
         // Invalid regex syntax
         await assert.rejects(
-          () => searchTool.handler({ mount: mount.name, query: '[unclosed', isRegex: true }, ctx),
+          () => searchTool.handler({ mount: mount.name, query: '[unclosed', is_regex: true }, ctx),
           /Invalid regex/i
         );
 
         // Literal search with contextLines and pagination
         const page1 = await searchTool.handler(
-          { mount: mount.name, query: 'needle hit', contextLines: 1, maxResults: 1 },
+          { mount: mount.name, query: 'needle hit', context_lines: 1, max_results: 1 },
           ctx
         );
         assert.equal(page1.hits.length, 1);
         assert.ok(page1.nextCursor);
 
         const page2 = await searchTool.handler(
-          { mount: mount.name, query: 'needle hit', contextLines: 1, maxResults: 1, cursor: page1.nextCursor },
+          { mount: mount.name, query: 'needle hit', context_lines: 1, max_results: 1, cursor: page1.nextCursor },
           ctx
         );
         assert.equal(page2.hits.length, 1);
@@ -215,7 +215,7 @@ describe('secret-guard branch coverage', () => {
 
         // Case-sensitive regex search
         const rxRes = await searchTool.handler(
-          { mount: mount.name, query: 'needle hit (alpha|beta)', isRegex: true, caseSensitive: true },
+          { mount: mount.name, query: 'needle hit (alpha|beta)', is_regex: true, case_sensitive: true },
           ctx
         );
         assert.equal(rxRes.hits.length, 2);
@@ -261,7 +261,7 @@ describe('secret-guard branch coverage', () => {
         assert.equal(info.type, 'file');
 
         const readSlice = await /** @type {any} */ (byName.get('read_file')).handler(
-          { mount: mount.name, path: 'src/app.js', startLine: 1, endLine: 2 },
+          { mount: mount.name, path: 'src/app.js', start_line: 1, end_line: 2 },
           ctx
         );
         assert.match(readSlice.content, /export function hi/);
@@ -294,14 +294,14 @@ describe('secret-guard branch coverage', () => {
 
         // find_files walk with pattern & pagination
         const findPage1 = await /** @type {any} */ (byName.get('find_files')).handler(
-          { mount: mount.name, pattern: '.js', maxResults: 1 },
+          { mount: mount.name, pattern: '.js', max_results: 1 },
           ctx
         );
         assert.equal(findPage1.matches.length, 1);
         assert.ok(findPage1.nextCursor);
 
         const findPage2 = await /** @type {any} */ (byName.get('find_files')).handler(
-          { mount: mount.name, pattern: '.js', maxResults: 5, cursor: findPage1.nextCursor },
+          { mount: mount.name, pattern: '.js', max_results: 5, cursor: findPage1.nextCursor },
           ctx
         );
         assert.ok(findPage2.matches.length >= 1);
@@ -322,7 +322,7 @@ describe('secret-guard branch coverage', () => {
           ctx
         );
         await /** @type {any} */ (byName.get('edit_file')).handler(
-          { mount: mount.name, path: 'out/a.txt', oldText: 'hello', newText: 'hi' },
+          { mount: mount.name, path: 'out/a.txt', old_text: 'hello', new_text: 'hi' },
           ctx
         );
         await /** @type {any} */ (byName.get('move_file')).handler(
@@ -453,7 +453,7 @@ describe('secret-guard branch coverage', () => {
 
       // First fetch (cache miss -> 200)
       const r1 = await fetchTool.handler(
-        { url: 'https://example.com/page?x=1', format: 'markdown', maxChars: 600 },
+        { url: 'https://example.com/page?x=1', format: 'markdown', max_chars: 600 },
         {}
       );
       assert.equal(r1.status, 200);
@@ -461,7 +461,7 @@ describe('secret-guard branch coverage', () => {
 
       // Immediate second fetch (fresh cache hit)
       const r2 = await fetchTool.handler(
-        { url: 'https://example.com/page?x=1', format: 'markdown', maxChars: 600 },
+        { url: 'https://example.com/page?x=1', format: 'markdown', max_chars: 600 },
         {}
       );
       assert.equal(r2.cached, true);
@@ -470,7 +470,7 @@ describe('secret-guard branch coverage', () => {
       // Wait for TTL expiry -> 304 revalidation
       await new Promise((r) => setTimeout(r, 15));
       const r3 = await fetchTool.handler(
-        { url: 'https://example.com/page?x=1', format: 'markdown', maxChars: 600 },
+        { url: 'https://example.com/page?x=1', format: 'markdown', max_chars: 600 },
         {}
       );
       assert.equal(r3.revalidated, true);

@@ -91,20 +91,20 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     assert.equal(listRes.count, 1);
     assert.equal(listRes.connections[0].id, 'orders');
 
-    const testRes = /** @type {any} */ (await callTool('db_test_connection', { connectionId: 'orders' }));
+    const testRes = /** @type {any} */ (await callTool('db_test_connection', { connection_id: 'orders' }));
     assert.equal(testRes.ok, true);
 
-    const schemasRes = /** @type {any} */ (await callTool('db_list_schemas', { connectionId: 'orders' }));
+    const schemasRes = /** @type {any} */ (await callTool('db_list_schemas', { connection_id: 'orders' }));
     assert.equal(schemasRes.objects[0].name, 'orders');
 
     const descRes = /** @type {any} */ (
-      await callTool('db_describe_table', { connectionId: 'orders', table: 'orders' })
+      await callTool('db_describe_table', { connection_id: 'orders', table: 'orders' })
     );
     assert.equal(descRes.columns.length, 4);
 
     const qRes = /** @type {any} */ (
       await callTool('db_query', {
-        connectionId: 'orders',
+        connection_id: 'orders',
         sql: 'SELECT customer, total, card_last4 FROM orders ORDER BY id',
       })
     );
@@ -113,7 +113,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
     const expRes = /** @type {any} */ (
       await callTool('db_explain', {
-        connectionId: 'orders',
+        connection_id: 'orders',
         sql: 'SELECT * FROM orders WHERE id = ?',
         params: [1],
       })
@@ -141,7 +141,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     try {
       // Destructive DDL -> grantable: false and denied
       await assert.rejects(
-        () => callTool('db_execute', { connectionId: 'orders', sql: 'DROP TABLE orders' }),
+        () => callTool('db_execute', { connection_id: 'orders', sql: 'DROP TABLE orders' }),
         /Operator denied db_execute: No DDL/
       );
       assert.equal(captured[0].grantable, false);
@@ -150,7 +150,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       // Regular INSERT -> grantable: true and approved
       const ins = /** @type {any} */ (
         await callTool('db_execute', {
-          connectionId: 'orders',
+          connection_id: 'orders',
           sql: 'INSERT INTO orders (customer, total, card_last4) VALUES (?, ?, ?)',
           params: ['Gamma', 50, '9999'],
         })
@@ -165,7 +165,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
   it('exports query results to a Local Folder mount in CSV and JSON', async () => {
     const csvRes = /** @type {any} */ (
       await callTool('db_export', {
-        connectionId: 'orders',
+        connection_id: 'orders',
         sql: 'SELECT customer, total, card_last4 FROM orders ORDER BY id',
         format: 'csv',
         mount: 'out',
@@ -180,7 +180,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
     const jsonRes = /** @type {any} */ (
       await callTool('db_export', {
-        connectionId: 'orders',
+        connection_id: 'orders',
         sql: 'SELECT customer, total FROM orders ORDER BY id',
         format: 'json',
         mount: 'out',
@@ -204,7 +204,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     approvalQueue.on('requested', onReq);
     try {
       await assert.rejects(
-        () => callTool('db_execute', { connectionId: 'orders', sql: longSql }),
+        () => callTool('db_execute', { connection_id: 'orders', sql: longSql }),
         /Read-Only mode while awaiting approval/i
       );
       assert.equal(captured.length, 1);
@@ -220,7 +220,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
     await assert.rejects(
       () =>
         callTool('db_export', {
-          connectionId: 'orders',
+          connection_id: 'orders',
           sql: 'SELECT customer FROM orders',
           format: 'csv',
           mount: 'out',
@@ -295,7 +295,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           filePath: dbPath,
           enabled: true,
           allowWrites: true,
-          maxRows: 100,
+          max_rows: 100,
           blockedTables: [],
           redactedColumns: [],
         },
@@ -306,7 +306,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           filePath: dbPath,
           enabled: true,
           allowWrites: false,
-          maxRows: 100,
+          max_rows: 100,
           blockedTables: [],
           redactedColumns: [],
         },
@@ -317,7 +317,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           filePath: dbPath,
           enabled: false,
           allowWrites: false,
-          maxRows: 100,
+          max_rows: 100,
           blockedTables: [],
           redactedColumns: [],
         },
@@ -328,7 +328,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           filePath: path.join(tmpDir, 'nonexistent-dir', 'supersecret123', 'bad.db'),
           enabled: true,
           allowWrites: false,
-          maxRows: 100,
+          max_rows: 100,
           blockedTables: [],
           redactedColumns: [],
         },
@@ -385,13 +385,13 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       // Missing and disabled connection errors
       await assert.rejects(
         () =>
-          /** @type {any} */ (byName.get('db_list_schemas')).handler({ connectionId: 'nope' }, { isLocalhost: true }),
+          /** @type {any} */ (byName.get('db_list_schemas')).handler({ connection_id: 'nope' }, { isLocalhost: true }),
         /not found/i
       );
       await assert.rejects(
         () =>
           /** @type {any} */ (byName.get('db_list_schemas')).handler(
-            { connectionId: 'disabled' },
+            { connection_id: 'disabled' },
             { isLocalhost: true }
           ),
         /currently disabled/i
@@ -401,7 +401,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           /** @type {any} */ (byName.get('db_test_connection')).handler(
-            { connectionId: 'broken' },
+            { connection_id: 'broken' },
             { isLocalhost: true }
           ),
         /Connection test failed for "broken"/i
@@ -412,19 +412,19 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
       // Describe table with explicit schema, query with params & maxRows, explain with params
       const desc = await /** @type {any} */ (byName.get('db_describe_table')).handler(
-        { connectionId: 'main', table: 'items', schema: 'main' },
+        { connection_id: 'main', table: 'items', schema: 'main' },
         { isLocalhost: true }
       );
       assert.ok(desc.columns.length >= 3);
 
       const q = await /** @type {any} */ (byName.get('db_query')).handler(
-        { connectionId: 'main', sql: 'SELECT id, title FROM items WHERE title = ?', params: ['plain'], maxRows: 5 },
+        { connection_id: 'main', sql: 'SELECT id, title FROM items WHERE title = ?', params: ['plain'], max_rows: 5 },
         { isLocalhost: true }
       );
       assert.equal(q.rowCount, 1);
 
       const exp = await /** @type {any} */ (byName.get('db_explain')).handler(
-        { connectionId: 'main', sql: 'SELECT * FROM items WHERE id = ?', params: [1] },
+        { connection_id: 'main', sql: 'SELECT * FROM items WHERE id = ?', params: [1] },
         { isLocalhost: true }
       );
       assert.ok(exp.plan);
@@ -438,32 +438,32 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       // Global Read-Only
       setReadOnly(true);
       await assert.rejects(
-        () => execTool.handler({ connectionId: 'main', sql: 'DELETE FROM items' }, localCtx),
+        () => execTool.handler({ connection_id: 'main', sql: 'DELETE FROM items' }, localCtx),
         /Read-Only/i
       );
       setReadOnly(false);
 
       // Connection read-only
       await assert.rejects(
-        () => execTool.handler({ connectionId: 'ro', sql: 'DELETE FROM items' }, localCtx),
+        () => execTool.handler({ connection_id: 'ro', sql: 'DELETE FROM items' }, localCtx),
         /read-only/i
       );
 
       // Multi-statement
       await assert.rejects(
-        () => execTool.handler({ connectionId: 'main', sql: 'DELETE FROM items; DROP TABLE items;' }, localCtx),
+        () => execTool.handler({ connection_id: 'main', sql: 'DELETE FROM items; DROP TABLE items;' }, localCtx),
         /Multi-statement/i
       );
 
       // Empty/comment-only SQL
       await assert.rejects(
-        () => execTool.handler({ connectionId: 'main', sql: '-- just comment' }, localCtx),
+        () => execTool.handler({ connection_id: 'main', sql: '-- just comment' }, localCtx),
         /empty/i
       );
 
       // Missing approval queue
       await assert.rejects(
-        () => execTool.handler({ connectionId: 'main', sql: "INSERT INTO items (title) VALUES ('x')" }, localCtx),
+        () => execTool.handler({ connection_id: 'main', sql: "INSERT INTO items (title) VALUES ('x')" }, localCtx),
         /approval queue is unavailable/i
       );
 
@@ -471,7 +471,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           execTool.handler(
-            { connectionId: 'main', sql: 'DROP TABLE items' },
+            { connection_id: 'main', sql: 'DROP TABLE items' },
             { isLocalhost: true, requestApproval: async () => ({ approved: false, reason: 'too risky' }) }
           ),
         /too risky/
@@ -479,7 +479,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           execTool.handler(
-            { connectionId: 'main', sql: "INSERT INTO items (title) VALUES ('x')" },
+            { connection_id: 'main', sql: "INSERT INTO items (title) VALUES ('x')" },
             { isLocalhost: true, requestApproval: async () => ({ approved: false }) }
           ),
         /Operator denied db_execute$/
@@ -489,7 +489,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           execTool.handler(
-            { connectionId: 'main', sql: "INSERT INTO items (title) VALUES ('x')" },
+            { connection_id: 'main', sql: "INSERT INTO items (title) VALUES ('x')" },
             {
               isLocalhost: true,
               requestApproval: async () => {
@@ -506,7 +506,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           execTool.handler(
-            { connectionId: 'main', sql: "INSERT INTO items (title) VALUES ('x')" },
+            { connection_id: 'main', sql: "INSERT INTO items (title) VALUES ('x')" },
             {
               isLocalhost: true,
               requestApproval: async () => {
@@ -521,7 +521,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
       // Approved write succeeds with params
       const res = await execTool.handler(
-        { connectionId: 'main', sql: 'INSERT INTO items (title, note) VALUES (?, ?)', params: ['added', 'ok'] },
+        { connection_id: 'main', sql: 'INSERT INTO items (title, note) VALUES (?, ?)', params: ['added', 'ok'] },
         { isLocalhost: true, requestApproval: async () => ({ approved: true }) }
       );
       assert.equal(res.connectionId, 'main');
@@ -533,7 +533,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           /** @type {any} */ (hReadOnly.byName.get('db_export')).handler(
-            { connectionId: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'a.csv' },
+            { connection_id: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'a.csv' },
             localCtx
           ),
         /Read-Only/i
@@ -543,7 +543,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           /** @type {any} */ (hNoMounts.byName.get('db_export')).handler(
-            { connectionId: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'a.csv' },
+            { connection_id: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'a.csv' },
             localCtx
           ),
         /mounts are unavailable/i
@@ -553,7 +553,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           /** @type {any} */ (hRoMount.byName.get('db_export')).handler(
-            { connectionId: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'a.csv' },
+            { connection_id: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'a.csv' },
             localCtx
           ),
         /is read-only/i
@@ -565,7 +565,10 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       // Non-read-only SQL rejected
       await assert.rejects(
         () =>
-          exportTool.handler({ connectionId: 'main', sql: 'DELETE FROM items', mount: 'out', path: 'a.csv' }, localCtx),
+          exportTool.handler(
+            { connection_id: 'main', sql: 'DELETE FROM items', mount: 'out', path: 'a.csv' },
+            localCtx
+          ),
         /SELECT|read-only/i
       );
 
@@ -573,7 +576,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           exportTool.handler(
-            { connectionId: 'main', sql: 'SELECT * FROM items', mount: 'out', path: '.env' },
+            { connection_id: 'main', sql: 'SELECT * FROM items', mount: 'out', path: '.env' },
             localCtx
           ),
         /SecretGuard/i
@@ -584,7 +587,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       await assert.rejects(
         () =>
           exportTool.handler(
-            { connectionId: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'exists.csv' },
+            { connection_id: 'main', sql: 'SELECT * FROM items', mount: 'out', path: 'exists.csv' },
             localCtx
           ),
         /already exists/i
@@ -593,12 +596,12 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       // CSV export with null, commas, quotes, newlines and overwrite: true
       const csvRes = await exportTool.handler(
         {
-          connectionId: 'main',
+          connection_id: 'main',
           sql: 'SELECT id, title, note FROM items ORDER BY id',
           mount: 'out',
           path: 'exists.csv',
           format: 'csv',
-          maxRows: 10,
+          max_rows: 10,
           overwrite: true,
         },
         localCtx
@@ -611,7 +614,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       // JSON export with params
       const jsonRes = await exportTool.handler(
         {
-          connectionId: 'main',
+          connection_id: 'main',
           sql: 'SELECT id, title FROM items WHERE title = ?',
           params: ['plain'],
           mount: 'out',
@@ -656,20 +659,20 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
         // Warm schema and table caches
         const s1 = /** @type {any} */ (
-          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+          await svc.callTool('db_list_schemas', { connection_id: 'cache-db' }, { scopes: ['db:read'] })
         );
         assert.equal(s1.cached, false);
         assert.ok(s1.objects.some((/** @type {any} */ o) => o.name === 'secret_audit'));
 
         const s2 = /** @type {any} */ (
-          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+          await svc.callTool('db_list_schemas', { connection_id: 'cache-db' }, { scopes: ['db:read'] })
         );
         assert.equal(s2.cached, true);
 
         const d1 = /** @type {any} */ (
           await svc.callTool(
             'db_describe_table',
-            { connectionId: 'cache-db', table: 'secret_audit' },
+            { connection_id: 'cache-db', table: 'secret_audit' },
             { scopes: ['db:read'] }
           )
         );
@@ -682,7 +685,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           blockedTables: ['secret_audit'],
         });
         const s3 = /** @type {any} */ (
-          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+          await svc.callTool('db_list_schemas', { connection_id: 'cache-db' }, { scopes: ['db:read'] })
         );
         assert.equal(s3.cached, false);
         assert.ok(!s3.objects.some((/** @type {any} */ o) => o.name === 'secret_audit'));
@@ -691,7 +694,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           () =>
             svc.callTool(
               'db_describe_table',
-              { connectionId: 'cache-db', table: 'secret_audit' },
+              { connection_id: 'cache-db', table: 'secret_audit' },
               { scopes: ['db:read'] }
             ),
           /blockedTables/i
@@ -699,12 +702,12 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
 
         // resetPool invalidates cache even for SQLite
         const s4 = /** @type {any} */ (
-          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+          await svc.callTool('db_list_schemas', { connection_id: 'cache-db' }, { scopes: ['db:read'] })
         );
         assert.equal(s4.cached, true);
         await svc.resetPool('cache-db');
         const s5 = /** @type {any} */ (
-          await svc.callTool('db_list_schemas', { connectionId: 'cache-db' }, { scopes: ['db:read'] })
+          await svc.callTool('db_list_schemas', { connection_id: 'cache-db' }, { scopes: ['db:read'] })
         );
         assert.equal(s5.cached, false);
 
@@ -747,7 +750,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
         assert.equal(directTools.length, 18);
         const directMap = new Map(directTools.map((t) => [t.name, t]));
         const filtered = await /** @type {any} */ (directMap.get('db_list_schemas')).handler(
-          { connectionId: 'c1' },
+          { connection_id: 'c1' },
           { isLocalhost: true }
         );
         assert.equal(filtered.cached, true);
@@ -758,7 +761,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
         await assert.rejects(
           () =>
             /** @type {any} */ (directMap.get('db_describe_table')).handler(
-              { connectionId: 'c1', table: 'newly_blocked' },
+              { connection_id: 'c1', table: 'newly_blocked' },
               { isLocalhost: true }
             ),
           /blockedTables/i
@@ -783,7 +786,7 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
           () =>
             svc.callTool(
               'db_execute',
-              { connectionId: 'ip-db', sql: "INSERT INTO pub_items (val) VALUES ('x')" },
+              { connection_id: 'ip-db', sql: "INSERT INTO pub_items (val) VALUES ('x')" },
               { scopes: ['db:read', 'db:write'] },
               { clientIp: '198.51.100.7' }
             ),
@@ -841,14 +844,14 @@ describe('LocalDbService MCP tools, ApprovalQueue previews, export & dashboard v
       const approveCtx = { isLocalhost: true, requestApproval: async () => ({ approved: true }) };
       try {
         await assert.rejects(
-          () => execTool.handler({ connectionId: 'pg-lockout', sql: "INSERT INTO t VALUES ('a')" }, approveCtx),
+          () => execTool.handler({ connection_id: 'pg-lockout', sql: "INSERT INTO t VALUES ('a')" }, approveCtx),
           /password authentication failed/
         );
         assert.equal(connectAttempts, 1);
 
         // Second attempt must be short-circuited by cooldown without touching driver
         await assert.rejects(
-          () => execTool.handler({ connectionId: 'pg-lockout', sql: "INSERT INTO t VALUES ('b')" }, approveCtx),
+          () => execTool.handler({ connection_id: 'pg-lockout', sql: "INSERT INTO t VALUES ('b')" }, approveCtx),
           /paused for .* after a rejected credential/i
         );
         assert.equal(connectAttempts, 1);

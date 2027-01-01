@@ -148,12 +148,12 @@ test('Phase 9: automation authoring MCP tools validate, create, update, configur
   const whRes = /** @type {any} */ (
     await byName
       .get('automation_webhook_configure')
-      ?.handler({ workflowId: 'daily-check', enabled: true }, { isLocalhost: true })
+      ?.handler({ workflow_id: 'daily-check', enabled: true }, { isLocalhost: true })
   );
   assert.equal(whRes.structuredContent.webhook.enabled, true);
 
   const delRes = /** @type {any} */ (
-    await byName.get('automation_workflow_delete')?.handler({ workflowId: 'daily-check' }, { isLocalhost: true })
+    await byName.get('automation_workflow_delete')?.handler({ workflow_id: 'daily-check' }, { isLocalhost: true })
   );
   assert.equal(delRes.structuredContent.deleted, true);
 });

@@ -141,21 +141,21 @@ export function createWebTools(options = {}) {
       zodSchema: z.object({
         url: z.string().min(1),
         format: z.enum(['markdown', 'text', 'raw']).optional(),
-        maxChars: z.number().int().min(500).max(64_000).optional(),
+        max_chars: z.number().int().min(500).max(64_000).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string' },
           format: { type: 'string', enum: ['markdown', 'text', 'raw'] },
-          maxChars: { type: 'number' },
+          max_chars: { type: 'number' },
         },
         required: ['url'],
       },
       handler: async (args, ctx) => {
         const rawUrl = String(args.url || '').trim();
         const format = args.format === 'text' || args.format === 'raw' ? args.format : 'markdown';
-        const maxChars = Math.min(64_000, Math.max(500, Number(args.maxChars) || 16_000));
+        const maxChars = Math.min(64_000, Math.max(500, Number(args.max_chars) || 16_000));
         let safeUrlKey = rawUrl.replace(/([?#]).*$/, '');
         try {
           const parsedUrl = new URL(rawUrl);

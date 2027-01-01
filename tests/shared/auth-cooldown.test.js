@@ -140,7 +140,7 @@ describe('Phase 2 — Failed-Auth Cooldown / Account-Lockout Guard', () => {
     const res1 = /** @type {any} */ (
       await svc.callTool(
         'connection_call_api',
-        { connectionId: 'demo-api', method: 'GET', path: '/me' },
+        { connection_id: 'demo-api', method: 'GET', path: '/me' },
         { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
       )
     );
@@ -152,7 +152,7 @@ describe('Phase 2 — Failed-Auth Cooldown / Account-Lockout Guard', () => {
       () =>
         svc.callTool(
           'connection_call_api',
-          { connectionId: 'demo-api', method: 'GET', path: '/me' },
+          { connection_id: 'demo-api', method: 'GET', path: '/me' },
           { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
         ),
       /paused for 15m after a rejected credential/i
@@ -164,7 +164,7 @@ describe('Phase 2 — Failed-Auth Cooldown / Account-Lockout Guard', () => {
     const res2 = /** @type {any} */ (
       await svc.callTool(
         'connection_call_api',
-        { connectionId: 'demo-api', method: 'GET', path: '/me' },
+        { connection_id: 'demo-api', method: 'GET', path: '/me' },
         { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
       )
     );

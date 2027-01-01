@@ -594,7 +594,8 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
     // lmcp_decide_approval branches
     assert.equal((await callOperatorTool(gw, 'lmcp_decide_approval', {})).isError, true);
     assert.equal(
-      (await callOperatorTool(gw, 'lmcp_decide_approval', { id: 'a1', approved: true, grantDurationMs: 1000 })).isError,
+      (await callOperatorTool(gw, 'lmcp_decide_approval', { id: 'a1', approved: true, grant_duration_ms: 1000 }))
+        .isError,
       true
     );
     assert.equal(
@@ -602,8 +603,8 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
         await callOperatorTool(gw, 'lmcp_decide_approval', {
           id: 'a1',
           approved: true,
-          grantDurationMs: 60_000,
-          grantMaxUses: 0,
+          grant_duration_ms: 60_000,
+          grant_max_uses: 0,
         })
       ).isError,
       true
@@ -616,8 +617,8 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
       id: 'a1',
       approved: true,
       reason: 'looks good',
-      grantDurationMs: 120_000,
-      grantMaxUses: 5,
+      grant_duration_ms: 120_000,
+      grant_max_uses: 5,
     });
     assert.equal(decideOk.isError, false);
     assert.equal(decideOk.structuredContent.approved, true);
@@ -639,16 +640,18 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
     assert.equal((await callOperatorTool(gwNoRev, 'lmcp_revoke_approval_grant', { all: true })).isError, true);
     assert.equal((await callOperatorTool(gwNoRev, 'lmcp_revoke_approval_grant', { id: 'g1' })).isError, true);
 
-    // lmcp_update_settings branches (empty + nested services + top-level service)
+    // lmcp_update_settings branches (empty + nested services via settings_patch + top-level service)
     assert.equal((await callOperatorTool(gw, 'lmcp_update_settings', {})).isError, true);
     const updOk = await callOperatorTool(gw, 'lmcp_update_settings', {
-      services: {
-        folder: { readOnly: true, disabledTools: ['write_file'], ignoredKey: 123 },
+      settings_patch: {
+        services: {
+          folder: { readOnly: true, disabledTools: ['write_file'], ignoredKey: 123 },
+        },
       },
       service: 'download',
-      serviceReadOnly: true,
-      disabledTools: ['download_add'],
-      enableOpenApi: false,
+      service_read_only: true,
+      disabled_tools: ['download_add'],
+      enable_open_api: false,
     });
     assert.equal(updOk.isError, false);
     assert.equal(receivedPatches.length, 1);

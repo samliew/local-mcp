@@ -22,9 +22,9 @@ describe('local-terminal Wave 4 tool (terminal_signal)', () => {
     });
 
     for (const sig of ['SIGINT', 'EOF', 'SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGTSTP', 'SIGCONT']) {
-      assert.equal(tool.zodSchema?.safeParse({ sessionId: 's1', signal: sig }).success, true);
+      assert.equal(tool.zodSchema?.safeParse({ session_id: 's1', signal: sig }).success, true);
     }
-    assert.equal(tool.zodSchema?.safeParse({ sessionId: 's1', signal: 'SIGUSR1' }).success, false);
+    assert.equal(tool.zodSchema?.safeParse({ session_id: 's1', signal: 'SIGUSR1' }).success, false);
 
     /** @type {Array<{ tool: string, args: unknown }>} */
     const approvals = [];
@@ -43,7 +43,7 @@ describe('local-terminal Wave 4 tool (terminal_signal)', () => {
       },
     };
 
-    const res = /** @type {any} */ (await tool.handler({ sessionId: 's1', signal: 'EOF' }, ctx));
+    const res = /** @type {any} */ (await tool.handler({ session_id: 's1', signal: 'EOF' }, ctx));
     assert.deepEqual(res, { ok: true, sessionId: 's1', signal: 'EOF', signaled: true });
     assert.equal(approvals.length, 1);
     assert.equal(approvals[0].tool, 'terminal_signal');
@@ -96,7 +96,7 @@ describe('local-terminal Wave 4 tool (terminal_signal)', () => {
       },
     };
 
-    await assert.rejects(() => tool.handler({ sessionId: 's1', signal: 'SIGTERM' }, ctx), /Read-Only Mode/i);
+    await assert.rejects(() => tool.handler({ session_id: 's1', signal: 'SIGTERM' }, ctx), /Read-Only Mode/i);
     assert.equal(called, false);
   });
 
@@ -110,7 +110,7 @@ describe('local-terminal Wave 4 tool (terminal_signal)', () => {
     await assert.rejects(
       () =>
         presetTool.handler(
-          { presetId: 'p1', cwd: dir },
+          { preset_id: 'p1', cwd: dir },
           {
             getSecurity: () => ({ readOnly: ro }),
             requireApproval: async () => {

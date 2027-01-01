@@ -151,9 +151,9 @@ describe('local-browser state-recipe-tools and visual-diff wiring', () => {
     const diffRes = await proxy._executeLocalUtilityTool(
       'browser_screenshot_diff',
       {
-        beforeBase64: red.toString('base64'),
-        afterBase64: blue.toString('base64'),
-        outputDiffPng: true,
+        before_base64: red.toString('base64'),
+        after_base64: blue.toString('base64'),
+        output_diff_png: true,
       },
       { isLocalhost: true, forceReadOnly: true, clientIp: '127.0.0.1' }
     );

@@ -1,0 +1,46 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "env": {
+    "es2024": true,
+    "node": true
+  },
+  "ignorePatterns": [
+    ".local-mcp-dev/**",
+    "node_modules/**",
+    "coverage/**",
+    "dist/**",
+    "src/shared/dist/**",
+    "src/shared/css/dist/**",
+    "src/shared/client/**",
+    "src/**/mcp-app/*.html"
+  ],
+  "categories": {
+    "correctness": "error",
+    "perf": "error",
+    "suspicious": "error"
+  },
+  "rules": {
+    "oxc/no-accumulating-spread": "error",
+    "eslint/no-underscore-dangle": "off",
+    "eslint/no-await-in-loop": "off",
+    "eslint/preserve-caught-error": "off",
+    "eslint/no-control-regex": "off",
+    "eslint/no-shadow": "off",
+    "eslint/no-unmodified-loop-condition": "off",
+    "eslint/no-new": "off",
+    "eslint/no-unneeded-ternary": "off",
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/no-array-sort": "off",
+    "unicorn/prefer-set-has": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/prefer-add-event-listener": "off",
+    "unicorn/no-array-reverse": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/require-post-message-target-origin": "off",
+    "unicorn/prefer-string-starts-ends-with": "off",
+    "unicorn/no-useless-length-check": "off",
+    "oxc/no-map-spread": "off",
+    "typescript/no-extraneous-class": "off"
+  }
+}

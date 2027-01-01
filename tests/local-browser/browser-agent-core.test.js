@@ -138,7 +138,7 @@ describe('BrowserTaskAgent (core)', () => {
 
       const result = await agent.runTask({
         args: {
-          startUrl: 'https://billing.example.com/login',
+          start_url: 'https://billing.example.com/login',
           task: 'Login with username {{username}} and password {{password}}, then download the latest invoice from the payments page.',
           secrets: { username: 'ABC_USER', password: 'SuperSecretPassword123!' },
         },
@@ -597,7 +597,7 @@ describe('BrowserTaskAgent (core)', () => {
 
       const res = await agent.runTask({
         args: {
-          startUrl: 'https://shop.example.com/pay',
+          start_url: 'https://shop.example.com/pay',
           task: 'Verify if the payment total is correct and complete checkout',
         },
         clientIp: '127.0.0.1',

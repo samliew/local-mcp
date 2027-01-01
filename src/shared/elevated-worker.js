@@ -9,6 +9,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { killProcessTree } from './force-stop.js';
 import { createNdjsonParser, writeNdjson } from './ndjson-ipc.js';
+import { getDefaultDataDir } from './runtime-info.js';
 import { buildScrubbedEnv } from './preset-runner.js';
 import { ALL_WORKER_CAPABILITIES, readWorkerPolicy } from './startup-installer.js';
 
@@ -1223,7 +1224,7 @@ export async function createElevatedWorkerRuntime(options) {
         }
         const canonicalBin = await realpath(filePath);
         const allowedDirsRaw = [
-          process.env.LOCAL_MCP_DATA_DIR ? path.join(process.env.LOCAL_MCP_DATA_DIR, 'meshcentral') : '',
+          path.join(getDefaultDataDir(), 'meshcentral'),
           path.join(os.homedir(), '.local-mcp', 'meshcentral'),
           process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'Mesh Agent') : '',
           process.env['ProgramFiles(x86)'] ? path.join(process.env['ProgramFiles(x86)'], 'Mesh Agent') : '',
@@ -1391,7 +1392,7 @@ export async function createElevatedWorkerRuntime(options) {
 export async function runElevatedWorkerCli(argv = process.argv.slice(2)) {
   const scheduledTaskMode = argv.includes('--scheduled-task');
   const bsIdx = argv.indexOf('--bootstrap');
-  const defaultBootstrapPath = path.join(os.homedir(), '.local-mcp', 'runtime', 'elevated-bootstrap.json');
+  const defaultBootstrapPath = path.join(getDefaultDataDir(), 'runtime', 'elevated-bootstrap.json');
   const bootstrapPath = !scheduledTaskMode && bsIdx !== -1 && argv[bsIdx + 1] ? argv[bsIdx + 1] : defaultBootstrapPath;
 
   await createElevatedWorkerRuntime({

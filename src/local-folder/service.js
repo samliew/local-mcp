@@ -411,14 +411,14 @@ export class LocalFolderService extends McpServiceBase {
       zodSchema: z.object({
         mount: z.string().optional(),
         path: z.string().min(1),
-        maxBytes: z.number().int().min(256).max(65536).optional(),
+        max_bytes: z.number().int().min(256).max(65536).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
           mount: { type: 'string' },
           path: { type: 'string' },
-          maxBytes: { type: 'integer', minimum: 256, maximum: 65536 },
+          max_bytes: { type: 'integer', minimum: 256, maximum: 65536 },
         },
         required: ['path'],
         additionalProperties: false,
@@ -438,7 +438,7 @@ export class LocalFolderService extends McpServiceBase {
         if (!info.isFile()) {
           throw new Error(`Path is not a file: ${relPath}`);
         }
-        const maxBytes = Math.min(65536, Math.max(256, Number(args?.maxBytes ?? 16384)));
+        const maxBytes = Math.min(65536, Math.max(256, Number(args?.max_bytes ?? 16384)));
         const toRead = Math.min(info.size, maxBytes);
         const fh = await open(absPath, fsConstants.O_RDONLY | O_NOFOLLOW);
         try {

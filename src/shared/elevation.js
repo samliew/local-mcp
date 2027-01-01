@@ -2,8 +2,8 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, unlink } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from './runtime-info.js';
 
 const SERVICE_NAME_RE = /^[A-Za-z0-9 _.-]{1,64}$/;
 const CONTROL_CHAR_RE = /[\r\n\0]/;
@@ -641,7 +641,7 @@ export async function runElevated(spec, opts = {}) {
       };
     }
 
-    const tmpDir = opts.tmpDir || path.join(os.homedir(), '.local-mcp', 'tmp');
+    const tmpDir = opts.tmpDir || path.join(getDefaultDataDir(), 'tmp');
     await mkdir(tmpDir, { recursive: true, mode: 0o700 });
     const statusFile = path.join(tmpDir, `elev-${randomBytes(12).toString('hex')}.json`);
     const statusFileLit = escapePowerShellSingleQuoted(statusFile);
@@ -1073,7 +1073,7 @@ export async function spawnElevatedDetached(spec, opts = {}) {
   }
 
   // Fallback when koffi is unavailable: hidden PowerShell Start-Process -Verb RunAs -PassThru (no -Wait)
-  const tmpDir = opts.tmpDir || path.join(os.homedir(), '.local-mcp', 'tmp');
+  const tmpDir = opts.tmpDir || path.join(getDefaultDataDir(), 'tmp');
   await mkdir(tmpDir, { recursive: true, mode: 0o700 });
   const statusFile = path.join(tmpDir, `elev-det-${randomBytes(12).toString('hex')}.json`);
   const statusFileLit = escapePowerShellSingleQuoted(statusFile);

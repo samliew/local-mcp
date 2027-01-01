@@ -1,5 +1,6 @@
 // @ts-check
 import crypto from 'node:crypto';
+import { classifyPolicyError } from './approval-guard.js';
 import { formatAuditArgs } from './audit-log.js';
 import { PayloadTooLargeError, readBoundedBody, sendJson } from './http-utils.js';
 import { generateOpenApiSpec } from './openapi-generator.js';
@@ -217,13 +218,19 @@ export class RestRouter {
         'paused',
         'Server is paused by operator.'
       );
-      sendJson(res, 503, { error: 'Server is paused by operator.' });
+      sendJson(res, 503, {
+        error: 'Server is paused by operator.',
+        remediation_hint: 'Resume the server from the local-mcp dashboard (127.0.0.1:8933) or CLI.',
+      });
       return;
     }
 
     const status = plugin.getStatus();
     if (!status.enabled || status.state === 'stopped' || status.state === 'paused') {
-      sendJson(res, 503, { error: `Service "${serviceId}" is currently ${status.state}.` });
+      sendJson(res, 503, {
+        error: `Service "${serviceId}" is currently ${status.state}.`,
+        remediation_hint: `Start or enable "${serviceId}" in the local-mcp dashboard.`,
+      });
       return;
     }
 
@@ -297,7 +304,11 @@ export class RestRouter {
         'policy_blocked',
         'Tool excluded by Keyring toolProfile or allowedTools'
       );
-      sendJson(res, 403, { error: `Tool "${toolName}" is not permitted by your API key profile.` });
+      sendJson(res, 403, {
+        error: `Tool "${toolName}" is not permitted by your API key profile.`,
+        code: 'TOOL_PROFILE_DENIED',
+        remediation_hint: 'Update the API key toolProfile in the Master Keyring to permit this tool.',
+      });
       return;
     }
 
@@ -329,14 +340,21 @@ export class RestRouter {
       const rpcErr = /** @type {{ code?: number, message?: string }} */ (reply.error);
       const msg = String(rpcErr.message ?? 'Tool execution failed');
       const { statusCode, outcome } = classifyToolError(msg, rpcErr.code);
+      const classified = classifyPolicyError({ message: msg, code: rpcErr.code });
       this._recordRestAudit(req, pathname, toolName, toolArgs, statusCode, durationMs, outcome, msg);
-      sendJson(res, statusCode, { ok: false, tool: toolName, error: msg });
+      sendJson(res, statusCode, {
+        ok: false,
+        tool: toolName,
+        error: msg,
+        ...(classified.remediationHint ? { remediation_hint: classified.remediationHint } : {}),
+      });
       return;
     }
 
-    const result = /** @type {{ isError?: boolean, content?: Array<{ type?: string, text?: string }> } | undefined} */ (
-      reply.result
-    );
+    const result =
+      /** @type {{ isError?: boolean, content?: Array<{ type?: string, text?: string }>, structuredContent?: { remediation_hint?: string } } | undefined} */ (
+        reply.result
+      );
     if (result?.isError) {
       const firstText = Array.isArray(result.content)
         ? result.content
@@ -345,8 +363,16 @@ export class RestRouter {
             .join('\n')
         : 'Tool execution failed';
       const { statusCode, outcome } = classifyToolError(firstText);
+      const remediationHint =
+        result.structuredContent?.remediation_hint ?? classifyPolicyError(firstText).remediationHint;
       this._recordRestAudit(req, pathname, toolName, toolArgs, statusCode, durationMs, outcome, firstText);
-      sendJson(res, statusCode, { ok: false, tool: toolName, error: firstText, result });
+      sendJson(res, statusCode, {
+        ok: false,
+        tool: toolName,
+        error: firstText,
+        ...(remediationHint ? { remediation_hint: remediationHint } : {}),
+        result,
+      });
       return;
     }
 

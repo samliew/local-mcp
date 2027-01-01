@@ -111,7 +111,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const res = /** @type {Record<string, any>} */ (
       await svc.callTool(
         'desktop_run_task',
-        { goal: 'Open search and enter query', maxSteps: 5, stepDelayMs: 100 },
+        { goal: 'Open search and enter query', max_steps: 5, step_delay_ms: 100 },
         { scopes: ['desktop:read', 'desktop:write'] }
       )
     );
@@ -181,7 +181,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const revoked = /** @type {Record<string, any>} */ (
       await svcRevoke.callTool(
         'desktop_run_task',
-        { goal: 'test revoke', maxSteps: 5, stepDelayMs: 100 },
+        { goal: 'test revoke', max_steps: 5, step_delay_ms: 100 },
         { scopes: ['desktop:write'] }
       )
     );
@@ -261,7 +261,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const res = /** @type {Record<string, any>} */ (
       await svc.callTool(
         'desktop_run_task',
-        { goal: longGoal, screen: 'display-2', maxSteps: 7, stepDelayMs: 100 },
+        { goal: longGoal, screen: 'display-2', max_steps: 7, step_delay_ms: 100 },
         { scopes: ['desktop:read', 'desktop:write'] }
       )
     );
@@ -349,7 +349,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const res = /** @type {Record<string, any>} */ (
       await svc.callTool(
         'desktop_run_task',
-        { goal: 'test esc ordering', maxSteps: 5, stepDelayMs: 100 },
+        { goal: 'test esc ordering', max_steps: 5, step_delay_ms: 100 },
         { scopes: ['desktop:write'] }
       )
     );
@@ -401,7 +401,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const res = /** @type {Record<string, any>} */ (
       await svc.callTool(
         'desktop_run_task',
-        { goal: 'disallowed actions', maxSteps: 8, stepDelayMs: 100 },
+        { goal: 'disallowed actions', max_steps: 8, step_delay_ms: 100 },
         { scopes: ['desktop:write'] }
       )
     );
@@ -444,7 +444,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const rlRes = /** @type {Record<string, any>} */ (
       await svcRl.callTool(
         'desktop_run_task',
-        { goal: 'rate limit halt', maxSteps: 5, stepDelayMs: 100 },
+        { goal: 'rate limit halt', max_steps: 5, step_delay_ms: 100 },
         { scopes: ['desktop:write'] }
       )
     );
@@ -483,7 +483,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const elevRes = /** @type {Record<string, any>} */ (
       await svcElev.callTool(
         'desktop_run_task',
-        { goal: 'upward elevation', maxSteps: 3, stepDelayMs: 100 },
+        { goal: 'upward elevation', max_steps: 3, step_delay_ms: 100 },
         { scopes: ['desktop:write'] }
       )
     );
@@ -528,7 +528,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
       const disRes = /** @type {Record<string, any>} */ (
         await svcDis.callTool(
           'desktop_run_task',
-          { goal: 'disable mid-loop', maxSteps: 3, stepDelayMs: 100 },
+          { goal: 'disable mid-loop', max_steps: 3, step_delay_ms: 100 },
           { scopes: ['desktop:write'] }
         )
       );
@@ -572,7 +572,7 @@ describe('LocalDesktopService desktop_run_task vision-action loop (Phase 6)', ()
     const res = /** @type {Record<string, any>} */ (
       await svc.callTool(
         'desktop_run_task',
-        { goal: 'deadline test', maxSteps: 5, stepDelayMs: 100 },
+        { goal: 'deadline test', max_steps: 5, step_delay_ms: 100 },
         { scopes: ['desktop:write'] }
       )
     );

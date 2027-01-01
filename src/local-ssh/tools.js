@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { runWithConcurrency } from '../shared/mcp-service-base.js';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 
@@ -20,39 +21,39 @@ const sshListHostsSchema = z.object({
 const sshExecSchema = z.object({
   host: z.string().min(1),
   command: z.string().min(1),
-  timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
+  timeout_ms: z.number().int().min(1_000).max(120_000).optional(),
 });
 
 const sshExecBatchSchema = z.object({
   hosts: z.array(z.string().min(1)).min(1).max(10),
   command: z.string().min(1),
   concurrency: z.number().int().min(1).max(5).optional(),
-  timeoutMs: z.number().int().min(1_000).max(120_000).optional(),
+  timeout_ms: z.number().int().min(1_000).max(120_000).optional(),
 });
 
 const sshReadFileSchema = z.object({
   host: z.string().min(1),
-  remotePath: z.string().min(1),
-  maxBytes: z.number().int().min(256).max(262_144).optional(),
+  remote_path: z.string().min(1),
+  max_bytes: z.number().int().min(256).max(262_144).optional(),
 });
 
 const sshListDirSchema = z.object({
   host: z.string().min(1),
-  remotePath: z.string().min(1),
+  remote_path: z.string().min(1),
 });
 
 const sshUploadFileSchema = z.object({
   host: z.string().min(1),
   mount: z.string().min(1),
-  localPath: z.string().min(1),
-  remotePath: z.string().min(1),
+  local_path: z.string().min(1),
+  remote_path: z.string().min(1),
 });
 
 const sshDownloadFileSchema = z.object({
   host: z.string().min(1),
-  remotePath: z.string().min(1),
+  remote_path: z.string().min(1),
   mount: z.string().min(1),
-  localPath: z.string().min(1),
+  local_path: z.string().min(1),
 });
 
 /**
@@ -72,10 +73,7 @@ async function assertNotInsideLocalMcpDataDir(absPath) {
       // Keep resolved path when neither file nor parent exists yet.
     }
   }
-  const blockedDirs = [path.resolve(path.join(os.homedir(), '.local-mcp'))];
-  if (process.env.LOCAL_MCP_DATA_DIR && process.env.LOCAL_MCP_DATA_DIR.trim()) {
-    blockedDirs.push(path.resolve(process.env.LOCAL_MCP_DATA_DIR.trim()));
-  }
+  const blockedDirs = [...new Set([path.resolve(path.join(os.homedir(), '.local-mcp')), getDefaultDataDir()])];
   for (const dir of blockedDirs) {
     let resolvedDir = dir;
     try {
@@ -240,7 +238,7 @@ export function createSshTools(options) {
         await ctx.requireApproval('ssh_exec', { host: host.name, command: args.command });
         const { host: freshHost, cfg: freshCfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'commands');
         const result = await options.getClient().execCommand(freshHost, String(args.command || ''), {
-          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : freshCfg.defaultTimeoutMs,
+          timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : freshCfg.defaultTimeoutMs,
           maxBytes: freshCfg.maxOutputBytes,
           signal: ctx.signal,
         });
@@ -273,7 +271,7 @@ export function createSshTools(options) {
           async ({ host, cfg }, _i, signal) => {
             try {
               const r = await options.getClient().execCommand(host, command, {
-                timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : cfg.defaultTimeoutMs,
+                timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : cfg.defaultTimeoutMs,
                 maxBytes: cfg.maxOutputBytes,
                 signal: signal ?? ctx.signal,
               });
@@ -316,8 +314,8 @@ export function createSshTools(options) {
       inputSchema: zodToToolInputSchema(sshReadFileSchema),
       handler: async (args, ctx) => {
         const { host, cfg } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
-        const result = await options.getClient().sftpReadFile(host, String(args.remotePath || ''), {
-          maxBytes: args.maxBytes !== undefined ? Number(args.maxBytes) : cfg.maxOutputBytes,
+        const result = await options.getClient().sftpReadFile(host, String(args.remote_path || ''), {
+          maxBytes: args.max_bytes !== undefined ? Number(args.max_bytes) : cfg.maxOutputBytes,
           signal: ctx.signal,
         });
         onMetric('sftpRead');
@@ -335,7 +333,7 @@ export function createSshTools(options) {
       inputSchema: zodToToolInputSchema(sshListDirSchema),
       handler: async (args, ctx) => {
         const { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'read');
-        const result = await options.getClient().sftpListDir(host, String(args.remotePath || ''), {
+        const result = await options.getClient().sftpListDir(host, String(args.remote_path || ''), {
           signal: ctx.signal,
         });
         onMetric('sftpRead');
@@ -359,14 +357,14 @@ export function createSshTools(options) {
         }
         const { absPath, mount } = await mounts.resolvePath({
           mount: String(args.mount || ''),
-          path: String(args.localPath || ''),
+          path: String(args.local_path || ''),
         });
         await assertNotInsideLocalMcpDataDir(absPath);
         await ctx.requireApproval('ssh_upload_file', {
           host: host.name,
           mount: mount.name,
-          localPath: args.localPath,
-          remotePath: args.remotePath,
+          localPath: args.local_path,
+          remotePath: args.remote_path,
         });
         const { host: freshHost } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
         const freshMounts = options.getFolderMounts?.();
@@ -375,7 +373,7 @@ export function createSshTools(options) {
         }
         const { absPath: freshAbsPath } = await freshMounts.resolvePath({
           mount: String(args.mount || ''),
-          path: String(args.localPath || ''),
+          path: String(args.local_path || ''),
         });
         await assertNotInsideLocalMcpDataDir(freshAbsPath);
         const fh = await open(freshAbsPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -408,7 +406,7 @@ export function createSshTools(options) {
         } finally {
           await fh.close().catch(() => {});
         }
-        const res = await options.getClient().sftpWriteFile(freshHost, String(args.remotePath || ''), data, {
+        const res = await options.getClient().sftpWriteFile(freshHost, String(args.remote_path || ''), data, {
           signal: ctx.signal,
         });
         onMetric('sftpWrite');
@@ -434,7 +432,7 @@ export function createSshTools(options) {
         }
         const { absPath, mount } = await mounts.resolvePath({
           mount: String(args.mount || ''),
-          path: String(args.localPath || ''),
+          path: String(args.local_path || ''),
         });
         if (mount.readOnly) {
           throw new Error(`Mount "${mount.name}" is read-only.`);
@@ -442,9 +440,9 @@ export function createSshTools(options) {
         await assertNotInsideLocalMcpDataDir(absPath);
         await ctx.requireApproval('ssh_download_file', {
           host: host.name,
-          remotePath: args.remotePath,
+          remotePath: args.remote_path,
           mount: mount.name,
-          localPath: args.localPath,
+          localPath: args.local_path,
         });
         const { host: freshHost } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
         if (options.getFolderReadOnly?.()) {
@@ -456,7 +454,7 @@ export function createSshTools(options) {
         }
         const { absPath: freshAbsPath, mount: freshMount } = await freshMounts.resolvePath({
           mount: String(args.mount || ''),
-          path: String(args.localPath || ''),
+          path: String(args.local_path || ''),
         });
         if (freshMount.readOnly) {
           throw new Error(`Mount "${freshMount.name}" is read-only.`);
@@ -465,12 +463,12 @@ export function createSshTools(options) {
         const client = options.getClient();
         const fetched =
           typeof client.sftpReadBytes === 'function'
-            ? await client.sftpReadBytes(freshHost, String(args.remotePath || ''), {
+            ? await client.sftpReadBytes(freshHost, String(args.remote_path || ''), {
                 maxBytes: MAX_TRANSFER_BYTES,
                 signal: ctx.signal,
               })
             : await client
-                .sftpReadFile(freshHost, String(args.remotePath || ''), {
+                .sftpReadFile(freshHost, String(args.remote_path || ''), {
                   maxBytes: 262_144,
                   signal: ctx.signal,
                 })
@@ -494,7 +492,7 @@ export function createSshTools(options) {
         }
         const { absPath: writeAbsPath, mount: writeMount } = await writeMounts.resolvePath({
           mount: String(args.mount || ''),
-          path: String(args.localPath || ''),
+          path: String(args.local_path || ''),
         });
         if (writeMount.readOnly) {
           throw new Error(`Mount "${writeMount.name}" is read-only.`);
@@ -514,7 +512,7 @@ export function createSshTools(options) {
           host: writeHost.name,
           remotePath: fetched.path,
           mount: writeMount.name,
-          localPath: args.localPath,
+          localPath: args.local_path,
           bytesWritten: fetched.bytesRead,
           truncated: false,
         };
@@ -530,12 +528,12 @@ export function createSshTools(options) {
         type: 'object',
         properties: {
           host: { type: 'string' },
-          remoteHost: { type: 'string', description: 'Target host on the remote side (default: 127.0.0.1).' },
-          remotePort: { type: 'number', description: 'Target port on the remote side (1-65535).' },
-          localPort: { type: 'number', description: 'Local loopback port (0 = ephemeral, default: 0).' },
-          idleTimeoutMs: { type: 'number', description: 'Idle timeout in ms before auto-closing.' },
+          remote_host: { type: 'string', description: 'Target host on the remote side (default: 127.0.0.1).' },
+          remote_port: { type: 'number', description: 'Target port on the remote side (1-65535).' },
+          local_port: { type: 'number', description: 'Local loopback port (0 = ephemeral, default: 0).' },
+          idle_timeout_ms: { type: 'number', description: 'Idle timeout in ms before auto-closing.' },
         },
-        required: ['host', 'remotePort'],
+        required: ['host', 'remote_port'],
       },
       handler: async (args, ctx) => {
         if (options.getReadOnly()) throw new Error('Read-Only Mode is active. ssh_tunnel_open is blocked.');
@@ -543,8 +541,8 @@ export function createSshTools(options) {
         const tm = options.getTunnelManager?.();
         if (!tm) throw new Error('SSH tunnel manager is not configured.');
         const remoteHost =
-          typeof args.remoteHost === 'string' && args.remoteHost.trim() ? args.remoteHost.trim() : '127.0.0.1';
-        const remotePort = Number(args.remotePort);
+          typeof args.remote_host === 'string' && args.remote_host.trim() ? args.remote_host.trim() : '127.0.0.1';
+        const remotePort = Number(args.remote_port);
         if (typeof ctx?.requireApproval !== 'function') {
           throw new Error('Operation "ssh_tunnel_open" requires operator approval, but approval queue is unavailable.');
         }
@@ -552,7 +550,7 @@ export function createSshTools(options) {
           host: host.name,
           remoteHost,
           remotePort,
-          localPort: args.localPort !== undefined ? Number(args.localPort) : 0,
+          localPort: args.local_port !== undefined ? Number(args.local_port) : 0,
         });
         if (options.getReadOnly()) {
           throw new Error('Read-Only Mode became active while awaiting approval. ssh_tunnel_open aborted.');
@@ -563,8 +561,8 @@ export function createSshTools(options) {
           hostName: latestHost.name,
           remoteHost,
           remotePort,
-          localPort: args.localPort !== undefined ? Number(args.localPort) : 0,
-          idleTimeoutMs: args.idleTimeoutMs !== undefined ? Number(args.idleTimeoutMs) : undefined,
+          localPort: args.local_port !== undefined ? Number(args.local_port) : 0,
+          idleTimeoutMs: args.idle_timeout_ms !== undefined ? Number(args.idle_timeout_ms) : undefined,
         });
       },
     },
@@ -590,12 +588,12 @@ export function createSshTools(options) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
-        properties: { tunnelId: { type: 'string' } },
-        required: ['tunnelId'],
+        properties: { tunnel_id: { type: 'string' } },
+        required: ['tunnel_id'],
       },
       handler: async (args) => {
         const tm = options.getTunnelManager?.();
-        const tunnelId = String(args.tunnelId || '').trim();
+        const tunnelId = String(args.tunnel_id || '').trim();
         if (!tunnelId) throw new Error('tunnelId is required.');
         const closed = tm ? await tm.closeTunnel(tunnelId) : false;
         return { ok: true, tunnelId, closed };
@@ -612,11 +610,11 @@ export function createSshTools(options) {
         properties: {
           host: { type: 'string' },
           action: { type: 'string', enum: ['stat', 'tail', 'mkdir', 'rm', 'rename'] },
-          remotePath: { type: 'string' },
-          destPath: { type: 'string', description: 'Destination path (required for rename).' },
+          remote_path: { type: 'string' },
+          dest_path: { type: 'string', description: 'Destination path (required for rename).' },
           lines: { type: 'number', description: 'Tail line count (1-500, default: 50).' },
         },
-        required: ['host', 'action', 'remotePath'],
+        required: ['host', 'action', 'remote_path'],
       },
       handler: async (args, ctx) => {
         const action = String(args.action || '').trim();
@@ -628,7 +626,7 @@ export function createSshTools(options) {
           throw new Error(`Read-Only Mode is active. ssh_remote_fs ${action} is blocked.`);
         }
         let { host } = resolveAuthorisedHost(String(args.host || ''), ctx, isWrite ? 'files' : 'read');
-        const remotePath = validateRemotePath(String(args.remotePath || ''), { forbidRoot: action === 'rm' });
+        const remotePath = validateRemotePath(String(args.remote_path || ''), { forbidRoot: action === 'rm' });
         let cmd;
         if (action === 'stat') {
           cmd = `stat -- ${shQuote(remotePath)}`;
@@ -640,7 +638,7 @@ export function createSshTools(options) {
         } else if (action === 'rm') {
           cmd = `rm -rf -- ${shQuote(remotePath)}`;
         } else {
-          const destPath = validateRemotePath(String(args.destPath || ''));
+          const destPath = validateRemotePath(String(args.dest_path || ''));
           cmd = `mv -- ${shQuote(remotePath)} ${shQuote(destPath)}`;
         }
         if (isWrite) {
@@ -651,7 +649,7 @@ export function createSshTools(options) {
             host: host.name,
             action,
             remotePath,
-            ...(action === 'rename' ? { destPath: String(args.destPath || '') } : {}),
+            ...(action === 'rename' ? { destPath: String(args.dest_path || '') } : {}),
           });
           if (options.getReadOnly()) {
             throw new Error(`Read-Only Mode became active while awaiting approval. ssh_remote_fs ${action} aborted.`);
@@ -687,7 +685,7 @@ export function createSshTools(options) {
         properties: {
           host: { type: 'string' },
           paths: { type: 'array', items: { type: 'string' } },
-          maxTotalBytes: {
+          max_total_bytes: {
             type: 'number',
             description: 'Total byte cap across all files (default: 262144, max: 524288).',
           },
@@ -702,7 +700,7 @@ export function createSshTools(options) {
         if (paths.length === 0) throw new Error('paths must be a non-empty array.');
         const maxTotalBytes = Math.min(
           512 * 1024,
-          Math.max(1024, Math.floor(Number(args.maxTotalBytes) || 256 * 1024))
+          Math.max(1024, Math.floor(Number(args.max_total_bytes) || 256 * 1024))
         );
         let remaining = maxTotalBytes;
         /** @type {Array<{ path: string, ok: boolean, bytes?: number, content?: string, error?: string }>} */
@@ -753,37 +751,37 @@ export function createSshTools(options) {
         properties: {
           host: { type: 'string' },
           mount: { type: 'string' },
-          localDir: { type: 'string' },
-          remoteDir: { type: 'string' },
+          local_dir: { type: 'string' },
+          remote_dir: { type: 'string' },
           direction: { type: 'string', enum: ['upload', 'download'] },
-          dryRun: { type: 'boolean' },
-          maxFiles: { type: 'number', description: 'Max files to sync (1-200, default: 100).' },
-          maxTotalBytes: { type: 'number', description: 'Max total bytes (default: 50 MiB).' },
+          dry_run: { type: 'boolean' },
+          max_files: { type: 'number', description: 'Max files to sync (1-200, default: 100).' },
+          max_total_bytes: { type: 'number', description: 'Max total bytes (default: 50 MiB).' },
         },
-        required: ['host', 'mount', 'localDir', 'remoteDir', 'direction'],
+        required: ['host', 'mount', 'local_dir', 'remote_dir', 'direction'],
       },
       handler: async (args, ctx) => {
-        const dryRun = Boolean(args.dryRun);
+        const dryRun = Boolean(args.dry_run);
         if (!dryRun && options.getReadOnly()) {
           throw new Error('Read-Only Mode is active. ssh_sync_dir is blocked.');
         }
         const direction = args.direction === 'download' ? 'download' : 'upload';
         let { host } = resolveAuthorisedHost(String(args.host || ''), ctx, 'files');
-        const remoteDir = validateRemotePath(String(args.remoteDir || ''));
+        const remoteDir = validateRemotePath(String(args.remote_dir || ''));
         const mounts = options.getFolderMounts?.();
         if (!mounts) throw new Error('Local Folder mounts are required for ssh_sync_dir.');
         const { absPath: localAbs, mount } = await mounts.resolvePath({
           mount: String(args.mount || ''),
-          path: String(args.localDir || ''),
+          path: String(args.local_dir || ''),
         });
         await assertNotInsideLocalMcpDataDir(localAbs);
         if (direction === 'download' && (mount.readOnly || options.getFolderReadOnly?.())) {
           throw new Error('Local Folder mount is read-only; cannot sync download.');
         }
-        const maxFiles = Math.min(200, Math.max(1, Math.floor(Number(args.maxFiles) || 100)));
+        const maxFiles = Math.min(200, Math.max(1, Math.floor(Number(args.max_files) || 100)));
         const maxTotalBytes = Math.min(
           50 * 1024 * 1024,
-          Math.max(1024, Math.floor(Number(args.maxTotalBytes) || 50 * 1024 * 1024))
+          Math.max(1024, Math.floor(Number(args.max_total_bytes) || 50 * 1024 * 1024))
         );
 
         /** @type {Array<{ relPath: string, absPath: string, size: number }>} */
@@ -865,7 +863,7 @@ export function createSshTools(options) {
           host: host.name,
           direction,
           mount: String(args.mount || ''),
-          localPath: String(args.localDir || ''),
+          localPath: String(args.local_dir || ''),
           remotePath: remoteDir,
           fileCount: planned.length,
           totalBytes,

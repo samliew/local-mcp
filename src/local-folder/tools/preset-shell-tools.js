@@ -115,21 +115,21 @@ export function createPresetAndShellTools(options) {
         type: 'object',
         properties: {
           mount: { type: 'string' },
-          presetId: { type: 'string' },
+          preset_id: { type: 'string' },
           params: {
             type: 'object',
             additionalProperties: { type: 'string' },
             description: 'Optional parameter values for {{name}} or {{name:default}} placeholders in preset args.',
           },
         },
-        required: ['mount', 'presetId'],
+        required: ['mount', 'preset_id'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
         if (sec.readOnly) throw new Error('Command presets are blocked in Read-Only mode.');
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
-        const presetId = String(args.presetId || '').trim();
+        const presetId = String(args.preset_id || '').trim();
         const preset = options.getPresets().find((p) => p.id === presetId || p.name === presetId);
         if (!preset) {
           throw new Error(`Unknown command preset "${presetId}".`);
@@ -165,8 +165,8 @@ export function createPresetAndShellTools(options) {
           name: { type: 'string' },
           command: { type: 'string' },
           args: { type: 'array', items: { type: 'string' } },
-          fromSuggested: { type: 'string', description: 'Exact name of a preset returned by suggestPresetsForMount.' },
-          restrictToMount: {
+          from_suggested: { type: 'string', description: 'Exact name of a preset returned by suggestPresetsForMount.' },
+          restrict_to_mount: {
             type: 'boolean',
             description: 'Restrict the preset to the specified mount (default: true).',
           },
@@ -179,7 +179,7 @@ export function createPresetAndShellTools(options) {
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
 
-        const fromSuggested = typeof args.fromSuggested === 'string' ? args.fromSuggested.trim() : '';
+        const fromSuggested = typeof args.from_suggested === 'string' ? args.from_suggested.trim() : '';
         /** @type {string} */
         let name;
         /** @type {string} */
@@ -216,7 +216,7 @@ export function createPresetAndShellTools(options) {
           throw new Error(`A preset named "${name}" already exists.`);
         }
 
-        const restrictToMount = args.restrictToMount !== false;
+        const restrictToMount = args.restrict_to_mount !== false;
         /** @type {CommandPreset} */
         const preset = {
           id: `preset_${crypto.randomBytes(4).toString('hex')}`,
@@ -249,7 +249,7 @@ export function createPresetAndShellTools(options) {
               type: 'object',
               properties: {
                 name: { type: 'string' },
-                presetId: { type: 'string' },
+                preset_id: { type: 'string' },
                 mount: { type: 'string' },
                 command: { type: 'string' },
                 args: { type: 'array', items: { type: 'string' } },
@@ -257,8 +257,8 @@ export function createPresetAndShellTools(options) {
             },
           },
           concurrency: { type: 'number', description: 'Max concurrent checks (1-8, default: 4).' },
-          timeoutMs: { type: 'number', description: 'Per-check timeout in ms (1000-120000, default: 60000).' },
-          outputMode: { type: 'string', enum: ['compact', 'full'] },
+          timeout_ms: { type: 'number', description: 'Per-check timeout in ms (1000-120000, default: 60000).' },
+          output_mode: { type: 'string', enum: ['compact', 'full'] },
         },
         required: ['checks'],
       },
@@ -271,8 +271,8 @@ export function createPresetAndShellTools(options) {
 
         const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : '';
         const concurrency = Math.min(8, Math.max(1, Number(args.concurrency) || 4));
-        const timeoutMs = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 60_000));
-        const outputMode = args.outputMode === 'full' ? 'full' : 'compact';
+        const timeoutMs = Math.min(120_000, Math.max(1_000, Number(args.timeout_ms) || 60_000));
+        const outputMode = args.output_mode === 'full' ? 'full' : 'compact';
         const scopes = /** @type {{ scopes?: string[] }} */ (ctx).scopes;
         const presets = options.getPresets();
 
@@ -339,7 +339,7 @@ export function createPresetAndShellTools(options) {
         properties: {
           mount: { type: 'string' },
           command: { type: 'string' },
-          timeoutMs: { type: 'number' },
+          timeout_ms: { type: 'number' },
         },
         required: ['mount', 'command'],
       },
@@ -351,7 +351,7 @@ export function createPresetAndShellTools(options) {
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
         const command = String(args.command || '').trim();
         if (!command) throw new Error('command is required.');
-        const timeout = Math.min(120_000, Math.max(1_000, Number(args.timeoutMs) || 30_000));
+        const timeout = Math.min(120_000, Math.max(1_000, Number(args.timeout_ms) || 30_000));
         const shellBin = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
         const shellArgs = process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command];
         const { stdout, stderr } = await spawnWithTreeTimeout(shellBin, shellArgs, {
@@ -470,12 +470,12 @@ export function createPresetAndShellTools(options) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
-        properties: { jobId: { type: 'string' } },
-        required: ['jobId'],
+        properties: { job_id: { type: 'string' } },
+        required: ['job_id'],
       },
       handler: async (args) => {
-        const job = jobs.get(String(args.jobId || ''));
-        if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
+        const job = jobs.get(String(args.job_id || ''));
+        if (!job) throw new Error(`Job "${String(args.job_id)}" not found.`);
         const { _child: _unused, ...pub } = job;
         return pub;
       },
@@ -488,12 +488,12 @@ export function createPresetAndShellTools(options) {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
-        properties: { jobId: { type: 'string' } },
-        required: ['jobId'],
+        properties: { job_id: { type: 'string' } },
+        required: ['job_id'],
       },
       handler: async (args) => {
-        const job = jobs.get(String(args.jobId || ''));
-        if (!job) throw new Error(`Job "${String(args.jobId)}" not found.`);
+        const job = jobs.get(String(args.job_id || ''));
+        if (!job) throw new Error(`Job "${String(args.job_id)}" not found.`);
         if (job.status === 'running') {
           job.status = 'stopped';
           await killChildProcessTree(job._child);

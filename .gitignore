@@ -36,6 +36,7 @@ yarn-error.log*
 .env.local
 .env.*.local
 .local-mcp/
+.local-mcp-dev/
 local-mcp-settings-*.json
 meshcentral-data/
 meshcentral-files/

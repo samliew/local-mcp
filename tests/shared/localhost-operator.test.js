@@ -122,7 +122,7 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
         jsonrpc: '2.0',
         id: 2,
         method: 'tools/call',
-        params: { name: 'lmcp_update_settings', arguments: { readOnlyMode: true } },
+        params: { name: 'lmcp_update_settings', arguments: { read_only_mode: true } },
       },
       remoteAuth,
       '203.0.113.5',
@@ -151,7 +151,7 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
         jsonrpc: '2.0',
         id: 4,
         method: 'tools/call',
-        params: { name: 'lmcp_update_settings', arguments: { readOnlyMode: true } },
+        params: { name: 'lmcp_update_settings', arguments: { read_only_mode: true } },
       },
       localReadonlyAuth,
       '127.0.0.1',
@@ -174,7 +174,7 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
         method: 'tools/call',
         params: {
           name: 'lmcp_decide_approval',
-          arguments: { id: pendingId, approved: true, grantDurationMs: 900_000, grantMaxUses: 3 },
+          arguments: { id: pendingId, approved: true, grant_duration_ms: 900_000, grant_max_uses: 3 },
         },
       },
       localAuth,
@@ -226,10 +226,10 @@ describe('UnifiedMcpGateway localhost operator tools', () => {
         params: {
           name: 'lmcp_update_settings',
           arguments: {
-            readOnlyMode: true,
+            read_only_mode: true,
             service: 'terminal',
-            serviceReadOnly: true,
-            settingsPatch: {
+            service_read_only: true,
+            settings_patch: {
               approvalEnabled: false,
               allowRemoteCdp: true,
               tunnelSecrets: { cloudflareToken: 'secret' },

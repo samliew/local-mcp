@@ -214,6 +214,9 @@ jobs:
       - name: Run unit tests with coverage gates
         run: npm run test:coverage:ci
 
+      - name: Run deterministic replay tests
+        run: npm run test:replay
+
   test-windows:
     name: Test (windows-latest, Node ${{ matrix.node-version }}, shard ${{ matrix.shard }}/2)
     needs: changes

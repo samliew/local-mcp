@@ -17,8 +17,8 @@ import crypto from 'node:crypto';
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { Cron } from 'croner';
 import { describeCronExpression } from './cron-describe.js';
 
@@ -48,7 +48,7 @@ export class CronScheduler {
   constructor(opts) {
     this._store = opts.workflowStore;
     this._runner = opts.workflowRunner;
-    const baseDataDir = opts.dataDir ?? path.join(os.homedir(), '.local-mcp');
+    const baseDataDir = opts.dataDir ?? getDefaultDataDir();
     this._statePath = opts.statePath ?? path.join(baseDataDir, 'automation', 'scheduler-state.json');
     this._isReadOnly = opts.isReadOnly ?? (() => false);
     this._webhookNotifier = opts.webhookNotifier ?? null;

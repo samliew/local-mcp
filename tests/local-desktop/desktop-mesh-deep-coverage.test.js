@@ -294,7 +294,7 @@ test('createDesktopTools covers screen_ocr, window_list/focus/resize, window_bat
   shouldFailFocus = true;
   const batchStop = await batch.handler(
     {
-      stopOnError: true,
+      stop_on_error: true,
       operations: [
         { action: 'focus', id: '1' },
         { action: 'resize', id: '1', x: 0, y: 0, width: 640, height: 480 },

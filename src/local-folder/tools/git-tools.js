@@ -508,10 +508,10 @@ export function createGitTools() {
         properties: {
           mount: { type: 'string' },
           ref: { type: 'string', description: 'Optional git ref or range to diff against.' },
-          statOnly: { type: 'boolean', description: 'Return diff --stat summary only (default: true).' },
+          stat_only: { type: 'boolean', description: 'Return diff --stat summary only (default: true).' },
           paths: { type: 'array', items: { type: 'string' }, description: 'Optional paths to scope the diff.' },
-          logLimit: { type: 'number', description: 'Number of recent commits to include (1-50, default: 5).' },
-          includeBranches: { type: 'boolean', description: 'Include git branch -a output (default: true).' },
+          log_limit: { type: 'number', description: 'Number of recent commits to include (1-50, default: 5).' },
+          include_branches: { type: 'boolean', description: 'Include git branch -a output (default: true).' },
         },
         required: ['mount'],
       },
@@ -519,9 +519,9 @@ export function createGitTools() {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
-        const statOnly = args.statOnly !== false;
-        const includeBranches = args.includeBranches !== false;
-        const logLimit = Math.min(50, Math.max(1, Number(args.logLimit) || 5));
+        const statOnly = args.stat_only !== false;
+        const includeBranches = args.include_branches !== false;
+        const logLimit = Math.min(50, Math.max(1, Number(args.log_limit) || 5));
 
         const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--relative'];
         if (statOnly) diffArgs.push('--stat');
@@ -595,8 +595,8 @@ export function createGitTools() {
         properties: {
           mount: { type: 'string' },
           path: { type: 'string' },
-          startLine: { type: 'number', description: '1-based start line (default: 1).' },
-          endLine: { type: 'number', description: '1-based end line (capped at 300 lines from startLine).' },
+          start_line: { type: 'number', description: '1-based start line (default: 1).' },
+          end_line: { type: 'number', description: '1-based end line (capped at 300 lines from start_line).' },
         },
         required: ['mount', 'path'],
       },
@@ -605,10 +605,10 @@ export function createGitTools() {
         const sgEnabled = sec.secretGuardEnabled !== false;
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const [relPath] = await resolveSafeGitPaths(mount.name, [args.path], ctx, sgEnabled, 'git_blame');
-        const startLine = Math.max(1, Math.floor(Number(args.startLine) || 1));
+        const startLine = Math.max(1, Math.floor(Number(args.start_line) || 1));
         const endLine = Math.min(
           startLine + 299,
-          Math.max(startLine, Math.floor(Number(args.endLine) || startLine + 99))
+          Math.max(startLine, Math.floor(Number(args.end_line) || startLine + 99))
         );
         const output = await runGit(
           absPath,
@@ -747,7 +747,7 @@ export function createGitTools() {
         properties: {
           mount: { type: 'string' },
           ref: { type: 'string', description: 'Branch name or ref to switch to.' },
-          createBranch: { type: 'boolean', description: 'Create a new branch with -b.' },
+          create_branch: { type: 'boolean', description: 'Create a new branch with -b.' },
         },
         required: ['mount', 'ref'],
       },
@@ -760,7 +760,7 @@ export function createGitTools() {
         if (!ref || ref.startsWith('-') || ref.includes('..') || ref.includes(':') || !SAFE_BRANCH_NAME_RE.test(ref)) {
           throw new Error(`Invalid git ref "${ref}".`);
         }
-        const createBranch = Boolean(args.createBranch);
+        const createBranch = Boolean(args.create_branch);
         await requireApprovalAndRevalidate({
           ctx,
           toolName: 'git_checkout',
@@ -845,13 +845,13 @@ export function createGitTools() {
         properties: {
           mount: { type: 'string' },
           patch: { type: 'string', description: 'Unified diff patch content (max 256 KiB).' },
-          checkOnly: { type: 'boolean', description: 'Dry-run check with git apply --check (default: false).' },
+          check_only: { type: 'boolean', description: 'Dry-run check with git apply --check (default: false).' },
         },
         required: ['mount', 'patch'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
-        const checkOnly = Boolean(args.checkOnly);
+        const checkOnly = Boolean(args.check_only);
         if (sec.readOnly && !checkOnly) {
           throw new Error('Read-Only Mode is active. git_diff_apply is blocked.');
         }

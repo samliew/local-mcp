@@ -101,7 +101,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
     const writeRes = /** @type {Record<string, unknown>} */ (
       await svc.callTool(
         'terminal_write',
-        { sessionId: String(sess.id), input: 'dir\n', waitMs: 40 },
+        { session_id: String(sess.id), input: 'dir\n', wait_ms: 40 },
         { scopes: ['terminal:write'] }
       )
     );
@@ -165,7 +165,7 @@ describe('Elevated Local Terminal execution and approval invariants', () => {
     const res = /** @type {Record<string, unknown>} */ (
       await svc.callTool(
         'terminal_write',
-        { sessionId: String(sess.id), input: 'echo test\n', waitMs: 40 },
+        { session_id: String(sess.id), input: 'echo test\n', wait_ms: 40 },
         { scopes: ['terminal:write'] }
       )
     );

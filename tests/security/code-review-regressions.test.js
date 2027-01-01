@@ -121,38 +121,45 @@ describe('Code Review Hardening Regressions', () => {
 
       const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
       await svc.start();
-      svc.mounts.addMount(roDir, { readOnly: true });
-      svc.mounts.addMount(rwDir, { readOnly: false });
-      const auth = { scopes: ['folder:read', 'folder:write', 'folder:shell'] };
+      try {
+        svc.mounts.addMount(roDir, { readOnly: true });
+        svc.mounts.addMount(rwDir, { readOnly: false });
+        const auth = { scopes: ['folder:read', 'folder:write', 'folder:shell'] };
 
-      // Job tools must be blocked centrally when shellEnabled is false
-      await assert.rejects(() => svc.callTool('list_jobs', {}, auth), /Shell execution is disabled/i);
-      await assert.rejects(() => svc.callTool('stop_job', { jobId: 'job_1' }, auth), /Shell execution is disabled/i);
+        // Job tools must be blocked centrally when shellEnabled is false
+        await assert.rejects(() => svc.callTool('list_jobs', {}, auth), /Shell execution is disabled/i);
+        await assert.rejects(() => svc.callTool('stop_job', { job_id: 'job_1' }, auth), /Shell execution is disabled/i);
 
-      // Even with shellEnabled=true, execute_command & start_job must reject read-only mounts
-      svc.shellEnabled = true;
-      await assert.rejects(
-        () => svc.callTool('execute_command', { mount: 'ro-mount', command: 'echo hi' }, auth),
-        /read-only/i
-      );
-      await assert.rejects(
-        () => svc.callTool('start_job', { mount: 'ro-mount', command: 'echo hi' }, auth),
-        /read-only/i
-      );
+        // Even with shellEnabled=true, execute_command & start_job must reject read-only mounts
+        svc.shellEnabled = true;
+        await assert.rejects(
+          () => svc.callTool('execute_command', { mount: 'ro-mount', command: 'echo hi' }, auth),
+          /read-only/i
+        );
+        await assert.rejects(
+          () => svc.callTool('start_job', { mount: 'ro-mount', command: 'echo hi' }, auth),
+          /read-only/i
+        );
 
-      // edit_file rejects invalid 0-based or reversed line ranges
-      await assert.rejects(
-        () =>
-          svc.callTool('edit_file', { mount: 'rw-mount', path: 'a.txt', startLine: 0, endLine: 2, newText: 'x' }, auth),
-        /Invalid line range/i
-      );
+        // edit_file rejects invalid 0-based or reversed line ranges
+        await assert.rejects(
+          () =>
+            svc.callTool(
+              'edit_file',
+              { mount: 'rw-mount', path: 'a.txt', start_line: 0, end_line: 2, new_text: 'x' },
+              auth
+            ),
+          /Invalid line range/i
+        );
 
-      // search_files rejects nested-quantifier ReDoS patterns
-      await assert.rejects(
-        () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)+$', isRegex: true }, auth),
-        /nested-quantifier/i
-      );
-      await svc.stop();
+        // search_files rejects nested-quantifier ReDoS patterns
+        await assert.rejects(
+          () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)+$', is_regex: true }, auth),
+          /nested-quantifier/i
+        );
+      } finally {
+        await svc.stop();
+      }
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }
@@ -205,7 +212,7 @@ describe('Code Review Hardening Regressions', () => {
         name: 'browser_run_task',
         arguments: {
           task: 'login',
-          startUrl: '{{portalUrl}}',
+          start_url: '{{portalUrl}}',
           secrets: { portalUrl: 'https://example.com/login' },
         },
       },
@@ -220,7 +227,7 @@ describe('Code Review Hardening Regressions', () => {
         name: 'browser_run_task',
         arguments: {
           task: 'ssrf',
-          startUrl: '{{portalUrl}}',
+          start_url: '{{portalUrl}}',
           secrets: { portalUrl: 'http://127.0.0.1:8080/admin' },
         },
       },
@@ -237,84 +244,87 @@ describe('Code Review Hardening Regressions', () => {
 
       const svc = new LocalFolderService({ enabled: true, readOnly: false, shellEnabled: false });
       await svc.start();
-      svc.mounts.addMount(rwDir, { readOnly: false });
-      const auth = { scopes: ['folder:read', 'folder:write'] };
+      try {
+        svc.mounts.addMount(rwDir, { readOnly: false });
+        const auth = { scopes: ['folder:read', 'folder:write'] };
 
-      // Binary files must not have UTF-8 beforeContent captured on delete_file
-      await svc.callTool('delete_file', { mount: 'rw-mount', path: 'bin.dat' }, auth);
-      const snap = svc.snapshots.list()[0];
-      assert.equal(snap.beforeContent, null);
-      await assert.rejects(() => svc.snapshots.revert(snap.id), /exceeded 512 KB or was binary/i);
+        // Binary files must not have UTF-8 beforeContent captured on delete_file
+        await svc.callTool('delete_file', { mount: 'rw-mount', path: 'bin.dat' }, auth);
+        const snap = svc.snapshots.list()[0];
+        assert.equal(snap.beforeContent, null);
+        await assert.rejects(() => svc.snapshots.revert(snap.id), /exceeded 512 KB or was binary/i);
 
-      // move_file rejects directories and existing destinations
-      await assert.rejects(
-        () => svc.callTool('move_file', { mount: 'rw-mount', from: 'subdir', to: 'subdir2' }, auth),
-        /regular files/i
-      );
-      await assert.rejects(
-        () => svc.callTool('move_file', { mount: 'rw-mount', from: 'lines.txt', to: 'existing.txt' }, auth),
-        /already exists/i
-      );
+        // move_file rejects directories and existing destinations
+        await assert.rejects(
+          () => svc.callTool('move_file', { mount: 'rw-mount', from: 'subdir', to: 'subdir2' }, auth),
+          /regular files/i
+        );
+        await assert.rejects(
+          () => svc.callTool('move_file', { mount: 'rw-mount', from: 'lines.txt', to: 'existing.txt' }, auth),
+          /already exists/i
+        );
 
-      // edit_file rejects overlapping lineEdits
-      await assert.rejects(
-        () =>
-          svc.callTool(
-            'edit_file',
-            {
-              mount: 'rw-mount',
-              path: 'lines.txt',
-              edits: [
-                { startLine: 1, endLine: 3, newText: 'x' },
-                { startLine: 2, endLine: 4, newText: 'y' },
-              ],
-            },
-            auth
-          ),
-        /Overlapping lineEdits/i
-      );
+        // edit_file rejects overlapping lineEdits
+        await assert.rejects(
+          () =>
+            svc.callTool(
+              'edit_file',
+              {
+                mount: 'rw-mount',
+                path: 'lines.txt',
+                edits: [
+                  { startLine: 1, endLine: 3, newText: 'x' },
+                  { startLine: 2, endLine: 4, newText: 'y' },
+                ],
+              },
+              auth
+            ),
+          /Overlapping lineEdits/i
+        );
 
-      // edit_file rejects binary NUL files, combined line+oldText edits, and missing newText
-      await writeFile(path.join(rwDir, 'binary-nul.txt'), Buffer.from('abc\0def'));
-      await assert.rejects(
-        () =>
-          svc.callTool(
-            'edit_file',
-            { mount: 'rw-mount', path: 'binary-nul.txt', oldText: 'abc', newText: 'xyz' },
-            auth
-          ),
-        /binary file/i
-      );
-      await assert.rejects(
-        () =>
-          svc.callTool(
-            'edit_file',
-            { mount: 'rw-mount', path: 'lines.txt', startLine: 1, endLine: 1, oldText: 'a', newText: 'x' },
-            auth
-          ),
-        /cannot combine/i
-      );
-      await assert.rejects(
-        () => svc.callTool('edit_file', { mount: 'rw-mount', path: 'lines.txt', oldText: 'a' }, auth),
-        /string newText/i
-      );
+        // edit_file rejects binary NUL files, combined line+old_text edits, and missing new_text
+        await writeFile(path.join(rwDir, 'binary-nul.txt'), Buffer.from('abc\0def'));
+        await assert.rejects(
+          () =>
+            svc.callTool(
+              'edit_file',
+              { mount: 'rw-mount', path: 'binary-nul.txt', old_text: 'abc', new_text: 'xyz' },
+              auth
+            ),
+          /binary file/i
+        );
+        await assert.rejects(
+          () =>
+            svc.callTool(
+              'edit_file',
+              { mount: 'rw-mount', path: 'lines.txt', start_line: 1, end_line: 1, old_text: 'a', new_text: 'x' },
+              auth
+            ),
+          /cannot combine/i
+        );
+        await assert.rejects(
+          () => svc.callTool('edit_file', { mount: 'rw-mount', path: 'lines.txt', old_text: 'a' }, auth),
+          /string newText/i
+        );
 
-      // read_file rejects negative endLine
-      await assert.rejects(
-        () => svc.callTool('read_file', { mount: 'rw-mount', path: 'lines.txt', endLine: -1 }, auth),
-        /positive integer/i
-      );
+        // read_file rejects negative end_line
+        await assert.rejects(
+          () => svc.callTool('read_file', { mount: 'rw-mount', path: 'lines.txt', end_line: -1 }, auth),
+          /positive integer/i
+        );
 
-      // search_files rejects nested-quantifier ReDoS and backreferences
-      await assert.rejects(
-        () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+(b+))+', isRegex: true }, auth),
-        /nested-quantifier|catastrophic/i
-      );
-      await assert.rejects(
-        () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)\\1+', isRegex: true }, auth),
-        /backreferences/i
-      );
-      await svc.stop();
+        // search_files rejects nested-quantifier ReDoS and backreferences
+        await assert.rejects(
+          () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+(b+))+', is_regex: true }, auth),
+          /nested-quantifier|catastrophic/i
+        );
+        await assert.rejects(
+          () => svc.callTool('search_files', { mount: 'rw-mount', query: '(a+)\\1+', is_regex: true }, auth),
+          /backreferences/i
+        );
+      } finally {
+        await svc.stop();
+      }
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }

@@ -201,14 +201,14 @@ const LOCALHOST_OPERATOR_TOOLS = [
         },
         approved: { type: 'boolean', description: 'True to approve, false to deny.' },
         reason: { type: 'string', description: 'Optional operator decision reason.' },
-        grantDurationMs: {
+        grant_duration_ms: {
           type: 'integer',
           minimum: 60000,
           maximum: 3600000,
           description:
             'Optional scoped grant duration in milliseconds (60000–3600000) when approving a grantable tool.',
         },
-        grantMaxUses: {
+        grant_max_uses: {
           type: 'integer',
           minimum: 1,
           maximum: 100,
@@ -254,23 +254,23 @@ const LOCALHOST_OPERATOR_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        readOnlyMode: { type: 'boolean', description: 'Global Read-Only Mode across all services.' },
-        humanizeMode: { type: 'string', enum: ['off', 'default', 'careful'], description: 'Browser humanize mode.' },
-        blockInternalUrls: { type: 'boolean', description: 'Block internal/localhost/file:// URLs in browser.' },
-        approvalTimeoutMs: { type: 'number', description: 'Approval timeout in ms (5000-300000).' },
+        read_only_mode: { type: 'boolean', description: 'Global Read-Only Mode across all services.' },
+        humanize_mode: { type: 'string', enum: ['off', 'default', 'careful'], description: 'Browser humanize mode.' },
+        block_internal_urls: { type: 'boolean', description: 'Block internal/localhost/file:// URLs in browser.' },
+        approval_timeout_ms: { type: 'number', description: 'Approval timeout in ms (5000-300000).' },
         service: {
           type: 'string',
           enum: VALID_SERVICE_IDS,
           description: 'Optional target service for per-service settings.',
         },
-        serviceReadOnly: { type: 'boolean', description: 'Per-service Read-Only Mode for `service`.' },
-        disabledTools: {
+        service_read_only: { type: 'boolean', description: 'Per-service Read-Only Mode for `service`.' },
+        disabled_tools: {
           type: 'array',
           items: { type: 'string' },
           description: 'Per-service disabled tool names for `service`.',
         },
-        enableOpenApi: { type: 'boolean', description: 'Enable OpenAPI/REST endpoints for `service`.' },
-        settingsPatch: {
+        enable_open_api: { type: 'boolean', description: 'Enable OpenAPI/REST endpoints for `service`.' },
+        settings_patch: {
           type: 'object',
           description: 'Optional partial settings object (global operational flags and/or `services.<id>` settings).',
         },
@@ -413,10 +413,20 @@ function sanitizeOperatorSettingsPatch(raw) {
   /** @type {Record<string, unknown>} */
   const out = {};
   const base =
-    raw.settingsPatch && typeof raw.settingsPatch === 'object' && !Array.isArray(raw.settingsPatch)
-      ? /** @type {Record<string, unknown>} */ (raw.settingsPatch)
+    raw.settings_patch && typeof raw.settings_patch === 'object' && !Array.isArray(raw.settings_patch)
+      ? /** @type {Record<string, unknown>} */ (raw.settings_patch)
       : {};
-  const merged = { ...base, ...raw };
+  /** @type {Record<string, unknown>} */
+  const mappedTopLevel = {};
+  if (raw.read_only_mode !== undefined) mappedTopLevel.readOnlyMode = raw.read_only_mode;
+  if (raw.humanize_mode !== undefined) mappedTopLevel.humanizeMode = raw.humanize_mode;
+  if (raw.block_internal_urls !== undefined) mappedTopLevel.blockInternalUrls = raw.block_internal_urls;
+  if (raw.approval_timeout_ms !== undefined) mappedTopLevel.approvalTimeoutMs = raw.approval_timeout_ms;
+  if (raw.service !== undefined) mappedTopLevel.service = raw.service;
+  if (raw.service_read_only !== undefined) mappedTopLevel.serviceReadOnly = raw.service_read_only;
+  if (raw.disabled_tools !== undefined) mappedTopLevel.disabledTools = raw.disabled_tools;
+  if (raw.enable_open_api !== undefined) mappedTopLevel.enableOpenApi = raw.enable_open_api;
+  const merged = { ...base, ...mappedTopLevel };
 
   for (const key of ALLOWED_GLOBAL_SETTING_KEYS) {
     if (key in merged && merged[key] !== undefined) {
@@ -1379,22 +1389,22 @@ export class UnifiedMcpGateway extends McpServiceBase {
         const reason = typeof toolArgs.reason === 'string' ? toolArgs.reason : undefined;
         /** @type {import('./approval-queue.js').GrantOptions | undefined} */
         let grantOptions;
-        if (toolArgs.grantDurationMs !== undefined) {
-          const dur = Number(toolArgs.grantDurationMs);
+        if (toolArgs.grant_duration_ms !== undefined) {
+          const dur = Number(toolArgs.grant_duration_ms);
           if (!Number.isInteger(dur) || dur < 60_000 || dur > 3_600_000) {
             return {
               isError: true,
-              content: [{ type: 'text', text: 'grantDurationMs must be an integer between 60000 and 3600000.' }],
+              content: [{ type: 'text', text: 'grant_duration_ms must be an integer between 60000 and 3600000.' }],
             };
           }
           /** @type {number | undefined} */
           let maxUses;
-          if (toolArgs.grantMaxUses !== undefined && toolArgs.grantMaxUses !== null) {
-            const mu = Number(toolArgs.grantMaxUses);
+          if (toolArgs.grant_max_uses !== undefined && toolArgs.grant_max_uses !== null) {
+            const mu = Number(toolArgs.grant_max_uses);
             if (!Number.isInteger(mu) || mu < 1 || mu > 100) {
               return {
                 isError: true,
-                content: [{ type: 'text', text: 'grantMaxUses must be an integer between 1 and 100.' }],
+                content: [{ type: 'text', text: 'grant_max_uses must be an integer between 1 and 100.' }],
               };
             }
             maxUses = mu;

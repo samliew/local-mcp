@@ -6,8 +6,8 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { scrubSecretsDeep } from '../shared/audit-log.js';
 import {
   WORKFLOW_ID_RE,
@@ -69,7 +69,7 @@ export class WorkflowStore {
    * }} [opts]
    */
   constructor(opts = {}) {
-    const baseDataDir = opts.dataDir ?? path.join(os.homedir(), '.local-mcp');
+    const baseDataDir = opts.dataDir ?? getDefaultDataDir();
     this._workflowsDir = opts.workflowsDir ?? path.join(baseDataDir, 'automation', 'workflows');
     this._auditStore = opts.auditStore ?? null;
     this._getAuditStore = opts.getAuditStore ?? (() => this._auditStore);

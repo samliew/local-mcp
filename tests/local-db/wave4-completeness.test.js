@@ -74,7 +74,7 @@ describe('local-db wave4 completeness', () => {
     const res = /** @type {any} */ (
       await exportTool.handler(
         {
-          connectionId: 'csv-db',
+          connection_id: 'csv-db',
           sql: 'SELECT id, name, note, meta FROM items ORDER BY id',
           mount: 'tmp',
           path: 'out.csv',
@@ -120,14 +120,14 @@ describe('local-db wave4 completeness', () => {
     assert.ok(diffTool);
 
     const single = /** @type {any} */ (
-      await diffTool.handler({ connectionId: 'db-a' }, { scopes: ['db:read'], isLocalhost: true })
+      await diffTool.handler({ connection_id: 'db-a' }, { scopes: ['db:read'], isLocalhost: true })
     );
     assert.equal(single.tableCount, 3);
     assert.ok(single.mermaid.includes('erDiagram'));
 
     const diff = /** @type {any} */ (
       await diffTool.handler(
-        { connectionId: 'db-a', compareConnectionId: 'db-b' },
+        { connection_id: 'db-a', compare_connection_id: 'db-b' },
         { scopes: ['db:read'], isLocalhost: true }
       )
     );
@@ -156,22 +156,22 @@ describe('local-db wave4 completeness', () => {
     const ctx = { scopes: ['db:read', 'db:write'], isLocalhost: true };
 
     await byName('db_saved_query_save').handler(
-      { id: 'count_nums', name: 'Count nums', connectionId: 'sq-db', sql: 'SELECT COUNT(*) AS cnt FROM nums' },
+      { id: 'count_nums', name: 'Count nums', connection_id: 'sq-db', sql: 'SELECT COUNT(*) AS cnt FROM nums' },
       ctx
     );
-    const listed = /** @type {any} */ (await byName('db_saved_query_list').handler({ connectionId: 'sq-db' }, ctx));
+    const listed = /** @type {any} */ (await byName('db_saved_query_list').handler({ connection_id: 'sq-db' }, ctx));
     assert.equal(listed.queries.length, 1);
     assert.equal(listed.queries[0].id, 'count_nums');
 
     readOnly = true;
     await assert.rejects(
-      () => byName('db_saved_query_save').handler({ id: 'x', name: 'X', connectionId: 'sq-db', sql: 'SELECT 1' }, ctx),
+      () => byName('db_saved_query_save').handler({ id: 'x', name: 'X', connection_id: 'sq-db', sql: 'SELECT 1' }, ctx),
       /Read-Only/
     );
     await assert.rejects(() => byName('db_saved_query_delete').handler({ id: 'count_nums' }, ctx), /Read-Only/);
 
     const ran = /** @type {any} */ (
-      await byName('db_saved_query_run').handler({ id: 'count_nums', connectionId: 'sq-db' }, ctx)
+      await byName('db_saved_query_run').handler({ id: 'count_nums', connection_id: 'sq-db' }, ctx)
     );
     assert.equal(ran.rows[0].cnt, 3);
 
@@ -204,7 +204,7 @@ describe('local-db wave4 completeness', () => {
 
     await exportTool.handler(
       {
-        connectionId: 'exp2-db',
+        connection_id: 'exp2-db',
         sql: 'SELECT id, val FROM rows_t ORDER BY id',
         mount: 'tmp',
         path: 'out.tsv',
@@ -218,7 +218,7 @@ describe('local-db wave4 completeness', () => {
 
     await exportTool.handler(
       {
-        connectionId: 'exp2-db',
+        connection_id: 'exp2-db',
         sql: 'SELECT id, val FROM rows_t ORDER BY id',
         mount: 'tmp',
         path: 'out.jsonl',
@@ -250,7 +250,7 @@ describe('local-db wave4 completeness', () => {
     const tools = createDbTools({ getStore: () => store, getReadOnly: () => false, savedQueryStore });
     const byName = (/** @type {string} */ n) => /** @type {any} */ (tools.find((x) => x.name === n));
     await byName('db_saved_query_save').handler(
-      { id: 'ins_row', name: 'Insert', connectionId: 'w-db', sql: 'INSERT INTO t (id) VALUES (1)' },
+      { id: 'ins_row', name: 'Insert', connection_id: 'w-db', sql: 'INSERT INTO t (id) VALUES (1)' },
       { isLocalhost: true, scopes: ['db:write'] }
     );
     assert.equal(persisted.length, 1);

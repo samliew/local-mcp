@@ -112,13 +112,13 @@ export const BROWSER_STATE_RECIPE_TOOL_DEFS = [
   {
     name: 'browser_state_export',
     description:
-      'Export a saved storage-state summary (or raw cookies/origins only for approved local loopback callers with includeSecrets=true).',
+      'Export a saved storage-state summary (or raw cookies/origins only for approved local loopback callers with include_secrets=true).',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Saved storage state name.' },
-        includeSecrets: {
+        include_secrets: {
           type: 'boolean',
           description: 'Include raw cookie values and localStorage entries (local loopback + operator approval only).',
         },
@@ -336,7 +336,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
     if (!isValidProfileName(name)) {
       throw new Error(`Invalid storage state name "${name}".`);
     }
-    const includeSecrets = args.includeSecrets === true;
+    const includeSecrets = args.include_secrets === true;
     if (includeSecrets && deps.isRemoteClient) {
       throw new Error('Raw storage-state secret export is blocked for remote AI clients.');
     }

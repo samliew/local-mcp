@@ -7,6 +7,7 @@ export default [
   {
     ignores: [
       'node_modules/**',
+      '.local-mcp-dev/**',
       'coverage/**',
       'dist/**',
       '.git/**',
@@ -40,6 +41,14 @@ export default [
         },
       ],
       'no-empty': ['error', { allowEmptyCatch: true }],
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'Reflect',
+          property: 'get',
+          message: 'Avoid Reflect.get(); use direct property access or explicit safe lookup helpers.',
+        },
+      ],
     },
   },
   {
@@ -66,6 +75,14 @@ export default [
       'no-empty': ['error', { allowEmptyCatch: true }],
       'no-control-regex': 'off',
       'preserve-caught-error': 'off',
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'Reflect',
+          property: 'get',
+          message: 'Avoid Reflect.get(); use direct property access or explicit safe lookup helpers.',
+        },
+      ],
     },
   },
 ];

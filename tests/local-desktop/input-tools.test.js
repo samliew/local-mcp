@@ -172,7 +172,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     const mRes = /** @type {Record<string, unknown>} */ (
       await svc.callTool(
         'desktop_mouse',
-        { action: 'click', x: 10, y: 20, button: 'right', coordinateSpace: 'screen' },
+        { action: 'click', x: 10, y: 20, button: 'right', coordinate_space: 'screen' },
         { scopes: ['desktop:write'] }
       )
     );
@@ -339,7 +339,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
       await svcBatch.callTool(
         'desktop_input_batch',
         {
-          stopOnError: false,
+          stop_on_error: false,
           steps: [
             { kind: 'keyboard', action: 'press', key: 'a' },
             { kind: 'wait', ms: 5 },
@@ -403,7 +403,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
             { kind: 'mouse', action: 'move', x: 500, y: 500, coordinateSpace: 'normalized_1000' },
             { kind: 'wait', ms: 10 },
           ],
-          postScreenshot: { format: 'png', drawCursor: true, skipUnchanged: true },
+          post_screenshot: { format: 'png', drawCursor: true, skipUnchanged: true },
         },
         { scopes: ['desktop:write', 'desktop:read'] }
       )
@@ -419,7 +419,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
         'desktop_input_batch',
         {
           steps: [{ kind: 'wait', ms: 5 }],
-          postScreenshot: { format: 'png', drawCursor: true, skipUnchanged: true },
+          post_screenshot: { format: 'png', drawCursor: true, skipUnchanged: true },
         },
         { scopes: ['desktop:write', 'desktop:read'] }
       )
@@ -508,7 +508,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
             { kind: 'keyboard', action: 'hotkey', modifiers: ['ctrl'], key: 'c' },
             { kind: 'keyboard', action: 'type', text: 'batch-secret' },
           ],
-          postScreenshot: { screen: 'primary', format: 'png' },
+          post_screenshot: { screen: 'primary', format: 'png' },
         },
         { scopes: ['desktop:write'] }
       )
@@ -552,7 +552,7 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
         return { approved: true };
       },
     };
-    await mouseTool.handler({ action: 'scroll', deltaY: -3 }, ctx);
+    await mouseTool.handler({ action: 'scroll', delta_y: -3 }, ctx);
     assert.equal(reqs.length, 1);
     assert.equal(reqs[0].opts.scopeKey, 'desktop:desktop_mouse:scroll');
     assert.equal(reqs[0].opts.grantable, true);

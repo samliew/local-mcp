@@ -529,7 +529,7 @@ describe('local-browser state-recipe-tools coverage', () => {
       () =>
         executeBrowserStateRecipeTool(
           'browser_state_export',
-          { name: 'captured', includeSecrets: true },
+          { name: 'captured', include_secrets: true },
           { dataDir, isRemoteClient: true }
         ),
       /remote AI clients/
@@ -537,7 +537,7 @@ describe('local-browser state-recipe-tools coverage', () => {
 
     const redacted = await executeBrowserStateRecipeTool(
       'browser_state_export',
-      { name: 'captured', includeSecrets: false },
+      { name: 'captured', include_secrets: false },
       { dataDir }
     );
     assert.equal(redacted.redacted, true);
@@ -548,7 +548,7 @@ describe('local-browser state-recipe-tools coverage', () => {
       () =>
         executeBrowserStateRecipeTool(
           'browser_state_export',
-          { name: 'captured', includeSecrets: true },
+          { name: 'captured', include_secrets: true },
           { dataDir, requestApproval: async () => ({ approved: false, reason: 'nope' }) }
         ),
       /nope|denied/i
@@ -565,13 +565,13 @@ describe('local-browser state-recipe-tools coverage', () => {
     };
     await assert.rejects(
       () =>
-        executeBrowserStateRecipeTool('browser_state_export', { name: 'captured', includeSecrets: true }, flippedDeps),
+        executeBrowserStateRecipeTool('browser_state_export', { name: 'captured', include_secrets: true }, flippedDeps),
       /remote AI clients/
     );
 
     const raw = await executeBrowserStateRecipeTool(
       'browser_state_export',
-      { name: 'captured', includeSecrets: true },
+      { name: 'captured', include_secrets: true },
       { dataDir, requestApproval: async () => ({ approved: true }) }
     );
     assert.equal(raw.redacted, false);

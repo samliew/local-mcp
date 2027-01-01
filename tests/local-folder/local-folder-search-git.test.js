@@ -58,7 +58,7 @@ test('find_files, search_files, edit_file, and apply_patch support .gitignore ne
   const editRes = /** @type {any} */ (
     await svc.callTool(
       'edit_file',
-      { mount: mount.name, path: 'src/app.js', oldText: 'const b = 2;', newText: 'const b = 3;' },
+      { mount: mount.name, path: 'src/app.js', old_text: 'const b = 2;', new_text: 'const b = 3;' },
       auth
     )
   );
@@ -146,7 +146,7 @@ test('search_files uses ripgrep with Secret Guard and file_outline/read_symbol e
   assert.equal(searchRes.hits.length, 0);
 
   const codeSearch = /** @type {any} */ (
-    await svc.callTool('search_files', { mount: mount.name, query: 'greet', contextLines: 1 }, auth)
+    await svc.callTool('search_files', { mount: mount.name, query: 'greet', context_lines: 1 }, auth)
   );
   assert.equal(codeSearch.engine, 'ripgrep');
   assert.equal(codeSearch.hits.length, 1);
@@ -233,14 +233,14 @@ test('LocalFolderService exposes folder_run_task and folder_review_diff dynamica
 
     await assert.rejects(
       () =>
-        svc.callTool('folder_run_task', { task: 'Inspect workspace', allowWrite: true }, { scopes: ['folder:read'] }),
+        svc.callTool('folder_run_task', { task: 'Inspect workspace', allow_write: true }, { scopes: ['folder:read'] }),
       /Insufficient scope/
     );
 
     const taskRes = /** @type {any} */ (
       await svc.callTool(
         'folder_run_task',
-        { task: 'Inspect workspace', allowWrite: true },
+        { task: 'Inspect workspace', allow_write: true },
         { scopes: ['folder:read', 'folder:write'] }
       )
     );
@@ -409,7 +409,7 @@ test('code-intel.js extractAstOutline, extractSymbolBodies, searchWithRipgrep, a
     assert.equal(badLangRes.matches.length, 0);
 
     const dryRunRes = await astReplace.handler(
-      { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: true },
+      { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dry_run: true },
       mockCtx
     );
     assert.equal(dryRunRes.dryRun, true);
@@ -422,14 +422,14 @@ test('code-intel.js extractAstOutline, extractSymbolBodies, searchWithRipgrep, a
     await assert.rejects(
       () =>
         astReplace.handler(
-          { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: false },
+          { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dry_run: false },
           roCtx
         ),
       /Read-Only mode/
     );
 
     const appliedRes = await astReplace.handler(
-      { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dryRun: false },
+      { mount: 'ws', pattern: 'console.log($ARG)', replacement: 'logger.info($ARG)', dry_run: false },
       mockCtx
     );
     assert.equal(appliedRes.dryRun, false);
@@ -483,7 +483,7 @@ test('createFsTools unit coverage: read/write/edit/dryRun/patch/outline/search, 
 
     assert.equal(
       (
-        await toolMap.get('read_file').handler({ mount: 'ws', path: 'hello.txt', startLine: 2, endLine: 3 }, rwCtx)
+        await toolMap.get('read_file').handler({ mount: 'ws', path: 'hello.txt', start_line: 2, end_line: 3 }, rwCtx)
       ).content.trim(),
       'line2\nline3'
     );
@@ -514,7 +514,7 @@ test('createFsTools unit coverage: read/write/edit/dryRun/patch/outline/search, 
       (
         await toolMap
           .get('edit_file')
-          .handler({ mount: 'ws', path: 'hello.txt', oldText: 'line1', newText: 'L1', dryRun: true }, rwCtx)
+          .handler({ mount: 'ws', path: 'hello.txt', old_text: 'line1', new_text: 'L1', dry_run: true }, rwCtx)
       ).ok,
       true
     );
@@ -522,7 +522,7 @@ test('createFsTools unit coverage: read/write/edit/dryRun/patch/outline/search, 
       () =>
         toolMap
           .get('edit_file')
-          .handler({ mount: 'ws', path: 'hello.txt', oldText: 'not-present', newText: 'x' }, rwCtx),
+          .handler({ mount: 'ws', path: 'hello.txt', old_text: 'not-present', new_text: 'x' }, rwCtx),
       /not found|match/i
     );
 
@@ -534,7 +534,7 @@ test('createFsTools unit coverage: read/write/edit/dryRun/patch/outline/search, 
       (
         await toolMap
           .get('edit_file')
-          .handler({ mount: 'ws', path: 'created-dir/a.txt', oldText: 'beta', newText: 'gamma' }, rwCtx)
+          .handler({ mount: 'ws', path: 'created-dir/a.txt', old_text: 'beta', new_text: 'gamma' }, rwCtx)
       ).ok,
       true
     );

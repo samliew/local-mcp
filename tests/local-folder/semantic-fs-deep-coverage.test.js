@@ -200,7 +200,7 @@ test('fs-tools covers read_symbol, find_files, write_files, and edit_file error 
   await assert.rejects(() => findFiles.handler({ mount: 'work', pattern: '../*.js' }, makeCtx()), /\.\./);
   await assert.rejects(() => findFiles.handler({ mount: 'work', pattern: '/abs/*.js' }, makeCtx()), /relative/);
   const foundIdx = await findFiles.handler(
-    { mount: 'work', path: 'sub', pattern: 'doc', maxResults: 1 },
+    { mount: 'work', path: 'sub', pattern: 'doc', max_results: 1 },
     makeCtx({
       getIndexedFiles: async () => ['other.txt', '.env', 'sub/doc1.md', 'sub/doc2.md'],
     })
@@ -257,17 +257,17 @@ test('fs-tools covers read_symbol, find_files, write_files, and edit_file error 
   );
 
   // edit_file validation & line-range editing + approval race
-  await assert.rejects(() => editFile.handler({ path: 'crlf.txt', newText: 'x' }, makeCtx()), /oldText\+newText/);
+  await assert.rejects(() => editFile.handler({ path: 'crlf.txt', new_text: 'x' }, makeCtx()), /oldText\+newText/);
   await assert.rejects(
-    () => editFile.handler({ path: 'crlf.txt', oldText: 'a', startLine: 1, endLine: 1, newText: 'x' }, makeCtx()),
+    () => editFile.handler({ path: 'crlf.txt', old_text: 'a', start_line: 1, end_line: 1, new_text: 'x' }, makeCtx()),
     /cannot combine/
   );
   await assert.rejects(
-    () => editFile.handler({ path: 'crlf.txt', startLine: 2, endLine: 1, newText: 'x' }, makeCtx()),
+    () => editFile.handler({ path: 'crlf.txt', start_line: 2, end_line: 1, new_text: 'x' }, makeCtx()),
     /Invalid line range/
   );
   await assert.rejects(
-    () => editFile.handler({ path: 'crlf.txt', startLine: 99, endLine: 99, newText: 'x' }, makeCtx()),
+    () => editFile.handler({ path: 'crlf.txt', start_line: 99, end_line: 99, new_text: 'x' }, makeCtx()),
     /exceeds file length/
   );
   await assert.rejects(
@@ -284,12 +284,12 @@ test('fs-tools covers read_symbol, find_files, write_files, and edit_file error 
       ),
     /Overlapping/
   );
-  await assert.rejects(() => editFile.handler({ path: 'bin.dat', oldText: 'a', newText: 'b' }, makeCtx()), /binary/);
+  await assert.rejects(() => editFile.handler({ path: 'bin.dat', old_text: 'a', new_text: 'b' }, makeCtx()), /binary/);
 
   // Successful CRLF line edit with approval
   requireWriteApproval = true;
   const editOk = await editFile.handler(
-    { path: 'crlf.txt', startLine: 2, endLine: 2, newText: 'TWO' },
+    { path: 'crlf.txt', start_line: 2, end_line: 2, new_text: 'TWO' },
     makeCtx({ requestApproval: async () => ({ approved: true }) })
   );
   assert.equal(editOk.ok, true);
@@ -299,7 +299,7 @@ test('fs-tools covers read_symbol, find_files, write_files, and edit_file error 
   await assert.rejects(
     () =>
       editFile.handler(
-        { path: 'crlf.txt', startLine: 1, endLine: 1, newText: 'ONE' },
+        { path: 'crlf.txt', start_line: 1, end_line: 1, new_text: 'ONE' },
         makeCtx({
           requestApproval: async () => {
             await fs.writeFile(crlfTxt, 'changed\r\nTWO\r\nline3\r\nline4', 'utf8');

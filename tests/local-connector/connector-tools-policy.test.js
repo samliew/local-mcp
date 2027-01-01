@@ -87,7 +87,7 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
 
       // Disabled connection rejected
       const disRes = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-disabled',
+        connection_id: 'edge-disabled',
         method: 'GET',
         path: '/ok/1',
       });
@@ -95,7 +95,7 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
 
       // Webhook connection rejected on connection_call_api
       const whApiRes = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-wh',
+        connection_id: 'edge-wh',
         method: 'GET',
         path: '/ok/1',
       });
@@ -103,7 +103,7 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
 
       // Write outside pathAllowlist on a readOnly connection is rejected
       const allowRes = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         method: 'POST',
         path: '/forbidden',
         body: { x: 1 },
@@ -112,7 +112,7 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
 
       // Path traversal rejected
       const travRes = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         method: 'GET',
         path: '/../etc/passwd',
       });
@@ -120,7 +120,7 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
 
       // Write matching pathAllowlist bypasses connection readOnly & approval (consumes token 1 of 2)
       const allowOk = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         method: 'POST',
         path: '/ok/allowed',
         body: { x: 1 },
@@ -130,7 +130,7 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
       // Read-Only blocks write & GraphQL mutation & malformed GraphQL
       globalReadOnly = true;
       const roWrite = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         method: 'POST',
         path: '/ok/create',
         body: { a: 1 },
@@ -138,13 +138,13 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
       assert.equal(roWrite.res.isError, true);
 
       const roGqlMut = await callTool(svc, 'connection_graphql', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         query: 'mutation { updateThing { id } }',
       });
       assert.equal(roGqlMut.res.isError, true);
 
       const badGql = await callTool(svc, 'connection_graphql', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         query: 'not valid graphql {{{',
       });
       assert.equal(badGql.res.isError, true);
@@ -152,40 +152,40 @@ describe('Local Connector MCP tools & service (policy & OAuth)', () => {
 
       // Saved action missing required path param & unknown actionId
       const missParam = await callTool(svc, 'connection_action_run', {
-        connectionId: 'edge-api',
-        actionId: 'need-param',
+        connection_id: 'edge-api',
+        action_id: 'need-param',
         params: {},
       });
       assert.equal(missParam.res.isError, true);
 
       const unkAction = await callTool(svc, 'connection_action_run', {
-        connectionId: 'edge-api',
-        actionId: 'does-not-exist',
+        connection_id: 'edge-api',
+        action_id: 'does-not-exist',
       });
       assert.equal(unkAction.res.isError, true);
 
       // OAuth status & start on non-OAuth connection
-      const nonOauthStatus = await callTool(svc, 'connection_oauth_status', { connectionId: 'edge-api' });
+      const nonOauthStatus = await callTool(svc, 'connection_oauth_status', { connection_id: 'edge-api' });
       assert.equal(nonOauthStatus.res.isError, false);
-      const nonOauthStart = await callTool(svc, 'connection_oauth_start', { connectionId: 'edge-api' });
+      const nonOauthStart = await callTool(svc, 'connection_oauth_start', { connection_id: 'edge-api' });
       assert.equal(nonOauthStart.res.isError, true);
 
       // Pagination maxTotalBytes truncation + repeating cursor guard
       const bigPag = await callTool(svc, 'connection_paginate', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         path: '/big',
-        nextMode: 'json_cursor',
-        cursorField: 'nextCursor',
-        cursorParam: 'cursor',
-        maxPages: 5,
-        maxTotalBytes: 2048,
+        next_mode: 'json_cursor',
+        cursor_field: 'nextCursor',
+        cursor_param: 'cursor',
+        max_pages: 5,
+        max_total_bytes: 2048,
       });
       assert.equal(bigPag.res.isError, false);
       assert.equal(/** @type {any} */ (bigPag.parsed)?.truncated, true);
 
       // Rate limit exceeded (rateLimitPerMin: 2)
       const rlRes = await callTool(svc, 'connection_call_api', {
-        connectionId: 'edge-api',
+        connection_id: 'edge-api',
         method: 'GET',
         path: '/ok/rate',
       });

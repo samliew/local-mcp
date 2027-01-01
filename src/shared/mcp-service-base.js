@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { classifyPolicyError, PolicyError } from './approval-guard.js';
 import { formatAuditArgs, redactInlineCredentials } from './audit-log.js';
 import { PACKAGE_VERSION } from './config.js';
 import {
@@ -972,7 +973,11 @@ export class McpServiceBase {
       throw new Error(`Unknown tool "${name}".`);
     }
     if (this.disabledTools.has(tool.name)) {
-      throw new Error(`Tool "${name}" is disabled in ${this.name} settings.`);
+      throw new PolicyError(
+        `Tool "${name}" is disabled in ${this.name} settings.`,
+        'TOOL_DISABLED',
+        'Re-enable this tool in the service settings on the local-mcp dashboard.'
+      );
     }
     if (tool.isTaskAgentTool && this._llmRouter) {
       const ready = await this._llmRouter.hasAvailableProvider(this.id).catch(() => false);
@@ -983,11 +988,19 @@ export class McpServiceBase {
     const allowedScopes =
       Array.isArray(tool.acceptedScopes) && tool.acceptedScopes.length > 0 ? tool.acceptedScopes : [tool.requiredScope];
     if (!allowedScopes.some((s) => authContext.scopes.includes(s))) {
-      throw new Error(`Insufficient scope: "${name}" requires "${tool.requiredScope}".`);
+      throw new PolicyError(
+        `Insufficient scope: "${name}" requires "${tool.requiredScope}".`,
+        'INSUFFICIENT_SCOPE',
+        'Use a key or OAuth token granted the required scope in the Master Keyring.'
+      );
     }
     const effectiveReadOnly = this.readOnly || this._isGlobalReadOnly();
     if (effectiveReadOnly && tool.category !== 'read' && tool.category !== 'web' && !tool.readOnlyAllowed) {
-      throw new Error(`Tool "${name}" is blocked in Read-Only mode.`);
+      throw new PolicyError(
+        `Tool "${name}" is blocked in Read-Only mode.`,
+        'READ_ONLY_MODE',
+        'Disable Read-Only Mode in the local-mcp dashboard or via lmcp_update_settings.'
+      );
     }
     let validatedArgs = args;
     if (tool.zodSchema) {
@@ -1185,12 +1198,8 @@ export class McpServiceBase {
         const msg = redactInlineCredentials(err instanceof Error ? err.message : String(err));
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);
-        const blocked =
-          msg.includes('Secret Guard') ||
-          msg.includes('Read-Only') ||
-          msg.includes('Insufficient scope') ||
-          msg.includes('denied') ||
-          msg.includes('Approval');
+        const classified = classifyPolicyError(err);
+        const blocked = classified.blocked;
         const sanitizedArgs = this._sanitizeAuditArgs(toolName, toolArgs);
         const formattedArgs = formatAuditArgs(sanitizedArgs, activeSecrets);
         this._auditLog?.record(
@@ -1218,10 +1227,20 @@ export class McpServiceBase {
         return {
           jsonrpc: '2.0',
           id,
-          result: {
-            content: [{ type: 'text', text: msg }],
-            isError: true,
-          },
+          result: classified.remediationHint
+            ? {
+                content: [{ type: 'text', text: `${msg}\nHint: ${classified.remediationHint}` }],
+                structuredContent: {
+                  error: msg,
+                  code: classified.code ?? 'POLICY_BLOCKED',
+                  remediation_hint: classified.remediationHint,
+                },
+                isError: true,
+              }
+            : {
+                content: [{ type: 'text', text: msg }],
+                isError: true,
+              },
         };
       } finally {
         rpcCtx.signal?.removeEventListener('abort', onRpcAbort);

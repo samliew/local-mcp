@@ -9,6 +9,7 @@ import { validateBaseUrl } from '../local-connector/connection-store.js';
 import { resetDbPool } from '../local-db/drivers/driver-manager.js';
 import { diagnoseAndFixRemoteDesktop } from '../local-desktop/remote-desktop-doctor.js';
 import { defaultShell } from '../local-terminal/pty-manager.js';
+import { getDefaultDataDir } from './runtime-info.js';
 import { buildServiceSelfRepairResult, resolvePortConflict } from './self-repair.js';
 import { SELF_REPAIR_SERVICE_IDS } from './service-catalog.js';
 import { pinnedFetch } from './ssrf-guard.js';
@@ -1094,7 +1095,7 @@ async function repairConnector(ctx) {
           : null;
   } catch (err) {
     if (isPermissionError(err)) {
-      const targetDir = ctx.dataDir || path.join(os.homedir(), '.local-mcp');
+      const targetDir = ctx.dataDir || getDefaultDataDir();
       const manualCommand =
         platform === 'win32' ? undefined : `sudo chown -R "$(id -un):$(id -gn)" ${quotePosixPath(targetDir)}`;
       const steps = [
@@ -1429,7 +1430,7 @@ async function repairSsh(ctx) {
     }
   } catch (err) {
     if (isPermissionError(err)) {
-      const targetDir = ctx.dataDir || path.join(os.homedir(), '.local-mcp');
+      const targetDir = ctx.dataDir || getDefaultDataDir();
       const manualCommand =
         platform === 'win32' ? undefined : `sudo chown -R "$(id -un):$(id -gn)" ${quotePosixPath(targetDir)}`;
       checks.push({

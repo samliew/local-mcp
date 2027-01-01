@@ -71,11 +71,11 @@ test('desktop tools: desktop_snapshot error branches, formats, skipUnchanged, an
   const snapErr = /** @type {any} */ (
     await getTool(failingTools, 'desktop_snapshot').handler(
       {
-        includeDisplays: true,
-        includeActiveWindow: true,
-        includeWindows: true,
-        includeClipboard: true,
-        includeScreenshot: true,
+        include_displays: true,
+        include_active_window: true,
+        include_windows: true,
+        include_clipboard: true,
+        include_screenshot: true,
       },
       makeDesktopCtx({ security: { allowScreenCapture: false } })
     )
@@ -108,13 +108,13 @@ test('desktop tools: desktop_snapshot error branches, formats, skipUnchanged, an
   const snapWebp = /** @type {any} */ (
     await getTool(okTools, 'desktop_snapshot').handler(
       {
-        includeDisplays: true,
-        includeActiveWindow: true,
-        includeWindows: true,
-        includeClipboard: true,
-        includeScreenshot: true,
+        include_displays: true,
+        include_active_window: true,
+        include_windows: true,
+        include_clipboard: true,
+        include_screenshot: true,
         format: 'webp',
-        maxWidth: 640,
+        max_width: 640,
         display: 'd1',
       },
       makeDesktopCtx()
@@ -126,15 +126,15 @@ test('desktop tools: desktop_snapshot error branches, formats, skipUnchanged, an
   const snapWebpAgain = /** @type {any} */ (
     await getTool(okTools, 'desktop_snapshot').handler(
       {
-        includeDisplays: false,
-        includeActiveWindow: false,
-        includeWindows: false,
-        includeClipboard: false,
-        includeScreenshot: true,
+        include_displays: false,
+        include_active_window: false,
+        include_windows: false,
+        include_clipboard: false,
+        include_screenshot: true,
         format: 'webp',
-        maxWidth: 640,
+        max_width: 640,
         display: 'd1',
-        skipUnchanged: true,
+        skip_unchanged: true,
       },
       makeDesktopCtx()
     )
@@ -145,7 +145,7 @@ test('desktop tools: desktop_snapshot error branches, formats, skipUnchanged, an
   // screen_capture display fallback + jpeg format
   const capRes = /** @type {any} */ (
     await getTool(okTools, 'screen_capture').handler(
-      { screen: 'missing-id', format: 'jpeg', activeWindowOnly: true },
+      { screen: 'missing-id', format: 'jpeg', active_window_only: true },
       makeDesktopCtx()
     )
   );
@@ -214,7 +214,7 @@ test('desktop tools: window_batch_manage, desktop_click_text, and desktop_ui_tre
           { action: 'focus', id: 'boom' },
           { action: 'resize', title: 'bad', x: 0, y: 0, width: 800, height: 600 },
         ],
-        stopOnError: false,
+        stop_on_error: false,
       },
       makeDesktopCtx()
     )
@@ -229,7 +229,7 @@ test('desktop tools: window_batch_manage, desktop_click_text, and desktop_ui_tre
           { action: 'focus', id: 'boom' },
           { action: 'focus', id: 'w2' },
         ],
-        stopOnError: true,
+        stop_on_error: true,
       },
       makeDesktopCtx()
     )
@@ -251,7 +251,7 @@ test('desktop tools: window_batch_manage, desktop_click_text, and desktop_ui_tre
 
   // desktop_ui_tree invocation with custom/default options
   const uiTree = await getTool(tools, 'desktop_ui_tree').handler(
-    { maxDepth: 2, maxNodes: 10, includeBounds: false },
+    { max_depth: 2, max_nodes: 10, include_bounds: false },
     makeDesktopCtx()
   );
   assert.ok(uiTree && typeof uiTree === 'object');
@@ -357,16 +357,16 @@ test('desktop task-agent: remote_desktop_guided_handoff and remote_desktop_diagn
   await assert.rejects(() => handoff.handler({}, { requestApproval }), /Screen capture is disabled/);
   sec.allowScreenCapture = true;
 
-  await assert.rejects(() => handoff.handler({ durationMinutes: 2 }, { requestApproval }), /durationMinutes/);
+  await assert.rejects(() => handoff.handler({ duration_minutes: 2 }, { requestApproval }), /duration_minutes/);
 
   captureReturnsImage = false;
-  await assert.rejects(() => handoff.handler({ durationMinutes: 10 }, { requestApproval }), /image data/);
+  await assert.rejects(() => handoff.handler({ duration_minutes: 10 }, { requestApproval }), /image data/);
   captureReturnsImage = true;
 
   activeWinThrows = true;
   requestApproval = async () => ({ approved: false, reason: 'nope' });
   await assert.rejects(
-    () => handoff.handler({ durationMinutes: 10, context: 'stuck at login', screen: '0' }, { requestApproval }),
+    () => handoff.handler({ duration_minutes: 10, context: 'stuck at login', screen: '0' }, { requestApproval }),
     /nope/
   );
   activeWinThrows = false;
@@ -376,7 +376,7 @@ test('desktop task-agent: remote_desktop_guided_handoff and remote_desktop_diagn
     readOnly = true;
     return { approved: true };
   };
-  await assert.rejects(() => handoff.handler({ durationMinutes: 10 }, { requestApproval }), /Read-Only/);
+  await assert.rejects(() => handoff.handler({ duration_minutes: 10 }, { requestApproval }), /Read-Only/);
   readOnly = false;
 
   // Post-approval TOCTOU: disabled tool
@@ -384,7 +384,7 @@ test('desktop task-agent: remote_desktop_guided_handoff and remote_desktop_diagn
     disabledTools.add('remote_desktop_guided_handoff');
     return { approved: true };
   };
-  await assert.rejects(() => handoff.handler({ durationMinutes: 10 }, { requestApproval }), /disabled while awaiting/);
+  await assert.rejects(() => handoff.handler({ duration_minutes: 10 }, { requestApproval }), /disabled while awaiting/);
   disabledTools.delete('remote_desktop_guided_handoff');
 
   // Diagnose with listEvents failure caught gracefully

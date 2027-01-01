@@ -104,8 +104,8 @@ describe('local-desktop wave4 completeness', () => {
     });
     const mouse = tools.find((t) => t.name === 'desktop_mouse');
     assert.ok(mouse?.zodSchema);
-    const ok = /** @type {any} */ (mouse.zodSchema.parse({ action: 'scroll', deltaY: 0, deltaX: -4 }));
-    assert.equal(ok.deltaX, -4);
+    const ok = /** @type {any} */ (mouse.zodSchema.parse({ action: 'scroll', delta_y: 0, delta_x: -4 }));
+    assert.equal(ok.delta_x, -4);
 
     const batch = tools.find((t) => t.name === 'desktop_input_batch');
     assert.ok(batch?.zodSchema);
@@ -159,7 +159,7 @@ describe('local-desktop wave4 completeness', () => {
     };
 
     const snap = /** @type {any} */ (
-      await byName.get('desktop_snapshot')?.handler({ includeScreenshot: true, format: 'webp' }, ctx)
+      await byName.get('desktop_snapshot')?.handler({ include_screenshot: true, format: 'webp' }, ctx)
     );
     assert.ok(snap.__imageBlock?.data);
     assert.equal(snap.__imageBlock.mimeType, 'image/webp');
@@ -181,7 +181,7 @@ describe('local-desktop wave4 completeness', () => {
     assert.match(clipRaw.text, /sk-1234567890/);
 
     const ocrRes = /** @type {any} */ (
-      await byName.get('screen_ocr')?.handler({ includeBoxes: true, redact: true }, ctx)
+      await byName.get('screen_ocr')?.handler({ include_boxes: true, redact: true }, ctx)
     );
     assert.equal(ocrRes.redacted, true);
     assert.equal(ocrRes.boxes.length, 1);

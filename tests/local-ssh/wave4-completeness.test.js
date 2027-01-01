@@ -150,7 +150,7 @@ describe('local-ssh wave4 completeness', () => {
 
     const dry = /** @type {any} */ (
       await syncTool.handler(
-        { host: 'srv1', mount: 'tmp', localDir: '.', remoteDir: '/remote/app', direction: 'download', dryRun: true },
+        { host: 'srv1', mount: 'tmp', local_dir: '.', remote_dir: '/remote/app', direction: 'download', dry_run: true },
         { scopes: ['ssh:write'], isLocalhost: true }
       )
     );
@@ -160,7 +160,14 @@ describe('local-ssh wave4 completeness', () => {
 
     const real = /** @type {any} */ (
       await syncTool.handler(
-        { host: 'srv1', mount: 'tmp', localDir: '.', remoteDir: '/remote/app', direction: 'download', dryRun: false },
+        {
+          host: 'srv1',
+          mount: 'tmp',
+          local_dir: '.',
+          remote_dir: '/remote/app',
+          direction: 'download',
+          dry_run: false,
+        },
         { scopes: ['ssh:write'], isLocalhost: true, requireApproval: async () => true }
       )
     );

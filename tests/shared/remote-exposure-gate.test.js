@@ -257,7 +257,7 @@ describe('Phase 1 — Separate Local vs Remote AI Exposure Gate', () => {
         () =>
           svc.callTool(
             'db_test_connection',
-            { connectionId: 'local-only-db' },
+            { connection_id: 'local-only-db' },
             { scopes: ['db:read'], isLocalhost: false, isRemoteClient: true }
           ),
         /not available to remote/i

@@ -1,4 +1,5 @@
 node_modules/
+.local-mcp-dev/
 package-lock.json
 coverage/
 dist/

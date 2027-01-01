@@ -316,7 +316,7 @@ describe('createSemanticSearchTools parameter normalization', () => {
     assert.ok(searchTool && statusTool && rebuildTool);
 
     await searchTool.handler(
-      { query: 'hello', mount: 'repo', mode: 'keyword', glob: 'src/*.js', ext: '.js', limit: 5, minScore: 0.2 },
+      { query: 'hello', mount: 'repo', mode: 'keyword', glob: 'src/*.js', ext: '.js', limit: 5, min_score: 0.2 },
       {}
     );
     await searchTool.handler({ query: 'world', mode: 'vector' }, {});

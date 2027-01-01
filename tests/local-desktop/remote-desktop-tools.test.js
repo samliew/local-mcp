@@ -432,7 +432,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
 
       // Kill switch revoke succeeds while Read-Only is ON!
       const revoked = /** @type {any} */ (
-        await svc.callTool('remote_desktop_share_revoke', { shareId: 'sh_live001' }, { scopes: ['desktop:write'] })
+        await svc.callTool('remote_desktop_share_revoke', { share_id: 'sh_live001' }, { scopes: ['desktop:write'] })
       );
       assert.equal(revoked.ok, true);
       assert.equal(shareRemoved, true);
@@ -491,7 +491,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
         () =>
           svcNoApproval.callTool(
             'remote_desktop_share_create',
-            { guestName: 'Guest' },
+            { guest_name: 'Guest' },
             { scopes: ['desktop:read', 'desktop:write'] }
           ),
         /approval queue is required/i
@@ -618,7 +618,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     assert.match(statusStopped.lanUrl, /10\.0\.0\.5:4444/);
 
     const inspectStopped = await /** @type {any} */ (guardTools.get('remote_desktop_inspect_host')).handler(
-      { includeRecentLogs: false },
+      { include_recent_logs: false },
       baseCtx
     );
     assert.equal(inspectStopped.state, 'stopped');
@@ -626,7 +626,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     assert.deepEqual(inspectStopped.recentLogs, []);
 
     const eventsStopped = await /** @type {any} */ (guardTools.get('remote_desktop_events')).handler(
-      { includeProcessLogs: false },
+      { include_process_logs: false },
       baseCtx
     );
     assert.equal(eventsStopped.nodeId, null);
@@ -647,7 +647,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     assert.equal(statusNoLocal.serverVersion, null);
 
     const inspectNoLocal = await /** @type {any} */ (guardTools.get('remote_desktop_inspect_host')).handler(
-      { logLimit: 1 },
+      { log_limit: 1 },
       baseCtx
     );
     assert.equal(inspectNoLocal.localNodeId, null);
@@ -689,7 +689,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       ['remote_desktop_handoff', { reason: 'help' }],
       ['remote_desktop_message', { message: 'hi' }],
       ['remote_desktop_open_url', { url: 'https://example.com' }],
-      ['remote_desktop_power', { action: 'sleep', confirmAction: 'sleep', reason: 'nap' }],
+      ['remote_desktop_power', { action: 'sleep', confirm_action: 'sleep', reason: 'nap' }],
     ])) {
       await assert.rejects(
         () => /** @type {any} */ (writeTools.get(name)).handler(args, makeCtx()),
@@ -702,7 +702,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       ['remote_desktop_share_create', {}],
       ['remote_desktop_handoff', { reason: 'help' }],
       ['remote_desktop_open_url', { url: 'https://example.com' }],
-      ['remote_desktop_power', { action: 'sleep', confirmAction: 'sleep', reason: 'nap' }],
+      ['remote_desktop_power', { action: 'sleep', confirm_action: 'sleep', reason: 'nap' }],
     ])) {
       await assert.rejects(
         () => /** @type {any} */ (writeTools.get(name)).handler(args, makeCtx(false)),
@@ -725,7 +725,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       ['remote_desktop_share_create', {}],
       ['remote_desktop_handoff', { reason: 'help' }],
       ['remote_desktop_open_url', { url: 'https://example.com' }],
-      ['remote_desktop_power', { action: 'sleep', confirmAction: 'sleep', reason: 'nap' }],
+      ['remote_desktop_power', { action: 'sleep', confirm_action: 'sleep', reason: 'nap' }],
     ])) {
       readOnly = false;
       await assert.rejects(
@@ -755,7 +755,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     await assert.rejects(
       () =>
         /** @type {any} */ (writeTools.get('remote_desktop_power')).handler(
-          { action: 'sleep', confirmAction: 'reset', reason: 'mismatch' },
+          { action: 'sleep', confirm_action: 'reset', reason: 'mismatch' },
           makeCtx()
         ),
       /confirmation mismatch/
@@ -823,10 +823,10 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     const handoffRes = await /** @type {any} */ (handoffTools.get('remote_desktop_handoff')).handler(
       {
         reason: 'check',
-        windowTitle: 'Notepad',
-        fileSharing: true,
-        guestName: 'Sam',
-        durationMinutes: 20,
+        window_title: 'Notepad',
+        file_sharing: true,
+        guest_name: 'Sam',
+        duration_minutes: 20,
         interactive: false,
         consent: 'prompt',
       },
@@ -843,7 +843,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     await assert.rejects(
       () =>
         /** @type {any} */ (handoffTools.get('remote_desktop_handoff')).handler(
-          { reason: 'check', windowId: 'win1' },
+          { reason: 'check', window_id: 'win1' },
           abortCtx
         ),
       /focus failed/
@@ -852,7 +852,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
     await assert.rejects(
       () =>
         /** @type {any} */ (handoffTools.get('remote_desktop_handoff')).handler(
-          { reason: 'check', windowId: 'win1' },
+          { reason: 'check', window_id: 'win1' },
           abortCtx
         ),
       /toast failed/
@@ -1025,7 +1025,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       await assert.rejects(() => analyze.handler({ question: 'what?' }, { signal: ac.signal }), /Request cancelled/i);
 
       // Happy path with optional params
-      const res = await analyze.handler({ question: 'What is visible?', screen: '0', maxWidth: 800, quality: 75 }, {});
+      const res = await analyze.handler({ question: 'What is visible?', screen: '0', max_width: 800, quality: 75 }, {});
       assert.equal(res.answer, 'Button says Save');
       assert.equal(res.providerId, 'mock-llm');
 
@@ -1047,13 +1047,13 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       await assert.rejects(() => watch.handler({ condition: 'done' }, {}), /disabled/i);
       h.setDisabled([]);
 
-      const matched = await watch.handler({ condition: 'Installer finished', screen: '0', timeoutMs: 2000 }, {});
+      const matched = await watch.handler({ condition: 'Installer finished', screen: '0', timeout_ms: 2000 }, {});
       assert.equal(matched.matched, true);
       assert.equal(matched.observation, 'Installer finished');
 
       // Non-JSON response hitting timeout break
       h.setLlmText('still loading...');
-      const timedOut = await watch.handler({ condition: 'Done', timeoutMs: 1500, intervalMs: 1500 }, {});
+      const timedOut = await watch.handler({ condition: 'Done', timeout_ms: 1500, interval_ms: 1500 }, {});
       assert.equal(timedOut.matched, false);
       assert.equal(timedOut.observation, 'still loading...');
     });
@@ -1069,35 +1069,35 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       h.setDisabled([]);
 
       h.setReadOnly(true);
-      await assert.rejects(() => clip.handler({ instruction: 'uppercase', writeBack: true }, {}), /Read-Only/i);
+      await assert.rejects(() => clip.handler({ instruction: 'uppercase', write_back: true }, {}), /Read-Only/i);
       h.setReadOnly(false);
 
       await assert.rejects(
-        () => clip.handler({ instruction: 'uppercase', writeBack: true }, { scopes: ['desktop:read'] }),
+        () => clip.handler({ instruction: 'uppercase', write_back: true }, { scopes: ['desktop:read'] }),
         /Insufficient scope/i
       );
 
       h.setDisabled(['clipboard_write']);
       await assert.rejects(
-        () => clip.handler({ instruction: 'uppercase', writeBack: true }, { scopes: ['desktop:write'] }),
+        () => clip.handler({ instruction: 'uppercase', write_back: true }, { scopes: ['desktop:write'] }),
         /clipboard_write.*disabled/i
       );
       h.setDisabled([]);
 
       h.setAllowClipboardWrite(false);
       await assert.rejects(
-        () => clip.handler({ instruction: 'uppercase', writeBack: true }, { scopes: ['desktop:write'] }),
+        () => clip.handler({ instruction: 'uppercase', write_back: true }, { scopes: ['desktop:write'] }),
         /Clipboard writes are disabled/i
       );
       h.setAllowClipboardWrite(true);
 
       // Read-only transform (writeBack false)
-      const roRes = await clip.handler({ instruction: 'uppercase', writeBack: false }, {});
+      const roRes = await clip.handler({ instruction: 'uppercase', write_back: false }, {});
       assert.equal(roRes.wroteBack, false);
       assert.equal(roRes.result, 'HELLO WORLD');
 
       // Write-back transform
-      const wbRes = await clip.handler({ instruction: 'uppercase', writeBack: true }, { scopes: ['desktop:write'] });
+      const wbRes = await clip.handler({ instruction: 'uppercase', write_back: true }, { scopes: ['desktop:write'] });
       assert.equal(wbRes.wroteBack, true);
       assert.equal(h.getWrittenClipboard(), 'HELLO WORLD');
     });
@@ -1133,10 +1133,10 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
       await assert.rejects(
         () =>
           handoff.handler(
-            { durationMinutes: 2 },
+            { duration_minutes: 2 },
             { scopes: ['desktop:write'], requestApproval: async () => ({ approved: true }) }
           ),
-        /durationMinutes/i
+        /duration_minutes/i
       );
 
       // Approval denied
@@ -1151,7 +1151,7 @@ describe('MeshCentral Phase 3: MeshCtrlClient & remote_desktop_* MCP tools', () 
 
       // Success (with toastFails=true swallowed gracefully)
       const ok = await handoff.handler(
-        { context: 'UAC', durationMinutes: 10, interactive: false, fileSharing: true, screen: '0' },
+        { context: 'UAC', duration_minutes: 10, interactive: false, file_sharing: true, screen: '0' },
         { scopes: ['desktop:write'], requestApproval: async () => ({ approved: true }) }
       );
       assert.equal(ok.shareId, 'sh_1');

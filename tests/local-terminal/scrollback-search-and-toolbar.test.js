@@ -40,7 +40,7 @@ describe('terminal_search_scrollback modes', () => {
 
   it('defaults to substring mode when mode is omitted', async () => {
     const res = /** @type {Record<string, any>} */ (
-      await searchTool.handler({ sessionId: 'sess-1', query: 'retrying' }, makeSearchCtx(sampleLog))
+      await searchTool.handler({ session_id: 'sess-1', query: 'retrying' }, makeSearchCtx(sampleLog))
     );
     assert.equal(res.mode, 'substring');
     assert.equal(res.isRegex, false);
@@ -51,7 +51,7 @@ describe('terminal_search_scrollback modes', () => {
   it('supports explicit regex mode and preserves isRegex fallback', async () => {
     const res1 = /** @type {Record<string, any>} */ (
       await searchTool.handler(
-        { sessionId: 'sess-1', query: '^ERROR:.*failed', mode: 'regex' },
+        { session_id: 'sess-1', query: '^ERROR:.*failed', mode: 'regex' },
         makeSearchCtx(sampleLog)
       )
     );
@@ -62,7 +62,7 @@ describe('terminal_search_scrollback modes', () => {
     assert.ok(!res1.matches[0].text.includes('sk-1234567890abcdef123456'), 'should redact inline credentials');
 
     const res2 = /** @type {Record<string, any>} */ (
-      await searchTool.handler({ sessionId: 'sess-1', query: 'cluster$', isRegex: true }, makeSearchCtx(sampleLog))
+      await searchTool.handler({ session_id: 'sess-1', query: 'cluster$', is_regex: true }, makeSearchCtx(sampleLog))
     );
     assert.equal(res2.mode, 'regex');
     assert.equal(res2.matchCount, 1);
@@ -72,7 +72,7 @@ describe('terminal_search_scrollback modes', () => {
   it('supports linear-time fuzzy mode via @leeoniya/ufuzzy', async () => {
     const res = /** @type {Record<string, any>} */ (
       await searchTool.handler(
-        { sessionId: 'sess-1', query: 'deploymnt suceeded', mode: 'fuzzy', maxMatches: 5, contextLines: 1 },
+        { session_id: 'sess-1', query: 'deploymnt suceeded', mode: 'fuzzy', max_matches: 5, context_lines: 1 },
         makeSearchCtx(sampleLog)
       )
     );

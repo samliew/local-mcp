@@ -20,6 +20,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { validateMountPathSafety } from '../shared/path-safety.js';
 import { processRegistry } from '../shared/process-registry.js';
 import { DEFAULT_DOWNLOAD_SETTINGS, mergeDownloadSettings } from '../shared/settings-store.js';
@@ -251,7 +252,9 @@ export class MdmManager extends EventEmitter {
     this._binDir = options.binDir ? path.resolve(options.binDir) : resolveDefaultMdmBinDir();
     this._dataDir = options.dataDir
       ? path.resolve(options.dataDir)
-      : path.join(this._homeDir, '.local-mcp', 'download', 'data');
+      : options.homeDir
+        ? path.join(this._homeDir, '.local-mcp', 'download', 'data')
+        : path.join(getDefaultDataDir(), 'download', 'data');
     /** @type {import('../shared/settings-store.js').DownloadServiceSettings} */
     this._settings = mergeDownloadSettings(options.settings, DEFAULT_DOWNLOAD_SETTINGS);
     this.autoRestart = options.autoRestart ?? true;

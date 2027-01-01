@@ -2600,7 +2600,7 @@ export function createDashboardController(orch) {
       return { suggestions: await suggestPresetsForMount(m.rootPath) };
     },
     stopFolderJob: async (jobId) => {
-      return orch.folderService.callTool('stop_job', { jobId }, { scopes: ['folder:shell'] });
+      return orch.folderService.callTool('stop_job', { job_id: jobId }, { scopes: ['folder:shell'] });
     },
     rebuildFolderIndex: async (mountName) => {
       return /** @type {Record<string, unknown>} */ (

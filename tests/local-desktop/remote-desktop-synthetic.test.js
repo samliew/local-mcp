@@ -253,7 +253,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     deviceInfoFails = true;
     listDevicesCalls = 0;
     const inspectRes = /** @type {any} */ (
-      await svc.callTool('remote_desktop_inspect_host', { logLimit: 5 }, { scopes: ['desktop:read'] })
+      await svc.callTool('remote_desktop_inspect_host', { log_limit: 5 }, { scopes: ['desktop:read'] })
     );
     assert.equal(listDevicesCalls, 1);
     assert.equal(inspectRes.state, 'running');
@@ -279,7 +279,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     // C. remote_desktop_handoff requires ApprovalQueue, maps windowId -> id, sends toast, and redacts audit logs
     const handoffPromise = svc.callTool(
       'remote_desktop_handoff',
-      { reason: 'CAPTCHA blocked login', windowId: '42', durationMinutes: 20 },
+      { reason: 'CAPTCHA blocked login', window_id: '42', duration_minutes: 20 },
       { scopes: ['desktop:write'] }
     );
     let pending = approvalQueue.getPending();
@@ -367,7 +367,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     const msgOut = /** @type {any} */ (
       await svc.callTool(
         'remote_desktop_message',
-        { message: 'Build finished', title: 'CI', timeoutMs: 10_000 },
+        { message: 'Build finished', title: 'CI', timeout_ms: 10_000 },
         { scopes: ['desktop:write'] }
       )
     );
@@ -435,7 +435,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       () =>
         svc.callTool(
           'remote_desktop_power',
-          { action: 'sleep', confirmAction: 'sleep', reason: 'Idle' },
+          { action: 'sleep', confirm_action: 'sleep', reason: 'Idle' },
           { scopes: ['desktop:write'] }
         ),
       /allowPowerActions|disabled/i
@@ -460,7 +460,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       () =>
         svc.callTool(
           'remote_desktop_power',
-          { action: 'sleep', confirmAction: 'off', reason: 'Typo' },
+          { action: 'sleep', confirm_action: 'off', reason: 'Typo' },
           { scopes: ['desktop:write'] }
         ),
       /confirmation mismatch/i
@@ -469,7 +469,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
       () =>
         svc.callTool(
           'remote_desktop_power',
-          { action: 'reset', confirmAction: 'reset', reason: 'Reboot' },
+          { action: 'reset', confirm_action: 'reset', reason: 'Reboot' },
           { scopes: ['desktop:write'] }
         ),
       /allowDestructivePower|disabled/i
@@ -477,7 +477,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
 
     const sleepPromise = svc.callTool(
       'remote_desktop_power',
-      { action: 'sleep', confirmAction: 'sleep', reason: 'Nightly idle sleep' },
+      { action: 'sleep', confirm_action: 'sleep', reason: 'Nightly idle sleep' },
       { scopes: ['desktop:write'] }
     );
     pending = approvalQueue.getPending();
@@ -656,7 +656,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     // B. Approval mints short-lived share, sends toast, and updates telemetry
     const approvedPromise = svc.callTool(
       'remote_desktop_guided_handoff',
-      { context: 'Installing app', durationMinutes: 10 },
+      { context: 'Installing app', duration_minutes: 10 },
       { scopes: ['desktop:write'] }
     );
     pending = approvalQueue.getPending();
@@ -822,7 +822,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     // D. remote_desktop_power (sleep): allowPowerActions disabled while approval is pending
     const sleepPromise = svc.callTool(
       'remote_desktop_power',
-      { action: 'sleep', confirmAction: 'sleep', reason: 'Idle sleep' },
+      { action: 'sleep', confirm_action: 'sleep', reason: 'Idle sleep' },
       { scopes: ['desktop:write'] }
     );
     item = await waitForPending();
@@ -835,7 +835,7 @@ describe('MeshCentral Synthetic & Operator-Interaction Tools (Phases 1–5)', ()
     mcSettings = mergeMeshCentralSettings({ allowPowerActions: true, allowDestructivePower: true });
     const resetPromise = svc.callTool(
       'remote_desktop_power',
-      { action: 'reset', confirmAction: 'reset', reason: 'Apply updates' },
+      { action: 'reset', confirm_action: 'reset', reason: 'Apply updates' },
       { scopes: ['desktop:write'] }
     );
     item = await waitForPending();

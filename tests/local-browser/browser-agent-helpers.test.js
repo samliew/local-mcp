@@ -103,7 +103,7 @@ describe('BrowserTaskAgent (handoff & truncation)', () => {
 
       // 1. Stage A policy block returns handoff immediately without invoking LLM
       const stageARes = await agent.runTask({
-        args: { startUrl: 'http://127.0.0.1:8080/secret', task: 'Open internal page' },
+        args: { start_url: 'http://127.0.0.1:8080/secret', task: 'Open internal page' },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: async () => ({ jsonrpc: '2.0', id: 1, result: { content: [] } }),
@@ -113,7 +113,7 @@ describe('BrowserTaskAgent (handoff & truncation)', () => {
 
       // 2. Stage B recipe policy block returns handoff immediately without invoking LLM
       const stageBRes = await agent.runTask({
-        args: { startUrl: 'https://shop.example.com/', task: 'Run blocked recipe' },
+        args: { start_url: 'https://shop.example.com/', task: 'Run blocked recipe' },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: async (rpc) => ({
@@ -155,7 +155,7 @@ describe('BrowserTaskAgent (handoff & truncation)', () => {
 
       // 4. runScrollCapture surfaces scroll errors cleanly
       const scrollErrRes = await agent.runScrollCapture({
-        args: { steps: 1, includeSnapshot: false },
+        args: { steps: 1, include_snapshot: false },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: async (rpc) => ({

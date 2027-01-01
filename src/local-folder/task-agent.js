@@ -48,24 +48,24 @@ export function createFolderTaskAgentTools(deps) {
       requiredScope: 'folder:read',
       isTaskAgentTool: true,
       description:
-        'Runs an autonomous local/cloud LLM sub-agent over mounted workspace files and Git tools to investigate codebases or apply edits (when allowWrite=true and not Read-Only), returning a concise summary.',
+        'Runs an autonomous local/cloud LLM sub-agent over mounted workspace files and Git tools to investigate codebases or apply edits (when allow_write=true and not Read-Only), returning a concise summary.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       zodSchema: z.object({
         task: z.string().min(1),
         mount: z.string().optional(),
-        allowWrite: z.boolean().optional(),
-        maxSteps: z.number().int().min(1).max(30).optional(),
+        allow_write: z.boolean().optional(),
+        max_steps: z.number().int().min(1).max(30).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
           task: { type: 'string', description: 'Natural-language task or question about the mounted workspace.' },
           mount: { type: 'string', description: 'Optional mount name to focus on.' },
-          allowWrite: {
+          allow_write: {
             type: 'boolean',
             description: 'Allow file edits and presets when Local Folder is not in Read-Only mode (default: false).',
           },
-          maxSteps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
+          max_steps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
         },
         required: ['task'],
       },
@@ -81,10 +81,10 @@ export function createFolderTaskAgentTools(deps) {
           ? /** @type {{ scopes?: string[] }} */ (ctx).scopes
           : null;
         const hasWriteScope = !callerScopes || callerScopes.includes('folder:write');
-        if (args.allowWrite && callerScopes && !hasWriteScope) {
-          throw new Error('Insufficient scope: "folder_run_task" with allowWrite=true requires "folder:write".');
+        if (args.allow_write && callerScopes && !hasWriteScope) {
+          throw new Error('Insufficient scope: "folder_run_task" with allow_write=true requires "folder:write".');
         }
-        let canWrite = Boolean(args.allowWrite) && !readOnly && hasWriteScope;
+        let canWrite = Boolean(args.allow_write) && !readOnly && hasWriteScope;
         if (canWrite) {
           const sec = typeof ctx?.getSecurity === 'function' ? ctx.getSecurity() : {};
           if (sec.requireWriteApproval) {
@@ -139,7 +139,7 @@ export function createFolderTaskAgentTools(deps) {
           systemPrompt: `You are Local Folder Task Agent. Accomplish the user's workspace task using the provided file/git tools. Be concise, cite exact file paths and line numbers, and stop as soon as you have the answer.${mountHint}\n${modeHint}`,
           userPrompt: task,
           tools: llmTools,
-          maxSteps: typeof args.maxSteps === 'number' ? args.maxSteps : ta.maxSteps,
+          maxSteps: typeof args.max_steps === 'number' ? args.max_steps : ta.maxSteps,
           timeoutMs: ta.timeoutMs,
           signal: ctx?.signal,
           executeTool: async (name, toolArgs, signal) => {

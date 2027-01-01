@@ -93,7 +93,7 @@ export function createBatchTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          continueOnError: { type: 'boolean' },
+          continue_on_error: { type: 'boolean' },
           files: {
             type: 'array',
             maxItems: 50,
@@ -111,7 +111,7 @@ export function createBatchTools() {
         const files = Array.isArray(args.files) ? args.files : [];
         if (files.length === 0) throw new Error('files must be a non-empty array.');
         if (files.length > 50) throw new Error('batch_edit supports at most 50 files per call.');
-        const continueOnError = args.continueOnError === true;
+        const continueOnError = args.continue_on_error === true;
         /** @type {Array<{ path: string, ok: boolean, error?: string, result?: unknown }>} */
         const results = [];
         let failed = 0;
@@ -142,7 +142,7 @@ export function createBatchTools() {
         type: 'object',
         properties: {
           mount: { type: 'string' },
-          maxChars: { type: 'number', description: 'Shared character budget (default: 8500, max: 32768).' },
+          max_chars: { type: 'number', description: 'Shared character budget (default: 8500, max: 32768).' },
           queries: {
             type: 'array',
             maxItems: 20,
@@ -171,7 +171,7 @@ export function createBatchTools() {
         const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
         const maxChars = Math.min(
           HARD_MAX_BATCH_SEARCH_CHARS,
-          Math.max(200, Number(args.maxChars) || DEFAULT_BATCH_SEARCH_CHARS)
+          Math.max(200, Number(args.max_chars) || DEFAULT_BATCH_SEARCH_CHARS)
         );
 
         const rawResults = await mapWithConcurrency(queries, BATCH_SEARCH_CONCURRENCY, async (raw) => {
@@ -258,7 +258,7 @@ export function createBatchTools() {
               required: ['path', 'ranges'],
             },
           },
-          lineRanges: {
+          line_ranges: {
             type: 'array',
             items: { type: 'string' },
             description: 'Shorthand slice specs like "path/to/file.js:1-20,40-60".',
@@ -275,7 +275,7 @@ export function createBatchTools() {
               required: ['path', 'symbol'],
             },
           },
-          maxBytes: { type: 'number' },
+          max_bytes: { type: 'number' },
         },
       },
       handler: async (args, ctx) => {
@@ -284,7 +284,7 @@ export function createBatchTools() {
         const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
         const maxBytes = Math.min(
           READ_FILES_TOTAL_BUDGET,
-          Math.max(1024, Number(args.maxBytes) || READ_FILES_TOTAL_BUDGET)
+          Math.max(1024, Number(args.max_bytes) || READ_FILES_TOTAL_BUDGET)
         );
         let usedBytes = 0;
         let budgetExceeded = false;
@@ -305,7 +305,7 @@ export function createBatchTools() {
         const totalRequestedItems =
           outlines.length +
           (Array.isArray(args.slices) ? args.slices.length : 0) +
-          (Array.isArray(args.lineRanges) ? args.lineRanges.length : 0) +
+          (Array.isArray(args.line_ranges) ? args.line_ranges.length : 0) +
           (Array.isArray(args.symbols) ? args.symbols.length : 0);
         if (totalRequestedItems > MAX_READ_SLICES_ITEMS) {
           throw new Error(
@@ -350,8 +350,8 @@ export function createBatchTools() {
             });
           }
         }
-        if (Array.isArray(args.lineRanges)) {
-          for (const spec of args.lineRanges) {
+        if (Array.isArray(args.line_ranges)) {
+          for (const spec of args.line_ranges) {
             const parsed = parseLineRangeSpec(String(spec || ''));
             if (parsed) {
               allSlices.push({ mount: defaultMount, path: parsed.path, ranges: parsed.ranges });
@@ -553,7 +553,7 @@ export function createBatchTools() {
         properties: {
           mount: { type: 'string' },
           paths: { type: 'array', maxItems: 20, items: { type: 'string' } },
-          maxEntriesPerDir: {
+          max_entries_per_dir: {
             type: 'number',
             description: 'Optional max entries returned per directory (default: 100).',
           },
@@ -565,7 +565,7 @@ export function createBatchTools() {
         if (paths.length === 0) throw new Error('paths must be a non-empty array.');
         if (paths.length > 20) throw new Error('list_directories supports at most 20 directories per call.');
         const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
-        const maxEntries = Math.min(500, Math.max(1, Number(args.maxEntriesPerDir) || 100));
+        const maxEntries = Math.min(500, Math.max(1, Number(args.max_entries_per_dir) || 100));
 
         const directories = await Promise.all(
           paths.map(async (rawPath) => {
@@ -596,7 +596,7 @@ export function createBatchTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          continueOnError: { type: 'boolean' },
+          continue_on_error: { type: 'boolean' },
           ops: {
             type: 'array',
             maxItems: 50,
@@ -644,7 +644,7 @@ export function createBatchTools() {
           getSecurity: () => ({ ...ctx.getSecurity(), requireWriteApproval: false }),
           requestApproval: undefined,
         };
-        const continueOnError = args.continueOnError === true;
+        const continueOnError = args.continue_on_error === true;
         /** @type {Array<{ op: string, path: string, ok: boolean, result?: unknown, error?: string }>} */
         const results = [];
         let failed = 0;

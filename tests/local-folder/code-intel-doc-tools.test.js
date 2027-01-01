@@ -149,7 +149,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
           jsonrpc: '2.0',
           id: 4,
           method: 'tools/call',
-          params: { name: 'read_document', arguments: { mount: 'ws', path: 'report.docx', maxChars: 200 } },
+          params: { name: 'read_document', arguments: { mount: 'ws', path: 'report.docx', max_chars: 200 } },
         },
         { method: 'token', scopes: ['folder:read'] },
         '127.0.0.1',
@@ -426,7 +426,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
       // Single file search (inline path < 6 files)
       const singleRes = /** @type {Record<string, any>} */ (
         await searchTool.handler(
-          { mount: 'work', path: 'mod1.js', pattern: 'console.log($$$ARGS)', maxResults: 5 },
+          { mount: 'work', path: 'mod1.js', pattern: 'console.log($$$ARGS)', max_results: 5 },
           makeCtx()
         )
       );
@@ -450,7 +450,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
 
       // Directory search with >= 6 candidate files exercises the worker chunk path
       const dirRes = /** @type {Record<string, any>} */ (
-        await searchTool.handler({ pattern: 'console.log($$$ARGS)', maxResults: 4 }, makeCtx())
+        await searchTool.handler({ pattern: 'console.log($$$ARGS)', max_results: 4 }, makeCtx())
       );
       assert.equal(dirRes.count, 4);
 
@@ -495,7 +495,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
             path: 'mod1.js',
             pattern: 'console.log($MSG, $$$REST)',
             replacement: 'logger.debug($MSG, $$$REST)',
-            dryRun: true,
+            dry_run: true,
           },
           makeCtx({ mountReadOnly: true })
         )
@@ -510,7 +510,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
             path: '.',
             pattern: 'console.log($$$ARGS)',
             replacement: 'logger.info($$$ARGS)',
-            dryRun: true,
+            dry_run: true,
           },
           makeCtx()
         )
@@ -526,7 +526,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
             path: 'mod1.js',
             pattern: 'console.log($MSG, $$$REST)',
             replacement: 'logger.info($MSG, $$$REST)',
-            dryRun: false,
+            dry_run: false,
           },
           makeCtx({ snapshots })
         )
@@ -550,7 +550,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
             path: 'mod2.js',
             pattern: 'console.log($MSG, $$$REST)',
             replacement: 'logger.warn($MSG, $$$REST)',
-            dryRun: false,
+            dry_run: false,
           },
           {
             mounts: realMounts,
@@ -602,7 +602,7 @@ describe('Wave 2: Local Folder @ast-grep/napi & unpdf Tools', () => {
 
         // Plain text / Markdown with truncation
         const mdRes = /** @type {any} */ (
-          await readDoc.handler({ mount: mount.name, path: 'notes.md', maxChars: 200 }, ctx)
+          await readDoc.handler({ mount: mount.name, path: 'notes.md', max_chars: 200 }, ctx)
         );
         assert.equal(mdRes.truncated, true);
         assert.ok(mdRes.text.length <= 200);

@@ -294,7 +294,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     const inspectRes = parseToolResult(
       await service.callTool(
         'connector_mcp_inspect',
-        { connectionId: 'github-mcp', refresh: true },
+        { connection_id: 'github-mcp', refresh: true },
         { scopes: ['connector:read'], isLocalhost: true }
       )
     );
@@ -306,7 +306,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     const refreshRes = parseToolResult(
       await service.callTool(
         'connector_mcp_refresh',
-        { connectionId: 'github-mcp' },
+        { connection_id: 'github-mcp' },
         { scopes: ['connector:read'], isLocalhost: true }
       )
     );
@@ -320,7 +320,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     const callRes = parseToolResult(
       await service.callTool(
         'connector_mcp_call',
-        { connectionId: 'github-mcp', toolName: 'list_issues', arguments: { repo: 'local-mcp' } },
+        { connection_id: 'github-mcp', tool_name: 'list_issues', arguments: { repo: 'local-mcp' } },
         { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
       )
     );
@@ -341,7 +341,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     const roRes = parseToolResult(
       await service.callTool(
         'connector_mcp_call',
-        { connectionId: 'github-mcp', toolName: 'list_issues', arguments: {} },
+        { connection_id: 'github-mcp', tool_name: 'list_issues', arguments: {} },
         { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
       )
     );
@@ -351,7 +351,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       () =>
         service.callTool(
           'connector_mcp_call',
-          { connectionId: 'github-mcp', toolName: 'create_issue', arguments: { title: 'Test' } },
+          { connection_id: 'github-mcp', tool_name: 'create_issue', arguments: { title: 'Test' } },
           { scopes: ['connector:write'] }
         ),
       /read-only/i
@@ -362,7 +362,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
 
     const pendingCall = service.callTool(
       'connector_mcp_call',
-      { connectionId: 'github-mcp', toolName: 'create_issue', arguments: { title: 'Approved Issue' } },
+      { connection_id: 'github-mcp', tool_name: 'create_issue', arguments: { title: 'Approved Issue' } },
       { scopes: ['connector:write'] }
     );
     await waitFor(() => approvalQueue.getPending().length === 1);
@@ -388,7 +388,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
     });
     const scrubbed = await service.callTool(
       'connector_mcp_call',
-      { connectionId: 'github-mcp', toolName: 'list_issues' },
+      { connection_id: 'github-mcp', tool_name: 'list_issues' },
       { scopes: ['connector:read', 'connector:write'], isLocalhost: true }
     );
     assert.equal(JSON.stringify(scrubbed).includes('super-secret-upstream-999'), false);
@@ -398,7 +398,7 @@ describe('McpFederationManager & LocalConnectorService integration', () => {
       () =>
         service.callTool(
           'connector_mcp_call',
-          { connectionId: 'github-mcp', toolName: 'create_issue' },
+          { connection_id: 'github-mcp', tool_name: 'create_issue' },
           { scopes: ['connector:write'] }
         ),
       /exceeded/i

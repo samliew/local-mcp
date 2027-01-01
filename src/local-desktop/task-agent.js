@@ -100,21 +100,21 @@ const RunDesktopTaskArgsSchema = z
       .max(1000)
       .describe('Goal to accomplish on the desktop using visual screenshots and mouse/keyboard input.'),
     screen: z.string().trim().min(1).max(64).describe('Optional display ID from screen_displays.').optional(),
-    maxSteps: z
+    max_steps: z
       .number()
       .int()
       .min(1)
       .max(25)
       .describe('Maximum observe-act steps before stopping (default: 10, max: 25).')
       .optional(),
-    stepDelayMs: z
+    step_delay_ms: z
       .number()
       .int()
       .min(100)
       .max(5000)
       .describe('Delay in ms after each action before taking the next screenshot (default: 400).')
       .optional(),
-    maxWidth: z
+    max_width: z
       .number()
       .finite()
       .min(640)
@@ -127,20 +127,20 @@ const RunDesktopTaskArgsSchema = z
 const AnalyzeScreenArgsSchema = z.object({
   question: z.string().trim().min(1).describe('What to inspect, read, or verify on the screen.'),
   screen: z.string().trim().min(1).max(64).describe('Optional display ID from screen_displays.').optional(),
-  maxWidth: z.number().finite().min(320).max(3840).describe('Optional screenshot max width (320-3840).').optional(),
+  max_width: z.number().finite().min(320).max(3840).describe('Optional screenshot max width (320-3840).').optional(),
   quality: z.number().finite().min(20).max(100).describe('Optional JPEG quality (20-100).').optional(),
 });
 
 const WatchScreenArgsSchema = z.object({
   condition: z.string().trim().min(1).describe('Visual condition to wait for (e.g. "installer finished").'),
   screen: z.string().trim().min(1).max(64).describe('Optional display ID.').optional(),
-  timeoutMs: z.number().int().min(1500).max(600_000).describe('Watch timeout in ms.').optional(),
-  intervalMs: z.number().int().min(1500).max(30_000).describe('Capture interval in ms.').optional(),
+  timeout_ms: z.number().int().min(1500).max(600_000).describe('Watch timeout in ms.').optional(),
+  interval_ms: z.number().int().min(1500).max(30_000).describe('Capture interval in ms.').optional(),
 });
 
 const ClipboardTransformArgsSchema = z.object({
   instruction: z.string().trim().min(1).describe('Transformation instruction (e.g. "Convert CSV to JSON").'),
-  writeBack: z
+  write_back: z
     .boolean()
     .describe('Write the transformed result back to the clipboard when not Read-Only (default: false).')
     .optional(),
@@ -156,7 +156,7 @@ const GuidedHandoffArgsSchema = z
       .describe('Optional hint about what the agent was attempting when blocked.')
       .optional(),
     screen: z.string().trim().min(1).max(64).describe('Optional display ID from screen_displays.').optional(),
-    durationMinutes: z
+    duration_minutes: z
       .number()
       .int()
       .min(5)
@@ -164,7 +164,7 @@ const GuidedHandoffArgsSchema = z
       .describe('Short-lived handoff duration in minutes (5–60, default: 15).')
       .optional(),
     interactive: z.boolean().describe('Allow mouse/keyboard control (default: true; false = view-only).').optional(),
-    fileSharing: z
+    file_sharing: z
       .boolean()
       .describe('Allow file transfer alongside desktop (default: false for least privilege).')
       .optional(),
@@ -279,7 +279,7 @@ export function createDesktopTaskAgentTools(deps) {
             {
               ...(args.screen !== undefined ? { screen: args.screen } : {}),
               format: 'jpeg',
-              ...(args.maxWidth !== undefined ? { maxWidth: args.maxWidth } : {}),
+              ...(args.max_width !== undefined ? { max_width: args.max_width } : {}),
               ...(args.quality !== undefined ? { quality: args.quality } : {}),
             },
             toolCtx
@@ -342,9 +342,9 @@ export function createDesktopTaskAgentTools(deps) {
         const activeWinTool = disabled?.has('active_window') ? null : toolsMap.get('active_window');
         if (!captureTool) throw new Error('screen_capture tool is not registered.');
 
-        const rawMaxWait = Number(args.timeoutMs ?? ta.timeoutMs);
+        const rawMaxWait = Number(args.timeout_ms ?? ta.timeoutMs);
         const maxWait = Math.min(ta.timeoutMs, Math.max(1500, Number.isFinite(rawMaxWait) ? rawMaxWait : ta.timeoutMs));
-        const rawInterval = Number(args.intervalMs ?? 3000);
+        const rawInterval = Number(args.interval_ms ?? 3000);
         const intervalMs = Math.max(1500, Math.min(30_000, Number.isFinite(rawInterval) ? rawInterval : 3000));
         const startedAt = Date.now();
         let lastObservation = '';
@@ -421,7 +421,7 @@ export function createDesktopTaskAgentTools(deps) {
       requiredScope: 'desktop:read',
       isTaskAgentTool: true,
       description:
-        'Reads the system clipboard, transforms/formats/redacts it using the Task Agent LLM, and optionally writes the result back (when writeBack=true and not Read-Only).',
+        'Reads the system clipboard, transforms/formats/redacts it using the Task Agent LLM, and optionally writes the result back (when write_back=true and not Read-Only).',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: zodToToolInputSchema(ClipboardTransformArgsSchema),
       zodSchema: ClipboardTransformArgsSchema,
@@ -435,7 +435,7 @@ export function createDesktopTaskAgentTools(deps) {
         if (disabled?.has('clipboard_read')) {
           throw new Error('Tool "clipboard_read" is disabled in Desktop settings.');
         }
-        const writeBack = Boolean(args.writeBack);
+        const writeBack = Boolean(args.write_back);
         if (writeBack) {
           if (deps.getReadOnly()) {
             throw new Error('clipboard_transform with writeBack=true is blocked in Read-Only mode.');
@@ -577,12 +577,12 @@ export function createDesktopTaskAgentTools(deps) {
         // Verify this host's MeshAgent is online before capturing screen / invoking LLM
         const localNode = await client.resolveLocalHostNode({ requireOnline: true, signal: ctx?.signal });
 
-        const rawDuration = args.durationMinutes !== undefined ? Number(args.durationMinutes) : 15;
+        const rawDuration = args.duration_minutes !== undefined ? Number(args.duration_minutes) : 15;
         if (!Number.isInteger(rawDuration) || rawDuration < 5 || rawDuration > 60) {
-          throw new Error('durationMinutes must be an integer between 5 and 60.');
+          throw new Error('duration_minutes must be an integer between 5 and 60.');
         }
         const interactive = typeof args.interactive === 'boolean' ? args.interactive : true;
-        const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : false;
+        const fileSharing = typeof args.file_sharing === 'boolean' ? args.file_sharing : false;
         const userContext = typeof args.context === 'string' ? args.context.trim().slice(0, 300) : '';
 
         const handoffCapture = Promise.all([
@@ -888,9 +888,9 @@ export function createDesktopTaskAgentTools(deps) {
         }
 
         const goal = String(args.goal || '').trim();
-        const maxSteps = Math.min(25, Math.max(1, Math.floor(Number(args.maxSteps ?? 10))));
-        const stepDelayMs = Math.min(5000, Math.max(100, Math.floor(Number(args.stepDelayMs ?? 400))));
-        const maxWidth = Math.min(1920, Math.max(640, Math.floor(Number(args.maxWidth ?? 1280))));
+        const maxSteps = Math.min(25, Math.max(1, Math.floor(Number(args.max_steps ?? 10))));
+        const stepDelayMs = Math.min(5000, Math.max(100, Math.floor(Number(args.step_delay_ms ?? 400))));
+        const maxWidth = Math.min(1920, Math.max(640, Math.floor(Number(args.max_width ?? 1280))));
         const screen = typeof args.screen === 'string' && args.screen.trim() ? args.screen.trim() : undefined;
 
         const elevatedHelper = /** @type {any} */ (ctx)?.elevatedHelper;
@@ -1022,7 +1022,7 @@ export function createDesktopTaskAgentTools(deps) {
               const innerCtx = deps.buildContext(signal);
               const shot = /** @type {Record<string, any>} */ (
                 await raceAbort(
-                  captureTool.handler({ ...(screen ? { screen } : {}), maxWidth, quality: 75 }, innerCtx),
+                  captureTool.handler({ ...(screen ? { screen } : {}), max_width: maxWidth, quality: 75 }, innerCtx),
                   signal
                 )
               );

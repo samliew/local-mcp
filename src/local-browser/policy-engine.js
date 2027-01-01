@@ -764,7 +764,7 @@ export function extractToolCallItems(rawBody) {
           !Array.isArray(args.secrets)
             ? /** @type {Record<string, unknown>} */ (args.secrets)
             : null;
-        const URL_KEYS = new Set(['url', 'href', 'uri', 'targetUrl', 'startUrl']);
+        const URL_KEYS = new Set(['url', 'href', 'uri', 'targetUrl', 'target_url', 'startUrl', 'start_url']);
         const URL_LIKE_RE = /^(?:https?|file|ws|wss|chrome|edge|javascript|data|chrome-extension|view-source):/i;
         const interpolateSecret = (/** @type {string} */ raw) => {
           const trimmed = raw.trim();

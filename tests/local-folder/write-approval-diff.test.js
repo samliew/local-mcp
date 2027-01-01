@@ -108,7 +108,7 @@ describe('Local Folder write approval diff previews', () => {
     assert.ok(editTool);
     const editRes = /** @type {{ ok?: boolean }} */ (
       await editTool.handler(
-        { mount: 'ws', path: 'app.js', oldText: 'version = 1', newText: 'version = 2' },
+        { mount: 'ws', path: 'app.js', old_text: 'version = 1', new_text: 'version = 2' },
         makeCtx(queue, true)
       )
     );

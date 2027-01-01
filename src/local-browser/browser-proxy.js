@@ -2,7 +2,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
@@ -15,6 +14,7 @@ import {
   redactFormInputJsonText,
   redactInlineCredentials,
 } from '../shared/audit-log.js';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { createSessionNonce } from '../shared/untrusted-content.js';
 import { SessionElementRefRegistry, STALE_ELEMENT_REF, STALE_ELEMENT_REMEDIATION_HINT } from './aria-resolver.js';
 import {
@@ -31,7 +31,12 @@ import {
   BROWSER_SCROLL_CAPTURE_TOOL,
   MCP_APP_INSPECTOR_URI,
 } from './browser-agent.js';
-import { DIFF_CAPABLE_MUTATING_TOOLS, SnapshotBaselineCache, transformMcpResponsePayload } from './mcp-transform.js';
+import {
+  DIFF_CAPABLE_MUTATING_TOOLS,
+  SnapshotBaselineCache,
+  transformMcpResponsePayload,
+  translateArgsToUpstreamCase,
+} from './mcp-transform.js';
 import {
   buildBrowserScopeKey,
   evaluateToolCallPolicyAsync,
@@ -94,14 +99,17 @@ export const BROWSER_SCREENSHOT_DIFF_TOOL = {
   inputSchema: {
     type: 'object',
     properties: {
-      beforeId: { type: 'string', description: 'Gallery ID of the baseline screenshot.' },
-      afterId: { type: 'string', description: 'Gallery ID of the updated screenshot.' },
-      beforeBase64: { type: 'string', description: 'Optional base64-encoded baseline image (or data URL).' },
-      afterBase64: { type: 'string', description: 'Optional base64-encoded updated image (or data URL).' },
+      before_id: { type: 'string', description: 'Gallery ID of the baseline screenshot.' },
+      after_id: { type: 'string', description: 'Gallery ID of the updated screenshot.' },
+      before_base64: { type: 'string', description: 'Optional base64-encoded baseline image (or data URL).' },
+      after_base64: { type: 'string', description: 'Optional base64-encoded updated image (or data URL).' },
       threshold: { type: 'number', description: 'Max per-channel delta (0..255) ignored as noise (default 10).' },
-      maxDiffRatio: { type: 'number', description: 'Max changed-pixel ratio (0..1) allowed to match (default 0).' },
-      resizeToMatch: { type: 'boolean', description: 'Resize the after image to match baseline dimensions.' },
-      outputDiffPng: { type: 'boolean', description: 'Return a base64 PNG visual diff overlay highlighting changes.' },
+      max_diff_ratio: { type: 'number', description: 'Max changed-pixel ratio (0..1) allowed to match (default 0).' },
+      resize_to_match: { type: 'boolean', description: 'Resize the after image to match baseline dimensions.' },
+      output_diff_png: {
+        type: 'boolean',
+        description: 'Return a base64 PNG visual diff overlay highlighting changes.',
+      },
     },
   },
   outputSchema: {
@@ -578,8 +586,7 @@ export class AuthProxyServer {
     this._isSessionRecoveryEnabled = options.isSessionRecoveryEnabled ?? (() => true);
     this._isStripHiddenTextEnabled = options.isStripHiddenTextEnabled ?? (() => true);
     this._getDashboardPort = options.getDashboardPort ?? (() => 8933);
-    this._getPlaywrightOutputDir =
-      options.getPlaywrightOutputDir ?? (() => path.join(os.homedir(), '.local-mcp', 'output'));
+    this._getPlaywrightOutputDir = options.getPlaywrightOutputDir ?? (() => path.join(getDefaultDataDir(), 'output'));
     this._getBrowserCapabilities =
       options.getBrowserCapabilities ?? (() => ({ supportsExtension: true, supportsPdf: true }));
     this._getNavigationTimeoutMs = options.getNavigationTimeoutMs ?? (() => 30_000);
@@ -596,7 +603,7 @@ export class AuthProxyServer {
     this._isGlobalReadOnly = options.isGlobalReadOnly ?? (() => false);
     this._onDecideApproval = options.onDecideApproval ?? null;
     this._onSetReadOnly = options.onSetReadOnly ?? null;
-    this._dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
+    this._dataDir = options.dataDir ?? getDefaultDataDir();
     this._getBrowserEngine = options.getBrowserEngine ?? (() => 'chrome');
     this._getBrowserMode = options.getBrowserMode ?? (() => 'isolated');
     this._getRecipeStore = options.getRecipeStore ?? (() => null);
@@ -608,6 +615,8 @@ export class AuthProxyServer {
 
     /** @type {http.Server | null} */
     this._server = null;
+    /** @type {Map<string, Map<string, string>>} */
+    this._upstreamToolKeyMaps = new Map();
     /** @type {Set<string>} */
     this._observedToolNames = new Set([
       ...READ_ONLY_ALLOWED_TOOLS,
@@ -1147,7 +1156,7 @@ export class AuthProxyServer {
     const extraTools = meta.includeExtraTools
       ? await this._buildInjectedTools(this._isLocalhostRequest(req))
       : undefined;
-    const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
+    const outputDir = this._getPlaywrightOutputDir() || path.join(getDefaultDataDir(), 'output');
     const caps = this._getBrowserCapabilities();
     const rawSid = req.headers['mcp-session-id'];
     const clientSid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? '');
@@ -1181,6 +1190,7 @@ export class AuthProxyServer {
           : null,
       snapshotCacheKey: SnapshotBaselineCache.buildKey(nonceKey, meta.tabId ?? '0'),
       telemetry: this._telemetry,
+      upstreamToolKeyMaps: this._upstreamToolKeyMaps,
     };
   }
 
@@ -2074,6 +2084,9 @@ export class AuthProxyServer {
             this._scopeSessionKey(translateBaseKey, requestSessionId)
           );
           if (translateReg && rpcInfo.toolName && translateReg.translateToolCallRefs(rpcInfo.toolName, args)) {
+            stripped = true;
+          }
+          if (rpcInfo.toolName && translateArgsToUpstreamCase(args, this._upstreamToolKeyMaps.get(rpcInfo.toolName))) {
             stripped = true;
           }
           if (stripped) {
@@ -3887,16 +3900,16 @@ export class AuthProxyServer {
         let beforeBuf = null;
         /** @type {Buffer | null} */
         let afterBuf = null;
-        const beforeId = typeof toolArgs.beforeId === 'string' ? toolArgs.beforeId.trim() : '';
-        const afterId = typeof toolArgs.afterId === 'string' ? toolArgs.afterId.trim() : '';
+        const beforeId = typeof toolArgs.before_id === 'string' ? toolArgs.before_id.trim() : '';
+        const afterId = typeof toolArgs.after_id === 'string' ? toolArgs.after_id.trim() : '';
         if (beforeId) {
           const shot = this._screenshotGallery?.get?.(beforeId);
           if (!shot || shot.serviceId !== 'browser') {
             throw new Error(`Baseline screenshot "${beforeId}" not found.`);
           }
           beforeBuf = shot.buffer;
-        } else if (typeof toolArgs.beforeBase64 === 'string' && toolArgs.beforeBase64.trim()) {
-          beforeBuf = this._decodeImageInput(toolArgs.beforeBase64);
+        } else if (typeof toolArgs.before_base64 === 'string' && toolArgs.before_base64.trim()) {
+          beforeBuf = this._decodeImageInput(toolArgs.before_base64);
         }
         if (afterId) {
           const shot = this._screenshotGallery?.get?.(afterId);
@@ -3904,18 +3917,20 @@ export class AuthProxyServer {
             throw new Error(`Updated screenshot "${afterId}" not found.`);
           }
           afterBuf = shot.buffer;
-        } else if (typeof toolArgs.afterBase64 === 'string' && toolArgs.afterBase64.trim()) {
-          afterBuf = this._decodeImageInput(toolArgs.afterBase64);
+        } else if (typeof toolArgs.after_base64 === 'string' && toolArgs.after_base64.trim()) {
+          afterBuf = this._decodeImageInput(toolArgs.after_base64);
         }
         if (!beforeBuf || !afterBuf) {
-          throw new Error('Provide both before (beforeId or beforeBase64) and after (afterId or afterBase64) images.');
+          throw new Error(
+            'Provide both before (before_id or before_base64) and after (after_id or after_base64) images.'
+          );
         }
 
         const diff = await diffScreenshots(beforeBuf, afterBuf, {
           threshold: typeof toolArgs.threshold === 'number' ? toolArgs.threshold : undefined,
-          maxDiffRatio: typeof toolArgs.maxDiffRatio === 'number' ? toolArgs.maxDiffRatio : undefined,
-          resizeToMatch: toolArgs.resizeToMatch === true,
-          outputDiffPng: toolArgs.outputDiffPng === true,
+          maxDiffRatio: typeof toolArgs.max_diff_ratio === 'number' ? toolArgs.max_diff_ratio : undefined,
+          resizeToMatch: toolArgs.resize_to_match === true,
+          outputDiffPng: toolArgs.output_diff_png === true,
         });
 
         /** @type {Record<string, unknown>} */

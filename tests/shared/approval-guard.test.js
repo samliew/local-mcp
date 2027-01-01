@@ -1,7 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { requireApprovalAndRevalidate } from '../../src/shared/approval-guard.js';
+import { classifyPolicyError, PolicyError, requireApprovalAndRevalidate } from '../../src/shared/approval-guard.js';
 
 describe('requireApprovalAndRevalidate', () => {
   it('fails before requesting approval when already in Read-Only mode', async () => {
@@ -142,5 +142,16 @@ describe('requireApprovalAndRevalidate', () => {
     });
     assert.deepEqual(decision, { approved: true });
     assert.deepEqual(seen, ['connector_run_task', { task: 'sync' }, { grantable: false, scopeKey: 'conn-1' }]);
+  });
+
+  it('classifyPolicyError prefers explicit PolicyError metadata and falls back for legacy messages', () => {
+    const pe = new PolicyError('blocked op', 'CUSTOM_POLICY', 'Change setting X.');
+    assert.deepEqual(classifyPolicyError(pe), {
+      blocked: true,
+      code: 'CUSTOM_POLICY',
+      remediationHint: 'Change setting X.',
+    });
+    assert.equal(classifyPolicyError(new Error('Secret Guard blocked .env')).code, 'SECRET_GUARD');
+    assert.equal(classifyPolicyError(new Error('network timeout')).blocked, false);
   });
 });

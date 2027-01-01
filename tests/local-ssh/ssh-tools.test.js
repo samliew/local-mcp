@@ -234,7 +234,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       assert.ok(dlTool);
       const res = /** @type {any} */ (
         await dlTool.handler(
-          { host: 'filesrv', remotePath: '/tmp/logo.png', mount: 'work', localPath: 'logo.png' },
+          { host: 'filesrv', remote_path: '/tmp/logo.png', mount: 'work', local_path: 'logo.png' },
           svc._buildToolContext({})
         )
       );
@@ -474,7 +474,8 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
       assert.ok(uploadTool);
       const ctx = svc._buildToolContext({});
       await assert.rejects(
-        () => uploadTool.handler({ host: 'box', mount: 'work', localPath: 'big.bin', remotePath: '/tmp/big.bin' }, ctx),
+        () =>
+          uploadTool.handler({ host: 'box', mount: 'work', local_path: 'big.bin', remote_path: '/tmp/big.bin' }, ctx),
         /exceeds maximum SFTP transfer size/i
       );
     } finally {
@@ -693,7 +694,7 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
     const execTool = /** @type {any} */ (svc)._tools.get('ssh_exec');
     const ctx = svc._buildToolContext({});
     await assert.rejects(
-      () => dlTool.handler({ host: 'dlbox', remotePath: '/tmp/a', mount: 'work', localPath: 'a.txt' }, ctx),
+      () => dlTool.handler({ host: 'dlbox', remote_path: '/tmp/a', mount: 'work', local_path: 'a.txt' }, ctx),
       /Read-Only/i
     );
 

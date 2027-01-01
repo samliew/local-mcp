@@ -225,7 +225,7 @@ describe('MeshCentral & Remote Desktop hardening regressions', () => {
     await assert.rejects(
       () =>
         shareTool.handler(
-          { fileSharing: false, type: 'desktop,files' },
+          { file_sharing: false, type: 'desktop,files' },
           /** @type {any} */ ({
             getDesktopSecurity: () => ({ readOnly: false }),
             requestApproval: async () => {

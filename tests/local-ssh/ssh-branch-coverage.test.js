@@ -317,13 +317,13 @@ describe('local-ssh tools.js branch coverage', () => {
     await assert.rejects(() => call('ssh_exec', { host: 'alpha', command: 'id' }, ctx), /disabled/);
     state.allowAiFiles = false;
     await assert.rejects(
-      () => call('ssh_read_file', { host: 'alpha', remotePath: '/etc/hosts' }, ctx),
+      () => call('ssh_read_file', { host: 'alpha', remote_path: '/etc/hosts' }, ctx),
       /read access is disabled/
     );
     state.allowAiCommands = true;
     state.allowAiFiles = true;
 
-    const execOk = await call('ssh_exec', { host: 'alpha', command: 'uptime', timeoutMs: 2000 }, ctx);
+    const execOk = await call('ssh_exec', { host: 'alpha', command: 'uptime', timeout_ms: 2000 }, ctx);
     assert.equal(execOk.stdout, 'ran:uptime');
 
     const batchRes = await call(
@@ -335,16 +335,16 @@ describe('local-ssh tools.js branch coverage', () => {
     assert.equal(batchRes.succeeded, 1);
     assert.equal(batchRes.failed, 1);
 
-    const rf = await call('ssh_read_file', { host: 'alpha', remotePath: '/a', maxBytes: 512 }, ctx);
+    const rf = await call('ssh_read_file', { host: 'alpha', remote_path: '/a', max_bytes: 512 }, ctx);
     assert.equal(rf.content, 'content-123');
-    const ld = await call('ssh_list_dir', { host: 'alpha', remotePath: '/var' }, ctx);
+    const ld = await call('ssh_list_dir', { host: 'alpha', remote_path: '/var' }, ctx);
     assert.equal(ld.entries.length, 1);
 
     // read_batch: empty error, partial error, budget ok
     await assert.rejects(() => call('ssh_read_batch', { host: 'alpha', paths: [] }, ctx), /non-empty/);
     const rb = await call(
       'ssh_read_batch',
-      { host: 'alpha', paths: ['/good.txt', '/err.txt'], maxTotalBytes: 4096 },
+      { host: 'alpha', paths: ['/good.txt', '/err.txt'], max_total_bytes: 4096 },
       ctx
     );
     assert.equal(rb.count, 2);
@@ -364,29 +364,29 @@ describe('local-ssh tools.js branch coverage', () => {
     // Upload guards & success
     state.readOnly = true;
     await assert.rejects(
-      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', localPath: 'up.txt', remotePath: '/r' }, ctx),
+      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', local_path: 'up.txt', remote_path: '/r' }, ctx),
       /Read-Only/
     );
     state.readOnly = false;
     state.allowAiFiles = false;
     await assert.rejects(
-      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', localPath: 'up.txt', remotePath: '/r' }, ctx),
+      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', local_path: 'up.txt', remote_path: '/r' }, ctx),
       /disabled/
     );
     state.allowAiFiles = true;
     state.hasMounts = false;
     await assert.rejects(
-      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', localPath: 'up.txt', remotePath: '/r' }, ctx),
+      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', local_path: 'up.txt', remote_path: '/r' }, ctx),
       /mounts are required/
     );
     state.hasMounts = true;
     await assert.rejects(
-      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', localPath: 'subdir', remotePath: '/r' }, ctx),
+      () => call('ssh_upload_file', { host: 'alpha', mount: 'm', local_path: 'subdir', remote_path: '/r' }, ctx),
       /regular file/
     );
     const upOk = await call(
       'ssh_upload_file',
-      { host: 'alpha', mount: 'm', localPath: 'up.txt', remotePath: '/tmp/up.txt' },
+      { host: 'alpha', mount: 'm', local_path: 'up.txt', remote_path: '/tmp/up.txt' },
       ctx
     );
     assert.equal(upOk.ok, true);
@@ -395,23 +395,23 @@ describe('local-ssh tools.js branch coverage', () => {
     // Download guards & success (including truncated error and fallback sftpReadFile)
     state.folderReadOnly = true;
     await assert.rejects(
-      () => call('ssh_download_file', { host: 'alpha', remotePath: '/a', mount: 'm', localPath: 'dl.txt' }, ctx),
+      () => call('ssh_download_file', { host: 'alpha', remote_path: '/a', mount: 'm', local_path: 'dl.txt' }, ctx),
       /Read-Only/
     );
     state.folderReadOnly = false;
     state.mountReadOnly = true;
     await assert.rejects(
-      () => call('ssh_download_file', { host: 'alpha', remotePath: '/a', mount: 'm', localPath: 'dl.txt' }, ctx),
+      () => call('ssh_download_file', { host: 'alpha', remote_path: '/a', mount: 'm', local_path: 'dl.txt' }, ctx),
       /read-only/
     );
     state.mountReadOnly = false;
     await assert.rejects(
-      () => call('ssh_download_file', { host: 'alpha', remotePath: '/huge', mount: 'm', localPath: 'dl.txt' }, ctx),
+      () => call('ssh_download_file', { host: 'alpha', remote_path: '/huge', mount: 'm', local_path: 'dl.txt' }, ctx),
       /exceeds maximum/
     );
     const dlOk = await call(
       'ssh_download_file',
-      { host: 'alpha', remotePath: '/a', mount: 'm', localPath: 'dl.txt' },
+      { host: 'alpha', remote_path: '/a', mount: 'm', local_path: 'dl.txt' },
       ctx
     );
     assert.equal(dlOk.bytesWritten, 9);
@@ -421,7 +421,7 @@ describe('local-ssh tools.js branch coverage', () => {
     client.sftpReadBytes = undefined;
     const dlFallback = await call(
       'ssh_download_file',
-      { host: 'alpha', remotePath: '/a', mount: 'm', localPath: 'dl2.txt' },
+      { host: 'alpha', remote_path: '/a', mount: 'm', local_path: 'dl2.txt' },
       ctx
     );
     assert.equal(dlFallback.bytesWritten, 11);
@@ -429,55 +429,63 @@ describe('local-ssh tools.js branch coverage', () => {
 
     // Tunnels
     state.readOnly = true;
-    await assert.rejects(() => call('ssh_tunnel_open', { host: 'alpha', remotePort: 5432 }, ctx), /Read-Only/);
+    await assert.rejects(() => call('ssh_tunnel_open', { host: 'alpha', remote_port: 5432 }, ctx), /Read-Only/);
     state.readOnly = false;
     state.hasTunnelMgr = false;
-    await assert.rejects(() => call('ssh_tunnel_open', { host: 'alpha', remotePort: 5432 }, ctx), /not configured/);
+    await assert.rejects(() => call('ssh_tunnel_open', { host: 'alpha', remote_port: 5432 }, ctx), /not configured/);
     const emptyTunnels = await call('ssh_tunnel_list', {}, ctx);
     assert.equal(emptyTunnels.count, 0);
     state.hasTunnelMgr = true;
 
-    await assert.rejects(() => call('ssh_tunnel_open', { host: 'alpha', remotePort: 5432 }, {}), /approval queue/);
-    const tun = await call('ssh_tunnel_open', { host: 'alpha', remotePort: 5432, localPort: 0 }, ctx);
+    await assert.rejects(() => call('ssh_tunnel_open', { host: 'alpha', remote_port: 5432 }, {}), /approval queue/);
+    const tun = await call('ssh_tunnel_open', { host: 'alpha', remote_port: 5432, local_port: 0 }, ctx);
     assert.equal(tun.tunnelId, 't1');
     assert.equal((await call('ssh_tunnel_list', {}, ctx)).count, 1);
-    await assert.rejects(() => call('ssh_tunnel_close', { tunnelId: '' }, ctx), /required/);
-    assert.equal((await call('ssh_tunnel_close', { tunnelId: 't1' }, ctx)).closed, true);
+    await assert.rejects(() => call('ssh_tunnel_close', { tunnel_id: '' }, ctx), /required/);
+    assert.equal((await call('ssh_tunnel_close', { tunnel_id: 't1' }, ctx)).closed, true);
 
     // remote_fs
     await assert.rejects(
-      () => call('ssh_remote_fs', { host: 'alpha', action: 'chmod', remotePath: '/a' }, ctx),
+      () => call('ssh_remote_fs', { host: 'alpha', action: 'chmod', remote_path: '/a' }, ctx),
       /action must be/
     );
     state.readOnly = true;
     await assert.rejects(
-      () => call('ssh_remote_fs', { host: 'alpha', action: 'rm', remotePath: '/tmp/x' }, ctx),
+      () => call('ssh_remote_fs', { host: 'alpha', action: 'rm', remote_path: '/tmp/x' }, ctx),
       /Read-Only/
     );
     state.readOnly = false;
-    await assert.rejects(() => call('ssh_remote_fs', { host: 'alpha', action: 'rm', remotePath: '/' }, ctx), /root/);
+    await assert.rejects(() => call('ssh_remote_fs', { host: 'alpha', action: 'rm', remote_path: '/' }, ctx), /root/);
     await assert.rejects(
-      () => call('ssh_remote_fs', { host: 'alpha', action: 'rm', remotePath: '/tmp/../etc' }, ctx),
+      () => call('ssh_remote_fs', { host: 'alpha', action: 'rm', remote_path: '/tmp/../etc' }, ctx),
       /\.\./
     );
     await assert.rejects(
-      () => call('ssh_remote_fs', { host: 'alpha', action: 'stat', remotePath: 'bad\npath' }, ctx),
+      () => call('ssh_remote_fs', { host: 'alpha', action: 'stat', remote_path: 'bad\npath' }, ctx),
       /control/
     );
     await assert.rejects(
-      () => call('ssh_remote_fs', { host: 'alpha', action: 'mkdir', remotePath: '/tmp/d' }, {}),
+      () => call('ssh_remote_fs', { host: 'alpha', action: 'mkdir', remote_path: '/tmp/d' }, {}),
       /approval queue/
     );
 
-    assert.equal((await call('ssh_remote_fs', { host: 'alpha', action: 'stat', remotePath: '/a' }, ctx)).ok, true);
+    assert.equal((await call('ssh_remote_fs', { host: 'alpha', action: 'stat', remote_path: '/a' }, ctx)).ok, true);
     assert.equal(
-      (await call('ssh_remote_fs', { host: 'alpha', action: 'tail', remotePath: '/a', lines: 10 }, ctx)).ok,
+      (await call('ssh_remote_fs', { host: 'alpha', action: 'tail', remote_path: '/a', lines: 10 }, ctx)).ok,
       true
     );
-    assert.equal((await call('ssh_remote_fs', { host: 'alpha', action: 'mkdir', remotePath: '/tmp/d' }, ctx)).ok, true);
     assert.equal(
-      (await call('ssh_remote_fs', { host: 'alpha', action: 'rename', remotePath: '/tmp/a', destPath: '/tmp/b' }, ctx))
-        .ok,
+      (await call('ssh_remote_fs', { host: 'alpha', action: 'mkdir', remote_path: '/tmp/d' }, ctx)).ok,
+      true
+    );
+    assert.equal(
+      (
+        await call(
+          'ssh_remote_fs',
+          { host: 'alpha', action: 'rename', remote_path: '/tmp/a', dest_path: '/tmp/b' },
+          ctx
+        )
+      ).ok,
       true
     );
 
@@ -490,7 +498,7 @@ describe('local-ssh tools.js branch coverage', () => {
 
     const dryUp = await call(
       'ssh_sync_dir',
-      { host: 'alpha', mount: 'm', localDir: 'sync-up', remoteDir: '/up', direction: 'upload', dryRun: true },
+      { host: 'alpha', mount: 'm', local_dir: 'sync-up', remote_dir: '/up', direction: 'upload', dry_run: true },
       ctx
     );
     assert.equal(dryUp.dryRun, true);
@@ -498,7 +506,7 @@ describe('local-ssh tools.js branch coverage', () => {
 
     const liveUp = await call(
       'ssh_sync_dir',
-      { host: 'alpha', mount: 'm', localDir: 'sync-up', remoteDir: '/up', direction: 'upload', dryRun: false },
+      { host: 'alpha', mount: 'm', local_dir: 'sync-up', remote_dir: '/up', direction: 'upload', dry_run: false },
       ctx
     );
     assert.equal(liveUp.fileCount, 1);
@@ -510,10 +518,10 @@ describe('local-ssh tools.js branch coverage', () => {
       {
         host: 'alpha',
         mount: 'm',
-        localDir: 'sync-dl',
-        remoteDir: '/remote-sync',
+        local_dir: 'sync-dl',
+        remote_dir: '/remote-sync',
         direction: 'download',
-        dryRun: true,
+        dry_run: true,
       },
       ctx
     );
@@ -523,10 +531,10 @@ describe('local-ssh tools.js branch coverage', () => {
       {
         host: 'alpha',
         mount: 'm',
-        localDir: 'sync-dl',
-        remoteDir: '/remote-sync',
+        local_dir: 'sync-dl',
+        remote_dir: '/remote-sync',
         direction: 'download',
-        dryRun: false,
+        dry_run: false,
       },
       ctx
     );

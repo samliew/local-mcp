@@ -133,14 +133,14 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   // ssh_upload_file: reject directory target + missing freshMounts after approval
   const upload = getTool(tools, 'ssh_upload_file');
   await assert.rejects(
-    () => upload.handler({ host: 'h1', mount: 'work', localPath: 'sub', remotePath: '/tmp/sub' }, baseCtx()),
+    () => upload.handler({ host: 'h1', mount: 'work', local_path: 'sub', remote_path: '/tmp/sub' }, baseCtx()),
     /regular file/
   );
   const savedMounts = mounts;
   await assert.rejects(
     () =>
       upload.handler(
-        { host: 'h1', mount: 'work', localPath: 'hello.txt', remotePath: '/tmp/hello.txt' },
+        { host: 'h1', mount: 'work', local_path: 'hello.txt', remote_path: '/tmp/hello.txt' },
         baseCtx({
           requireApproval: async () => {
             mounts = null;
@@ -156,21 +156,21 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   const download = getTool(tools, 'ssh_download_file');
   folderReadOnly = true;
   await assert.rejects(
-    () => download.handler({ host: 'h1', mount: 'work', localPath: 'out.txt', remotePath: '/tmp/a' }, baseCtx()),
+    () => download.handler({ host: 'h1', mount: 'work', local_path: 'out.txt', remote_path: '/tmp/a' }, baseCtx()),
     /Read-Only/
   );
   folderReadOnly = false;
 
   mountReadOnly = true;
   await assert.rejects(
-    () => download.handler({ host: 'h1', mount: 'work', localPath: 'out.txt', remotePath: '/tmp/a' }, baseCtx()),
+    () => download.handler({ host: 'h1', mount: 'work', local_path: 'out.txt', remote_path: '/tmp/a' }, baseCtx()),
     /read-only/
   );
   mountReadOnly = false;
 
   hasSftpReadBytes = false;
   const dlFallback = /** @type {any} */ (
-    await download.handler({ host: 'h1', mount: 'work', localPath: 'fallback.txt', remotePath: '/tmp/a' }, baseCtx())
+    await download.handler({ host: 'h1', mount: 'work', local_path: 'fallback.txt', remote_path: '/tmp/a' }, baseCtx())
   );
   assert.equal(dlFallback.ok, true);
   assert.equal(dlFallback.bytesWritten, 16);
@@ -178,7 +178,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
 
   readTruncated = true;
   await assert.rejects(
-    () => download.handler({ host: 'h1', mount: 'work', localPath: 'out.txt', remotePath: '/tmp/big' }, baseCtx()),
+    () => download.handler({ host: 'h1', mount: 'work', local_path: 'out.txt', remote_path: '/tmp/big' }, baseCtx()),
     /maximum SFTP download size/
   );
   readTruncated = false;
@@ -187,7 +187,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   await assert.rejects(
     () =>
       download.handler(
-        { host: 'h1', mount: 'work', localPath: 'out.txt', remotePath: '/tmp/a' },
+        { host: 'h1', mount: 'work', local_path: 'out.txt', remote_path: '/tmp/a' },
         baseCtx({
           requireApproval: async () => {
             folderReadOnly = true;
@@ -205,7 +205,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   await assert.rejects(
     () =>
       sync.handler(
-        { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'upload' },
+        { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'upload' },
         baseCtx()
       ),
     /Read-Only/
@@ -216,7 +216,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   await assert.rejects(
     () =>
       sync.handler(
-        { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'download', dryRun: true },
+        { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'download', dry_run: true },
         baseCtx()
       ),
     /read-only/
@@ -225,7 +225,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
 
   const dryUp = /** @type {any} */ (
     await sync.handler(
-      { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'upload', dryRun: true },
+      { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'upload', dry_run: true },
       baseCtx()
     )
   );
@@ -236,7 +236,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
 
   const dryDown = /** @type {any} */ (
     await sync.handler(
-      { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'download', dryRun: true },
+      { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'download', dry_run: true },
       baseCtx()
     )
   );
@@ -249,7 +249,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   await assert.rejects(
     () =>
       sync.handler(
-        { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'upload' },
+        { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'upload' },
         baseCtx({ requireApproval: undefined })
       ),
     /requires operator approval/
@@ -259,7 +259,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   await assert.rejects(
     () =>
       sync.handler(
-        { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'upload' },
+        { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'upload' },
         baseCtx({
           requireApproval: async () => {
             readOnly = true;
@@ -274,7 +274,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
   // Actual upload + actual download
   const realUp = /** @type {any} */ (
     await sync.handler(
-      { host: 'h1', mount: 'work', localDir: '.', remoteDir: '/tmp/sync', direction: 'upload' },
+      { host: 'h1', mount: 'work', local_dir: '.', remote_dir: '/tmp/sync', direction: 'upload' },
       baseCtx()
     )
   );
@@ -284,7 +284,7 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
 
   const realDown = /** @type {any} */ (
     await sync.handler(
-      { host: 'h1', mount: 'work', localDir: 'dl', remoteDir: '/tmp/sync', direction: 'download' },
+      { host: 'h1', mount: 'work', local_dir: 'dl', remote_dir: '/tmp/sync', direction: 'download' },
       baseCtx()
     )
   );
@@ -308,23 +308,23 @@ test('terminal tools: terminal_search and terminal_export_transcript branches', 
   const ctx = /** @type {any} */ ({ pty });
 
   const search = getTool(tools, 'terminal_search_scrollback');
-  await assert.rejects(() => search.handler({ sessionId: '', query: 'a' }, ctx), /required/);
-  await assert.rejects(() => search.handler({ sessionId: 's1', query: 'x'.repeat(257) }, ctx), /256/);
+  await assert.rejects(() => search.handler({ session_id: '', query: 'a' }, ctx), /required/);
+  await assert.rejects(() => search.handler({ session_id: 's1', query: 'x'.repeat(257) }, ctx), /256/);
 
   const subRes = /** @type {any} */ (
-    await search.handler({ sessionId: 's1', query: 'beta', mode: 'substring', contextLines: 1, maxMatches: 5 }, ctx)
+    await search.handler({ session_id: 's1', query: 'beta', mode: 'substring', context_lines: 1, max_matches: 5 }, ctx)
   );
   assert.equal(subRes.matchCount, 1);
   assert.equal(subRes.matches[0].before.length, 1);
   assert.equal(subRes.matches[0].after.length, 1);
 
   const fuzzyRes = /** @type {any} */ (
-    await search.handler({ sessionId: 's1', query: 'gama', mode: 'fuzzy', maxMatches: 3 }, ctx)
+    await search.handler({ session_id: 's1', query: 'gama', mode: 'fuzzy', max_matches: 3 }, ctx)
   );
   assert.ok(fuzzyRes.matchCount >= 1);
 
   const regexRes = /** @type {any} */ (
-    await search.handler({ sessionId: 's1', query: 'alpha|delta', mode: 'regex', maxMatches: 10 }, ctx)
+    await search.handler({ session_id: 's1', query: 'alpha|delta', mode: 'regex', max_matches: 10 }, ctx)
   );
   assert.equal(regexRes.matchCount, 2);
 
@@ -334,13 +334,13 @@ test('terminal tools: terminal_search and terminal_export_transcript branches', 
   await assert.rejects(() => exportTool.handler({ sessionId: '' }, ctx), /required/);
 
   const txtExport = /** @type {any} */ (
-    await exportTool.handler({ sessionId: 's1', format: 'text', maxBytes: 1024 }, ctx)
+    await exportTool.handler({ session_id: 's1', format: 'text', max_bytes: 1024 }, ctx)
   );
   assert.equal(txtExport.format, 'text');
   assert.ok(txtExport.bytes > 0);
 
   const castExport = /** @type {any} */ (
-    await exportTool.handler({ sessionId: 's1', format: 'asciicast', maxBytes: 1024 }, ctx)
+    await exportTool.handler({ session_id: 's1', format: 'asciicast', max_bytes: 1024 }, ctx)
   );
   assert.equal(castExport.format, 'asciicast');
   const lines = castExport.transcript.trim().split('\n');

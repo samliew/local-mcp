@@ -54,7 +54,7 @@ describe('Local Connector MCP tools & service (core)', () => {
       id: 'bad',
       name: 'Bad',
       kind: 'rest',
-      baseUrl: `http://127.0.0.1:${port}`,
+      base_url: `http://127.0.0.1:${port}`,
       secrets: { apiKey: 'should-be-rejected' },
     });
     assert.equal(badAdd.res.isError, true);
@@ -64,8 +64,8 @@ describe('Local Connector MCP tools & service (core)', () => {
       id: 'demo-api',
       name: 'Demo API',
       kind: 'rest',
-      baseUrl: `http://127.0.0.1:${port}`,
-      requireApproval: 'writes',
+      base_url: `http://127.0.0.1:${port}`,
+      require_approval: 'writes',
     });
     assert.equal(added.res.isError, false, added.parsed.error);
     assert.ok(String(added.parsed.dashboardUrl || '').includes('/connector'));
@@ -80,7 +80,7 @@ describe('Local Connector MCP tools & service (core)', () => {
 
     // connection_call_api GET
     const callRes = await callTool(svc, 'connection_call_api', {
-      connectionId: 'demo-api',
+      connection_id: 'demo-api',
       method: 'GET',
       path: '/items',
       query: { page: 1 },
@@ -89,20 +89,20 @@ describe('Local Connector MCP tools & service (core)', () => {
 
     // connection_graphql query vs mutation in Read-Only mode
     const gqlOk = await callTool(svc, 'connection_graphql', {
-      connectionId: 'demo-api',
+      connection_id: 'demo-api',
       query: '{ viewer { login } }',
     });
     assert.equal(gqlOk.parsed.status, 200);
 
     svc.readOnly = true;
     const gqlQueryRo = await callTool(svc, 'connection_graphql', {
-      connectionId: 'demo-api',
+      connection_id: 'demo-api',
       query: '{ viewer { login } }',
     });
     assert.equal(gqlQueryRo.parsed.status, 200);
 
     const gqlMutRo = await callTool(svc, 'connection_graphql', {
-      connectionId: 'demo-api',
+      connection_id: 'demo-api',
       query: 'mutation { deleteAll { ok } }',
     });
     assert.equal(gqlMutRo.res.isError, true);
@@ -115,32 +115,32 @@ describe('Local Connector MCP tools & service (core)', () => {
       method: 'GET',
       pathTemplate: '/repos/{owner}/{repo}',
     });
-    const actList = await callTool(svc, 'connection_action_list', { connectionId: 'demo-api' });
+    const actList = await callTool(svc, 'connection_action_list', { connection_id: 'demo-api' });
     assert.equal(actList.parsed.actions.length, 1);
 
     const actRun = await callTool(svc, 'connection_action_run', {
-      connectionId: 'demo-api',
-      actionId: 'get-repo',
+      connection_id: 'demo-api',
+      action_id: 'get-repo',
       params: { owner: 'octocat', repo: 'hello-world' },
     });
     assert.equal(actRun.parsed.status, 200);
     assert.equal(actRun.parsed.body.path, '/repos/octocat/hello-world');
 
     const actTraversal = await callTool(svc, 'connection_action_run', {
-      connectionId: 'demo-api',
-      actionId: 'get-repo',
+      connection_id: 'demo-api',
+      action_id: 'get-repo',
       params: { owner: '..', repo: 'etc' },
     });
     assert.equal(actTraversal.res.isError, true);
 
     // Pagination
     const paged = await callTool(svc, 'connection_paginate', {
-      connectionId: 'demo-api',
+      connection_id: 'demo-api',
       path: '/items',
-      nextMode: 'json_cursor',
-      cursorField: 'nextCursor',
-      cursorParam: 'page',
-      maxPages: 3,
+      next_mode: 'json_cursor',
+      cursor_field: 'nextCursor',
+      cursor_param: 'page',
+      max_pages: 3,
     });
     assert.equal(paged.res.isError, false, paged.parsed.error);
     assert.equal(paged.parsed.pages.length, 2);
@@ -161,20 +161,20 @@ describe('Local Connector MCP tools & service (core)', () => {
     const whBad = await callTool(svc, 'connection_webhook_add', {
       id: 'wh-bad',
       name: 'WH Bad',
-      webhookUrl: 'http://127.0.0.1:8933/api/settings',
+      webhook_url: 'http://127.0.0.1:8933/api/settings',
     });
     assert.equal(whBad.res.isError, true);
 
     const whAdd = await callTool(svc, 'connection_webhook_add', {
       id: 'wh-ok',
       name: 'WH OK',
-      webhookUrl: `http://127.0.0.1:${port}/hook`,
+      webhook_url: `http://127.0.0.1:${port}/hook`,
     });
     assert.equal(whAdd.res.isError, false, whAdd.parsed.error);
     assert.ok(!JSON.stringify(whAdd.parsed).includes('/hook'));
 
     const whSend = await callTool(svc, 'connection_webhook_send', {
-      connectionId: 'wh-ok',
+      connection_id: 'wh-ok',
       mode: 'template',
       title: 'Alert',
       summary: 'Hello',
@@ -185,7 +185,7 @@ describe('Local Connector MCP tools & service (core)', () => {
     // Test, oauth status, toggle, update, delete
     const testRes = await callTool(svc, 'connection_test', { id: 'demo-api' });
     assert.equal(testRes.parsed.ok, true);
-    const oauthRes = await callTool(svc, 'connection_oauth_status', { connectionId: 'demo-api' });
+    const oauthRes = await callTool(svc, 'connection_oauth_status', { connection_id: 'demo-api' });
     assert.equal(oauthRes.res.isError, false, oauthRes.parsed.error);
 
     await callTool(svc, 'connection_toggle', { id: 'demo-api', enabled: false });
@@ -298,7 +298,7 @@ describe('Local Connector MCP tools & service (core)', () => {
     await svc.start();
     await svc._beforeListTools();
 
-    const runRes = await callTool(svc, 'connector_run_task', { task: 'Inspect connectors', maxSteps: 4 });
+    const runRes = await callTool(svc, 'connector_run_task', { task: 'Inspect connectors', max_steps: 4 });
     assert.equal(runRes.res.isError, false, runRes.parsed.error);
     assert.equal(step, 2);
 
@@ -327,7 +327,7 @@ describe('Local Connector MCP tools & service (core)', () => {
     });
 
     const roPost = await callTool(svc, 'connection_call_api', {
-      connectionId: 'ro-api',
+      connection_id: 'ro-api',
       method: 'POST',
       path: '/echo',
       body: { a: 1 },
@@ -335,12 +335,12 @@ describe('Local Connector MCP tools & service (core)', () => {
     assert.equal(roPost.res.isError, true);
 
     const roMutGql = await callTool(svc, 'connection_graphql', {
-      connectionId: 'ro-api',
+      connection_id: 'ro-api',
       query: 'mutation { doThing }',
     });
     assert.equal(roMutGql.res.isError, true);
 
-    const oauthStart = await callTool(svc, 'connection_oauth_start', { connectionId: 'ro-api' });
+    const oauthStart = await callTool(svc, 'connection_oauth_start', { connection_id: 'ro-api' });
     assert.equal(oauthStart.res.isError, false, oauthStart.parsed.error);
     assert.ok(String(oauthStart.parsed.authorizeUrl).includes('/connector?connect=ro-api'));
 
@@ -368,50 +368,50 @@ describe('Local Connector MCP tools & service (core)', () => {
     const presetAdded = await callTool(svc, 'connection_add', {
       id: 'gh-preset',
       name: 'GH Preset',
-      presetId: 'github',
-      baseUrl: `http://127.0.0.1:${port}`,
-      requireApproval: 'off',
+      preset_id: 'github',
+      base_url: `http://127.0.0.1:${port}`,
+      require_approval: 'off',
     });
     assert.equal(presetAdded.res.isError, false, presetAdded.parsed.error);
     await svc.getConnectionStore().setSecrets('gh-preset', { apiKey: 'test-gh-token-12345' });
 
     // link_header pagination (2 pages)
     const linkPaged = await callTool(svc, 'connection_paginate', {
-      connectionId: 'gh-preset',
+      connection_id: 'gh-preset',
       path: '/link-items',
-      nextMode: 'link_header',
-      maxPages: 5,
+      next_mode: 'link_header',
+      max_pages: 5,
     });
     assert.equal(linkPaged.res.isError, false, linkPaged.parsed.error);
     assert.equal(linkPaged.parsed.pageCount, 2, JSON.stringify(linkPaged.parsed));
 
     // link_header cross-origin rejection
     const linkEvil = await callTool(svc, 'connection_paginate', {
-      connectionId: 'gh-preset',
+      connection_id: 'gh-preset',
       path: '/link-evil',
-      nextMode: 'link_header',
-      maxPages: 3,
+      next_mode: 'link_header',
+      max_pages: 3,
     });
     assert.equal(linkEvil.res.isError, true);
     assert.match(String(linkEvil.parsed.error), /does not match connection origin/i);
 
     // json_next_url pagination (2 pages)
     const nextUrlPaged = await callTool(svc, 'connection_paginate', {
-      connectionId: 'gh-preset',
+      connection_id: 'gh-preset',
       path: '/next-url-items',
-      nextMode: 'json_next_url',
-      nextUrlField: 'next',
-      maxPages: 5,
+      next_mode: 'json_next_url',
+      next_url_field: 'next',
+      max_pages: 5,
     });
     assert.equal(nextUrlPaged.res.isError, false, nextUrlPaged.parsed.error);
     assert.equal(nextUrlPaged.parsed.pageCount, 2);
 
     // json_next_url cross-origin rejection
     const nextUrlEvil = await callTool(svc, 'connection_paginate', {
-      connectionId: 'gh-preset',
+      connection_id: 'gh-preset',
       path: '/next-url-evil',
-      nextMode: 'json_next_url',
-      maxPages: 3,
+      next_mode: 'json_next_url',
+      max_pages: 3,
     });
     assert.equal(nextUrlEvil.res.isError, true);
 
@@ -431,7 +431,7 @@ describe('Local Connector MCP tools & service (core)', () => {
 
     // Batch call with stopOnError, webhook rejection, and POST body
     const batchRes = await callTool(svc, 'connection_batch_call', {
-      stopOnError: true,
+      stop_on_error: true,
       concurrency: 1,
       calls: [
         { connectionId: 'gh-preset', method: 'POST', path: '/echo', body: { ok: 1 } },
@@ -444,7 +444,7 @@ describe('Local Connector MCP tools & service (core)', () => {
     assert.equal(batchRes.parsed.results[1].ok, false);
 
     // Non-OAuth connection_oauth_start error
-    const nonOauthStart = await callTool(svc, 'connection_oauth_start', { connectionId: 'gh-preset' });
+    const nonOauthStart = await callTool(svc, 'connection_oauth_start', { connection_id: 'gh-preset' });
     assert.equal(nonOauthStart.res.isError, true);
 
     // Missing connection error paths

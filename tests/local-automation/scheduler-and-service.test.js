@@ -384,7 +384,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
       const listAll = /** @type {any} */ (await call('automation_workflow_list', {}));
       assert.ok(listAll.result.content[0].text.includes('multi-types'));
 
-      const listEnabled = /** @type {any} */ (await call('automation_workflow_list', { onlyEnabled: true }));
+      const listEnabled = /** @type {any} */ (await call('automation_workflow_list', { only_enabled: true }));
       assert.ok(!listEnabled.result.content[0].text.includes('disabled-wf'));
 
       const dryOk = /** @type {any} */ (
@@ -404,7 +404,7 @@ describe('Local Automation — CronScheduler & LocalAutomationService', () => {
       assert.ok(runDisabled.error || runDisabled.result?.isError);
 
       const hist = /** @type {any} */ (
-        await call('automation_workflow_history', { workflowId: 'multi-types', limit: 10 })
+        await call('automation_workflow_history', { workflow_id: 'multi-types', limit: 10 })
       );
       assert.ok(hist.result.content[0].text.includes('multi-types'));
 

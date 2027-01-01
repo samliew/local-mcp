@@ -11,14 +11,14 @@ const EmptyArgsSchema = z.object({}).strict();
 
 const ShareCreateArgsSchema = z
   .object({
-    guestName: z
+    guest_name: z
       .string()
       .trim()
       .min(1)
       .max(64)
       .describe('Display name shown on the local desktop consent banner (default: "Local MCP User").')
       .optional(),
-    durationMinutes: z
+    duration_minutes: z
       .number()
       .int()
       .min(5)
@@ -29,7 +29,7 @@ const ShareCreateArgsSchema = z
       .boolean()
       .describe('Allow mouse/keyboard control (defaults to MeshCentral Settings, true; false = view-only).')
       .optional(),
-    fileSharing: z
+    file_sharing: z
       .boolean()
       .describe('Allow file transfer alongside desktop (defaults to MeshCentral Settings, true).')
       .optional(),
@@ -46,7 +46,7 @@ const ShareCreateArgsSchema = z
 
 const ShareRevokeArgsSchema = z
   .object({
-    shareId: z
+    share_id: z
       .string()
       .trim()
       .regex(
@@ -66,11 +66,11 @@ const ToastArgsSchema = z
 
 const InspectHostArgsSchema = z
   .object({
-    includeRecentLogs: z
+    include_recent_logs: z
       .boolean()
       .describe('Include recent redacted MeshCentral process log lines (default: true).')
       .optional(),
-    logLimit: z
+    log_limit: z
       .number()
       .int()
       .min(1)
@@ -89,7 +89,7 @@ const EventsArgsSchema = z
       .max(100)
       .describe('Maximum number of MeshCentral device events to return (1–100, default: 25).')
       .optional(),
-    includeProcessLogs: z
+    include_process_logs: z
       .boolean()
       .describe('Also include recent redacted MeshCentral process logs (default: true).')
       .optional(),
@@ -104,14 +104,14 @@ const HandoffArgsSchema = z
       .min(1)
       .max(300)
       .describe('Concise explanation of why human intervention is needed (shown in toast and approval banner).'),
-    guestName: z
+    guest_name: z
       .string()
       .trim()
       .min(1)
       .max(64)
       .describe('Display name shown on the local desktop consent banner (default: "Local MCP Handoff").')
       .optional(),
-    durationMinutes: z
+    duration_minutes: z
       .number()
       .int()
       .min(5)
@@ -119,7 +119,7 @@ const HandoffArgsSchema = z
       .describe('Short-lived handoff session duration in minutes (5–60, default: 15).')
       .optional(),
     interactive: z.boolean().describe('Allow mouse/keyboard control (default: true; false = view-only).').optional(),
-    fileSharing: z
+    file_sharing: z
       .boolean()
       .describe('Allow file transfer alongside desktop (default: false for least-privilege handoffs).')
       .optional(),
@@ -127,13 +127,13 @@ const HandoffArgsSchema = z
       .enum(['notify', 'prompt'])
       .describe('Desktop user consent banner mode ("notify" or "prompt"; silent "none" is disallowed).')
       .optional(),
-    windowId: z
+    window_id: z
       .string()
       .trim()
       .regex(/^[A-Za-z0-9_.:-]{1,64}$/, 'Must be a valid window handle/ID.')
       .describe('Optional window handle/ID from window_list to focus before notifying the operator.')
       .optional(),
-    windowTitle: z
+    window_title: z
       .string()
       .trim()
       .min(1)
@@ -152,7 +152,7 @@ const MessageArgsSchema = z
       .max(1000)
       .describe('Message body displayed in an on-screen dialog box on this local host.'),
     title: z.string().trim().min(1).max(120).describe('Optional dialog title (default: "Local MCP").').optional(),
-    timeoutMs: z
+    timeout_ms: z
       .number()
       .int()
       .min(5_000)
@@ -188,7 +188,7 @@ const PowerArgsSchema = z
         'Power action to execute on this host ("sleep" requires allowPowerActions; "reset"/"off" also require allowDestructivePower).'
       ),
     reason: z.string().trim().min(1).max(200).describe('Explanation shown in the operator approval prompt.'),
-    confirmAction: z
+    confirm_action: z
       .enum(['sleep', 'reset', 'off'])
       .describe('Must exactly match "action" to prevent accidental power transitions.'),
   })
@@ -388,7 +388,7 @@ export function createRemoteDesktopTools(deps) {
       category: 'write',
       requiredScope: 'desktop:write',
       description:
-        'Create an auto-login MeshCentral browser remote-desktop share link pinned strictly to this local host (defaults: 60 min, desktop+files, interactive, notify consent; shell disabled; requires operator approval via ApprovalQueue).',
+        'Create a host-pinned MeshCentral remote-desktop share link (default 60 min, desktop+files, interactive, notify; shell disabled; requires ApprovalQueue approval).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: ShareCreateArgsSchema,
       inputSchema: zodToToolInputSchema(ShareCreateArgsSchema),
@@ -427,22 +427,22 @@ export function createRemoteDesktopTools(deps) {
         const settings = mergeMeshCentralSettings(deps.getSettings(), DEFAULT_MESHCENTRAL_SETTINGS);
 
         const durationMinutes =
-          typeof args.durationMinutes === 'number' ? args.durationMinutes : settings.defaultDurationMinutes;
+          typeof args.duration_minutes === 'number' ? args.duration_minutes : settings.defaultDurationMinutes;
         const interactive = typeof args.interactive === 'boolean' ? args.interactive : settings.interactiveControl;
-        const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : settings.allowFileSharing;
+        const fileSharing = typeof args.file_sharing === 'boolean' ? args.file_sharing : settings.allowFileSharing;
         const shareType = typeof args.type === 'string' ? args.type : fileSharing ? 'desktop,files' : 'desktop';
         if (
-          typeof args.fileSharing === 'boolean' &&
+          typeof args.file_sharing === 'boolean' &&
           typeof args.type === 'string' &&
-          args.fileSharing === false &&
+          args.file_sharing === false &&
           args.type.includes('files')
         ) {
           throw new Error(
-            'Conflicting share options: fileSharing is false, but type includes "files". Omit fileSharing or set it to true.'
+            'Conflicting share options: file_sharing is false, but type includes "files". Omit file_sharing or set it to true.'
           );
         }
         const consent = typeof args.consent === 'string' ? args.consent : settings.consentMode;
-        const guestName = typeof args.guestName === 'string' ? args.guestName : 'Local MCP User';
+        const guestName = typeof args.guest_name === 'string' ? args.guest_name : 'Local MCP User';
 
         // Always require operator approval via ApprovalQueue when called by an MCP/OpenAPI client.
         if (!ctx.requestApproval) {
@@ -537,7 +537,7 @@ export function createRemoteDesktopTools(deps) {
       handler: async (args, ctx) => {
         assertMeshCentralRunning(deps.getManager());
         const client = requireClient();
-        return client.revokeShare(String(args.shareId ?? ''), { signal: ctx.signal });
+        return client.revokeShare(String(args.share_id ?? ''), { signal: ctx.signal });
       },
     },
     {
@@ -668,8 +668,9 @@ export function createRemoteDesktopTools(deps) {
         const state = snap ? snap.state : client ? 'running' : 'stopped';
         const port = snap ? snap.port : settings.port;
         const lanUrl = client ? client.getLanBaseUrl() : buildLanBaseUrl(settings.externalHost, port, getLanIp());
-        const includeRecentLogs = args.includeRecentLogs !== false;
-        const logLimit = typeof args.logLimit === 'number' ? Math.min(50, Math.max(1, Math.round(args.logLimit))) : 10;
+        const includeRecentLogs = args.include_recent_logs !== false;
+        const logLimit =
+          typeof args.log_limit === 'number' ? Math.min(50, Math.max(1, Math.round(args.log_limit))) : 10;
 
         const tls = manager ? inspectMeshCentralWebCert(manager.getPaths()) : null;
         const keyFile = manager ? manager.getPaths().loginKeyFile : '';
@@ -776,7 +777,7 @@ export function createRemoteDesktopTools(deps) {
         const manager = deps.getManager();
         const client = deps.getClient();
         const limit = typeof args.limit === 'number' ? Math.min(100, Math.max(1, Math.round(args.limit))) : 25;
-        const includeProcessLogs = args.includeProcessLogs !== false;
+        const includeProcessLogs = args.include_process_logs !== false;
         const keyFile = manager ? manager.getPaths().loginKeyFile : '';
         const processLogs =
           includeProcessLogs && manager
@@ -816,7 +817,7 @@ export function createRemoteDesktopTools(deps) {
       category: 'write',
       requiredScope: 'desktop:write',
       description:
-        'Request human intervention on this local host in one step: requires operator approval, optionally focuses a blocking window, displays a desktop toast with the reason, and creates a short-lived remote desktop share link (default 15 min, desktop-only).',
+        'Request human help on this host: requires operator approval, optionally focuses a window, shows a toast, and creates a short-lived desktop-only share link (default 15 min).',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: HandoffArgsSchema,
       inputSchema: zodToToolInputSchema(HandoffArgsSchema),
@@ -843,10 +844,10 @@ export function createRemoteDesktopTools(deps) {
         const settings = mergeMeshCentralSettings(deps.getSettings(), DEFAULT_MESHCENTRAL_SETTINGS);
 
         const reason = String(args.reason ?? '').trim();
-        const guestName = typeof args.guestName === 'string' ? args.guestName : 'Local MCP Handoff';
-        const durationMinutes = typeof args.durationMinutes === 'number' ? args.durationMinutes : 15;
+        const guestName = typeof args.guest_name === 'string' ? args.guest_name : 'Local MCP Handoff';
+        const durationMinutes = typeof args.duration_minutes === 'number' ? args.duration_minutes : 15;
         const interactive = typeof args.interactive === 'boolean' ? args.interactive : true;
-        const fileSharing = typeof args.fileSharing === 'boolean' ? args.fileSharing : false;
+        const fileSharing = typeof args.file_sharing === 'boolean' ? args.file_sharing : false;
         const consent = typeof args.consent === 'string' ? args.consent : settings.consentMode;
 
         if (!ctx.requestApproval) {
@@ -860,8 +861,8 @@ export function createRemoteDesktopTools(deps) {
             fileSharing,
             consent,
             reason: reason.slice(0, 120),
-            ...(typeof args.windowId === 'string' && args.windowId ? { windowId: args.windowId } : {}),
-            ...(typeof args.windowTitle === 'string' && args.windowTitle ? { windowTitle: args.windowTitle } : {}),
+            ...(typeof args.window_id === 'string' && args.window_id ? { windowId: args.window_id } : {}),
+            ...(typeof args.window_title === 'string' && args.window_title ? { windowTitle: args.window_title } : {}),
           },
           { grantable: false }
         );
@@ -874,7 +875,7 @@ export function createRemoteDesktopTools(deps) {
         assertMeshCentralRunning(deps.getManager());
 
         let focusedWindow = false;
-        if (args.windowId || args.windowTitle) {
+        if (args.window_id || args.window_title) {
           const disabled = deps.getDisabledTools?.();
           const toolsMap = deps.getToolsMap?.();
           const focusTool = disabled?.has('window_focus') ? null : toolsMap?.get('window_focus');
@@ -888,8 +889,8 @@ export function createRemoteDesktopTools(deps) {
                 }
               : { ...ctx, approvalRequired: false, elevatedHelper: null, requestApproval: undefined };
             const focusArgs = {
-              ...(typeof args.windowId === 'string' ? { id: args.windowId } : {}),
-              ...(typeof args.windowTitle === 'string' ? { title: args.windowTitle } : {}),
+              ...(typeof args.window_id === 'string' ? { id: args.window_id } : {}),
+              ...(typeof args.window_title === 'string' ? { title: args.window_title } : {}),
             };
             await focusTool
               .handler(focusArgs, subCtx)
@@ -974,7 +975,7 @@ export function createRemoteDesktopTools(deps) {
         return client.sendMessage({
           message: String(args.message ?? ''),
           title: typeof args.title === 'string' ? args.title : undefined,
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          timeoutMs: typeof args.timeout_ms === 'number' ? args.timeout_ms : undefined,
           signal: ctx.signal,
         });
       },
@@ -1069,7 +1070,7 @@ export function createRemoteDesktopTools(deps) {
       category: 'write',
       requiredScope: 'desktop:write',
       description:
-        'Execute a host-pinned power action on this local host (sleep, reset, or off). Disabled by default; requires opt-in MeshCentral power settings, matching confirmAction, and operator approval via ApprovalQueue.',
+        'Run a host-pinned power action (sleep, reset, off). Disabled by default; requires opt-in settings, matching confirm_action, and ApprovalQueue approval.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       zodSchema: PowerArgsSchema,
       inputSchema: zodToToolInputSchema(PowerArgsSchema),
@@ -1088,7 +1089,7 @@ export function createRemoteDesktopTools(deps) {
           throw new Error('Tool "remote_desktop_power" is blocked in Read-Only mode.');
         }
         const action = /** @type {'sleep' | 'reset' | 'off'} */ (args.action);
-        const confirmAction = /** @type {'sleep' | 'reset' | 'off'} */ (args.confirmAction);
+        const confirmAction = /** @type {'sleep' | 'reset' | 'off'} */ (args.confirm_action);
         if (action !== confirmAction) {
           throw new Error(
             `Power action confirmation mismatch: action="${action}" !== confirmAction="${confirmAction}".`

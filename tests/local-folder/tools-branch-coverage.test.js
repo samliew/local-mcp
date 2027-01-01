@@ -54,7 +54,7 @@ test('snapshot tools: list filters, get missing/binary/secret, revert guards & r
 
   // Create snapshots: edit, delete, move, binary-null
   const editSnap = /** @type {any} */ (
-    await svc.callTool('edit_file', { mount: 'ws', path: 'src-a.txt', oldText: 'world', newText: 'mars' }, FULL_AUTH)
+    await svc.callTool('edit_file', { mount: 'ws', path: 'src-a.txt', old_text: 'world', new_text: 'mars' }, FULL_AUTH)
   );
   const delSnap = /** @type {any} */ (await svc.callTool('delete_file', { mount: 'ws', path: 'other.txt' }, FULL_AUTH));
   const moveSnap = /** @type {any} */ (
@@ -83,7 +83,7 @@ test('snapshot tools: list filters, get missing/binary/secret, revert guards & r
 
   // Filtered list hides .env and respects pathPrefix & limit
   const filtered = /** @type {any} */ (
-    await svc.callTool('snapshot_list', { limit: 10, pathPrefix: 'bin' }, FULL_AUTH)
+    await svc.callTool('snapshot_list', { limit: 10, path_prefix: 'bin' }, FULL_AUTH)
   );
   assert.equal(filtered.count, 1);
   assert.equal(filtered.snapshots[0].id, nullRec.id);
@@ -99,21 +99,21 @@ test('snapshot tools: list filters, get missing/binary/secret, revert guards & r
 
   // snapshot_revert dryRun branches: moved_back, restored, deleted
   const dryMove = /** @type {any} */ (
-    await svc.callTool('snapshot_revert', { id: moveSnap.snapshotId, dryRun: true }, FULL_AUTH)
+    await svc.callTool('snapshot_revert', { id: moveSnap.snapshotId, dry_run: true }, FULL_AUTH)
   );
   assert.equal(dryMove.action, 'moved_back');
   const dryDel = /** @type {any} */ (
-    await svc.callTool('snapshot_revert', { id: delSnap.snapshotId, dryRun: true }, FULL_AUTH)
+    await svc.callTool('snapshot_revert', { id: delSnap.snapshotId, dry_run: true }, FULL_AUTH)
   );
   assert.equal(dryDel.action, 'restored');
   const dryNew = /** @type {any} */ (
-    await svc.callTool('snapshot_revert', { id: nullRec.id, dryRun: true }, FULL_AUTH)
+    await svc.callTool('snapshot_revert', { id: nullRec.id, dry_run: true }, FULL_AUTH)
   );
   assert.equal(dryNew.action, 'deleted');
 
   // Restore deleted file
   const revDel = /** @type {any} */ (
-    await svc.callTool('snapshot_revert', { id: delSnap.snapshotId, dryRun: false }, FULL_AUTH)
+    await svc.callTool('snapshot_revert', { id: delSnap.snapshotId, dry_run: false }, FULL_AUTH)
   );
   assert.equal(revDel.ok, true);
   assert.equal(readFileSync(path.join(dir, 'other.txt'), 'utf8'), 'other\n');
@@ -175,45 +175,45 @@ test('archive tools: create/extract/list tar.gz & zip plus error/guard branches'
 
   // Validation & Secret Guard errors on archive_create
   await assert.rejects(
-    () => svc.callTool('archive_create', { mount: 'ws', paths: [], outputPath: 'a.zip' }, FULL_AUTH),
+    () => svc.callTool('archive_create', { mount: 'ws', paths: [], output_path: 'a.zip' }, FULL_AUTH),
     /At least one source/
   );
   await assert.rejects(
-    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], outputPath: '' }, FULL_AUTH),
-    /outputPath is required/
+    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], output_path: '' }, FULL_AUTH),
+    /output_path is required/
   );
   await assert.rejects(
-    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], outputPath: '.env' }, FULL_AUTH),
+    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], output_path: '.env' }, FULL_AUTH),
     /Secret Guard/
   );
   await assert.rejects(
-    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub/.env'], outputPath: 'empty.zip' }, FULL_AUTH),
+    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub/.env'], output_path: 'empty.zip' }, FULL_AUTH),
     /No eligible files/
   );
 
   // Zip create skips .env, .git, node_modules; compresses doc.txt and stores tiny.txt
   const zipRes = /** @type {any} */ (
-    await svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], outputPath: 'out.zip' }, FULL_AUTH)
+    await svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], output_path: 'out.zip' }, FULL_AUTH)
   );
   assert.equal(zipRes.fileCount, 2);
   assert.deepEqual(zipRes.skippedSecrets, ['sub/.env']);
 
   // archive_list on valid zip & guards
   const listRes = /** @type {any} */ (
-    await svc.callTool('archive_list', { mount: 'ws', archivePath: 'out.zip', maxEntries: 1 }, FULL_AUTH)
+    await svc.callTool('archive_list', { mount: 'ws', archive_path: 'out.zip', max_entries: 1 }, FULL_AUTH)
   );
   assert.equal(listRes.ok, true);
   assert.equal(listRes.truncated, true);
   await assert.rejects(
-    () => svc.callTool('archive_list', { mount: 'ws', archivePath: '.env' }, FULL_AUTH),
+    () => svc.callTool('archive_list', { mount: 'ws', archive_path: '.env' }, FULL_AUTH),
     /Secret Guard/
   );
   await assert.rejects(
-    () => svc.callTool('archive_list', { mount: 'ws', archivePath: 'sub' }, FULL_AUTH),
+    () => svc.callTool('archive_list', { mount: 'ws', archive_path: 'sub' }, FULL_AUTH),
     /not a regular file/
   );
   await assert.rejects(
-    () => svc.callTool('archive_list', { mount: 'ws', archivePath: 'missing.zip' }, FULL_AUTH),
+    () => svc.callTool('archive_list', { mount: 'ws', archive_path: 'missing.zip' }, FULL_AUTH),
     /ENOENT|not found|does not exist/i
   );
 
@@ -221,34 +221,35 @@ test('archive tools: create/extract/list tar.gz & zip plus error/guard branches'
   const tgzRes = /** @type {any} */ (
     await svc.callTool(
       'archive_create',
-      { mount: 'ws', paths: ['sub'], outputPath: 'out.tar.gz', format: 'tar.gz' },
+      { mount: 'ws', paths: ['sub'], output_path: 'out.tar.gz', format: 'tar.gz' },
       FULL_AUTH
     )
   );
   assert.equal(tgzRes.format, 'tar.gz');
   const tgzList = /** @type {any} */ (
-    await svc.callTool('archive_list', { mount: 'ws', archivePath: 'out.tar.gz' }, FULL_AUTH)
+    await svc.callTool('archive_list', { mount: 'ws', archive_path: 'out.tar.gz' }, FULL_AUTH)
   );
   assert.equal(tgzList.entryCount, 2);
   const tgzExt = /** @type {any} */ (
-    await svc.callTool('archive_extract', { mount: 'ws', archivePath: 'out.tar.gz', outputDir: 'ext-tgz' }, FULL_AUTH)
+    await svc.callTool('archive_extract', { mount: 'ws', archive_path: 'out.tar.gz', output_dir: 'ext-tgz' }, FULL_AUTH)
   );
   assert.equal(tgzExt.entryCount, 2);
 
   // archive_extract Secret Guard & traversal
   await assert.rejects(
-    () => svc.callTool('archive_extract', { mount: 'ws', archivePath: '.env', outputDir: 'ext' }, FULL_AUTH),
+    () => svc.callTool('archive_extract', { mount: 'ws', archive_path: '.env', output_dir: 'ext' }, FULL_AUTH),
     /Secret Guard/
   );
   await assert.rejects(
-    () => svc.callTool('archive_extract', { mount: 'ws', archivePath: 'out.zip', outputDir: '../outside' }, FULL_AUTH),
+    () =>
+      svc.callTool('archive_extract', { mount: 'ws', archive_path: 'out.zip', output_dir: '../outside' }, FULL_AUTH),
     /escapes|outside|traversal/i
   );
 
   // Unsupported format
   writeFileSync(path.join(dir, 'bad.rar'), 'not-an-archive', 'utf8');
   await assert.rejects(
-    () => svc.callTool('archive_list', { mount: 'ws', archivePath: 'bad.rar' }, FULL_AUTH),
+    () => svc.callTool('archive_list', { mount: 'ws', archive_path: 'bad.rar' }, FULL_AUTH),
     /Unsupported|format|invalid/i
   );
 
@@ -256,20 +257,20 @@ test('archive tools: create/extract/list tar.gz & zip plus error/guard branches'
   const svcDeny = await makeService(dir, { approvalQueue: DENY_APPROVE });
   t.after(() => svcDeny.stop());
   await assert.rejects(
-    () => svcDeny.callTool('archive_create', { mount: 'ws', paths: ['sub'], outputPath: 'd.zip' }, FULL_AUTH),
+    () => svcDeny.callTool('archive_create', { mount: 'ws', paths: ['sub'], output_path: 'd.zip' }, FULL_AUTH),
     /denied|nope/i
   );
   await assert.rejects(
-    () => svcDeny.callTool('archive_extract', { mount: 'ws', archivePath: 'out.zip', outputDir: 'd' }, FULL_AUTH),
+    () => svcDeny.callTool('archive_extract', { mount: 'ws', archive_path: 'out.zip', output_dir: 'd' }, FULL_AUTH),
     /denied|nope/i
   );
   svc.readOnly = true;
   await assert.rejects(
-    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], outputPath: 'r.zip' }, FULL_AUTH),
+    () => svc.callTool('archive_create', { mount: 'ws', paths: ['sub'], output_path: 'r.zip' }, FULL_AUTH),
     /Read-Only/i
   );
   await assert.rejects(
-    () => svc.callTool('archive_extract', { mount: 'ws', archivePath: 'out.zip', outputDir: 'r' }, FULL_AUTH),
+    () => svc.callTool('archive_extract', { mount: 'ws', archive_path: 'out.zip', output_dir: 'r' }, FULL_AUTH),
     /Read-Only/i
   );
 });
@@ -318,7 +319,7 @@ test('git tools: non-git, bad refs, flag injection, secret guard, readOnly & app
   const insp = /** @type {any} */ (
     await svc.callTool(
       'git_inspect',
-      { mount: 'ws', statOnly: false, includeBranches: false, paths: ['app.txt'], logLimit: 2 },
+      { mount: 'ws', stat_only: false, include_branches: false, paths: ['app.txt'], log_limit: 2 },
       FULL_AUTH
     )
   );
@@ -373,7 +374,7 @@ test('git tools: non-git, bad refs, flag injection, secret guard, readOnly & app
   const patch = execFileSync('git', ['diff'], { cwd: dir, encoding: 'utf8' });
   execFileSync('git', ['checkout', '--', 'app.txt'], { cwd: dir });
   const applied = /** @type {any} */ (
-    await svc.callTool('git_diff_apply', { mount: 'ws', patch, checkOnly: false }, FULL_AUTH)
+    await svc.callTool('git_diff_apply', { mount: 'ws', patch, check_only: false }, FULL_AUTH)
   );
   assert.equal(applied.ok, true);
 
@@ -385,7 +386,7 @@ test('git tools: non-git, bad refs, flag injection, secret guard, readOnly & app
   await assert.rejects(() => svc.callTool('git_unstage', { mount: 'ws', paths: ['app.txt'] }, FULL_AUTH), /Read-Only/i);
   await assert.rejects(() => svc.callTool('git_checkout', { mount: 'ws', ref: 'HEAD' }, FULL_AUTH), /Read-Only/i);
   await assert.rejects(
-    () => svc.callTool('git_diff_apply', { mount: 'ws', patch, checkOnly: false }, FULL_AUTH),
+    () => svc.callTool('git_diff_apply', { mount: 'ws', patch, check_only: false }, FULL_AUTH),
     /Read-Only/i
   );
 
@@ -413,19 +414,19 @@ test('fs tools: read_file edge cases & write/patch/move/delete guard branches', 
   await assert.rejects(() => svc.callTool('read_file', { mount: 'ws', path: '.env' }, FULL_AUTH), /Secret Guard/i);
   await assert.rejects(() => svc.callTool('read_file', { mount: 'ws', path: 'bin.bin' }, FULL_AUTH), /Binary/);
   await assert.rejects(
-    () => svc.callTool('read_file', { mount: 'ws', path: 'text.txt', startLine: 0 }, FULL_AUTH),
-    /startLine/
+    () => svc.callTool('read_file', { mount: 'ws', path: 'text.txt', start_line: 0 }, FULL_AUTH),
+    /start_line/
   );
   await assert.rejects(
-    () => svc.callTool('read_file', { mount: 'ws', path: 'text.txt', endLine: 0 }, FULL_AUTH),
-    /endLine/
+    () => svc.callTool('read_file', { mount: 'ws', path: 'text.txt', end_line: 0 }, FULL_AUTH),
+    /end_line/
   );
   await assert.rejects(
-    () => svc.callTool('read_file', { mount: 'ws', path: 'text.txt', startLine: 3, endLine: 2 }, FULL_AUTH),
-    />= startLine/
+    () => svc.callTool('read_file', { mount: 'ws', path: 'text.txt', start_line: 3, end_line: 2 }, FULL_AUTH),
+    />= start_line/
   );
   const clamped = /** @type {any} */ (
-    await svc.callTool('read_file', { mount: 'ws', path: 'text.txt', startLine: 99 }, FULL_AUTH)
+    await svc.callTool('read_file', { mount: 'ws', path: 'text.txt', start_line: 99 }, FULL_AUTH)
   );
   assert.equal(clamped.content, '');
 

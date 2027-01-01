@@ -76,7 +76,7 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
     enabled: true,
     allowRemoteMcp: true,
     allowWrites: true,
-    maxRows: 50,
+    max_rows: 50,
     filePath: dbPathA,
     blockedTables: ['secret_tbl'],
   };
@@ -87,7 +87,7 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
     enabled: true,
     allowRemoteMcp: true,
     allowWrites: false,
-    maxRows: 50,
+    max_rows: 50,
     filePath: dbPathB,
   };
   const redisConn = {
@@ -136,19 +136,22 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
   const run = /** @type {any} */ (tools.get('db_saved_query_run'));
 
   readOnly = true;
-  await assert.rejects(() => save.handler({ connectionId: 'db-a', name: 'x', sql: 'SELECT 1' }, ctxWrite), /Read-Only/);
+  await assert.rejects(
+    () => save.handler({ connection_id: 'db-a', name: 'x', sql: 'SELECT 1' }, ctxWrite),
+    /Read-Only/
+  );
   await assert.rejects(() => del.handler({ id: 'missing' }, ctxWrite), /Read-Only/);
   readOnly = false;
 
   await assert.rejects(
-    () => save.handler({ connectionId: 'db-a', name: '   ', sql: 'SELECT 1' }, ctxWrite),
+    () => save.handler({ connection_id: 'db-a', name: '   ', sql: 'SELECT 1' }, ctxWrite),
     /required/
   );
-  await assert.rejects(() => save.handler({ connectionId: 'db-a', name: 'bad', sql: '   ' }, ctxWrite), /required/);
+  await assert.rejects(() => save.handler({ connection_id: 'db-a', name: 'bad', sql: '   ' }, ctxWrite), /required/);
 
   const savedAuto = await save.handler(
     {
-      connectionId: 'db-a',
+      connection_id: 'db-a',
       name: 'Get Users',
       sql: 'SELECT name FROM users WHERE id = ?',
       description: '  fetch user  ',
@@ -160,21 +163,21 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
   assert.equal(savedAuto.query.description, 'fetch user');
 
   const savedCustom = await save.handler(
-    { id: 'My Query! 1', connectionId: 'db-a', name: 'Insert User', sql: "INSERT INTO users (name) VALUES ('Bob')" },
+    { id: 'My Query! 1', connection_id: 'db-a', name: 'Insert User', sql: "INSERT INTO users (name) VALUES ('Bob')" },
     ctxWrite
   );
   assert.equal(savedCustom.query.id, 'my-query--1');
 
   // Cross-connection overwrite rejected
   await assert.rejects(
-    () => save.handler({ id: 'my-query--1', connectionId: 'db-b', name: 'Hijack', sql: 'SELECT 1' }, ctxWrite),
+    () => save.handler({ id: 'my-query--1', connection_id: 'db-b', name: 'Hijack', sql: 'SELECT 1' }, ctxWrite),
     /cross-connection overwrite/
   );
 
   // db_saved_query_list with & without filter
   const allSaved = await list.handler({}, ctxWrite);
   assert.equal(allSaved.count, 2);
-  const filteredB = await list.handler({ connectionId: 'db-b' }, ctxWrite);
+  const filteredB = await list.handler({ connection_id: 'db-b' }, ctxWrite);
   assert.equal(filteredB.count, 0);
 
   // db_saved_query_run: missing, read, write guards, approval revalidate
@@ -207,7 +210,7 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
 
   // Destructive DDL saved query (grantable: false)
   await save.handler(
-    { id: 'drop-tmp', connectionId: 'db-a', name: 'Drop', sql: 'CREATE TABLE tmp_x (id INT)' },
+    { id: 'drop-tmp', connection_id: 'db-a', name: 'Drop', sql: 'CREATE TABLE tmp_x (id INT)' },
     ctxWrite
   );
   await run.handler({ id: 'drop-tmp' }, ctxWrite);
@@ -220,12 +223,12 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
 
   // db_schema_diff single DB & two-DB diff (including blocked table exclusion)
   const diff = /** @type {any} */ (tools.get('db_schema_diff'));
-  const single = await diff.handler({ connectionId: 'db-a' }, ctxReadOnly);
+  const single = await diff.handler({ connection_id: 'db-a' }, ctxReadOnly);
   assert.ok(single.mermaid.includes('erDiagram'));
   assert.ok(single.tables.users);
   assert.equal(single.tables.secret_tbl, undefined);
 
-  const compared = await diff.handler({ connectionId: 'db-a', compareConnectionId: 'db-b' }, ctxReadOnly);
+  const compared = await diff.handler({ connection_id: 'db-a', compare_connection_id: 'db-b' }, ctxReadOnly);
   assert.ok(compared.addedTables.includes('invoices'));
   assert.ok(compared.removedTables.includes('orders'));
   const usersMod = compared.modifiedTables.find((/** @type {any} */ m) => m.table === 'users');
@@ -253,23 +256,23 @@ test('saved query lifecycle, write guards, approval revalidation, and schema dif
 
   // db_redis_command guard branches (no real Redis socket needed)
   const redisTool = /** @type {any} */ (tools.get('db_redis_command'));
-  await assert.rejects(() => redisTool.handler({ connectionId: 'redis-1', command: 'FLUSHALL' }, ctxWrite), /blocked/);
+  await assert.rejects(() => redisTool.handler({ connection_id: 'redis-1', command: 'FLUSHALL' }, ctxWrite), /blocked/);
   await assert.rejects(
-    () => redisTool.handler({ connectionId: 'redis-1', command: 'NOSUCHCMD' }, ctxWrite),
+    () => redisTool.handler({ connection_id: 'redis-1', command: 'NOSUCHCMD' }, ctxWrite),
     /allowlist/
   );
   await assert.rejects(
-    () => redisTool.handler({ connectionId: 'redis-1', command: 'SET', args: ['k', 'v'] }, ctxReadOnly),
+    () => redisTool.handler({ connection_id: 'redis-1', command: 'SET', args: ['k', 'v'] }, ctxReadOnly),
     /db:write/
   );
   readOnly = true;
   await assert.rejects(
-    () => redisTool.handler({ connectionId: 'redis-1', command: 'SET', args: ['k', 'v'] }, ctxWrite),
+    () => redisTool.handler({ connection_id: 'redis-1', command: 'SET', args: ['k', 'v'] }, ctxWrite),
     /Read-Only/
   );
   readOnly = false;
   await assert.rejects(
-    () => redisTool.handler({ connectionId: 'redis-1', command: 'SET', args: ['k', 'v'] }, ctxWrite),
+    () => redisTool.handler({ connection_id: 'redis-1', command: 'SET', args: ['k', 'v'] }, ctxWrite),
     /read-only/
   );
 

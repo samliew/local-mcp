@@ -59,7 +59,7 @@ describe('BrowserTaskAgent (security & humanize)', () => {
       // 1. Secret browser_type must never be split into per-keystroke browser_press_key calls
       const secretBatch = await agent.runBatchSteps({
         args: {
-          humanizeMode: 'default',
+          humanize_mode: 'default',
           secrets: { pw: 'SuperSecret123!' },
           steps: [
             {
@@ -82,7 +82,7 @@ describe('BrowserTaskAgent (security & humanize)', () => {
       dispatched.length = 0;
       const formBatch = await agent.runBatchSteps({
         args: {
-          humanizeMode: 'default',
+          humanize_mode: 'default',
           steps: [
             {
               tool: 'browser_fill_form',
@@ -108,7 +108,7 @@ describe('BrowserTaskAgent (security & humanize)', () => {
       // 3. browser_scroll_capture uses WheelEvent notch scroll script when humanized
       dispatched.length = 0;
       await agent.runScrollCapture({
-        args: { steps: 1, waitBetweenMs: 100, humanizeMode: 'default', includeSnapshot: false },
+        args: { steps: 1, wait_between_ms: 100, humanize_mode: 'default', include_snapshot: false },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall,
@@ -379,7 +379,7 @@ describe('BrowserTaskAgent (security & humanize)', () => {
       // 1. Humanized multi-field browser_fill_form prompts ApprovalQueue ONLY ONCE
       const formRes = await agent.runBatchSteps({
         args: {
-          humanizeMode: 'default',
+          humanize_mode: 'default',
           steps: [
             {
               tool: 'browser_fill_form',
@@ -407,7 +407,7 @@ describe('BrowserTaskAgent (security & humanize)', () => {
         dispatched.length = 0;
         const typeRes = await agent.runBatchSteps({
           args: {
-            humanizeMode: 'default',
+            humanize_mode: 'default',
             steps: [
               {
                 tool: 'browser_type',
@@ -433,9 +433,9 @@ describe('BrowserTaskAgent (security & humanize)', () => {
       // 3. Inlines snapshot inside getPlaywrightOutputDir but ignores path outside it; rejects image/svg+xml screenshot capture
       const snapBatch = await agent.runBatchSteps({
         args: {
-          humanizeMode: 'off',
+          humanize_mode: 'off',
           steps: [{ tool: 'browser_snapshot', arguments: {} }],
-          includeScreenshot: true,
+          include_screenshot: true,
         },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',

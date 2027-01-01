@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from './runtime-info.js';
 import {
   encodePowerShellCommand,
   escapePowerShellSingleQuoted,
@@ -548,7 +549,7 @@ export function getLinuxSystemdUnitPath(homeDir = os.homedir()) {
 export function buildMacosLaunchAgentPlist(options) {
   const extraArgs = options.extraArgs ?? [];
   const label = options.label || 'com.samliew.local-mcp';
-  const logsDir = options.logsDir || path.join(os.homedir(), '.local-mcp', 'logs');
+  const logsDir = options.logsDir || path.join(getDefaultDataDir(), 'logs');
   const allVals = [options.nodeBin, options.cliScript, label, logsDir, ...extraArgs];
   for (const val of allVals) {
     if (CONTROL_CHAR_RE.test(val)) {

@@ -52,7 +52,7 @@ test('Phase 6: local-browser state & recipe tools enforce PROFILE_NAME_RE and bl
       () =>
         executeBrowserStateRecipeTool(
           'browser_state_export',
-          { name: 'work-auth', includeSecrets: true },
+          { name: 'work-auth', include_secrets: true },
           { dataDir: dir, isRemoteClient: true }
         ),
       /blocked for remote AI/i
@@ -102,13 +102,13 @@ test('Phase 6: local-terminal preset CRUD, scrollback search redaction & asciica
     );
     try {
       const search = /** @type {any} */ (
-        await svc.callTool('terminal_search_scrollback', { sessionId: 's1', query: 'Bearer' }, auth)
+        await svc.callTool('terminal_search_scrollback', { session_id: 's1', query: 'Bearer' }, auth)
       );
       assert.equal(search.matchCount, 1);
       assert.doesNotMatch(search.matches[0].text, /sk-secret1234567890abcdef/);
 
       const cast = /** @type {any} */ (
-        await svc.callTool('terminal_export_transcript', { sessionId: 's1', format: 'asciicast' }, auth)
+        await svc.callTool('terminal_export_transcript', { session_id: 's1', format: 'asciicast' }, auth)
       );
       const firstLine = JSON.parse(cast.transcript.split('\n')[0]);
       assert.equal(firstLine.version, 2);
@@ -117,7 +117,7 @@ test('Phase 6: local-terminal preset CRUD, scrollback search redaction & asciica
       svc.pty.readSession = origRead;
     }
 
-    const del = /** @type {any} */ (await svc.callTool('terminal_delete_preset', { presetId: 'p1' }, auth));
+    const del = /** @type {any} */ (await svc.callTool('terminal_delete_preset', { preset_id: 'p1' }, auth));
     assert.equal(del.deleted, true);
     const after = /** @type {any} */ (await svc.callTool('terminal_list_presets', {}, auth));
     assert.equal(after.count, 0);
@@ -145,7 +145,7 @@ test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid sch
     const added = /** @type {any} */ (
       await svc.callTool(
         'db_connection_add',
-        { id: 'main', name: 'Main SQLite', driver: 'sqlite', filePath: dbFile, allowWrites: true },
+        { id: 'main', name: 'Main SQLite', driver: 'sqlite', file_path: dbFile, allow_writes: true },
         auth
       )
     );
@@ -156,7 +156,7 @@ test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid sch
       await svc.callTool(
         'db_transaction',
         {
-          connectionId: 'main',
+          connection_id: 'main',
           statements: [
             { sql: 'INSERT INTO items (id, name) VALUES (?, ?)', params: [1, 'alpha'] },
             { sql: 'INSERT INTO items (id, name) VALUES (?, ?)', params: [2, 'beta'] },
@@ -173,7 +173,7 @@ test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid sch
       svc.callTool(
         'db_transaction',
         {
-          connectionId: 'main',
+          connection_id: 'main',
           statements: [
             { sql: 'INSERT INTO items (id, name) VALUES (?, ?)', params: [3, 'gamma'] },
             { sql: 'INSERT INTO items (id, name) VALUES (?, ?)', params: [4, 'alpha'] }, // UNIQUE violation
@@ -187,7 +187,7 @@ test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid sch
     const saved = /** @type {any} */ (
       await svc.callTool(
         'db_saved_query_save',
-        { id: 'count-items', connectionId: 'main', name: 'Count', sql: 'SELECT COUNT(*) AS cnt FROM items' },
+        { id: 'count-items', connection_id: 'main', name: 'Count', sql: 'SELECT COUNT(*) AS cnt FROM items' },
         auth
       )
     );
@@ -196,7 +196,7 @@ test('Phase 6: local-db transaction commit/rollback, saved queries & Mermaid sch
     assert.equal(ran.rows[0].cnt, 2);
 
     // Schema diff / Mermaid ER diagram
-    const er = /** @type {any} */ (await svc.callTool('db_schema_diff', { connectionId: 'main' }, auth));
+    const er = /** @type {any} */ (await svc.callTool('db_schema_diff', { connection_id: 'main' }, auth));
     assert.match(er.mermaid, /^erDiagram/);
     assert.match(er.mermaid, /items/);
 

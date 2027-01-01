@@ -40,7 +40,7 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
   - MCP App Inspector mutations (`browser_app_decide_approval`, `browser_app_set_read_only`) are rejected at the MCP layer and must be performed via the dashboard HTTP UI.
 
 ## 4. Runtime Data Directory (`~/.local-mcp/`)
-- `config.json`, `keys.json` / `token`, `oauth-clients.json`, `recipes.json`, `assistant-history.json` (`0o600`): Settings, Master Keyring, OAuth state, secret-free browser recipes, Operator Assistant rolling chat history.
+- `config.json`, `keys.json` / `token`, `oauth.json`, `recipes.json`, `assistant-history.json` (`0o600`): Settings, Master Keyring, OAuth state, secret-free browser recipes, Operator Assistant rolling chat history.
 - `state.json`: Non-secret runtime metadata (`pid`, ports, tunnel mount) for `status` and `stop`.
 - `logs/audit-YYYY-MM-DD.jsonl` & `logs/daemon.log`: Redacted MCP audit logs and detached daemon output.
 - `chrome-profile/` & `profiles/<engine>/<name>/` (`0o600` `storageState`): Browser profiles and states.
@@ -54,3 +54,22 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
 4. Authenticate via Bearer OAuth token or path/header Master Keyring secret (`crypto.timingSafeEqual` on SHA-256 digests) and verify service + scope permissions.
 5. Check global Pause Kill-Switch (`503`) and dispatch to `BrowserProxy` (Playwright `127.0.0.1:8931` with `Host` rewrite + per-boot `x-lmcp-internal-secret`) or in-process `McpServiceBase`.
 6. Apply per-service `readOnly`, `PolicyEngine` / `MountManager` / `ApprovalQueue` checks, compress responses (`br`/`gzip`), and emit redacted `AuditEntry` records to JSONL + dashboard SSE.
+
+## 6. Core Invariants
+- **Host is the orchestrator:** Expose explicit capabilities and inspectable state rather than hiding decisions inside opaque loops.
+- **Tooling owns mechanics:** Keep internal plumbing and low-value flags out of MCP tool schemas when the server can handle them deterministically.
+- **Adapters stay at the edges:** Isolate external CLI, host, or provider quirks inside dedicated adapter modules so they never reshape the core domain model.
+- **Strict verification discipline:** Never treat a zero exit code as proof that a UI opened, a host refreshed, or a user-visible flow succeeded; explicitly state when only a narrower proxy was verified.
+
+## 7. Shared Glossary
+
+| Term | Canonical Meaning |
+| --- | --- |
+| `mount` | An operator-configured host directory exposed by `local-folder` via `MountManager` with path/symlink containment, optional `readOnly`, and Secret Guard enforcement. |
+| `worktree` | An ephemeral, isolated Git checkout under `<dataDir>/worktrees/<mount_id>/<session_id>/` aliased as `wt-<mount>-<session>`, excluded from persisted config, watchers, and semantic indexing. |
+| `checkpoint` | A grouped, SQLite-pinned set of per-file Undo snapshots in `folder-snapshots.db` (`review_checkpoints`) supporting newest-first revert or accept independently of the in-memory ring buffer. |
+| `toolProfile` / `surface` | Per-key tool visibility preset on `KeyringEntry.toolProfile` (`all`, `full`, `readonly`, `browser-readonly`, `automation`, `code`, `web`, `ops`, `minimal`, `minimal_coding`, `codex_compat`, `auto`, `custom`) layered over service settings. |
+| `toolsetProfile` | Per-service grouping/subset setting controlling which tools a service exposes before per-key `toolProfile` filtering is applied. |
+| `grant` | A time-boxed authorization token minted after user approval (`ApprovalQueue`) and re-validated via `requireApprovalAndRevalidate()` before mutating operations execute. |
+| `task_agent` | An in-process LLM-driven loop (`*_run_task` tools) orchestrated by `TaskAgentRunner` using configured LLM providers and bounded tool execution. |
+| `subagent_run` | An external coding-CLI execution (e.g., Claude Code, Codex) managed by `local-agents` with process tracking, redacted logs, and kill-switch cancellation. |

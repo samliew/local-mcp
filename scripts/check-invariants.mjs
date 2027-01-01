@@ -954,7 +954,12 @@ export async function checkInvariants() {
   // Cap MCP tool description length to keep tools/list context lean
   const toolDefFiles = await collectFiles(
     path.join(ROOT, 'src'),
-    (rel) => rel.endsWith('/tools.js') || rel.endsWith('/task-agent.js') || rel === 'src/shared/unified-mcp.js'
+    (rel) =>
+      rel.endsWith('/tools.js') ||
+      rel.endsWith('/task-agent.js') ||
+      /^src\/local-[^/]+\/tools\/[^/]+\.js$/.test(rel) ||
+      /^src\/local-[^/]+\/service\.js$/.test(rel) ||
+      rel === 'src/shared/unified-mcp.js'
   );
   const descRe = /name:\s*['"]([a-z0-9_]+)['"][\s\S]{0,200}?description:\s*(['"`])([\s\S]*?)\2/g;
   for (const rel of toolDefFiles) {

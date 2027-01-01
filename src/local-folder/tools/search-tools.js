@@ -39,7 +39,7 @@ export function createSemanticSearchTools(deps) {
         glob: z.string().optional().describe('Optional relative path glob filter (e.g., "src/**/*.js").'),
         ext: z.string().optional().describe('Optional file extension filter (e.g., ".md" or "js").'),
         limit: z.number().int().min(1).max(25).optional().describe('Maximum results to return (1-25, default 10).'),
-        minScore: z.number().min(0).optional().describe('Minimum score threshold.'),
+        min_score: z.number().min(0).optional().describe('Minimum score threshold.'),
       }),
       inputSchema: {
         type: 'object',
@@ -55,7 +55,7 @@ export function createSemanticSearchTools(deps) {
           glob: { type: 'string', description: 'Optional relative path glob filter (e.g., "src/**/*.js").' },
           ext: { type: 'string', description: 'Optional file extension filter (e.g., ".md" or "js").' },
           limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Maximum results (1-25, default 10).' },
-          minScore: { type: 'number', minimum: 0, description: 'Minimum score threshold.' },
+          min_score: { type: 'number', minimum: 0, description: 'Minimum score threshold.' },
         },
         required: ['query'],
       },
@@ -77,7 +77,7 @@ export function createSemanticSearchTools(deps) {
           glob: typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : undefined,
           ext: typeof args.ext === 'string' && args.ext.trim() ? args.ext.trim() : undefined,
           limit: typeof args.limit === 'number' ? args.limit : 10,
-          minScore: typeof args.minScore === 'number' ? args.minScore : 0,
+          minScore: typeof args.min_score === 'number' ? args.min_score : 0,
           signal: ctx?.signal,
         });
         return {

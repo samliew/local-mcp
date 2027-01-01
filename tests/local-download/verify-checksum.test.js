@@ -45,7 +45,10 @@ describe('local-download Wave 4 tool (download_verify_checksum)', () => {
     for (const algorithm of /** @type {const} */ (['sha256', 'sha512', 'md5'])) {
       const expected = createHash(algorithm).update(content).digest('hex');
       const res = /** @type {any} */ (
-        await tool.handler({ filePath, expected: expected.toUpperCase(), algorithm }, /** @type {any} */ ({}))
+        await tool.handler(
+          { file_path: filePath, expected: expected.toUpperCase(), algorithm },
+          /** @type {any} */ ({})
+        )
       );
       assert.equal(res.match, true);
       assert.equal(res.algorithm, algorithm);
@@ -56,13 +59,16 @@ describe('local-download Wave 4 tool (download_verify_checksum)', () => {
     }
 
     const mismatch = /** @type {any} */ (
-      await tool.handler({ filePath, expected: '0'.repeat(64), algorithm: 'sha256' }, /** @type {any} */ ({}))
+      await tool.handler(
+        { file_path: filePath, expected: '0'.repeat(64), algorithm: 'sha256' },
+        /** @type {any} */ ({})
+      )
     );
     assert.equal(mismatch.match, false);
     assert.equal(mismatch.bytes, content.length);
 
     await assert.rejects(() =>
-      tool.handler({ filePath: outsideFile, expected: '0'.repeat(64), algorithm: 'sha256' }, /** @type {any} */ ({}))
+      tool.handler({ file_path: outsideFile, expected: '0'.repeat(64), algorithm: 'sha256' }, /** @type {any} */ ({}))
     );
   });
 });

@@ -2,6 +2,7 @@
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from './runtime-info.js';
 
 const POSIX_BLOCKED_PREFIXES = [
   '/etc',
@@ -97,12 +98,20 @@ export function validateMountPathSafety(candidatePath, opts = {}) {
     }
   }
 
-  // 4. ~/.local-mcp runtime/secrets directory
-  const lmcpDir = pathApi.join(homeDir, '.local-mcp');
-  const normLmcp = platform === 'win32' ? lmcpDir.toLowerCase() : lmcpDir;
+  // 4. ~/.local-mcp (and active data dir override) runtime/secrets directory
+  const blockedDataDirs = [pathApi.join(homeDir, '.local-mcp')];
+  if (!opts.homeDir) {
+    const activeDataDir = getDefaultDataDir();
+    if (activeDataDir && !blockedDataDirs.includes(activeDataDir)) {
+      blockedDataDirs.push(activeDataDir);
+    }
+  }
   const sep = platform === 'win32' ? '\\' : '/';
-  if (norm === normLmcp || norm.startsWith(`${normLmcp}${sep}`)) {
-    return { safe: false, resolvedPath: resolved, reason: `Mounting "${lmcpDir}" is blocked for security.` };
+  for (const lmcpDir of blockedDataDirs) {
+    const normLmcp = platform === 'win32' ? lmcpDir.toLowerCase() : lmcpDir;
+    if (norm === normLmcp || norm.startsWith(`${normLmcp}${sep}`)) {
+      return { safe: false, resolvedPath: resolved, reason: `Mounting "${lmcpDir}" is blocked for security.` };
+    }
   }
 
   // 5. Raw user home directory

@@ -75,7 +75,7 @@ test('tools expose outputSchema and return schema-valid structuredContent (valid
   assert.ok(/** @type {any} */ (sf.structuredContent).hits.length >= 1);
   const ef = await client.callTool({
     name: 'edit_file',
-    arguments: { mount: mountName, path: 'a.js', oldText: 'return 1', newText: 'return 2' },
+    arguments: { mount: mountName, path: 'a.js', old_text: 'return 1', new_text: 'return 2' },
   });
   assert.equal(/** @type {any} */ (ef.structuredContent).ok, true);
 });
@@ -288,7 +288,7 @@ test('pagination: tools/list and find_files cursors walk every item exactly once
   do {
     const r = await client.callTool({
       name: 'find_files',
-      arguments: { mount: mountName, pattern: 'pg/p', maxResults: 3, ...(fc ? { cursor: fc } : {}) },
+      arguments: { mount: mountName, pattern: 'pg/p', max_results: 3, ...(fc ? { cursor: fc } : {}) },
     });
     const sc = /** @type {{ matches: string[], nextCursor?: string }} */ (r.structuredContent);
     found.push(...sc.matches);
@@ -335,8 +335,8 @@ test('caching, concurrency limit and batch_edit', async (t) => {
       name: 'batch_edit',
       arguments: {
         files: [
-          { mount: mountName, path: 'a.js', oldText: 'return 3', newText: 'return 4' },
-          { mount: mountName, path: 'b.md', oldText: 'body', newText: 'text' },
+          { mount: mountName, path: 'a.js', old_text: 'return 3', new_text: 'return 4' },
+          { mount: mountName, path: 'b.md', old_text: 'body', new_text: 'text' },
         ],
       },
     },
@@ -351,10 +351,10 @@ test('caching, concurrency limit and batch_edit', async (t) => {
   const partial = await client.callTool({
     name: 'batch_edit',
     arguments: {
-      continueOnError: true,
+      continue_on_error: true,
       files: [
-        { mount: mountName, path: 'b.md', oldText: 'NOT-THERE', newText: 'x' },
-        { mount: mountName, path: 'a.js', oldText: 'return 4', newText: 'return 5' },
+        { mount: mountName, path: 'b.md', old_text: 'NOT-THERE', new_text: 'x' },
+        { mount: mountName, path: 'a.js', old_text: 'return 4', new_text: 'return 5' },
       ],
     },
   });
@@ -374,7 +374,7 @@ test('search_files cursor pagination, fetch_url ETag revalidation, and per-sessi
   do {
     const r = await client.callTool({
       name: 'search_files',
-      arguments: { mount: mountName, query: 'needle_', maxResults: 3, ...(sc ? { cursor: sc } : {}) },
+      arguments: { mount: mountName, query: 'needle_', max_results: 3, ...(sc ? { cursor: sc } : {}) },
     });
     const out = /** @type {{ hits: Array<{ path: string, line: number, text: string }>, nextCursor?: string }} */ (
       r.structuredContent

@@ -974,7 +974,7 @@ export async function extractTarGzSafely(gzBuffer, destDir, opts = {}) {
 
     if (typeflag === 'x' || typeflag === 'g') {
       const parsed = parsePaxHeaders(content);
-      if (typeflag === 'x') nextPax = { ...nextPax, ...parsed };
+      if (typeflag === 'x') Object.assign(nextPax, parsed);
       continue;
     }
     if (typeflag === 'L') {

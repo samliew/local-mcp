@@ -476,17 +476,17 @@ test('createConnectorTools covers call_api, batch_call, parse_openapi save, uplo
   assert.ok(callApi);
   await callApi.handler(
     {
-      connectionId: 'test-api',
+      connection_id: 'test-api',
       method: 'POST',
       path: '/echo',
       headers: { 'Content-Type': 'text/plain' },
       body: 'raw-text',
-      timeoutMs: 2_000,
-      maxResponseBytes: 1024,
-      bypassCache: true,
-      idempotencyKey: 'idem-1',
+      timeout_ms: 2_000,
+      max_response_bytes: 1024,
+      bypass_cache: true,
+      idempotency_key: 'idem-1',
       select: ['ok'],
-      maxItems: 5,
+      max_items: 5,
     },
     ctx
   );
@@ -507,7 +507,7 @@ test('createConnectorTools covers call_api, batch_call, parse_openapi save, uplo
         ],
         timeoutMs: 3_000,
         concurrency: 1,
-        stopOnError: true,
+        stop_on_error: true,
       },
       ctx
     )
@@ -527,8 +527,8 @@ test('createConnectorTools covers call_api, batch_call, parse_openapi save, uplo
       },
     },
   });
-  await assert.rejects(() => parseOas.handler({ spec, save: true }, ctx), /connectionId is required/);
-  const saved = /** @type {any} */ (await parseOas.handler({ spec, save: true, connectionId: 'test-api' }, ctx));
+  await assert.rejects(() => parseOas.handler({ spec, save: true }, ctx), /connection_id is required/);
+  const saved = /** @type {any} */ (await parseOas.handler({ spec, save: true, connection_id: 'test-api' }, ctx));
   assert.equal(saved.saved, true);
   assert.equal(saved.savedCount, 2);
   assert.ok(store.upserts.length > 0);
@@ -538,70 +538,70 @@ test('createConnectorTools covers call_api, batch_call, parse_openapi save, uplo
   const download = tools.get('connection_download_file');
   assert.ok(upload && download);
   await assert.rejects(
-    () => upload.handler({ connectionId: 'test-api', path: '/up', filePath: 'note.txt' }, ctx),
+    () => upload.handler({ connection_id: 'test-api', path: '/up', file_path: 'note.txt' }, ctx),
     /not available/
   );
   await assert.rejects(
-    () => download.handler({ connectionId: 'test-api', path: '/dl', filePath: 'out.txt' }, ctx),
+    () => download.handler({ connection_id: 'test-api', path: '/dl', file_path: 'out.txt' }, ctx),
     /not available/
   );
 
   resolverAvailable = true;
   await assert.rejects(
-    () => upload.handler({ connectionId: 'hook-1', path: '/up', filePath: 'note.txt' }, ctx),
+    () => upload.handler({ connection_id: 'hook-1', path: '/up', file_path: 'note.txt' }, ctx),
     /webhook/
   );
   await assert.rejects(
-    () => download.handler({ connectionId: 'hook-1', path: '/dl', filePath: 'out.txt' }, ctx),
+    () => download.handler({ connection_id: 'hook-1', path: '/dl', file_path: 'out.txt' }, ctx),
     /webhook/
   );
 
   folderReadOnly = true;
   await assert.rejects(
-    () => download.handler({ connectionId: 'test-api', path: '/dl', filePath: 'out.txt' }, ctx),
+    () => download.handler({ connection_id: 'test-api', path: '/dl', file_path: 'out.txt' }, ctx),
     /Read-Only/
   );
   folderReadOnly = false;
 
   mountReadOnly = true;
   await assert.rejects(
-    () => download.handler({ connectionId: 'test-api', path: '/dl', filePath: 'out.txt' }, ctx),
+    () => download.handler({ connection_id: 'test-api', path: '/dl', file_path: 'out.txt' }, ctx),
     /read-only/
   );
   mountReadOnly = false;
 
   mountRemoteAllowed = false;
   await assert.rejects(
-    () => upload.handler({ connectionId: 'test-api', path: '/up', filePath: 'note.txt' }, ctx),
+    () => upload.handler({ connection_id: 'test-api', path: '/up', file_path: 'note.txt' }, ctx),
     /not available to remote/
   );
   await assert.rejects(
-    () => download.handler({ connectionId: 'test-api', path: '/dl', filePath: 'out.txt' }, ctx),
+    () => download.handler({ connection_id: 'test-api', path: '/dl', file_path: 'out.txt' }, ctx),
     /not available to remote/
   );
   mountRemoteAllowed = true;
 
   // Secret guard blocks .env
   await assert.rejects(
-    () => upload.handler({ connectionId: 'test-api', path: '/up', filePath: '.env' }, ctx),
+    () => upload.handler({ connection_id: 'test-api', path: '/up', file_path: '.env' }, ctx),
     /Secret Guard|\.env/
   );
   await assert.rejects(
-    () => download.handler({ connectionId: 'test-api', path: '/dl', filePath: '.env' }, ctx),
+    () => download.handler({ connection_id: 'test-api', path: '/dl', file_path: '.env' }, ctx),
     /Secret Guard|\.env/
   );
 
   const upOk = /** @type {any} */ (
     await upload.handler(
       {
-        connectionId: 'test-api',
+        connection_id: 'test-api',
         method: 'PUT',
         path: '/up',
-        filePath: 'note.txt',
+        file_path: 'note.txt',
         mode: 'binary',
-        contentType: 'text/plain',
-        maxUploadBytes: 1024,
-        timeoutMs: 2_000,
+        content_type: 'text/plain',
+        max_upload_bytes: 1024,
+        timeout_ms: 2_000,
       },
       ctx
     )
@@ -611,13 +611,13 @@ test('createConnectorTools covers call_api, batch_call, parse_openapi save, uplo
   const dlOk = /** @type {any} */ (
     await download.handler(
       {
-        connectionId: 'test-api',
+        connection_id: 'test-api',
         method: 'GET',
         path: '/dl',
-        filePath: 'out.txt',
+        file_path: 'out.txt',
         overwrite: true,
-        maxDownloadBytes: 1024,
-        timeoutMs: 2_000,
+        max_download_bytes: 1024,
+        timeout_ms: 2_000,
       },
       ctx
     )

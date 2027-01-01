@@ -89,7 +89,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       const truncatedSearch = await byName('batch_search').handler(
         {
           mount: 'ws',
-          maxChars: 200,
+          max_chars: 200,
           queries: [
             { type: 'text', pattern: 'needle_one' },
             { type: 'text', pattern: 'needle_two' },
@@ -107,7 +107,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
           mount: 'ws',
           outlines: ['src/app.js'],
           slices: [{ path: 'src/app.js', ranges: [[1, 3]] }],
-          lineRanges: ['src/app.js:5-7', 'src/bin.dat:1-2', '.env:1-1', 'bad-spec'],
+          line_ranges: ['src/app.js:5-7', 'src/bin.dat:1-2', '.env:1-1', 'bad-spec'],
           symbols: [{ path: 'src/app.js', symbol: 'beta' }],
         },
         ctx
@@ -140,7 +140,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
 
       // list_directories with maxEntriesPerDir cap
       const dirRes = await byName('list_directories').handler(
-        { mount: 'ws', paths: ['src', 'missing'], maxEntriesPerDir: 1 },
+        { mount: 'ws', paths: ['src', 'missing'], max_entries_per_dir: 1 },
         ctx
       );
       assert.equal(dirRes.directories[0].entries.length, 1);
@@ -210,7 +210,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       // continueOnError: true proceeds past failure
       const contRes = await batchFileOps.handler(
         {
-          continueOnError: true,
+          continue_on_error: true,
           ops: [
             { op: 'delete', mount: 'ws', path: '.env' },
             { op: 'mkdir', mount: 'ws', path: 'after-error' },
@@ -255,7 +255,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         getSecurity: () => ({ secretGuardEnabled }),
       });
 
-      const res = await gitInspect.handler({ mount: 'repo', logLimit: 3 }, makeCtx(true));
+      const res = await gitInspect.handler({ mount: 'repo', log_limit: 3 }, makeCtx(true));
       assert.equal(res.mount, 'repo');
       assert.ok(res.status.includes('a.txt'));
       assert.ok(!res.status.includes('.env'));
@@ -265,7 +265,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       assert.equal(typeof res.branches, 'string');
 
       const patchRes = await gitInspect.handler(
-        { mount: 'repo', statOnly: false, paths: ['a.txt'], includeBranches: false },
+        { mount: 'repo', stat_only: false, paths: ['a.txt'], include_branches: false },
         makeCtx(true)
       );
       assert.ok(patchRes.diff.includes('+line2'));
@@ -318,7 +318,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       await assert.rejects(
         () =>
           byName('folder_create_preset').handler(
-            { mount: 'repo', fromSuggested: 'npm:test' },
+            { mount: 'repo', from_suggested: 'npm:test' },
             makeCtx({ readOnly: true })
           ),
         /Read-Only/
@@ -328,7 +328,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       await assert.rejects(
         () =>
           byName('folder_create_preset').handler(
-            { mount: 'repo', fromSuggested: 'npm:test' },
+            { mount: 'repo', from_suggested: 'npm:test' },
             makeCtx({ shellEnabled: false })
           ),
         /Shell execution enabled/
@@ -337,7 +337,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       await assert.rejects(
         () =>
           byName('folder_create_preset').handler(
-            { mount: 'repo', fromSuggested: 'npm:test' },
+            { mount: 'repo', from_suggested: 'npm:test' },
             makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write'] })
           ),
         /folder:shell/
@@ -345,7 +345,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
 
       const shellCtx = () => makeCtx({ shellEnabled: true, scopes: ['folder:read', 'folder:write', 'folder:shell'] });
       const created = await byName('folder_create_preset').handler(
-        { mount: 'repo', fromSuggested: 'npm:test' },
+        { mount: 'repo', from_suggested: 'npm:test' },
         shellCtx()
       );
       assert.equal(created.ok, true);
@@ -357,7 +357,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       await assert.rejects(
         () =>
           byName('folder_create_preset').handler(
-            { mount: 'repo', fromSuggested: 'npm:test', name: 'NPM:TEST' },
+            { mount: 'repo', from_suggested: 'npm:test', name: 'NPM:TEST' },
             shellCtx()
           ),
         /already exists/
@@ -403,7 +403,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
 
       // folder_run_checks: presetId allowed with shellEnabled: false (compact mode)
       const compact = await byName('folder_run_checks').handler(
-        { mount: 'repo', checks: [{ presetId: 'node-ok' }], outputMode: 'compact' },
+        { mount: 'repo', checks: [{ presetId: 'node-ok' }], output_mode: 'compact' },
         makeCtx({ shellEnabled: false })
       );
       assert.equal(compact.ok, true);
@@ -436,7 +436,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       const full = await byName('folder_run_checks').handler(
         {
           mount: 'repo',
-          outputMode: 'full',
+          output_mode: 'full',
           checks: [
             { presetId: 'node-ok' },
             { name: 'fail-check', command: process.execPath, args: ['-e', 'process.exit(3)'] },
@@ -476,7 +476,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         getSecurity: () => ({ secretGuardEnabled }),
       });
 
-      const txt = await readDoc.handler({ path: 'notes.txt', maxChars: 200 }, makeDocCtx());
+      const txt = await readDoc.handler({ path: 'notes.txt', max_chars: 200 }, makeDocCtx());
       assert.equal(txt.format, 'txt');
       assert.equal(txt.truncated, true);
       assert.equal(txt.text.length, 200);
@@ -607,24 +607,24 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       assert.deepEqual(await suggestPresetsForMount(badDir), []);
 
       await assert.rejects(
-        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ readOnly: true })),
+        () => byName('folder_run_preset').handler({ mount: 'repo', preset_id: 'p-node' }, makeCtx({ readOnly: true })),
         /Read-Only/
       );
       await assert.rejects(
         () =>
-          byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx({ mountReadOnly: true })),
+          byName('folder_run_preset').handler({ mount: 'repo', preset_id: 'p-node' }, makeCtx({ mountReadOnly: true })),
         /read-only/
       );
       await assert.rejects(
-        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'missing' }, makeCtx()),
+        () => byName('folder_run_preset').handler({ mount: 'repo', preset_id: 'missing' }, makeCtx()),
         /Unknown command preset/
       );
       await assert.rejects(
-        () => byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-other' }, makeCtx()),
+        () => byName('folder_run_preset').handler({ mount: 'repo', preset_id: 'p-other' }, makeCtx()),
         /restricted to mount/
       );
       assert.ok(
-        (await byName('folder_run_preset').handler({ mount: 'repo', presetId: 'p-node' }, makeCtx())).stdout.includes(
+        (await byName('folder_run_preset').handler({ mount: 'repo', preset_id: 'p-node' }, makeCtx())).stdout.includes(
           'hi'
         )
       );
@@ -678,18 +678,18 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         () => byName('start_job').handler({ mount: 'repo', command: '' }, makeCtx({ shellEnabled: true })),
         /required/
       );
-      await assert.rejects(() => byName('job_status').handler({ jobId: 'nope' }, makeCtx()), /not found/);
-      await assert.rejects(() => byName('stop_job').handler({ jobId: 'nope' }, makeCtx()), /not found/);
+      await assert.rejects(() => byName('job_status').handler({ job_id: 'nope' }, makeCtx()), /not found/);
+      await assert.rejects(() => byName('stop_job').handler({ job_id: 'nope' }, makeCtx()), /not found/);
 
       const started = await byName('start_job').handler(
         { mount: 'repo', command: process.platform === 'win32' ? 'Start-Sleep -Seconds 5' : 'sleep 5' },
         makeCtx({ shellEnabled: true })
       );
       assert.equal(started.ok, true);
-      assert.equal((await byName('job_status').handler({ jobId: started.jobId }, makeCtx())).id, started.jobId);
+      assert.equal((await byName('job_status').handler({ job_id: started.jobId }, makeCtx())).id, started.jobId);
       assert.ok(listJobsPublic().length >= 1);
       assert.ok((await byName('list_jobs').handler({}, makeCtx())).jobs.length >= 1);
-      assert.equal((await byName('stop_job').handler({ jobId: started.jobId }, makeCtx())).status, 'stopped');
+      assert.equal((await byName('stop_job').handler({ job_id: started.jobId }, makeCtx())).status, 'stopped');
     } finally {
       await stopAllJobs();
       await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
@@ -742,7 +742,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
     };
     await assert.rejects(() => runTask.handler({ task: '   ' }, makeTaCtx()), /task is required/);
     await assert.rejects(
-      () => runTask.handler({ task: 'edit', allowWrite: true }, makeTaCtx(['folder:read'])),
+      () => runTask.handler({ task: 'edit', allow_write: true }, makeTaCtx(['folder:read'])),
       /Insufficient scope/
     );
 
@@ -753,7 +753,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       handler: async () => ({ content: 'ok' }),
     });
     assert.equal(
-      typeof (await runTask.handler({ task: 'inspect repo', mount: 'repo', allowWrite: true }, makeTaCtx())).summary,
+      typeof (await runTask.handler({ task: 'inspect repo', mount: 'repo', allow_write: true }, makeTaCtx())).summary,
       'string'
     );
 
@@ -844,10 +844,10 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         const stopRes = await batchEdit.handler(
           {
             files: [
-              { mount: mount.name, path: 'missing.txt', oldText: 'x', newText: 'y' },
-              { mount: mount.name, path: 'a.txt', oldText: 'foo', newText: 'baz' },
+              { mount: mount.name, path: 'missing.txt', old_text: 'x', new_text: 'y' },
+              { mount: mount.name, path: 'a.txt', old_text: 'foo', new_text: 'baz' },
             ],
-            continueOnError: false,
+            continue_on_error: false,
           },
           ctx
         );
@@ -858,10 +858,10 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         const contRes = await batchEdit.handler(
           {
             files: [
-              { mount: mount.name, path: 'missing.txt', oldText: 'x', newText: 'y' },
-              { mount: mount.name, path: 'a.txt', oldText: 'foo', newText: 'baz' },
+              { mount: mount.name, path: 'missing.txt', old_text: 'x', new_text: 'y' },
+              { mount: mount.name, path: 'a.txt', old_text: 'foo', new_text: 'baz' },
             ],
-            continueOnError: true,
+            continue_on_error: true,
           },
           ctx
         );
@@ -875,7 +875,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         await assert.rejects(
           () =>
             batchEdit.handler(
-              { files: [{ mount: mount.name, path: 'b.txt', oldText: 'hello', newText: 'hi' }] },
+              { files: [{ mount: mount.name, path: 'b.txt', old_text: 'hello', new_text: 'hi' }] },
               { ...ctx, signal: ac.signal }
             ),
           /cancelled/i
@@ -904,7 +904,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         const res = await batchSearch.handler(
           {
             mount: mount.name,
-            maxChars: 200,
+            max_chars: 200,
             queries: [
               { type: 'glob', pattern: '.js', maxResults: 5 },
               { type: 'text', pattern: 'hello', caseSensitive: true, contextLines: 0 },
@@ -959,12 +959,12 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
               { path: 'bin.dat', ranges: [[1, 1]] },
               { path: '.env', ranges: [[1, 1]] },
             ],
-            lineRanges: ['sub/code.js:1-3', 'invalid-spec', 'sub/code.js:bad'],
+            line_ranges: ['sub/code.js:1-3', 'invalid-spec', 'sub/code.js:bad'],
             symbols: [
               { path: 'sub/code.js', symbol: 'add' },
               { path: 'missing.js', symbol: 'nope' },
             ],
-            maxBytes: 4096,
+            max_bytes: 4096,
           },
           ctx
         );
@@ -995,7 +995,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
           /at most 20/i
         );
         const dirsRes = await listDirs.handler(
-          { mount: mount.name, paths: ['', 'nonexistent'], maxEntriesPerDir: 1 },
+          { mount: mount.name, paths: ['', 'nonexistent'], max_entries_per_dir: 1 },
           ctx
         );
         assert.equal(dirsRes.directories.length, 2);
@@ -1017,7 +1017,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
         await writeFile(path.join(tmpDir, 'm.txt'), 'move me', 'utf8');
         const opsRes = await batchOps.handler(
           {
-            continueOnError: true,
+            continue_on_error: true,
             ops: [
               { op: 'mkdir', mount: mount.name, path: 'created' },
               { op: 'move', mount: mount.name, path: 'm.txt', destination: 'created/m2.txt' },

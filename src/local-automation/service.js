@@ -7,8 +7,8 @@
  * boundaries (explicit `allowUnattendedWrite`, aggregated `ApprovalQueue` grants,
  * static scope union preflight, and TOCTOU Read-Only checks).
  */
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { createPanelHtmlLoader, McpServiceBase } from '../shared/mcp-service-base.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { DEFAULT_AUTOMATION_SETTINGS } from '../shared/settings-store.js';
@@ -89,7 +89,7 @@ export class LocalAutomationService extends McpServiceBase {
       failedRuns: 0,
     };
 
-    const dataDir = options.dataDir ?? path.join(os.homedir(), '.local-mcp');
+    const dataDir = options.dataDir ?? getDefaultDataDir();
 
     this._webhookSecrets = new WebhookSecretStore(path.join(dataDir, 'automation', 'webhook-secrets.json'), {
       auditStore: options.auditStore ?? null,

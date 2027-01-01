@@ -46,10 +46,27 @@ export function getRuntimeInfo() {
 }
 
 /**
- * Returns the startup-cached default Local MCP data directory (`~/.local-mcp`).
+ * Resolves the active Local MCP data directory from environment variables
+ * (`LOCAL_MCP_DATA_DIR` > `LBM_DATA_DIR` > `LOCAL_MCP_HOME`), falling back to
+ * `~/.local-mcp` dynamically so runtime env overrides are respected.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function resolveEnvDataDir(env = process.env) {
+  const override = env.LOCAL_MCP_DATA_DIR?.trim() || env.LBM_DATA_DIR?.trim() || env.LOCAL_MCP_HOME?.trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return path.resolve(path.join(os.homedir(), '.local-mcp'));
+}
+
+/**
+ * Returns the active default Local MCP data directory (`LOCAL_MCP_DATA_DIR` /
+ * `LBM_DATA_DIR` / `LOCAL_MCP_HOME` when set, otherwise `~/.local-mcp`).
  *
  * @returns {string}
  */
 export function getDefaultDataDir() {
-  return DEFAULT_DATA_DIR;
+  return resolveEnvDataDir();
 }

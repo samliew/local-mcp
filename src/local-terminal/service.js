@@ -293,8 +293,8 @@ export class LocalTerminalService extends McpServiceBase {
         const isElevated =
           Boolean(args.elevated) ||
           (toolName === 'terminal_write' &&
-            typeof args.sessionId === 'string' &&
-            this.pty.isElevatedSession(args.sessionId)) ||
+            typeof args.session_id === 'string' &&
+            this.pty.isElevatedSession(args.session_id)) ||
           (toolName === 'terminal_exec_batch' &&
             Array.isArray(args.commands) &&
             args.commands.some((c) => Boolean(c && typeof c === 'object' && /** @type {any} */ (c).elevated)));
@@ -310,7 +310,8 @@ export class LocalTerminalService extends McpServiceBase {
         }
         let scopeKey = `terminal:${toolName}`;
         if (toolName === 'terminal_write') {
-          const sid = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : 'unknown';
+          const sid =
+            typeof args.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : 'unknown';
           scopeKey = `session:${sid}`;
         } else if (toolName === 'terminal_exec' || toolName === 'terminal_create') {
           const resolvedCwd = path.resolve(
@@ -329,7 +330,7 @@ export class LocalTerminalService extends McpServiceBase {
         const decision = await this._approvalQueue.requestApproval({
           toolName,
           argsSummary: formatApprovalArgsSummary(args, {
-            priorityKeys: ['elevated', 'sessionId', 'shell', 'cwd', 'command', 'name'],
+            priorityKeys: ['elevated', 'session_id', 'shell', 'cwd', 'command', 'name'],
             maxLen: 200,
           }),
           clientIp: 'mcp',

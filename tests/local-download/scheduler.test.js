@@ -115,7 +115,7 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
       () =>
         noApprovalSvc.callTool(
           'download_schedule_set',
-          { enabled: true, startHour: 1, endHour: 5, timezone: 'UTC' },
+          { enabled: true, start_hour: 1, end_hour: 5, timezone: 'UTC' },
           { scopes: ['download:write'] }
         ),
       /requires operator approval/i
@@ -142,7 +142,7 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
       const schedRes = /** @type {Record<string, unknown>} */ (
         await svc.callTool(
           'download_schedule_set',
-          { enabled: true, startHour: 1, endHour: 5, timezone: 'UTC' },
+          { enabled: true, start_hour: 1, end_hour: 5, timezone: 'UTC' },
           { scopes: ['download:write'] }
         )
       );
@@ -154,7 +154,7 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
       assert.deepEqual(approvedTools, ['download_schedule_set']);
 
       await assert.rejects(
-        () => svc.callTool('download_throttle_set', { maxBytesPerSec: 1024 }, { scopes: ['download:write'] }),
+        () => svc.callTool('download_throttle_set', { max_bytes_per_sec: 1024 }, { scopes: ['download:write'] }),
         (/** @type {any} */ err) => err?.code === 'UNSUPPORTED' && /UNSUPPORTED/i.test(String(err?.message))
       );
 
@@ -164,7 +164,7 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
             jsonrpc: '2.0',
             id: 99,
             method: 'tools/call',
-            params: { name: 'download_throttle_set', arguments: { maxBytesPerSec: 1024 } },
+            params: { name: 'download_throttle_set', arguments: { max_bytes_per_sec: 1024 } },
           },
           { method: 'token', scopes: ['download:write'] },
           '127.0.0.1',
@@ -207,7 +207,7 @@ describe('LocalDownloadService download_schedule_set & download_throttle_set', (
       () =>
         svc.callTool(
           'download_schedule_set',
-          { enabled: true, startHour: 1, endHour: 5 },
+          { enabled: true, start_hour: 1, end_hour: 5 },
           { scopes: ['download:write'] }
         ),
       /Read-Only/i

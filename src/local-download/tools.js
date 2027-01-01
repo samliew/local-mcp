@@ -2063,8 +2063,8 @@ export function createDownloadTools(deps) {
         additionalProperties: false,
         properties: {
           enabled: { type: 'boolean' },
-          startHour: { type: 'integer', minimum: 0, maximum: 23 },
-          endHour: { type: 'integer', minimum: 0, maximum: 23 },
+          start_hour: { type: 'integer', minimum: 0, maximum: 23 },
+          end_hour: { type: 'integer', minimum: 0, maximum: 23 },
           timezone: { type: 'string', maxLength: 64 },
         },
         required: ['enabled'],
@@ -2072,8 +2072,8 @@ export function createDownloadTools(deps) {
       zodSchema: z
         .object({
           enabled: z.boolean(),
-          startHour: z.number().int().min(0).max(23).optional(),
-          endHour: z.number().int().min(0).max(23).optional(),
+          start_hour: z.number().int().min(0).max(23).optional(),
+          end_hour: z.number().int().min(0).max(23).optional(),
           timezone: z.string().max(64).optional(),
         })
         .strict(),
@@ -2083,8 +2083,8 @@ export function createDownloadTools(deps) {
         }
         const cfg = validateDownloadSchedule({
           enabled: Boolean(args.enabled),
-          ...(args.startHour !== undefined ? { startHour: Number(args.startHour) } : {}),
-          ...(args.endHour !== undefined ? { endHour: Number(args.endHour) } : {}),
+          ...(args.start_hour !== undefined ? { startHour: Number(args.start_hour) } : {}),
+          ...(args.end_hour !== undefined ? { endHour: Number(args.end_hour) } : {}),
           ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
         });
         if (!deps.setSchedule) {
@@ -2120,13 +2120,13 @@ export function createDownloadTools(deps) {
         type: 'object',
         additionalProperties: false,
         properties: {
-          maxBytesPerSec: { type: 'integer', minimum: 0 },
+          max_bytes_per_sec: { type: 'integer', minimum: 0 },
         },
-        required: ['maxBytesPerSec'],
+        required: ['max_bytes_per_sec'],
       },
       zodSchema: z
         .object({
-          maxBytesPerSec: z.number().int().min(0),
+          max_bytes_per_sec: z.number().int().min(0),
         })
         .strict(),
       handler: async (_args, ctx) => {
@@ -2151,15 +2151,15 @@ export function createDownloadTools(deps) {
         type: 'object',
         additionalProperties: false,
         properties: {
-          filePath: { type: 'string', minLength: 1 },
+          file_path: { type: 'string', minLength: 1 },
           format: { type: 'string', enum: ['txt', 'srt', 'vtt'] },
           binary: { type: 'string', enum: ['whisper', 'whisper-cli'] },
         },
-        required: ['filePath'],
+        required: ['file_path'],
       },
       zodSchema: z
         .object({
-          filePath: z.string().min(1),
+          file_path: z.string().min(1),
           format: z.enum(['txt', 'srt', 'vtt']).optional(),
           binary: z.enum(['whisper', 'whisper-cli']).optional(),
         })
@@ -2169,7 +2169,7 @@ export function createDownloadTools(deps) {
           throw new Error('Read-Only Mode is active. download_transcribe is blocked.');
         }
         const settings = deps.getSettings();
-        const resolved = resolveAllowedDownloadFile(String(args.filePath || ''), settings, pathOpts());
+        const resolved = resolveAllowedDownloadFile(String(args.file_path || ''), settings, pathOpts());
         if (!resolved.ok) throw new Error(resolved.reason);
         const resolvedFile = resolved.filePath;
         const format = args.format === 'srt' || args.format === 'vtt' ? args.format : 'txt';
@@ -2224,7 +2224,7 @@ export function createDownloadTools(deps) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          filePath: z.string().min(1),
+          file_path: z.string().min(1),
           expected: z.string().min(1),
           algorithm: z.enum(['sha256', 'sha512', 'md5']).optional(),
         })
@@ -2232,7 +2232,7 @@ export function createDownloadTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          filePath: { type: 'string', description: 'Path to the file inside the allowed download directory.' },
+          file_path: { type: 'string', description: 'Path to the file inside the allowed download directory.' },
           expected: { type: 'string', description: 'Expected hex digest to verify against.' },
           algorithm: {
             type: 'string',
@@ -2241,12 +2241,12 @@ export function createDownloadTools(deps) {
             description: 'Hash algorithm (default: sha256).',
           },
         },
-        required: ['filePath', 'expected'],
+        required: ['file_path', 'expected'],
         additionalProperties: false,
       },
       handler: async (args) => {
         const settings = deps.getSettings();
-        const resolved = resolveAllowedDownloadFile(String(args.filePath || ''), settings, pathOpts());
+        const resolved = resolveAllowedDownloadFile(String(args.file_path || ''), settings, pathOpts());
         if (!resolved.ok) throw new Error(resolved.reason);
 
         const algorithm = args.algorithm === 'sha512' || args.algorithm === 'md5' ? args.algorithm : 'sha256';

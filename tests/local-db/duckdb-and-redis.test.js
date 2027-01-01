@@ -360,13 +360,13 @@ describe('Local DB DuckDB & Redis Drivers', () => {
       // Read-only scan & GET work
       const scanToolRes = await svc.callTool(
         'db_redis_scan',
-        { connectionId: 'redis-main' },
+        { connection_id: 'redis-main' },
         { scopes: ['db:read', 'db:write'] }
       );
       assert.ok(scanToolRes && typeof scanToolRes === 'object');
       const getToolRes = await svc.callTool(
         'db_redis_command',
-        { connectionId: 'redis-main', command: 'GET', args: ['app:user:1'] },
+        { connection_id: 'redis-main', command: 'GET', args: ['app:user:1'] },
         { scopes: ['db:read', 'db:write'] }
       );
       assert.ok(getToolRes && typeof getToolRes === 'object');
@@ -377,7 +377,7 @@ describe('Local DB DuckDB & Redis Drivers', () => {
       });
       const setRes = await svc.callTool(
         'db_redis_command',
-        { connectionId: 'redis-main', command: 'SET', args: ['app:user:3', 'carol'] },
+        { connection_id: 'redis-main', command: 'SET', args: ['app:user:3', 'carol'] },
         { scopes: ['db:read', 'db:write'] }
       );
       assert.ok(setRes && typeof setRes === 'object');
@@ -388,14 +388,14 @@ describe('Local DB DuckDB & Redis Drivers', () => {
         () =>
           svc.callTool(
             'db_redis_command',
-            { connectionId: 'redis-main', command: 'SET', args: ['app:user:4', 'dave'] },
+            { connection_id: 'redis-main', command: 'SET', args: ['app:user:4', 'dave'] },
             { scopes: ['db:read', 'db:write'] }
           ),
         /Read-Only/
       );
       const readStillOk = await svc.callTool(
         'db_redis_command',
-        { connectionId: 'redis-main', command: 'GET', args: ['app:user:3'] },
+        { connection_id: 'redis-main', command: 'GET', args: ['app:user:3'] },
         { scopes: ['db:read', 'db:write'] }
       );
       assert.ok(readStillOk && typeof readStillOk === 'object');
@@ -552,21 +552,21 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
 
     // Missing ctx.scopes must fail closed on write
     await assert.rejects(
-      () => redisTool.handler({ connectionId: 'redis-sec', command: 'SET', args: ['k', 'v'] }, approveCtx),
+      () => redisTool.handler({ connection_id: 'redis-sec', command: 'SET', args: ['k', 'v'] }, approveCtx),
       /Insufficient scope/i
     );
     // Read-only scope must fail closed on write
     await assert.rejects(
       () =>
         redisTool.handler(
-          { connectionId: 'redis-sec', command: 'SET', args: ['k', 'v'] },
+          { connection_id: 'redis-sec', command: 'SET', args: ['k', 'v'] },
           { ...approveCtx, scopes: ['db:read'] }
         ),
       /Insufficient scope/i
     );
     // Wildcard scope allows write
     const okSet = await redisTool.handler(
-      { connectionId: 'redis-sec', command: 'SET', args: ['k', 'v'] },
+      { connection_id: 'redis-sec', command: 'SET', args: ['k', 'v'] },
       { ...approveCtx, scopes: ['*'] }
     );
     assert.equal(okSet.result, 'OK');
@@ -577,7 +577,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     await assert.rejects(
       () =>
         redisTool.handler(
-          { connectionId: 'redis-sec', command: 'GET', args: ['k'] },
+          { connection_id: 'redis-sec', command: 'GET', args: ['k'] },
           { isLocalhost: true, scopes: ['db:read'] }
         ),
       /WRONGPASS/
@@ -587,7 +587,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     await assert.rejects(
       () =>
         redisTool.handler(
-          { connectionId: 'redis-sec', command: 'GET', args: ['k'] },
+          { connection_id: 'redis-sec', command: 'GET', args: ['k'] },
           { isLocalhost: true, scopes: ['db:read'] }
         ),
       /paused for .* after a rejected credential/i
@@ -595,7 +595,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     await assert.rejects(
       () =>
         redisTool.handler(
-          { connectionId: 'redis-sec', command: 'SET', args: ['k', 'v2'] },
+          { connection_id: 'redis-sec', command: 'SET', args: ['k', 'v2'] },
           { ...approveCtx, scopes: ['db:write'] }
         ),
       /paused for .* after a rejected credential/i
@@ -607,7 +607,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     await assert.rejects(
       () =>
         redisTool.handler(
-          { connectionId: 'redis-sec', command: 'SET', args: ['k', 'v3'] },
+          { connection_id: 'redis-sec', command: 'SET', args: ['k', 'v3'] },
           { ...approveCtx, scopes: ['db:write'] }
         ),
       /WRONGPASS/
@@ -616,7 +616,7 @@ it('db_redis_command fails closed when ctx.scopes is omitted on writes and enfor
     await assert.rejects(
       () =>
         redisTool.handler(
-          { connectionId: 'redis-sec', command: 'SET', args: ['k', 'v4'] },
+          { connection_id: 'redis-sec', command: 'SET', args: ['k', 'v4'] },
           { ...approveCtx, scopes: ['db:write'] }
         ),
       /paused for .* after a rejected credential/i

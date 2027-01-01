@@ -73,14 +73,14 @@ export function createConnectorTaskAgentTools(deps) {
       zodSchema: z
         .object({
           task: z.string().min(1).max(4000),
-          maxSteps: z.number().int().min(1).max(30).optional(),
+          max_steps: z.number().int().min(1).max(30).optional(),
         })
         .strict(),
       inputSchema: {
         type: 'object',
         properties: {
           task: { type: 'string', description: 'Natural-language API or webhook workflow goal to execute.' },
-          maxSteps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
+          max_steps: { type: 'integer', minimum: 1, maximum: 30, description: 'Optional max LLM tool-calling steps.' },
         },
         required: ['task'],
         additionalProperties: false,
@@ -126,7 +126,9 @@ export function createConnectorTaskAgentTools(deps) {
         }
 
         const requestedMaxSteps =
-          typeof args.maxSteps === 'number' && Number.isFinite(args.maxSteps) ? Math.floor(args.maxSteps) : ta.maxSteps;
+          typeof args.max_steps === 'number' && Number.isFinite(args.max_steps)
+            ? Math.floor(args.max_steps)
+            : ta.maxSteps;
         const maxSteps = Math.max(1, Math.min(30, Math.min(ta.maxSteps, requestedMaxSteps)));
 
         return runLlmToolLoop({

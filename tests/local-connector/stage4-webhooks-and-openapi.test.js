@@ -524,7 +524,7 @@ describe('Stage 4: Durable Inbound Webhooks & OpenAPI Schema Safety', () => {
         const imported = /** @type {any} */ (
           await svc.callTool(
             'connection_import_openapi',
-            { connectionId: 'users-api', spec, save: true },
+            { connection_id: 'users-api', spec, save: true },
             { scopes: ['connector:read', 'connector:write'] }
           )
         );
@@ -537,8 +537,8 @@ describe('Stage 4: Durable Inbound Webhooks & OpenAPI Schema Safety', () => {
             svc.callTool(
               'connection_action_run',
               {
-                connectionId: 'users-api',
-                actionId: 'create-org-user',
+                connection_id: 'users-api',
+                action_id: 'create-org-user',
                 params: { orgId: 'acme' },
                 body: { email: 'bad', age: 10 },
               },
@@ -553,12 +553,12 @@ describe('Stage 4: Durable Inbound Webhooks & OpenAPI Schema Safety', () => {
           await svc.callTool(
             'connection_action_run',
             {
-              connectionId: 'users-api',
-              actionId: 'create-org-user',
+              connection_id: 'users-api',
+              action_id: 'create-org-user',
               params: { orgId: 'acme' },
               body: { email: 'alice@example.com', age: 30 },
               select: ['id', 'secretEcho', 'items'],
-              maxItems: 2,
+              max_items: 2,
             },
             { scopes: ['connector:read', 'connector:write'] }
           )
@@ -573,11 +573,11 @@ describe('Stage 4: Durable Inbound Webhooks & OpenAPI Schema Safety', () => {
         await svc.callTool(
           'connection_action_run',
           {
-            connectionId: 'users-api',
-            actionId: 'create-org-user',
+            connection_id: 'users-api',
+            action_id: 'create-org-user',
             params: { orgId: 'acme' },
             body: { email: 'bad', age: 10 },
-            skipValidation: true,
+            skip_validation: true,
           },
           { scopes: ['connector:read', 'connector:write'] }
         );

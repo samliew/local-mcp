@@ -261,7 +261,7 @@ export function createPdfTools() {
         properties: {
           mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
           path: { type: 'string', description: 'Relative path to the source PDF.' },
-          outputPath: { type: 'string', description: 'Relative destination path for the filled PDF.' },
+          output_path: { type: 'string', description: 'Relative destination path for the filled PDF.' },
           fields: {
             type: 'object',
             description: 'Map of AcroForm field names to values (string, boolean, or string[]).',
@@ -269,18 +269,18 @@ export function createPdfTools() {
           },
           flatten: { type: 'boolean', description: 'If true, flattens form fields into static page content.' },
         },
-        required: ['path', 'outputPath', 'fields'],
+        required: ['path', 'output_path', 'fields'],
       },
       zodSchema: z.object({
         mount: z.string().optional(),
         path: z.string().min(1),
-        outputPath: z.string().min(1),
+        output_path: z.string().min(1),
         fields: z.record(z.string(), z.union([z.string(), z.boolean(), z.array(z.string())])),
         flatten: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
         const mountArg = typeof args.mount === 'string' ? args.mount : undefined;
-        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.outputPath) });
+        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.output_path) });
         const loaded = await loadValidatedPdf(ctx, { mount: mountArg, path: String(args.path) });
         const fields = /** @type {Record<string, string | boolean | string[]>} */ (args.fields);
         const flatten = Boolean(args.flatten);
@@ -348,9 +348,9 @@ export function createPdfTools() {
               required: ['path'],
             },
           },
-          outputPath: { type: 'string', description: 'Relative destination path for the merged PDF.' },
+          output_path: { type: 'string', description: 'Relative destination path for the merged PDF.' },
         },
-        required: ['inputs', 'outputPath'],
+        required: ['inputs', 'output_path'],
       },
       zodSchema: z.object({
         mount: z.string().optional(),
@@ -365,11 +365,11 @@ export function createPdfTools() {
           )
           .min(2)
           .max(20),
-        outputPath: z.string().min(1),
+        output_path: z.string().min(1),
       }),
       handler: async (args, ctx) => {
         const defaultMount = typeof args.mount === 'string' ? args.mount : undefined;
-        const dest = await validatePdfDestination(ctx, { mount: defaultMount, path: String(args.outputPath) });
+        const dest = await validatePdfDestination(ctx, { mount: defaultMount, path: String(args.output_path) });
         const inputSpecs =
           /** @type {Array<{ mount?: string, path: string, pageStart?: number, pageEnd?: number }>} */ (args.inputs);
 
@@ -439,7 +439,7 @@ export function createPdfTools() {
         properties: {
           mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
           path: { type: 'string', description: 'Relative path to the source PDF.' },
-          outputPath: { type: 'string', description: 'Relative destination path for the stamped PDF.' },
+          output_path: { type: 'string', description: 'Relative destination path for the stamped PDF.' },
           text: { type: 'string', description: 'Stamp or watermark text.' },
           position: {
             type: 'string',
@@ -451,26 +451,26 @@ export function createPdfTools() {
             items: { type: 'integer', minimum: 1 },
             description: 'Optional 1-based page numbers to stamp (defaults to all pages).',
           },
-          fontSize: { type: 'number', minimum: 8, maximum: 72 },
+          font_size: { type: 'number', minimum: 8, maximum: 72 },
           opacity: { type: 'number', minimum: 0.05, maximum: 1 },
           rotation: { type: 'number', minimum: -180, maximum: 180 },
         },
-        required: ['path', 'outputPath', 'text'],
+        required: ['path', 'output_path', 'text'],
       },
       zodSchema: z.object({
         mount: z.string().optional(),
         path: z.string().min(1),
-        outputPath: z.string().min(1),
+        output_path: z.string().min(1),
         text: z.string().min(1).max(200),
         position: z.enum(['center', 'top-left', 'top-right', 'bottom-left', 'bottom-right']).optional(),
         pages: z.array(z.number().int().min(1)).optional(),
-        fontSize: z.number().min(8).max(72).optional(),
+        font_size: z.number().min(8).max(72).optional(),
         opacity: z.number().min(0.05).max(1).optional(),
         rotation: z.number().min(-180).max(180).optional(),
       }),
       handler: async (args, ctx) => {
         const mountArg = typeof args.mount === 'string' ? args.mount : undefined;
-        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.outputPath) });
+        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.output_path) });
         const loaded = await loadValidatedPdf(ctx, { mount: mountArg, path: String(args.path) });
         const stampText = String(args.text);
         const position = /** @type {'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'} */ (
@@ -502,7 +502,7 @@ export function createPdfTools() {
               text: stampText,
               position,
               pages: Array.isArray(args.pages) ? args.pages : undefined,
-              fontSize: args.fontSize !== undefined ? Number(args.fontSize) : undefined,
+              fontSize: args.font_size !== undefined ? Number(args.font_size) : undefined,
               opacity: args.opacity !== undefined ? Number(args.opacity) : undefined,
               rotation: args.rotation !== undefined ? Number(args.rotation) : undefined,
             },
@@ -535,31 +535,31 @@ export function createPdfTools() {
         properties: {
           mount: { type: 'string', description: 'Optional mount name (defaults to primary mount).' },
           path: { type: 'string', description: 'Relative path to the source PDF.' },
-          outputPath: { type: 'string', description: 'Relative destination path for the split PDF.' },
+          output_path: { type: 'string', description: 'Relative destination path for the split PDF.' },
           pages: {
             type: 'string',
             description: 'Optional 1-based page selection string (e.g. "1-3" or "1,3,5-7").',
           },
-          startPage: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive start page.' },
-          endPage: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive end page.' },
+          start_page: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive start page.' },
+          end_page: { type: 'integer', minimum: 1, description: 'Optional 1-based inclusive end page.' },
         },
-        required: ['path', 'outputPath'],
+        required: ['path', 'output_path'],
       },
       zodSchema: z.object({
         mount: z.string().optional(),
         path: z.string().min(1),
-        outputPath: z.string().min(1),
+        output_path: z.string().min(1),
         pages: z.string().min(1).optional(),
-        startPage: z.number().int().min(1).optional(),
-        endPage: z.number().int().min(1).optional(),
+        start_page: z.number().int().min(1).optional(),
+        end_page: z.number().int().min(1).optional(),
       }),
       handler: async (args, ctx) => {
         const mountArg = typeof args.mount === 'string' ? args.mount : undefined;
-        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.outputPath) });
+        const dest = await validatePdfDestination(ctx, { mount: mountArg, path: String(args.output_path) });
         const loaded = await loadValidatedPdf(ctx, { mount: mountArg, path: String(args.path) });
         const pagesArg = typeof args.pages === 'string' ? args.pages.trim() : undefined;
-        const startPageArg = typeof args.startPage === 'number' ? args.startPage : undefined;
-        const endPageArg = typeof args.endPage === 'number' ? args.endPage : undefined;
+        const startPageArg = typeof args.start_page === 'number' ? args.start_page : undefined;
+        const endPageArg = typeof args.end_page === 'number' ? args.end_page : undefined;
         if (!pagesArg && startPageArg === undefined && endPageArg === undefined) {
           throw new Error('Provide either pages (e.g. "1-3") or startPage/endPage.');
         }

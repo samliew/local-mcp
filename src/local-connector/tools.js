@@ -362,6 +362,37 @@ export function createConnectorTools(deps) {
     }));
   }
 
+  /**
+   * Maps snake_case MCP input args for `connection_add` / `connection_update`
+   * into the internal camelCase `ConnectorConnection` patch shape.
+   *
+   * @param {Record<string, unknown>} args
+   * @returns {Record<string, unknown>}
+   */
+  function mapConnectionInputArgs(args) {
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    const keyMap = /** @type {Record<string, string>} */ ({
+      preset_id: 'presetId',
+      base_url: 'baseUrl',
+      credential_id: 'credentialId',
+      default_headers: 'defaultHeaders',
+      path_allowlist: 'pathAllowlist',
+      read_only: 'readOnly',
+      require_approval: 'requireApproval',
+      rate_limit_per_min: 'rateLimitPerMin',
+      allowed_origins: 'allowedOrigins',
+      http_cache: 'httpCache',
+      circuit_breaker: 'circuitBreaker',
+    });
+    for (const [k, v] of Object.entries(args)) {
+      if (v !== undefined) {
+        out[keyMap[k] ?? k] = v;
+      }
+    }
+    return out;
+  }
+
   return finalizeTools([
     // 1. connections_list
     {
@@ -376,7 +407,7 @@ export function createConnectorTools(deps) {
       zodSchema: z
         .object({
           kind: z.enum(['rest', 'graphql', 'webhook']).optional(),
-          enabledOnly: z.boolean().optional(),
+          enabled_only: z.boolean().optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -385,7 +416,7 @@ export function createConnectorTools(deps) {
           .listPublic()
           .filter((c) => isRemoteAllowed(c, ctx));
         if (args.kind) items = items.filter((c) => c.kind === args.kind);
-        if (args.enabledOnly) items = items.filter((c) => c.enabled);
+        if (args.enabled_only) items = items.filter((c) => c.enabled);
         const httpClient = deps.getHttpClient();
         const enriched = items.map((c) => ({
           ...c,
@@ -451,19 +482,19 @@ export function createConnectorTools(deps) {
         .object({
           id: z.string().regex(CONNECTOR_SLUG_RE),
           name: z.string().min(1).max(120),
-          presetId: z.string().max(64).optional(),
+          preset_id: z.string().max(64).optional(),
           kind: z.enum(['rest', 'graphql']).optional(),
-          baseUrl: z.string().min(1).max(2048).optional(),
-          credentialId: z.string().regex(CONNECTOR_SLUG_RE).nullable().optional(),
+          base_url: z.string().min(1).max(2048).optional(),
+          credential_id: z.string().regex(CONNECTOR_SLUG_RE).nullable().optional(),
           auth: AuthInputSchema,
-          defaultHeaders: HeadersSchema,
-          pathAllowlist: z.array(z.string().max(256)).max(100).optional(),
-          readOnly: z.boolean().optional(),
-          requireApproval: z.enum(['off', 'writes', 'always']).optional(),
-          rateLimitPerMin: z.number().int().min(1).max(600).optional(),
-          allowedOrigins: z.array(z.string().max(256)).max(32).optional(),
-          httpCache: HttpCacheInputSchema,
-          circuitBreaker: CircuitBreakerInputSchema,
+          default_headers: HeadersSchema,
+          path_allowlist: z.array(z.string().max(256)).max(100).optional(),
+          read_only: z.boolean().optional(),
+          require_approval: z.enum(['off', 'writes', 'always']).optional(),
+          rate_limit_per_min: z.number().int().min(1).max(600).optional(),
+          allowed_origins: z.array(z.string().max(256)).max(32).optional(),
+          http_cache: HttpCacheInputSchema,
+          circuit_breaker: CircuitBreakerInputSchema,
           idempotency: IdempotencyInputSchema,
           enabled: z.boolean().optional(),
         })
@@ -476,15 +507,15 @@ export function createConnectorTools(deps) {
         await requireConfigApproval(ctx, 'connection_add', {
           id: args.id,
           name: args.name,
-          presetId: args.presetId ?? 'custom',
-          baseUrl: args.baseUrl ?? '',
+          presetId: args.preset_id ?? 'custom',
+          baseUrl: args.base_url ?? '',
         });
         if (store.get(String(args.id))) {
           throw new Error(
             `Connection "${args.id}" was created while awaiting approval. Use connection_update to modify it.`
           );
         }
-        const saved = await store.upsert(args, { allowSecrets: false });
+        const saved = await store.upsert(mapConnectionInputArgs(args), { allowSecrets: false });
         deps.onConnectionsChanged?.();
         const dashboardUrl = `${deps.getDashboardUrl().replace(/\/+$/, '')}/connector?edit=${encodeURIComponent(saved.id)}`;
         return {
@@ -508,17 +539,17 @@ export function createConnectorTools(deps) {
         .object({
           id: z.string().regex(CONNECTOR_SLUG_RE),
           name: z.string().min(1).max(120).optional(),
-          baseUrl: z.string().min(1).max(2048).optional(),
-          credentialId: z.string().regex(CONNECTOR_SLUG_RE).nullable().optional(),
+          base_url: z.string().min(1).max(2048).optional(),
+          credential_id: z.string().regex(CONNECTOR_SLUG_RE).nullable().optional(),
           auth: AuthInputSchema,
-          defaultHeaders: HeadersSchema,
-          pathAllowlist: z.array(z.string().max(256)).max(100).optional(),
-          readOnly: z.boolean().optional(),
-          requireApproval: z.enum(['off', 'writes', 'always']).optional(),
-          rateLimitPerMin: z.number().int().min(1).max(600).optional(),
-          allowedOrigins: z.array(z.string().max(256)).max(32).optional(),
-          httpCache: HttpCacheInputSchema,
-          circuitBreaker: CircuitBreakerInputSchema,
+          default_headers: HeadersSchema,
+          path_allowlist: z.array(z.string().max(256)).max(100).optional(),
+          read_only: z.boolean().optional(),
+          require_approval: z.enum(['off', 'writes', 'always']).optional(),
+          rate_limit_per_min: z.number().int().min(1).max(600).optional(),
+          allowed_origins: z.array(z.string().max(256)).max(32).optional(),
+          http_cache: HttpCacheInputSchema,
+          circuit_breaker: CircuitBreakerInputSchema,
           idempotency: IdempotencyInputSchema,
           enabled: z.boolean().optional(),
         })
@@ -526,12 +557,13 @@ export function createConnectorTools(deps) {
       handler: async (args, ctx) => {
         const store = deps.getStore();
         const existing = getVisibleConn(String(args.id), ctx);
-        const fields = Object.keys(args).filter((k) => k !== 'id');
+        const mappedPatch = mapConnectionInputArgs(args);
+        const fields = Object.keys(mappedPatch).filter((k) => k !== 'id');
         /** @type {Record<string, { from: unknown, to: unknown }>} */
         const changes = {};
         for (const field of fields) {
           const prevVal = /** @type {Record<string, unknown>} */ (existing)[field];
-          const nextVal = /** @type {Record<string, unknown>} */ (args)[field];
+          const nextVal = mappedPatch[field];
           if (field === 'defaultHeaders') {
             changes[field] = {
               from:
@@ -558,7 +590,7 @@ export function createConnectorTools(deps) {
         }
         const merged = {
           ...liveConn,
-          ...args,
+          ...mappedPatch,
           id: liveConn.id,
         };
         delete (/** @type {Record<string, unknown>} */ (merged).secrets);
@@ -636,11 +668,11 @@ export function createConnectorTools(deps) {
         .object({
           id: z.string().regex(CONNECTOR_SLUG_RE),
           name: z.string().min(1).max(120),
-          webhookUrl: z.string().url().max(2048),
-          presetId: z.string().max(64).optional(),
-          webhookTemplateType: z.enum(['ntfy', 'discord', 'telegram', 'generic']).optional(),
-          requireApproval: z.enum(['off', 'writes', 'always']).optional(),
-          rateLimitPerMin: z.number().int().min(1).max(600).optional(),
+          webhook_url: z.string().url().max(2048),
+          preset_id: z.string().max(64).optional(),
+          webhook_template_type: z.enum(['ntfy', 'discord', 'telegram', 'generic']).optional(),
+          require_approval: z.enum(['off', 'writes', 'always']).optional(),
+          rate_limit_per_min: z.number().int().min(1).max(600).optional(),
           enabled: z.boolean().optional(),
         })
         .strict(),
@@ -649,7 +681,7 @@ export function createConnectorTools(deps) {
         if (store.get(String(args.id))) {
           throw new Error(`Connection "${args.id}" already exists.`);
         }
-        const webhookUrl = String(args.webhookUrl).trim();
+        const webhookUrl = String(args.webhook_url).trim();
         const urlCheck = await validateOutboundUrl(webhookUrl, {
           allowPrivate: true,
           blockedLocalPorts: new Set(deps.getBlockedLocalPorts()),
@@ -672,13 +704,13 @@ export function createConnectorTools(deps) {
           {
             id: args.id,
             name: args.name,
-            presetId: args.presetId ?? 'generic-webhook',
+            presetId: args.preset_id ?? 'generic-webhook',
             kind: 'webhook',
             baseUrl: '',
-            webhookTemplateType: args.webhookTemplateType ?? 'generic',
+            webhookTemplateType: args.webhook_template_type ?? 'generic',
             auth: { type: 'none' },
-            requireApproval: args.requireApproval ?? 'writes',
-            rateLimitPerMin: args.rateLimitPerMin,
+            requireApproval: args.require_approval ?? 'writes',
+            rateLimitPerMin: args.rate_limit_per_min,
             enabled: args.enabled ?? true,
             secrets: { webhookUrl },
           },
@@ -793,27 +825,27 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           method: z.enum(HTTP_METHODS).default('GET'),
           path: z.string().min(1).max(2048),
           query: QuerySchema,
           headers: HeadersSchema,
           body: z.unknown().optional(),
-          timeoutMs: z.number().int().min(500).max(120_000).optional(),
-          maxResponseBytes: z
+          timeout_ms: z.number().int().min(500).max(120_000).optional(),
+          max_response_bytes: z
             .number()
             .int()
             .min(1024)
             .max(10 * 1024 * 1024)
             .optional(),
-          bypassCache: z.boolean().optional(),
-          idempotencyKey: z.string().min(1).max(256).optional(),
+          bypass_cache: z.boolean().optional(),
+          idempotency_key: z.string().min(1).max(256).optional(),
           select: SelectSchema,
-          maxItems: MaxItemsSchema,
+          max_items: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is a webhook connection; use connection_webhook_send instead.`);
         }
@@ -847,12 +879,12 @@ export function createConnectorTools(deps) {
               : { json: args.body }
             : {}),
           contentType,
-          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
-          ...(typeof args.maxResponseBytes === 'number' ? { maxBytes: args.maxResponseBytes } : {}),
-          ...(args.bypassCache ? { bypassCache: true } : {}),
-          ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}),
+          ...(typeof args.timeout_ms === 'number' ? { timeoutMs: args.timeout_ms } : {}),
+          ...(typeof args.max_response_bytes === 'number' ? { maxBytes: args.max_response_bytes } : {}),
+          ...(args.bypass_cache ? { bypassCache: true } : {}),
+          ...(typeof args.idempotency_key === 'string' ? { idempotencyKey: args.idempotency_key } : {}),
           ...(Array.isArray(args.select) ? { select: /** @type {string[]} */ (args.select) } : {}),
-          ...(typeof args.maxItems === 'number' ? { maxItems: args.maxItems } : {}),
+          ...(typeof args.max_items === 'number' ? { maxItems: args.max_items } : {}),
           signal: ctx?.signal,
         });
       },
@@ -870,25 +902,25 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           path: z.string().min(1).max(256).optional(),
           query: z.string().min(1).max(65_536),
           variables: z.record(z.string(), z.unknown()).optional(),
-          operationName: z.string().max(120).optional(),
+          operation_name: z.string().max(120).optional(),
           headers: HeadersSchema,
-          timeoutMs: z.number().int().min(500).max(120_000).optional(),
-          maxResponseBytes: z
+          timeout_ms: z.number().int().min(500).max(120_000).optional(),
+          max_response_bytes: z
             .number()
             .int()
             .min(1024)
             .max(10 * 1024 * 1024)
             .optional(),
           select: SelectSchema,
-          maxItems: MaxItemsSchema,
+          max_items: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is not an API connection.`);
         }
@@ -896,7 +928,7 @@ export function createConnectorTools(deps) {
         const payload = {
           query: String(args.query),
           ...(args.variables ? { variables: args.variables } : {}),
-          ...(args.operationName ? { operationName: String(args.operationName) } : {}),
+          ...(args.operation_name ? { operationName: String(args.operation_name) } : {}),
         };
 
         await enforcePolicyAndApproval({
@@ -908,7 +940,7 @@ export function createConnectorTools(deps) {
           contentType: 'application/json',
           forceGraphql: true,
           ctx,
-          summaryExtra: args.operationName ? { operationName: args.operationName } : undefined,
+          summaryExtra: args.operation_name ? { operationName: args.operation_name } : undefined,
         });
 
         deps.onMetric?.('apiCall');
@@ -918,10 +950,10 @@ export function createConnectorTools(deps) {
           path: gqlPath,
           headers: /** @type {Record<string, string> | undefined} */ (args.headers),
           json: payload,
-          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
-          ...(typeof args.maxResponseBytes === 'number' ? { maxBytes: args.maxResponseBytes } : {}),
+          ...(typeof args.timeout_ms === 'number' ? { timeoutMs: args.timeout_ms } : {}),
+          ...(typeof args.max_response_bytes === 'number' ? { maxBytes: args.max_response_bytes } : {}),
           ...(Array.isArray(args.select) ? { select: /** @type {string[]} */ (args.select) } : {}),
-          ...(typeof args.maxItems === 'number' ? { maxItems: args.maxItems } : {}),
+          ...(typeof args.max_items === 'number' ? { maxItems: args.max_items } : {}),
           signal: ctx?.signal,
         });
       },
@@ -939,50 +971,52 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           path: z.string().min(1).max(2048),
           query: QuerySchema,
           headers: HeadersSchema,
-          maxPages: z.number().int().min(1).max(20).default(5),
-          nextMode: z
+          max_pages: z.number().int().min(1).max(20).default(5),
+          next_mode: z
             .enum(['link_header', 'json_cursor', 'json_next_url', 'offset_limit', 'page_number'])
             .default('link_header'),
-          cursorField: z.string().max(120).optional(),
-          cursorParam: z.string().max(120).optional(),
-          nextUrlField: z.string().max(120).optional(),
-          offsetParam: z.string().max(120).optional(),
-          limitParam: z.string().max(120).optional(),
-          pageParam: z.string().max(120).optional(),
-          pageSizeParam: z.string().max(120).optional(),
-          pageSize: z.number().int().min(1).max(1000).optional(),
-          itemsField: z.string().max(120).optional(),
-          maxTotalBytes: z
+          cursor_field: z.string().max(120).optional(),
+          cursor_param: z.string().max(120).optional(),
+          next_url_field: z.string().max(120).optional(),
+          offset_param: z.string().max(120).optional(),
+          limit_param: z.string().max(120).optional(),
+          page_param: z.string().max(120).optional(),
+          page_size_param: z.string().max(120).optional(),
+          page_size: z.number().int().min(1).max(1000).optional(),
+          items_field: z.string().max(120).optional(),
+          max_total_bytes: z
             .number()
             .int()
             .min(1024)
             .max(4 * 1024 * 1024)
             .optional(),
-          timeoutMs: z.number().int().min(500).max(120_000).optional(),
+          timeout_ms: z.number().int().min(500).max(120_000).optional(),
           select: SelectSchema,
-          maxItems: MaxItemsSchema,
+          max_items: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') throw new Error(`Connection "${conn.id}" is not an API connection.`);
 
         const settings = deps.getSettings();
-        const maxPages = Math.max(1, Math.min(20, Number(args.maxPages ?? 5)));
+        const maxPages = Math.max(1, Math.min(20, Number(args.max_pages ?? 5)));
         const aggregateCap = Math.min(
           4 * 1024 * 1024,
-          typeof args.maxTotalBytes === 'number' ? args.maxTotalBytes : Math.max(settings.maxResponseBytes, 512 * 1024)
+          typeof args.max_total_bytes === 'number'
+            ? args.max_total_bytes
+            : Math.max(settings.maxResponseBytes, 512 * 1024)
         );
         const baseOrigin = new URL(conn.baseUrl).origin;
-        const mode = String(args.nextMode || 'link_header');
+        const mode = String(args.next_mode || 'link_header');
         const pageSize =
-          typeof args.pageSize === 'number' && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : 50;
+          typeof args.page_size === 'number' && Number.isFinite(args.page_size) ? Math.floor(args.page_size) : 50;
         const itemsField =
-          typeof args.itemsField === 'string' && args.itemsField.trim() ? args.itemsField.trim() : undefined;
+          typeof args.items_field === 'string' && args.items_field.trim() ? args.items_field.trim() : undefined;
 
         /** @type {Array<{ page: number, status: number, ok: boolean, bytes: number, body: unknown }>} */
         const pages = [];
@@ -998,15 +1032,15 @@ export function createConnectorTools(deps) {
           : undefined;
         let currentOffset =
           currentQuery &&
-          typeof args.offsetParam === 'string' &&
-          Number.isFinite(Number(currentQuery[args.offsetParam]))
-            ? Number(currentQuery[args.offsetParam])
+          typeof args.offset_param === 'string' &&
+          Number.isFinite(Number(currentQuery[args.offset_param]))
+            ? Number(currentQuery[args.offset_param])
             : currentQuery && Number.isFinite(Number(currentQuery.offset))
               ? Number(currentQuery.offset)
               : 0;
         let currentPageNum =
-          currentQuery && typeof args.pageParam === 'string' && Number.isFinite(Number(currentQuery[args.pageParam]))
-            ? Number(currentQuery[args.pageParam])
+          currentQuery && typeof args.page_param === 'string' && Number.isFinite(Number(currentQuery[args.page_param]))
+            ? Number(currentQuery[args.page_param])
             : currentQuery && Number.isFinite(Number(currentQuery.page))
               ? Number(currentQuery.page)
               : 1;
@@ -1021,13 +1055,13 @@ export function createConnectorTools(deps) {
           }
 
           if (mode === 'offset_limit') {
-            const oParam = typeof args.offsetParam === 'string' && args.offsetParam ? args.offsetParam : 'offset';
-            const lParam = typeof args.limitParam === 'string' && args.limitParam ? args.limitParam : 'limit';
+            const oParam = typeof args.offset_param === 'string' && args.offset_param ? args.offset_param : 'offset';
+            const lParam = typeof args.limit_param === 'string' && args.limit_param ? args.limit_param : 'limit';
             currentQuery = { ...(currentQuery ?? {}), [oParam]: currentOffset, [lParam]: pageSize };
           } else if (mode === 'page_number') {
-            const pParam = typeof args.pageParam === 'string' && args.pageParam ? args.pageParam : 'page';
+            const pParam = typeof args.page_param === 'string' && args.page_param ? args.page_param : 'page';
             const psParam =
-              typeof args.pageSizeParam === 'string' && args.pageSizeParam ? args.pageSizeParam : 'pageSize';
+              typeof args.page_size_param === 'string' && args.page_size_param ? args.page_size_param : 'pageSize';
             currentQuery = { ...(currentQuery ?? {}), [pParam]: currentPageNum, [psParam]: pageSize };
           }
 
@@ -1049,7 +1083,7 @@ export function createConnectorTools(deps) {
               query: currentQuery,
               headers: /** @type {Record<string, string> | undefined} */ (args.headers),
               maxBytes: remainingBytes,
-              ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+              ...(typeof args.timeout_ms === 'number' ? { timeoutMs: args.timeout_ms } : {}),
               signal: ctx?.signal,
             });
           } catch (err) {
@@ -1072,11 +1106,11 @@ export function createConnectorTools(deps) {
             flatItems.push(...rawPageItems);
           }
           const pageBody =
-            (Array.isArray(args.select) && args.select.length > 0) || typeof args.maxItems === 'number'
+            (Array.isArray(args.select) && args.select.length > 0) || typeof args.max_items === 'number'
               ? projectResponse(
                   res.body,
                   /** @type {string[] | undefined} */ (args.select),
-                  /** @type {number | undefined} */ (args.maxItems)
+                  /** @type {number | undefined} */ (args.max_items)
                 )
               : res.body;
           pages.push({ page, status: res.status, ok: res.ok, bytes: res.bytes, body: pageBody });
@@ -1115,7 +1149,7 @@ export function createConnectorTools(deps) {
             }
             currentQuery = undefined;
           } else if (mode === 'json_next_url') {
-            const field = typeof args.nextUrlField === 'string' && args.nextUrlField ? args.nextUrlField : 'next';
+            const field = typeof args.next_url_field === 'string' && args.next_url_field ? args.next_url_field : 'next';
             const nextRaw = getNestedField(res.body, field);
             if (typeof nextRaw !== 'string' || !nextRaw.trim()) break;
             if (page >= maxPages) {
@@ -1157,8 +1191,9 @@ export function createConnectorTools(deps) {
             }
           } else {
             const cursorField =
-              typeof args.cursorField === 'string' && args.cursorField ? args.cursorField : 'next_cursor';
-            const cursorParam = typeof args.cursorParam === 'string' && args.cursorParam ? args.cursorParam : 'cursor';
+              typeof args.cursor_field === 'string' && args.cursor_field ? args.cursor_field : 'next_cursor';
+            const cursorParam =
+              typeof args.cursor_param === 'string' && args.cursor_param ? args.cursor_param : 'cursor';
             const nextCursor = getNestedField(res.body, cursorField);
             if (nextCursor === undefined || nextCursor === null || String(nextCursor) === '') break;
             if (page >= maxPages) {
@@ -1170,11 +1205,11 @@ export function createConnectorTools(deps) {
         }
 
         const projectedItems =
-          itemsField && ((Array.isArray(args.select) && args.select.length > 0) || typeof args.maxItems === 'number')
+          itemsField && ((Array.isArray(args.select) && args.select.length > 0) || typeof args.max_items === 'number')
             ? projectResponse(
                 flatItems,
                 /** @type {string[] | undefined} */ (args.select),
-                /** @type {number | undefined} */ (args.maxItems)
+                /** @type {number | undefined} */ (args.max_items)
               )
             : flatItems;
 
@@ -1223,26 +1258,26 @@ export function createConnectorTools(deps) {
             .min(1)
             .max(20),
           concurrency: z.number().int().min(1).max(4).default(4),
-          stopOnError: z.boolean().default(false),
-          maxTotalBytes: z
+          stop_on_error: z.boolean().default(false),
+          max_total_bytes: z
             .number()
             .int()
             .min(1024)
             .max(4 * 1024 * 1024)
             .optional(),
           select: SelectSchema,
-          maxItems: MaxItemsSchema,
+          max_items: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
         const calls = /** @type {Array<Record<string, unknown>>} */ (args.calls);
         const concurrency = Math.max(1, Math.min(4, Number(args.concurrency ?? 4)));
-        const stopOnError = Boolean(args.stopOnError);
+        const stopOnError = Boolean(args.stop_on_error);
         const settings = deps.getSettings();
         const aggregateCap = Math.min(
           4 * 1024 * 1024,
-          typeof args.maxTotalBytes === 'number'
-            ? args.maxTotalBytes
+          typeof args.max_total_bytes === 'number'
+            ? args.max_total_bytes
             : Math.max(settings.maxResponseBytes * 2, 1024 * 1024)
         );
         const limit = pLimit(concurrency);
@@ -1338,8 +1373,8 @@ export function createConnectorTools(deps) {
                 const itemMaxItems =
                   typeof item.maxItems === 'number'
                     ? item.maxItems
-                    : typeof args.maxItems === 'number'
-                      ? args.maxItems
+                    : typeof args.max_items === 'number'
+                      ? args.max_items
                       : undefined;
                 const body =
                   itemSelect || itemMaxItems !== undefined
@@ -1380,7 +1415,7 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           mode: z.enum(['raw', 'template']).default('raw'),
           payload: z.unknown().optional(),
           event: z.string().max(120).optional(),
@@ -1389,7 +1424,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind !== 'webhook') {
           throw new Error(`Connection "${conn.id}" is not a webhook connection.`);
         }
@@ -1436,12 +1471,12 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           query: z.string().max(120).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         const allActions = Array.isArray(conn.actions) ? conn.actions : [];
         const q = typeof args.query === 'string' ? args.query.trim() : '';
         if (!q || allActions.length === 0) {
@@ -1474,28 +1509,28 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
-          actionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
+          action_id: z.string().regex(CONNECTOR_SLUG_RE),
           params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
           query: QuerySchema,
           headers: HeadersSchema,
           body: z.unknown().optional(),
-          timeoutMs: z.number().int().min(500).max(120_000).optional(),
-          skipValidation: z.boolean().optional(),
+          timeout_ms: z.number().int().min(500).max(120_000).optional(),
+          skip_validation: z.boolean().optional(),
           select: SelectSchema,
-          maxItems: MaxItemsSchema,
+          max_items: MaxItemsSchema,
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') throw new Error(`Connection "${conn.id}" is not an API connection.`);
-        const action = (conn.actions ?? []).find((a) => a.id === args.actionId);
+        const action = (conn.actions ?? []).find((a) => a.id === args.action_id);
         if (!action) {
-          throw new Error(`Saved Action "${args.actionId}" not found on connection "${conn.id}".`);
+          throw new Error(`Saved Action "${args.action_id}" not found on connection "${conn.id}".`);
         }
 
         // Pre-flight OpenAPI schema validation (runs before network/approval)
-        if (!args.skipValidation) {
+        if (!args.skip_validation) {
           /** @type {string[]} */
           const validationErrors = [];
           const paramsMap = /** @type {Record<string, unknown>} */ (args.params ?? {});
@@ -1581,9 +1616,9 @@ export function createConnectorTools(deps) {
               : { json: args.body }
             : {}),
           contentType,
-          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+          ...(typeof args.timeout_ms === 'number' ? { timeoutMs: args.timeout_ms } : {}),
           ...(Array.isArray(args.select) ? { select: /** @type {string[]} */ (args.select) } : {}),
-          ...(typeof args.maxItems === 'number' ? { maxItems: args.maxItems } : {}),
+          ...(typeof args.max_items === 'number' ? { maxItems: args.max_items } : {}),
           signal: ctx?.signal,
         });
       },
@@ -1598,9 +1633,9 @@ export function createConnectorTools(deps) {
       readOnlyAllowed: true,
       description: 'Inspect OAuth 2.0 connection status (connected, expiry, scopes) without exposing any tokens.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      zodSchema: z.object({ connectionId: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
+      zodSchema: z.object({ connection_id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
       handler: async (args, ctx) => {
-        const rawConn = getVisibleConn(String(args.connectionId), ctx);
+        const rawConn = getVisibleConn(String(args.connection_id), ctx);
         const store = deps.getStore();
         const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
         const isOAuth = conn.auth.type === 'oauth2';
@@ -1631,9 +1666,9 @@ export function createConnectorTools(deps) {
       description:
         'Return the live local dashboard URL to initiate an OAuth 2.0 Authorization Code + PKCE sign-in flow for a connection.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      zodSchema: z.object({ connectionId: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
+      zodSchema: z.object({ connection_id: z.string().regex(CONNECTOR_SLUG_RE) }).strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.auth.type !== 'oauth2') {
           throw new Error(`Connection "${conn.id}" does not use OAuth 2.0 authentication.`);
         }
@@ -1662,10 +1697,10 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE).optional(),
           spec: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
           url: z.string().url().optional(),
-          pathPrefix: z.string().max(240).optional(),
+          path_prefix: z.string().max(240).optional(),
           tag: z.string().max(120).optional(),
           methods: z.array(z.enum(HTTP_METHODS)).max(10).optional(),
           save: z.boolean().optional(),
@@ -1676,27 +1711,27 @@ export function createConnectorTools(deps) {
         await requireApprovalAndRevalidate({
           ctx,
           toolName: 'connection_import_openapi',
-          summary: String(args.url || args.connectionId || 'inline OpenAPI spec'),
+          summary: String(args.url || args.connection_id || 'inline OpenAPI spec'),
           opts: { grantable: false },
           getReadOnly: () => deps.getReadOnly() || Boolean(deps.getSettings().readOnly),
           revalidate: () => {
-            if (args.save && typeof args.connectionId === 'string' && args.connectionId) {
-              getVisibleConn(args.connectionId, ctx);
+            if (args.save && typeof args.connection_id === 'string' && args.connection_id) {
+              getVisibleConn(args.connection_id, ctx);
             }
           },
         });
         const parsed = await parseOpenApiOperations({
           spec: /** @type {string | Record<string, unknown> | undefined} */ (args.spec),
           url: typeof args.url === 'string' ? args.url : undefined,
-          pathPrefix: typeof args.pathPrefix === 'string' ? args.pathPrefix : undefined,
+          pathPrefix: typeof args.path_prefix === 'string' ? args.path_prefix : undefined,
           tag: typeof args.tag === 'string' ? args.tag : undefined,
           methods: Array.isArray(args.methods) ? args.methods : undefined,
         });
         if (args.save) {
-          if (typeof args.connectionId !== 'string' || !args.connectionId) {
-            throw new Error('connectionId is required when save is true.');
+          if (typeof args.connection_id !== 'string' || !args.connection_id) {
+            throw new Error('connection_id is required when save is true.');
           }
-          const conn = getVisibleConn(args.connectionId, ctx);
+          const conn = getVisibleConn(args.connection_id, ctx);
           /** @type {Map<string, import('../shared/settings-store.js').ConnectorAction>} */
           const byId = new Map();
           for (const existing of conn.actions ?? []) {
@@ -1748,9 +1783,9 @@ export function createConnectorTools(deps) {
         .object({
           url: z.string().min(1),
           message: z.string(),
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
-          maxMessages: z.number().int().min(1).max(100).optional(),
-          timeoutMs: z.number().int().min(200).max(60_000).optional(),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          max_messages: z.number().int().min(1).max(100).optional(),
+          timeout_ms: z.number().int().min(200).max(60_000).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -1758,8 +1793,8 @@ export function createConnectorTools(deps) {
         /** @type {Record<string, string> | undefined} */
         let wsHeaders;
         const resolveWsHeaders = () => {
-          if (typeof args.connectionId !== 'string' || !args.connectionId) return undefined;
-          const rawConn = getVisibleConn(args.connectionId, ctx);
+          if (typeof args.connection_id !== 'string' || !args.connection_id) return undefined;
+          const rawConn = getVisibleConn(args.connection_id, ctx);
           const store = deps.getStore();
           const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
           const wsUrl = new URL(String(args.url));
@@ -1804,8 +1839,8 @@ export function createConnectorTools(deps) {
           message: String(args.message),
           ...(wsHeaders ? { headers: wsHeaders } : {}),
           blockedLocalPorts: deps.getBlockedLocalPorts(),
-          maxMessages: args.maxMessages !== undefined ? Number(args.maxMessages) : 1,
-          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : 5_000,
+          maxMessages: args.max_messages !== undefined ? Number(args.max_messages) : 1,
+          timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : 5_000,
         });
       },
     },
@@ -1822,16 +1857,16 @@ export function createConnectorTools(deps) {
       zodSchema: z
         .object({
           url: z.string().min(1),
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
-          maxMessages: z.number().int().min(1).max(100).optional(),
-          timeoutMs: z.number().int().min(200).max(60_000).optional(),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          max_messages: z.number().int().min(1).max(100).optional(),
+          timeout_ms: z.number().int().min(200).max(60_000).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
         /** @type {Record<string, string> | undefined} */
         let wsHeaders;
-        if (typeof args.connectionId === 'string' && args.connectionId) {
-          const rawConn = getVisibleConn(args.connectionId, ctx);
+        if (typeof args.connection_id === 'string' && args.connection_id) {
+          const rawConn = getVisibleConn(args.connection_id, ctx);
           const store = deps.getStore();
           const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
           const wsUrl = new URL(String(args.url));
@@ -1864,8 +1899,8 @@ export function createConnectorTools(deps) {
           url: String(args.url),
           ...(wsHeaders ? { headers: wsHeaders } : {}),
           blockedLocalPorts: deps.getBlockedLocalPorts(),
-          maxMessages: args.maxMessages !== undefined ? Number(args.maxMessages) : 10,
-          timeoutMs: args.timeoutMs !== undefined ? Number(args.timeoutMs) : 5_000,
+          maxMessages: args.max_messages !== undefined ? Number(args.max_messages) : 10,
+          timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : 5_000,
         });
       },
     },
@@ -1882,23 +1917,23 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE).optional(),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE).optional(),
           status: z.enum(['pending', 'dispatched', 'failed', 'dead_letter', 'acked']).optional(),
-          eventType: z.string().max(120).optional(),
-          sinceMs: z.number().int().nonnegative().optional(),
+          event_type: z.string().max(120).optional(),
+          since_ms: z.number().int().nonnegative().optional(),
           limit: z.number().int().min(1).max(200).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
-        const requestedConnId = typeof args.connectionId === 'string' ? args.connectionId : undefined;
+        const requestedConnId = typeof args.connection_id === 'string' ? args.connection_id : undefined;
         if (requestedConnId) {
           getVisibleConn(requestedConnId, ctx);
         }
         const events = webhookQueue.list({
           connectionId: requestedConnId,
           status: /** @type {any} */ (args.status),
-          eventType: typeof args.eventType === 'string' ? args.eventType : undefined,
-          sinceMs: typeof args.sinceMs === 'number' ? args.sinceMs : undefined,
+          eventType: typeof args.event_type === 'string' ? args.event_type : undefined,
+          sinceMs: typeof args.since_ms === 'number' ? args.since_ms : undefined,
           limit: args.limit !== undefined ? Number(args.limit) : 50,
         });
         const visibleEvents = requestedConnId
@@ -1929,18 +1964,18 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: z
         .object({
-          eventId: z.string().min(1).max(120),
+          event_id: z.string().min(1).max(120),
         })
         .strict(),
       handler: async (args, ctx) => {
         if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_webhook_event_ack is blocked.');
-        const existing = webhookQueue.get?.(String(args.eventId)) ?? null;
-        if (!existing) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        const existing = webhookQueue.get?.(String(args.event_id)) ?? null;
+        if (!existing) throw new Error(`Inbound webhook event "${args.event_id}" not found.`);
         if (typeof existing.connectionId === 'string' && existing.connectionId) {
           getVisibleConn(existing.connectionId, ctx);
         }
-        const updated = webhookQueue.ack(String(args.eventId));
-        if (!updated) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        const updated = webhookQueue.ack(String(args.event_id));
+        if (!updated) throw new Error(`Inbound webhook event "${args.event_id}" not found.`);
         return { ok: true, event: updated };
       },
     },
@@ -1956,20 +1991,20 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: z
         .object({
-          eventId: z.string().min(1).max(120),
+          event_id: z.string().min(1).max(120),
         })
         .strict(),
       handler: async (args, ctx) => {
         if (deps.getReadOnly()) {
           throw new Error('Read-Only Mode is active. connection_webhook_event_replay is blocked.');
         }
-        const existing = webhookQueue.get?.(String(args.eventId)) ?? null;
-        if (!existing) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        const existing = webhookQueue.get?.(String(args.event_id)) ?? null;
+        if (!existing) throw new Error(`Inbound webhook event "${args.event_id}" not found.`);
         if (typeof existing.connectionId === 'string' && existing.connectionId) {
           getVisibleConn(existing.connectionId, ctx);
         }
-        const replayed = webhookQueue.replay(String(args.eventId));
-        if (!replayed) throw new Error(`Inbound webhook event "${args.eventId}" not found.`);
+        const replayed = webhookQueue.replay(String(args.event_id));
+        if (!replayed) throw new Error(`Inbound webhook event "${args.event_id}" not found.`);
         return { ok: true, event: replayed };
       },
     },
@@ -2009,7 +2044,7 @@ export function createConnectorTools(deps) {
           id: z.string().regex(CONNECTOR_SLUG_RE),
           name: z.string().min(1).max(120),
           auth: AuthInputSchema,
-          allowedTokenOrigins: z.array(z.string().min(1).max(256)).min(1).max(32),
+          allowed_token_origins: z.array(z.string().min(1).max(256)).min(1).max(32),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -2020,12 +2055,17 @@ export function createConnectorTools(deps) {
         await requireConfigApproval(ctx, 'credential_add', {
           id: args.id,
           name: args.name,
-          allowedTokenOrigins: args.allowedTokenOrigins,
+          allowedTokenOrigins: args.allowed_token_origins,
         });
         if (cs.get(String(args.id))) {
           throw new Error(`Credential profile "${args.id}" was created while awaiting approval.`);
         }
-        const saved = await cs.upsert(args);
+        const saved = await cs.upsert({
+          id: args.id,
+          name: args.name,
+          ...(args.auth !== undefined ? { auth: args.auth } : {}),
+          allowedTokenOrigins: args.allowed_token_origins,
+        });
         deps.onConnectionsChanged?.();
         const dashboardUrl = `${deps.getDashboardUrl().replace(/\/+$/, '')}/connector#sec-connector-credentials`;
         return {
@@ -2050,7 +2090,7 @@ export function createConnectorTools(deps) {
           id: z.string().regex(CONNECTOR_SLUG_RE),
           name: z.string().min(1).max(120).optional(),
           auth: AuthInputSchema,
-          allowedTokenOrigins: z.array(z.string().min(1).max(256)).min(1).max(32).optional(),
+          allowed_token_origins: z.array(z.string().min(1).max(256)).min(1).max(32).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -2065,7 +2105,7 @@ export function createConnectorTools(deps) {
           id: existing.id,
           name: args.name ?? existing.name,
           auth: args.auth ?? existing.auth,
-          allowedTokenOrigins: args.allowedTokenOrigins ?? existing.allowedTokenOrigins,
+          allowedTokenOrigins: args.allowed_token_origins ?? existing.allowedTokenOrigins,
         };
         const saved = await cs.upsert(merged);
         deps.onConnectionsChanged?.();
@@ -2124,16 +2164,16 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
-          profileId: z.string().regex(CONNECTOR_SLUG_RE),
-          profileName: z.string().min(1).max(120).optional(),
-          allowedTokenOrigins: z.array(z.string().min(1).max(256)).min(1).max(32).optional(),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
+          profile_id: z.string().regex(CONNECTOR_SLUG_RE),
+          profile_name: z.string().min(1).max(120).optional(),
+          allowed_token_origins: z.array(z.string().min(1).max(256)).min(1).max(32).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
         const cs = requireCredentialStore();
         const store = deps.getStore();
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(
             `Connection "${conn.id}" is a webhook and cannot be promoted to a shared credential profile.`
@@ -2147,8 +2187,8 @@ export function createConnectorTools(deps) {
         if (conn.credentialId) {
           throw new Error(`Connection "${conn.id}" already references credential profile "${conn.credentialId}".`);
         }
-        if (cs.get(String(args.profileId))) {
-          throw new Error(`Credential profile "${args.profileId}" already exists.`);
+        if (cs.get(String(args.profile_id))) {
+          throw new Error(`Credential profile "${args.profile_id}" already exists.`);
         }
         let baseOrigin;
         try {
@@ -2158,7 +2198,7 @@ export function createConnectorTools(deps) {
         }
         await requireConfigApproval(ctx, 'credential_create_from_connection', {
           connectionId: conn.id,
-          profileId: args.profileId,
+          profileId: args.profile_id,
         });
         const liveConn = getVisibleConn(conn.id, ctx);
         if (liveConn.credentialId) {
@@ -2166,16 +2206,16 @@ export function createConnectorTools(deps) {
             `Connection "${liveConn.id}" was already linked to "${liveConn.credentialId}" while awaiting approval.`
           );
         }
-        if (cs.get(String(args.profileId))) {
-          throw new Error(`Credential profile "${args.profileId}" was created while awaiting approval.`);
+        if (cs.get(String(args.profile_id))) {
+          throw new Error(`Credential profile "${args.profile_id}" was created while awaiting approval.`);
         }
         const derivedOrigins =
-          Array.isArray(args.allowedTokenOrigins) && args.allowedTokenOrigins.length > 0
-            ? args.allowedTokenOrigins
+          Array.isArray(args.allowed_token_origins) && args.allowed_token_origins.length > 0
+            ? args.allowed_token_origins
             : Array.from(new Set([baseOrigin, ...(liveConn.allowedOrigins ?? [])]));
         const profile = await cs.upsert({
-          id: String(args.profileId),
-          name: String(args.profileName || `${liveConn.name} Credentials`),
+          id: String(args.profile_id),
+          name: String(args.profile_name || `${liveConn.name} Credentials`),
           auth: liveConn.auth,
           allowedTokenOrigins: derivedOrigins,
         });
@@ -2208,25 +2248,25 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           method: z.enum(['POST', 'PUT', 'PATCH']).default('POST'),
           path: z.string().min(1).max(2048),
           query: QuerySchema,
           headers: HeadersSchema,
           mount: z.string().min(1).max(120).optional(),
-          filePath: z.string().min(1).max(1024),
+          file_path: z.string().min(1).max(1024),
           mode: z.enum(['multipart', 'binary']).default('multipart'),
-          fieldName: z.string().min(1).max(120).optional(),
+          field_name: z.string().min(1).max(120).optional(),
           filename: z.string().min(1).max(255).optional(),
-          contentType: z.string().min(1).max(200).optional(),
-          extraFields: z.record(z.string(), z.string()).optional(),
-          maxUploadBytes: z
+          content_type: z.string().min(1).max(200).optional(),
+          extra_fields: z.record(z.string(), z.string()).optional(),
+          max_upload_bytes: z
             .number()
             .int()
             .min(1)
             .max(250 * 1024 * 1024)
             .optional(),
-          timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+          timeout_ms: z.number().int().min(1_000).max(300_000).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -2235,14 +2275,14 @@ export function createConnectorTools(deps) {
         if (!resolver) {
           throw new Error('Local Folder mount bridge is not available.');
         }
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is a webhook connection and does not support file uploads.`);
         }
 
         const resolved = await resolver.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
-          path: String(args.filePath),
+          path: String(args.file_path),
           mustExist: true,
         });
         if (!isRemoteAllowed(resolved.mount, ctx)) {
@@ -2281,11 +2321,11 @@ export function createConnectorTools(deps) {
           canonicalPath: resolved.absPath,
           filename: typeof args.filename === 'string' ? args.filename : undefined,
           mode: args.mode === 'binary' ? 'binary' : 'multipart',
-          fieldName: typeof args.fieldName === 'string' ? args.fieldName : undefined,
-          contentType: typeof args.contentType === 'string' ? args.contentType : undefined,
-          extraFields: /** @type {Record<string, string> | undefined} */ (args.extraFields),
-          maxUploadBytes: typeof args.maxUploadBytes === 'number' ? args.maxUploadBytes : undefined,
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          fieldName: typeof args.field_name === 'string' ? args.field_name : undefined,
+          contentType: typeof args.content_type === 'string' ? args.content_type : undefined,
+          extraFields: /** @type {Record<string, string> | undefined} */ (args.extra_fields),
+          maxUploadBytes: typeof args.max_upload_bytes === 'number' ? args.max_upload_bytes : undefined,
+          timeoutMs: typeof args.timeout_ms === 'number' ? args.timeout_ms : undefined,
           signal: ctx?.signal,
         });
       },
@@ -2303,21 +2343,21 @@ export function createConnectorTools(deps) {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       zodSchema: z
         .object({
-          connectionId: z.string().regex(CONNECTOR_SLUG_RE),
+          connection_id: z.string().regex(CONNECTOR_SLUG_RE),
           method: z.enum(['GET', 'POST']).default('GET'),
           path: z.string().min(1).max(2048),
           query: QuerySchema,
           headers: HeadersSchema,
           mount: z.string().min(1).max(120).optional(),
-          filePath: z.string().min(1).max(1024),
+          file_path: z.string().min(1).max(1024),
           overwrite: z.boolean().default(false),
-          maxDownloadBytes: z
+          max_download_bytes: z
             .number()
             .int()
             .min(1)
             .max(500 * 1024 * 1024)
             .optional(),
-          timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+          timeout_ms: z.number().int().min(1_000).max(300_000).optional(),
         })
         .strict(),
       handler: async (args, ctx) => {
@@ -2332,14 +2372,14 @@ export function createConnectorTools(deps) {
         if (resolver.isFolderReadOnly?.()) {
           throw new Error('Local Folder Read-Only Mode is active. connection_download_file is blocked.');
         }
-        const conn = getVisibleConn(String(args.connectionId), ctx);
+        const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is a webhook connection and does not support file downloads.`);
         }
 
         const resolved = await resolver.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
-          path: String(args.filePath),
+          path: String(args.file_path),
           mustExist: false,
         });
         if (!isRemoteAllowed(resolved.mount, ctx)) {
@@ -2380,8 +2420,8 @@ export function createConnectorTools(deps) {
           headers: /** @type {Record<string, string> | undefined} */ (args.headers),
           destPath: resolved.absPath,
           overwrite: Boolean(args.overwrite),
-          maxDownloadBytes: typeof args.maxDownloadBytes === 'number' ? args.maxDownloadBytes : undefined,
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          maxDownloadBytes: typeof args.max_download_bytes === 'number' ? args.max_download_bytes : undefined,
+          timeoutMs: typeof args.timeout_ms === 'number' ? args.timeout_ms : undefined,
           signal: ctx?.signal,
         });
       },

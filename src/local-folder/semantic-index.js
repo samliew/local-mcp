@@ -2,8 +2,8 @@
 import crypto from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 
@@ -506,7 +506,7 @@ export class MountSemanticIndex {
         maxChunksPerFile: DEFAULT_MAX_CHUNKS_PER_FILE,
       }));
     this._llmRouter = options.llmRouter ?? null;
-    this._cacheDir = options.cacheDir ?? path.join(os.homedir(), '.local-mcp', 'cache', 'folder-index');
+    this._cacheDir = options.cacheDir ?? path.join(getDefaultDataDir(), 'cache', 'folder-index');
     this._injectedEmbedder = options.embedder ?? null;
     this._maxIndexedFiles = options.maxIndexedFiles ?? DEFAULT_MAX_INDEXED_FILES;
     this._maxIndexBytes = options.maxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
@@ -1326,7 +1326,7 @@ export class MountSemanticIndex {
       const modName = '@huggingface/transformers';
       const mod = await import(/* @vite-ignore */ modName);
       if (mod.env) {
-        mod.env.cacheDir = path.join(os.homedir(), '.local-mcp', 'models');
+        mod.env.cacheDir = path.join(getDefaultDataDir(), 'models');
       }
       const fn = await mod.pipeline('feature-extraction', model);
       this._localPipeline = { model, fn };

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
+import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { redactInlineCredentials } from '../shared/audit-log.js';
 import { BrowserSessionRegistry } from './session-registry.js';
 import { redactToken } from '../shared/keyring-store.js';
@@ -514,7 +515,7 @@ export async function preflightCdpEndpoint(rawUrl, options = {}) {
  * @returns {string}
  */
 export function getChrome136CdpLaunchHint(dataDir) {
-  const base = dataDir || path.join(os.homedir(), '.local-mcp');
+  const base = dataDir || getDefaultDataDir();
   const cdpDir = path.join(base, 'chrome-cdp-profile');
   if (process.platform === 'win32') {
     return `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222 --user-data-dir="${cdpDir}"`;
@@ -538,7 +539,7 @@ export function launchLocalChromeForCdp(options = {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid CDP port "${port}". Must be an integer between 1 and 65535.`);
   }
-  const baseDir = options.dataDir || path.join(os.homedir(), '.local-mcp');
+  const baseDir = options.dataDir || getDefaultDataDir();
   const userDataDir = path.join(baseDir, 'chrome-cdp-profile');
   const endpoint = `http://127.0.0.1:${port}`;
   const candidates = options.binaryPath

@@ -75,7 +75,12 @@ async function main() {
 
   const toolFiles = await collect(
     path.join(ROOT, 'src'),
-    (r) => r.endsWith('/tools.js') || r.endsWith('/task-agent.js') || r === 'src/shared/unified-mcp.js'
+    (r) =>
+      r.endsWith('/tools.js') ||
+      r.endsWith('/task-agent.js') ||
+      /^src\/local-[^/]+\/tools\/[^/]+\.js$/.test(r) ||
+      /^src\/local-[^/]+\/service\.js$/.test(r) ||
+      r === 'src/shared/unified-mcp.js'
   );
   let toolCount = 0;
   let descBytes = 0;

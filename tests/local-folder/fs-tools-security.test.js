@@ -69,7 +69,7 @@ describe('local-folder fs-tools security and edge cases', () => {
       const searchRes = /** @type {{ hits?: Array<{ line: number, text: string }>, count?: number }} */ (
         await svc.callTool(
           'search_files',
-          { mount: 'ws', path: 'sub', query: 'needle', contextLines: 1 },
+          { mount: 'ws', path: 'sub', query: 'needle', context_lines: 1 },
           { scopes: ['folder:read'] }
         )
       );

@@ -406,8 +406,8 @@ export function createFsTools() {
         properties: {
           mount: { type: 'string' },
           path: { type: 'string' },
-          startLine: { type: 'number' },
-          endLine: { type: 'number' },
+          start_line: { type: 'number' },
+          end_line: { type: 'number' },
         },
         required: ['path'],
       },
@@ -431,21 +431,21 @@ export function createFsTools() {
         const raw = rawBuf.toString('utf8');
         const lines = raw.split(/\r?\n/);
         let start = 1;
-        if (args.startLine !== undefined) {
-          const n = Number(args.startLine);
+        if (args.start_line !== undefined) {
+          const n = Number(args.start_line);
           if (!Number.isInteger(n) || n < 1) {
-            throw new Error('startLine must be a positive integer >= 1.');
+            throw new Error('start_line must be a positive integer >= 1.');
           }
           start = n;
         }
         let requestedEnd = lines.length;
-        if (args.endLine !== undefined) {
-          const n = Number(args.endLine);
+        if (args.end_line !== undefined) {
+          const n = Number(args.end_line);
           if (!Number.isInteger(n) || n < 1) {
-            throw new Error('endLine must be a positive integer >= 1.');
+            throw new Error('end_line must be a positive integer >= 1.');
           }
           if (n < start) {
-            throw new Error(`endLine (${n}) must be >= startLine (${start}).`);
+            throw new Error(`end_line (${n}) must be >= start_line (${start}).`);
           }
           requestedEnd = Math.min(lines.length, n);
         }
@@ -473,7 +473,7 @@ export function createFsTools() {
           actualEnd = i + 1;
         }
         const truncated =
-          truncatedByLineBytes || (actualEnd < lines.length && (!args.endLine || actualEnd < requestedEnd));
+          truncatedByLineBytes || (actualEnd < lines.length && (!args.end_line || actualEnd < requestedEnd));
         return {
           mount: mount.name,
           path: relPath,
@@ -676,7 +676,7 @@ export function createFsTools() {
           mount: { type: 'string' },
           path: { type: 'string' },
           pattern: { type: 'string' },
-          maxResults: { type: 'number' },
+          max_results: { type: 'number' },
           cursor: { type: 'string', description: 'Opaque nextCursor from a previous find_files result.' },
         },
         required: ['mount', 'pattern'],
@@ -691,7 +691,7 @@ export function createFsTools() {
           relPath: baseRel,
         } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: subPath });
         const rawPattern = String(args.pattern || '').trim();
-        const maxResults = Math.min(200, Math.max(1, Number(args.maxResults) || 50));
+        const maxResults = Math.min(200, Math.max(1, Number(args.max_results) || 50));
         const offset = decodeCursor(args.cursor);
         const cap = offset + maxResults + 1;
         /** @param {string[]} all */
@@ -836,10 +836,10 @@ export function createFsTools() {
         properties: {
           mount: { type: 'string' },
           query: { type: 'string' },
-          isRegex: { type: 'boolean' },
-          caseSensitive: { type: 'boolean' },
-          contextLines: { type: 'number' },
-          maxResults: { type: 'number' },
+          is_regex: { type: 'boolean' },
+          case_sensitive: { type: 'boolean' },
+          context_lines: { type: 'number' },
+          max_results: { type: 'number' },
           cursor: { type: 'string', description: 'Opaque nextCursor from a previous search_files result.' },
         },
         required: ['mount', 'query'],
@@ -850,9 +850,9 @@ export function createFsTools() {
         const { mount, absPath } = await ctx.mounts.resolvePath({ mount: String(args.mount || ''), path: '' });
         const query = String(args.query || '');
         if (!query) throw new Error('query is required');
-        const caseSensitive = args.caseSensitive !== false;
-        const isRegex = Boolean(args.isRegex);
-        const contextLines = Math.min(5, Math.max(0, Number(args.contextLines) || 0));
+        const caseSensitive = args.case_sensitive !== false;
+        const isRegex = Boolean(args.is_regex);
+        const contextLines = Math.min(5, Math.max(0, Number(args.context_lines) || 0));
         /** @type {RegExp | null} */
         let regex = null;
         if (isRegex) {
@@ -924,7 +924,7 @@ export function createFsTools() {
           }
         }
         const needle = caseSensitive ? query : query.toLowerCase();
-        const maxResults = Math.min(100, Math.max(1, Number(args.maxResults) || 30));
+        const maxResults = Math.min(100, Math.max(1, Number(args.max_results) || 30));
         const searchOffset = decodeCursor(args.cursor);
         const searchCap = searchOffset + maxResults + 1;
         /** @param {Array<{ path: string, line: number, text: string, context?: string[] }>} allHits @param {string} [engine] */
@@ -1209,11 +1209,11 @@ export function createFsTools() {
         properties: {
           mount: { type: 'string' },
           path: { type: 'string' },
-          oldText: { type: 'string' },
-          newText: { type: 'string' },
-          replaceAll: { type: 'boolean' },
-          startLine: { type: 'number' },
-          endLine: { type: 'number' },
+          old_text: { type: 'string' },
+          new_text: { type: 'string' },
+          replace_all: { type: 'boolean' },
+          start_line: { type: 'number' },
+          end_line: { type: 'number' },
           edits: {
             type: 'array',
             items: {
@@ -1266,11 +1266,11 @@ export function createFsTools() {
           ? /** @type {Array<Record<string, unknown>>} */ (args.edits)
           : [
               {
-                oldText: args.oldText,
-                newText: args.newText,
-                replaceAll: args.replaceAll,
-                startLine: args.startLine,
-                endLine: args.endLine,
+                oldText: args.old_text,
+                newText: args.new_text,
+                replaceAll: args.replace_all,
+                startLine: args.start_line,
+                endLine: args.end_line,
               },
             ];
 

@@ -1004,7 +1004,7 @@ export function createAstTools() {
             enum: ['javascript', 'typescript', 'tsx', 'html', 'css'],
             description: 'Optional language override (otherwise inferred from file extension).',
           },
-          maxResults: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum matches to return.' },
+          max_results: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum matches to return.' },
         },
         required: ['pattern'],
       },
@@ -1013,7 +1013,7 @@ export function createAstTools() {
         path: z.string().optional(),
         pattern: z.string().min(1),
         language: z.enum(['javascript', 'typescript', 'tsx', 'html', 'css']).optional(),
-        maxResults: z.number().int().min(1).max(200).optional(),
+        max_results: z.number().int().min(1).max(200).optional(),
       }),
       handler: async (args, ctx) => {
         const { mount, absPath } = await ctx.mounts.resolvePath({
@@ -1030,7 +1030,7 @@ export function createAstTools() {
               followSymbolicLinks: false,
               ignore: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/build/**'],
             });
-        const maxResults = Number(args.maxResults ?? 50);
+        const maxResults = Number(args.max_results ?? 50);
         const pattern = String(args.pattern);
         const realRoot = await realpath(mount.rootPath);
         /** @type {Array<{ absPath: string, relPath: string, langKey: 'javascript' | 'typescript' | 'tsx' | 'html' | 'css' }>} */
@@ -1125,7 +1125,7 @@ export function createAstTools() {
           pattern: { type: 'string', description: 'ast-grep pattern to match.' },
           replacement: { type: 'string', description: 'Replacement template (e.g. using captured $NAME vars).' },
           language: { type: 'string', enum: ['javascript', 'typescript', 'tsx', 'html', 'css'] },
-          dryRun: { type: 'boolean', description: 'Preview changes without writing files.' },
+          dry_run: { type: 'boolean', description: 'Preview changes without writing files.' },
         },
         required: ['path', 'pattern', 'replacement'],
       },
@@ -1135,11 +1135,11 @@ export function createAstTools() {
         pattern: z.string().min(1),
         replacement: z.string(),
         language: z.enum(['javascript', 'typescript', 'tsx', 'html', 'css']).optional(),
-        dryRun: z.boolean().optional(),
+        dry_run: z.boolean().optional(),
       }),
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity?.() ?? { readOnly: false, secretGuardEnabled: true, shellEnabled: false };
-        const dryRun = args.dryRun === true;
+        const dryRun = args.dry_run === true;
         if (!dryRun && sec.readOnly) {
           throw new Error('Write operation "ast_replace" is blocked in Read-Only mode.');
         }

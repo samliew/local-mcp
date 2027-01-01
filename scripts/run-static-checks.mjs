@@ -68,6 +68,24 @@ export function buildStaticCheckSpecs({ skipBuildCheck, noCache }) {
       ],
     },
     {
+      name: 'lint:ox',
+      commands: [
+        {
+          cmd: process.execPath,
+          args: ['node_modules/oxlint/bin/oxlint'],
+        },
+      ],
+    },
+    {
+      name: 'lint:schemas',
+      commands: [
+        {
+          cmd: process.execPath,
+          args: ['scripts/lint-schemas.mjs'],
+        },
+      ],
+    },
+    {
       name: 'format:check',
       commands: [
         {

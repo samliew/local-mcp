@@ -49,7 +49,7 @@ export function createAutomationTools(deps) {
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
       zodSchema: z.object({
-        onlyEnabled: z.boolean().optional().describe('When true, return only enabled workflows.'),
+        only_enabled: z.boolean().optional().describe('When true, return only enabled workflows.'),
       }),
       annotations: {
         readOnlyHint: true,
@@ -57,7 +57,7 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {{ onlyEnabled?: boolean }} */ args, /** @type {any} */ ctx) => {
+      handler: async (/** @type {{ only_enabled?: boolean }} */ args, /** @type {any} */ ctx) => {
         const runner = deps.getRunner();
         const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
         let list = deps
@@ -66,7 +66,7 @@ export function createAutomationTools(deps) {
           .filter((wf) =>
             isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
           );
-        if (args.onlyEnabled) list = list.filter((w) => w.enabled);
+        if (args.only_enabled) list = list.filter((w) => w.enabled);
         const workflows = list.map((wf) => {
           const analysis = runner.analyzeWorkflow(wf);
           return {
@@ -171,7 +171,7 @@ export function createAutomationTools(deps) {
       requiredScope: 'automation:read',
       readOnlyAllowed: true,
       zodSchema: z.object({
-        workflowId: z.string().optional().describe('Optional workflow ID filter.'),
+        workflow_id: z.string().optional().describe('Optional workflow ID filter.'),
         limit: z.number().int().min(1).max(200).optional().describe('Maximum runs to return (default 25).'),
       }),
       annotations: {
@@ -180,18 +180,18 @@ export function createAutomationTools(deps) {
         idempotentHint: true,
         openWorldHint: false,
       },
-      handler: async (/** @type {{ workflowId?: string, limit?: number }} */ args, /** @type {any} */ ctx) => {
+      handler: async (/** @type {{ workflow_id?: string, limit?: number }} */ args, /** @type {any} */ ctx) => {
         const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
         const store = deps.getStore();
-        if (args.workflowId) {
-          const wf = store.get(args.workflowId);
+        if (args.workflow_id) {
+          const wf = store.get(args.workflow_id);
           if (
             !wf ||
             !isTargetAllowedForCaller(wf, ctx, { enforceRemoteTargetOptIn: enforceRemote, defaultAllow: false })
           ) {
             return jsonResult({ count: 0, runs: [] });
           }
-          const runs = store.listRuns({ workflowId: args.workflowId, limit: args.limit ?? 25 });
+          const runs = store.listRuns({ workflowId: args.workflow_id, limit: args.limit ?? 25 });
           return jsonResult({ count: runs.length, runs });
         }
         const allowedIds = new Set(
@@ -530,12 +530,12 @@ export function createAutomationTools(deps) {
       category: 'automation',
       requiredScope: 'automation:write',
       readOnlyAllowed: false,
-      zodSchema: z.object({ workflowId: z.string().min(1) }),
+      zodSchema: z.object({ workflow_id: z.string().min(1) }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
         if (deps.isEffectiveReadOnly())
           throw new Error('Read-Only Mode is active. automation_workflow_delete is blocked.');
-        const id = String(args.workflowId || '').trim();
+        const id = String(args.workflow_id || '').trim();
         const existing = deps.getStore().get(id);
         const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
         if (
@@ -567,16 +567,16 @@ export function createAutomationTools(deps) {
       requiredScope: 'automation:write',
       readOnlyAllowed: false,
       zodSchema: z.object({
-        workflowId: z.string().min(1),
+        workflow_id: z.string().min(1),
         enabled: z.boolean(),
-        allowUnattendedWrite: z.boolean().optional(),
-        requireTimestamp: z.boolean().optional(),
+        allow_unattended_write: z.boolean().optional(),
+        require_timestamp: z.boolean().optional(),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: async (/** @type {Record<string, unknown>} */ args, /** @type {any} */ ctx) => {
         if (deps.isEffectiveReadOnly())
           throw new Error('Read-Only Mode is active. automation_webhook_configure is blocked.');
-        const id = String(args.workflowId || '').trim();
+        const id = String(args.workflow_id || '').trim();
         const existing = deps.getStore().get(id);
         const enforceRemote = deps.isEnforceRemoteTargetOptIn ? deps.isEnforceRemoteTargetOptIn() : true;
         if (
@@ -586,10 +586,10 @@ export function createAutomationTools(deps) {
           throw new Error(`Workflow "${id}" not found or not available to remote clients.`);
         }
         const nextAllowUnattendedWrite = Boolean(
-          args.allowUnattendedWrite ?? existing.webhook?.allowUnattendedWrite ?? false
+          args.allow_unattended_write ?? existing.webhook?.allowUnattendedWrite ?? false
         );
         const nextRequireTimestamp =
-          typeof args.requireTimestamp === 'boolean' ? args.requireTimestamp : existing.webhook?.requireTimestamp;
+          typeof args.require_timestamp === 'boolean' ? args.require_timestamp : existing.webhook?.requireTimestamp;
         if (typeof deps.requireApproval !== 'function') {
           throw new Error('Blocked automation_webhook_configure: operator approval queue is unavailable.');
         }

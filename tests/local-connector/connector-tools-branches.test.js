@@ -152,7 +152,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       await assert.rejects(
         () =>
           reqTool.handler(
-            { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+            { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
             { isLocalhost: true }
           ),
         /approval queue is unavailable/i
@@ -162,7 +162,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       await assert.rejects(
         () =>
           reqTool.handler(
-            { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+            { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
             { isLocalhost: true, requestApproval: async () => ({ approved: false, reason: 'nope' }) }
           ),
         /Approval denied.*nope/
@@ -173,7 +173,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       await assert.rejects(
         () =>
           /** @type {any} */ (hDis.byName.get('connection_call_api')).handler(
-            { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+            { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
             { isLocalhost: true, requestApproval: async () => ({ approved: true }) }
           ),
         /disabled or removed while awaiting approval/i
@@ -181,14 +181,14 @@ describe('Local Connector MCP tools & service (branches)', () => {
 
       // Approved write + second call hits rate limit
       const okRes = await reqTool.handler(
-        { connectionId: 'api', method: 'POST', path: '/items', body: { a: 1 } },
+        { connection_id: 'api', method: 'POST', path: '/items', body: { a: 1 } },
         { isLocalhost: true, requestApproval: async () => ({ approved: true }) }
       );
       assert.equal(okRes.status, 200);
       await assert.rejects(
         () =>
           reqTool.handler(
-            { connectionId: 'api', method: 'POST', path: '/items', body: { a: 2 } },
+            { connection_id: 'api', method: 'POST', path: '/items', body: { a: 2 } },
             { isLocalhost: true, requestApproval: async () => ({ approved: true }) }
           ),
         /Rate limit exceeded/i
@@ -267,22 +267,22 @@ describe('Local Connector MCP tools & service (branches)', () => {
       const pagTool = /** @type {any} */ (h.byName.get('connection_paginate'));
 
       await assert.rejects(
-        () => pagTool.handler({ connectionId: 'missing', path: '/items' }, { isLocalhost: true }),
+        () => pagTool.handler({ connection_id: 'missing', path: '/items' }, { isLocalhost: true }),
         /not found/i
       );
       await assert.rejects(
-        () => pagTool.handler({ connectionId: 'hook', path: '/items' }, { isLocalhost: true }),
+        () => pagTool.handler({ connection_id: 'hook', path: '/items' }, { isLocalhost: true }),
         /not an API connection/i
       );
 
       const resCursor = await pagTool.handler(
         {
-          connectionId: 'gh',
+          connection_id: 'gh',
           path: '/items',
-          nextMode: 'json_cursor',
-          cursorField: 'meta.next_cursor',
-          cursorParam: 'cursor',
-          maxPages: 3,
+          next_mode: 'json_cursor',
+          cursor_field: 'meta.next_cursor',
+          cursor_param: 'cursor',
+          max_pages: 3,
         },
         { isLocalhost: true }
       );
@@ -291,7 +291,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       mode = 'link_ok';
       callIdx = 0;
       const resLink = await pagTool.handler(
-        { connectionId: 'gh', path: '/items', nextMode: 'link_header', maxPages: 3 },
+        { connection_id: 'gh', path: '/items', next_mode: 'link_header', max_pages: 3 },
         { isLocalhost: true }
       );
       assert.equal(resLink.pageCount, 2);
@@ -300,7 +300,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       await assert.rejects(
         () =>
           pagTool.handler(
-            { connectionId: 'gh', path: '/items', nextMode: 'link_header', maxPages: 3 },
+            { connection_id: 'gh', path: '/items', next_mode: 'link_header', max_pages: 3 },
             { isLocalhost: true }
           ),
         /does not match connection origin/i
@@ -309,7 +309,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       mode = 'next_url_ok';
       callIdx = 0;
       const resNextUrl = await pagTool.handler(
-        { connectionId: 'gh', path: '/items', nextMode: 'json_next_url', maxPages: 3 },
+        { connection_id: 'gh', path: '/items', next_mode: 'json_next_url', max_pages: 3 },
         { isLocalhost: true }
       );
       assert.equal(resNextUrl.pageCount, 2);
@@ -318,7 +318,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       await assert.rejects(
         () =>
           pagTool.handler(
-            { connectionId: 'gh', path: '/items', nextMode: 'json_next_url', maxPages: 3 },
+            { connection_id: 'gh', path: '/items', next_mode: 'json_next_url', max_pages: 3 },
             { isLocalhost: true }
           ),
         /does not match connection origin/i
@@ -326,7 +326,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
 
       mode = 'exceeded';
       const resCap = await pagTool.handler(
-        { connectionId: 'gh', path: '/items', maxTotalBytes: 2048 },
+        { connection_id: 'gh', path: '/items', max_total_bytes: 2048 },
         { isLocalhost: true }
       );
       assert.equal(resCap.truncated, true);
@@ -334,7 +334,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       const ac = new AbortController();
       ac.abort();
       await assert.rejects(
-        () => pagTool.handler({ connectionId: 'gh', path: '/items' }, { isLocalhost: true, signal: ac.signal }),
+        () => pagTool.handler({ connection_id: 'gh', path: '/items' }, { isLocalhost: true, signal: ac.signal }),
         /cancelled/i
       );
     });
@@ -386,12 +386,12 @@ describe('Local Connector MCP tools & service (branches)', () => {
       // connection_graphql
       const gqlRes = await /** @type {any} */ (h.byName.get('connection_graphql')).handler(
         {
-          connectionId: 'api',
+          connection_id: 'api',
           path: '/graphql',
           query: 'query { viewer { id } }',
-          operationName: 'Viewer',
-          timeoutMs: 2000,
-          maxResponseBytes: 4096,
+          operation_name: 'Viewer',
+          timeout_ms: 2000,
+          max_response_bytes: 4096,
         },
         { isLocalhost: true }
       );
@@ -401,7 +401,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       const batchRes = await /** @type {any} */ (h.byName.get('connection_batch_call')).handler(
         {
           concurrency: 2,
-          stopOnError: false,
+          stop_on_error: false,
           calls: [
             { connectionId: 'api', method: 'GET', path: '/a' },
             {
@@ -426,7 +426,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       const stopBatch = await /** @type {any} */ (h.byName.get('connection_batch_call')).handler(
         {
           concurrency: 1,
-          stopOnError: true,
+          stop_on_error: true,
           calls: [
             { connectionId: 'missing', method: 'GET', path: '/x' },
             { connectionId: 'api', method: 'GET', path: '/y' },
@@ -438,63 +438,63 @@ describe('Local Connector MCP tools & service (branches)', () => {
 
       // connection_webhook_send (non-webhook error, raw, template)
       const hookTool = /** @type {any} */ (h.byName.get('connection_webhook_send'));
-      await assert.rejects(() => hookTool.handler({ connectionId: 'missing' }, { isLocalhost: true }), /not found/i);
+      await assert.rejects(() => hookTool.handler({ connection_id: 'missing' }, { isLocalhost: true }), /not found/i);
       await assert.rejects(
-        () => hookTool.handler({ connectionId: 'api' }, { isLocalhost: true }),
+        () => hookTool.handler({ connection_id: 'api' }, { isLocalhost: true }),
         /not a webhook connection/i
       );
       const whRes = await hookTool.handler(
-        { connectionId: 'hook', mode: 'template', event: 'job_completed', title: 'Done', summary: 'All set' },
+        { connection_id: 'hook', mode: 'template', event: 'job_completed', title: 'Done', summary: 'All set' },
         { isLocalhost: true }
       );
       assert.equal(whRes.ok, true);
 
       // connection_action_list & connection_action_run
       const listAct = await /** @type {any} */ (h.byName.get('connection_action_list')).handler(
-        { connectionId: 'api' },
+        { connection_id: 'api' },
         { isLocalhost: true }
       );
       assert.equal(listAct.count, 2);
 
       const runAct = /** @type {any} */ (h.byName.get('connection_action_run'));
       await assert.rejects(
-        () => runAct.handler({ connectionId: 'hook', actionId: 'get-item' }, { isLocalhost: true }),
+        () => runAct.handler({ connection_id: 'hook', action_id: 'get-item' }, { isLocalhost: true }),
         /not an API/i
       );
       await assert.rejects(
-        () => runAct.handler({ connectionId: 'api', actionId: 'nope' }, { isLocalhost: true }),
+        () => runAct.handler({ connection_id: 'api', action_id: 'nope' }, { isLocalhost: true }),
         /not found/i
       );
       const actGet = await runAct.handler(
-        { connectionId: 'api', actionId: 'get-item', params: { id: 7 }, query: { full: true } },
+        { connection_id: 'api', action_id: 'get-item', params: { id: 7 }, query: { full: true } },
         { isLocalhost: true }
       );
       assert.equal(actGet.status, 200);
       const actPostRaw = await runAct.handler(
-        { connectionId: 'api', actionId: 'create-item', body: 'hello' },
+        { connection_id: 'api', action_id: 'create-item', body: 'hello' },
         { isLocalhost: true }
       );
       assert.equal(actPostRaw.status, 200);
       const actPostJson = await runAct.handler(
-        { connectionId: 'api', actionId: 'create-item', body: { a: 1 } },
+        { connection_id: 'api', action_id: 'create-item', body: { a: 1 } },
         { isLocalhost: true }
       );
       assert.equal(actPostJson.status, 200);
 
       // connection_oauth_status & connection_oauth_start
       const oauthStatus = /** @type {any} */ (h.byName.get('connection_oauth_status'));
-      const stOAuth = await oauthStatus.handler({ connectionId: 'oauth-api' }, { isLocalhost: true });
+      const stOAuth = await oauthStatus.handler({ connection_id: 'oauth-api' }, { isLocalhost: true });
       assert.equal(stOAuth.connected, true);
       assert.equal(stOAuth.expired, true);
-      const stNone = await oauthStatus.handler({ connectionId: 'api' }, { isLocalhost: true });
+      const stNone = await oauthStatus.handler({ connection_id: 'api' }, { isLocalhost: true });
       assert.equal(stNone.connected, false);
 
       const oauthStart = /** @type {any} */ (h.byName.get('connection_oauth_start'));
       await assert.rejects(
-        () => oauthStart.handler({ connectionId: 'api' }, { isLocalhost: true }),
+        () => oauthStart.handler({ connection_id: 'api' }, { isLocalhost: true }),
         /does not use OAuth 2.0/i
       );
-      const started = await oauthStart.handler({ connectionId: 'oauth-api' }, { isLocalhost: true });
+      const started = await oauthStart.handler({ connection_id: 'oauth-api' }, { isLocalhost: true });
       assert.match(started.authorizeUrl, /connect=oauth-api/);
     });
 
@@ -603,7 +603,7 @@ describe('Local Connector MCP tools & service (branches)', () => {
       await assert.rejects(
         () =>
           /** @type {any} */ (tools.get('connection_call_api')).handler(
-            { connectionId: 'pub-api', method: 'POST', path: '/items' },
+            { connection_id: 'pub-api', method: 'POST', path: '/items' },
             {
               isLocalhost: false,
               isRemoteClient: true,

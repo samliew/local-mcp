@@ -244,8 +244,8 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       // fallbackToAgent escalates cleanly when a required match is missing
       const escalated = await agent.runBatchSteps({
         args: {
-          fallbackToAgent: true,
-          taskDescription: 'Click renamed submit button',
+          fallback_to_agent: true,
+          task_description: 'Click renamed submit button',
           steps: [{ tool: 'browser_click', match: { role: 'button', text: 'Nonexistent Button' } }],
         },
         clientIp: '127.0.0.1',
@@ -338,7 +338,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       // 1. Plain-language login + invoice download completes via deterministic fast-path with 0 LLM calls!
       const fastRes = await agent.runTask({
         args: {
-          startUrl: 'https://billing.example.com/login',
+          start_url: 'https://billing.example.com/login',
           task: 'Login with username {{username}} and password {{password}}, then download the latest invoice from the payments page',
           secrets: { username: 'ABC', password: '123' },
         },
@@ -412,7 +412,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       };
 
       const run1 = await agent.runTask({
-        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        args: { start_url: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: upstreamComplex,
@@ -422,7 +422,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
 
       // Run 2 hits recipe cache -> 0 additional LLM calls!
       const run2 = await agent.runTask({
-        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        args: { start_url: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: upstreamComplex,
@@ -436,7 +436,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       // Run 3: UI button renamed -> recipe fails match and self-heals via LLM!
       buttonLabel = 'Download CSV Report';
       const run3 = await agent.runTask({
-        args: { startUrl: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
+        args: { start_url: 'https://reports.example.com', task: 'Analyze Q4 metrics and export csv' },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall: upstreamComplex,
@@ -562,7 +562,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       assert.match(extractRes.content[0].text, /Example/);
 
       const scrollRes = await agent.runScrollCapture({
-        args: { url: 'https://example.com', steps: 2, waitBetweenMs: 100 },
+        args: { url: 'https://example.com', steps: 2, wait_between_ms: 100 },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
         upstreamCall,
@@ -574,7 +574,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       const batchRes = await agent.runBatchSteps({
         args: {
           steps: [{ tool: 'browser_navigate', arguments: { url: 'https://example.com' } }],
-          includeFinalScreenshot: true,
+          include_final_screenshot: true,
         },
         clientIp: '127.0.0.1',
         activeToken: 'TOK',
@@ -673,7 +673,7 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
     // Zero-LLM replay of trace steps via runBatchSteps
     const replaySteps = agent.getTrace('tr_24')?.steps ?? [];
     const replayRes = await agent.runBatchSteps({
-      args: { steps: replaySteps, stopOnError: true },
+      args: { steps: replaySteps, stop_on_error: true },
       clientIp: '127.0.0.1',
       activeToken: 'TOK',
       upstreamCall: async (rpc) => ({

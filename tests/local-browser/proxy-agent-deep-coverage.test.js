@@ -298,21 +298,21 @@ describe('browser-proxy deep coverage: accessors, inspector, utility, SSE', () =
 
     const diffBadBefore = await proxy._executeLocalUtilityTool(
       'browser_screenshot_diff',
-      { beforeId: 'missing', afterId: addedBlue.id },
+      { before_id: 'missing', after_id: addedBlue.id },
       { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
     );
     assert.equal(diffBadBefore.isError, true);
 
     const diffBadAfter = await proxy._executeLocalUtilityTool(
       'browser_screenshot_diff',
-      { beforeId: addedRed.id, afterId: 'missing' },
+      { before_id: addedRed.id, after_id: 'missing' },
       { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
     );
     assert.equal(diffBadAfter.isError, true);
 
     const diffOk = await proxy._executeLocalUtilityTool(
       'browser_screenshot_diff',
-      { beforeId: addedRed.id, afterId: addedBlue.id, outputDiffPng: true },
+      { before_id: addedRed.id, after_id: addedBlue.id, output_diff_png: true },
       { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
     );
     assert.equal(diffOk.isError, false);
@@ -321,8 +321,8 @@ describe('browser-proxy deep coverage: accessors, inspector, utility, SSE', () =
     const diffB64 = await proxy._executeLocalUtilityTool(
       'browser_screenshot_diff',
       {
-        beforeBase64: `data:image/png;base64,${pngRed.toString('base64')}`,
-        afterBase64: pngRed.toString('base64'),
+        before_base64: `data:image/png;base64,${pngRed.toString('base64')}`,
+        after_base64: pngRed.toString('base64'),
       },
       { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
     );
@@ -418,7 +418,7 @@ describe('browser-agent deep coverage: inspect, extract, scroll, batch fallback,
 
     // All captures fail after successful nav with waitMs
     const allFail = await agent.runInspectPage({
-      args: { url: 'https://example.com', waitMs: 5 },
+      args: { url: 'https://example.com', wait_ms: 5 },
       clientIp: '127.0.0.1',
       activeToken: 'tok',
       upstreamCall: async (rpc) => {
@@ -434,7 +434,7 @@ describe('browser-agent deep coverage: inspect, extract, scroll, batch fallback,
 
     // Only snapshot requested -> succeeds
     const snapOnly = await agent.runInspectPage({
-      args: { includeSnapshot: true, includeScreenshot: false, includeConsole: false, includeNetwork: false },
+      args: { include_snapshot: true, include_screenshot: false, include_console: false, include_network: false },
       clientIp: '127.0.0.1',
       activeToken: 'tok',
       upstreamCall: async () => ({ result: { content: [{ type: 'text', text: '- heading "Hi"' }] } }),
@@ -455,7 +455,7 @@ describe('browser-agent deep coverage: inspect, extract, scroll, batch fallback,
 
     const agent = makeAgent();
     const navFail = await agent.runExtract({
-      args: { url: 'https://example.com', maxTextChars: 500, waitForSelector: '#main' },
+      args: { url: 'https://example.com', max_text_chars: 500, wait_for_selector: '#main' },
       clientIp: '127.0.0.1',
       activeToken: 'tok',
       upstreamCall: async () => ({ result: { isError: true, content: [{ type: 'text', text: 'bad nav' }] } }),
@@ -544,7 +544,7 @@ describe('browser-agent deep coverage: inspect, extract, scroll, batch fallback,
 
     const agent = makeAgent();
     const navFail = await agent.runScrollCapture({
-      args: { url: 'https://example.com', steps: 2, waitBetweenMs: 100 },
+      args: { url: 'https://example.com', steps: 2, wait_between_ms: 100 },
       clientIp: '127.0.0.1',
       activeToken: 'tok',
       upstreamCall: async () => ({ result: { isError: true, content: [{ type: 'text', text: 'scroll nav fail' }] } }),
@@ -598,9 +598,9 @@ describe('browser-agent deep coverage: inspect, extract, scroll, batch fallback,
     const batchRes = await agent.runBatchSteps({
       args: {
         steps: [{ tool: 'browser_press_key', arguments: { key: 'Enter' } }],
-        returnSnapshot: true,
-        extractJs: '() => document.title',
-        includeFinalScreenshot: true,
+        return_snapshot: true,
+        extract_js: '() => document.title',
+        include_final_screenshot: true,
       },
       clientIp: '127.0.0.1',
       activeToken: 'tok',
@@ -642,7 +642,7 @@ describe('browser-agent deep coverage: inspect, extract, scroll, batch fallback,
       }),
     });
     const recipeRes = await recipeAgent.runTask({
-      args: { task: 'go home', startUrl: 'https://example.com', returnSnapshot: true },
+      args: { task: 'go home', start_url: 'https://example.com', return_snapshot: true },
       clientIp: '127.0.0.1',
       activeToken: 'tok',
       onProgress: (ev) => {

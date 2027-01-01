@@ -99,14 +99,14 @@ test('createTerminalTools handlers delegate to ctx.pty and enforce requireApprov
   const { calls, approvals, ctx } = makeMockContext();
 
   await tools.get('terminal_list')?.handler({}, ctx);
-  await tools.get('terminal_read')?.handler({ sessionId: 's1', offset: 0, maxChars: 100, stripAnsi: false }, ctx);
+  await tools.get('terminal_read')?.handler({ session_id: 's1', offset: 0, max_chars: 100, strip_ansi: false }, ctx);
   await tools.get('terminal_create')?.handler({ shell: 'bash', cwd: '/tmp', cols: 80, rows: 24 }, ctx);
-  await tools.get('terminal_write')?.handler({ sessionId: 's1', input: 'ls\n', waitMs: 50, stripAnsi: true }, ctx);
-  await tools.get('terminal_resize')?.handler({ sessionId: 's1', cols: 100, rows: 30 }, ctx);
-  await tools.get('terminal_kill')?.handler({ sessionId: 's1' }, ctx);
+  await tools.get('terminal_write')?.handler({ session_id: 's1', input: 'ls\n', wait_ms: 50, strip_ansi: true }, ctx);
+  await tools.get('terminal_resize')?.handler({ session_id: 's1', cols: 100, rows: 30 }, ctx);
+  await tools.get('terminal_kill')?.handler({ session_id: 's1' }, ctx);
   await tools
     .get('terminal_exec')
-    ?.handler({ command: 'echo hi', cwd: '/tmp', timeoutMs: 1000, stripAnsi: false }, ctx);
+    ?.handler({ command: 'echo hi', cwd: '/tmp', timeout_ms: 1000, strip_ansi: false }, ctx);
 
   assert.deepEqual(
     approvals.map((a) => a.tool),
@@ -143,9 +143,9 @@ test('createTerminalTools handlers handle omitted optional arguments with defaul
   const tools = new Map(createTerminalTools().map((t) => [t.name, t]));
   const { calls, ctx } = makeMockContext();
 
-  await tools.get('terminal_read')?.handler({ sessionId: 's1' }, ctx);
+  await tools.get('terminal_read')?.handler({ session_id: 's1' }, ctx);
   await tools.get('terminal_create')?.handler({}, ctx);
-  await tools.get('terminal_write')?.handler({ sessionId: 's1', input: 'pwd\n' }, ctx);
+  await tools.get('terminal_write')?.handler({ session_id: 's1', input: 'pwd\n' }, ctx);
   await tools.get('terminal_exec')?.handler({ command: 'pwd' }, ctx);
 
   assert.deepEqual(calls[0].args, ['s1', { offset: undefined, maxChars: undefined, strip: true }]);
@@ -179,7 +179,10 @@ test('createTerminalTools enforces Read-Only on mutations while allowing termina
   assert.ok(listRes);
 
   await assert.rejects(() => getTool('terminal_create').handler({}, roCtx), /Read-Only/i);
-  await assert.rejects(() => getTool('terminal_write').handler({ sessionId: 's1', data: 'ls\n' }, roCtx), /Read-Only/i);
+  await assert.rejects(
+    () => getTool('terminal_write').handler({ session_id: 's1', data: 'ls\n' }, roCtx),
+    /Read-Only/i
+  );
 });
 
 test('terminal_read_batch reads multiple sessions, captures errors, and enforces maxTotalChars', async () => {
@@ -195,7 +198,7 @@ test('terminal_read_batch reads multiple sessions, captures errors, and enforces
     await tools.get('terminal_read_batch')?.handler(
       {
         sessions: [{ sessionId: 's1' }, { sessionId: 'missing' }, { sessionId: 's2' }, { sessionId: 's3' }],
-        maxTotalChars: 1024,
+        max_total_chars: 1024,
       },
       ctx
     )
@@ -241,7 +244,7 @@ test('terminal_exec_batch supports concurrent execution, stopOnError, and approv
     await tools.get('terminal_exec_batch')?.handler(
       {
         commands: [{ command: 'a' }, { command: 'fail' }, { command: 'b' }],
-        stopOnError: true,
+        stop_on_error: true,
       },
       ctx
     )
@@ -322,11 +325,11 @@ describe('LocalTerminal tools branch coverage', () => {
     assert.equal(listRes.sessions.length, 1);
 
     const read1 = await /** @type {any} */ (byName.get('terminal_read')).handler(
-      { sessionId: 's1', offset: 0, maxChars: 512, stripAnsi: false },
+      { session_id: 's1', offset: 0, max_chars: 512, strip_ansi: false },
       ctx
     );
     assert.equal(read1.id, 's1');
-    const read2 = await /** @type {any} */ (byName.get('terminal_read')).handler({ sessionId: 's1' }, ctx);
+    const read2 = await /** @type {any} */ (byName.get('terminal_read')).handler({ session_id: 's1' }, ctx);
     assert.equal(read2.id, 's1');
 
     const cr1 = await /** @type {any} */ (byName.get('terminal_create')).handler(
@@ -338,23 +341,23 @@ describe('LocalTerminal tools branch coverage', () => {
     assert.equal(cr2.id, 's-new');
 
     const wr1 = await /** @type {any} */ (byName.get('terminal_write')).handler(
-      { sessionId: 's1', input: 'ls\n', waitMs: 50, stripAnsi: false },
+      { session_id: 's1', input: 'ls\n', wait_ms: 50, strip_ansi: false },
       ctx
     );
     assert.equal(wr1.alive, true);
-    await /** @type {any} */ (byName.get('terminal_write')).handler({ sessionId: 's1', input: '' }, ctx);
+    await /** @type {any} */ (byName.get('terminal_write')).handler({ session_id: 's1', input: '' }, ctx);
 
     const rs = await /** @type {any} */ (byName.get('terminal_resize')).handler(
-      { sessionId: 's1', cols: 80, rows: 24 },
+      { session_id: 's1', cols: 80, rows: 24 },
       ctx
     );
     assert.equal(rs.cols, 80);
 
-    const kl = await /** @type {any} */ (byName.get('terminal_kill')).handler({ sessionId: 's1' }, ctx);
+    const kl = await /** @type {any} */ (byName.get('terminal_kill')).handler({ session_id: 's1' }, ctx);
     assert.equal(kl.killed, true);
 
     const ex1 = await /** @type {any} */ (byName.get('terminal_exec')).handler(
-      { command: 'echo hi', cwd: '/tmp', timeoutMs: 2000, stripAnsi: false },
+      { command: 'echo hi', cwd: '/tmp', timeout_ms: 2000, strip_ansi: false },
       ctx
     );
     assert.equal(ex1.exitCode, 0);
@@ -370,11 +373,11 @@ describe('LocalTerminal tools branch coverage', () => {
 
     // terminal_run_preset unknown & valid (with and without cwd)
     await assert.rejects(
-      () => /** @type {any} */ (byName.get('terminal_run_preset')).handler({ presetId: 'missing' }, ctx),
+      () => /** @type {any} */ (byName.get('terminal_run_preset')).handler({ preset_id: 'missing' }, ctx),
       /Unknown command preset/
     );
     const rp = await /** @type {any} */ (byName.get('terminal_run_preset')).handler(
-      { presetId: 'node-ok', cwd: process.cwd() },
+      { preset_id: 'node-ok', cwd: process.cwd() },
       ctx
     );
     assert.equal(rp.ok, true);
@@ -414,8 +417,8 @@ describe('LocalTerminal tools branch coverage', () => {
       {
         cwd: process.cwd(),
         concurrency: 2,
-        timeoutMs: 10_000,
-        outputMode: 'full',
+        timeout_ms: 10_000,
+        output_mode: 'full',
         checks: [
           { presetId: 'p-node', name: 'named-preset' },
           { command: process.execPath, args: ['-e', 'console.log("raw")'], name: 'raw-check', cwd: process.cwd() },
@@ -444,8 +447,8 @@ describe('LocalTerminal tools branch coverage', () => {
     // terminal_read_batch budget exhaustion + per-item error
     const rb = await /** @type {any} */ (byName.get('terminal_read_batch')).handler(
       {
-        maxTotalChars: 1024,
-        stripAnsi: false,
+        max_total_chars: 1024,
+        strip_ansi: false,
         sessions: [
           { sessionId: 's1', offset: 0, maxChars: 1024, stripAnsi: true },
           { sessionId: 's2' },
@@ -472,10 +475,10 @@ describe('LocalTerminal tools branch coverage', () => {
     // stopOnError stops early on first failure
     const stopRes = await eb.handler(
       {
-        stopOnError: true,
+        stop_on_error: true,
         cwd: '/tmp',
-        timeoutMs: 2000,
-        stripAnsi: false,
+        timeout_ms: 2000,
+        strip_ansi: false,
         commands: [{ command: 'fail', cwd: '/tmp', timeoutMs: 1000, stripAnsi: true }, { command: 'ok' }],
       },
       ctx
@@ -492,7 +495,7 @@ describe('LocalTerminal tools branch coverage', () => {
     const ac = new AbortController();
     ac.abort();
     const abortSeq = await eb.handler(
-      { stopOnError: true, commands: [{ command: 'ok' }] },
+      { stop_on_error: true, commands: [{ command: 'ok' }] },
       makeCtx({ signal: ac.signal })
     );
     assert.equal(abortSeq.stoppedEarly, true);

@@ -233,20 +233,20 @@ export function createMcpFederationTools(deps) {
         openWorldHint: false,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).describe('Federated MCP connection ID (slug).'),
+        connection_id: z.string().min(1).describe('Federated MCP connection ID (slug).'),
         refresh: z.boolean().optional().describe('If true, connect and refresh tools/list from upstream first.'),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Federated MCP connection ID (slug).' },
+          connection_id: { type: 'string', description: 'Federated MCP connection ID (slug).' },
           refresh: { type: 'boolean', description: 'If true, connect and refresh tools/list from upstream first.' },
         },
-        required: ['connectionId'],
+        required: ['connection_id'],
       },
       /** @param {Record<string, unknown>} args */
       handler: async (args) => {
-        const id = String(args.connectionId || '').trim();
+        const id = String(args.connection_id || '').trim();
         const federation = getFederation();
         if (args.refresh === true) {
           await federation.refreshTools(id);
@@ -276,18 +276,18 @@ export function createMcpFederationTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).describe('Federated MCP connection ID (slug).'),
+        connection_id: z.string().min(1).describe('Federated MCP connection ID (slug).'),
       }),
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Federated MCP connection ID (slug).' },
+          connection_id: { type: 'string', description: 'Federated MCP connection ID (slug).' },
         },
-        required: ['connectionId'],
+        required: ['connection_id'],
       },
       /** @param {Record<string, unknown>} args */
       handler: async (args) => {
-        const id = String(args.connectionId || '').trim();
+        const id = String(args.connection_id || '').trim();
         const tools = await getFederation().refreshTools(id);
         const payload = {
           connectionId: id,
@@ -314,7 +314,7 @@ export function createMcpFederationTools(deps) {
       acceptedScopes: ['connector:read', 'connector:write'],
       readOnlyAllowed: true,
       description:
-        'Invoke a tool on a configured external federated MCP server by connectionId and toolName. Enforces Read-Only Mode, allowedTools/blockedTools, rate limits, and ApprovalQueue.',
+        'Invoke a tool on a configured external federated MCP server by connection_id and tool_name. Enforces Read-Only Mode, allowedTools/blockedTools, rate limits, and ApprovalQueue.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -322,8 +322,8 @@ export function createMcpFederationTools(deps) {
         openWorldHint: true,
       },
       zodSchema: z.object({
-        connectionId: z.string().min(1).describe('Federated MCP connection ID (slug).'),
-        toolName: z.string().min(1).describe('Upstream MCP tool name to invoke.'),
+        connection_id: z.string().min(1).describe('Federated MCP connection ID (slug).'),
+        tool_name: z.string().min(1).describe('Upstream MCP tool name to invoke.'),
         arguments: z
           .record(z.string(), z.unknown())
           .optional()
@@ -332,19 +332,19 @@ export function createMcpFederationTools(deps) {
       inputSchema: {
         type: 'object',
         properties: {
-          connectionId: { type: 'string', description: 'Federated MCP connection ID (slug).' },
-          toolName: { type: 'string', description: 'Upstream MCP tool name to invoke.' },
+          connection_id: { type: 'string', description: 'Federated MCP connection ID (slug).' },
+          tool_name: { type: 'string', description: 'Upstream MCP tool name to invoke.' },
           arguments: { type: 'object', description: 'Arguments object passed to the upstream tool.' },
         },
-        required: ['connectionId', 'toolName'],
+        required: ['connection_id', 'tool_name'],
       },
       /**
        * @param {Record<string, unknown>} args
        * @param {any} ctx
        */
       handler: async (args, ctx) => {
-        const connectionId = String(args.connectionId || '').trim();
-        const toolName = String(args.toolName || '').trim();
+        const connectionId = String(args.connection_id || '').trim();
+        const toolName = String(args.tool_name || '').trim();
         const toolArgs =
           args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
             ? /** @type {Record<string, unknown>} */ (args.arguments)

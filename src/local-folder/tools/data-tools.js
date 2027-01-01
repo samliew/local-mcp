@@ -128,7 +128,7 @@ export function createDataTools() {
           path: { type: 'string', description: 'Relative path to a .csv, .tsv, .jsonl, .xlsx, or .parquet file.' },
           sheet: { type: 'string', description: 'Optional worksheet name for .xlsx files (defaults to first sheet).' },
           delimiter: { type: 'string', description: 'Optional custom delimiter for .csv/.tsv files.' },
-          sampleRows: {
+          sample_rows: {
             type: 'integer',
             minimum: 0,
             maximum: 50,
@@ -142,7 +142,7 @@ export function createDataTools() {
         path: z.string().min(1),
         sheet: z.string().optional(),
         delimiter: z.string().max(4).optional(),
-        sampleRows: z.number().int().min(0).max(50).optional(),
+        sample_rows: z.number().int().min(0).max(50).optional(),
       }),
       handler: async (args, ctx) => {
         const loaded = await loadValidatedTabularFile(ctx, {
@@ -158,7 +158,7 @@ export function createDataTools() {
             format: loaded.format,
             sheet: typeof args.sheet === 'string' ? args.sheet : undefined,
             delimiter: typeof args.delimiter === 'string' ? args.delimiter : undefined,
-            sampleRows: args.sampleRows !== undefined ? Number(args.sampleRows) : 10,
+            sampleRows: args.sample_rows !== undefined ? Number(args.sample_rows) : 10,
           },
           [],
           ctx?.signal
@@ -208,7 +208,7 @@ export function createDataTools() {
             type: 'string',
             description: 'Read-only SQL SELECT/WITH query (e.g. "SELECT * FROM data WHERE amount > 100 LIMIT 50").',
           },
-          maxRows: {
+          max_rows: {
             type: 'integer',
             minimum: 1,
             maximum: 1000,
@@ -236,7 +236,7 @@ export function createDataTools() {
           .max(5)
           .optional(),
         sql: z.string().min(1),
-        maxRows: z.number().int().min(1).max(1000).optional(),
+        max_rows: z.number().int().min(1).max(1000).optional(),
       }),
       handler: async (args, ctx) => {
         const sqlCheck = validateReadOnlySql(String(args.sql || ''), { allowExplain: false });
@@ -291,7 +291,7 @@ export function createDataTools() {
           {
             tables: workerTables,
             sql: sqlCheck.sql,
-            maxRows: args.maxRows !== undefined ? Number(args.maxRows) : 200,
+            maxRows: args.max_rows !== undefined ? Number(args.max_rows) : 200,
           },
           [],
           ctx?.signal

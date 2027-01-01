@@ -59,17 +59,17 @@ test('LocalTerminalService runs interactive sessions, strips ANSI, exposes resou
   const resList = await client.listResources();
   assert.ok(resList.resources.some((r) => r.uri.endsWith(`/${sid}`)));
 
-  await client.callTool({ name: 'terminal_resize', arguments: { sessionId: sid, cols: 100, rows: 30 } });
+  await client.callTool({ name: 'terminal_resize', arguments: { session_id: sid, cols: 100, rows: 30 } });
   const written = await client.callTool({
     name: 'terminal_write',
-    arguments: { sessionId: sid, input: 'echo hello_pty\n', waitMs: 300 },
+    arguments: { session_id: sid, input: 'echo hello_pty\n', wait_ms: 300 },
   });
   assert.equal(/** @type {{ alive: boolean }} */ (written.structuredContent).alive, true);
 
-  const read = await client.callTool({ name: 'terminal_read', arguments: { sessionId: sid } });
+  const read = await client.callTool({ name: 'terminal_read', arguments: { session_id: sid } });
   assert.equal(/** @type {{ id: string }} */ (read.structuredContent).id, sid);
 
-  const killed = await client.callTool({ name: 'terminal_kill', arguments: { sessionId: sid } });
+  const killed = await client.callTool({ name: 'terminal_kill', arguments: { session_id: sid } });
   assert.equal(/** @type {{ killed: boolean }} */ (killed.structuredContent).killed, true);
 });
 
@@ -215,7 +215,7 @@ test('LocalTerminalService Task Agent tools handle run_task, watch_until, and di
   const diagRes = /** @type {any} */ (
     await svc.callTool(
       'terminal_diagnose_failure',
-      { output: 'Error: ERR_MODULE_NOT_FOUND', exitCode: 1 },
+      { output: 'Error: ERR_MODULE_NOT_FOUND', exit_code: 1 },
       { scopes: ['terminal:read'] }
     )
   );
@@ -258,7 +258,7 @@ test('LocalTerminalService preset tools (terminal_create_preset, terminal_run_pr
   assert.equal(names.includes('terminal_run_preset'), true);
 
   const runRes = /** @type {any} */ (
-    await svc.callTool('terminal_run_preset', { presetId: 'node-hi' }, { scopes: ['terminal:write'] })
+    await svc.callTool('terminal_run_preset', { preset_id: 'node-hi' }, { scopes: ['terminal:write'] })
   );
   assert.equal(runRes.ok, true);
   assert.equal(runRes.preset, 'node-hi');
@@ -269,7 +269,7 @@ test('LocalTerminalService preset tools (terminal_create_preset, terminal_run_pr
     await svc.callTool(
       'terminal_run_checks',
       {
-        outputMode: 'full',
+        output_mode: 'full',
         checks: [
           { presetId: 'node-hi' },
           { name: 'node-ver', command: process.execPath, args: ['-e', 'console.log("raw_ok")'] },
@@ -500,7 +500,7 @@ test('createTerminalTaskAgentTools covers error, read-only, disabled, watch time
     getTaskAgentSettings: () =>
       /** @type {any} */ ({
         enabled: true,
-        maxSteps: 3,
+        max_steps: 3,
         timeoutMs: 1200,
         llmTimeoutMs: 1000,
         approvalMode: 'auto',
@@ -520,7 +520,7 @@ test('createTerminalTaskAgentTools covers error, read-only, disabled, watch time
   const diagnose = /** @type {any} */ (tools.find((t) => t.name === 'terminal_diagnose_failure'));
 
   await assert.rejects(() => runTask.handler({ goal: 'hi' }, makeCtx()), /not configured/);
-  await assert.rejects(() => watchUntil.handler({ sessionId: 's1', condition: 'ok' }, makeCtx()), /not configured/);
+  await assert.rejects(() => watchUntil.handler({ session_id: 's1', condition: 'ok' }, makeCtx()), /not configured/);
   await assert.rejects(() => diagnose.handler({ output: 'err' }, makeCtx()), /not configured/);
 
   let turnMode = 'json';
@@ -555,12 +555,12 @@ test('createTerminalTaskAgentTools covers error, read-only, disabled, watch time
   };
 
   await assert.rejects(() => runTask.handler({ goal: '   ' }, makeCtx()), /goal is required/);
-  await assert.rejects(() => watchUntil.handler({ sessionId: '', condition: 'x' }, makeCtx()), /required/);
-  await assert.rejects(() => diagnose.handler({ output: '', sessionId: '' }, makeCtx()), /Provide either sessionId/);
+  await assert.rejects(() => watchUntil.handler({ session_id: '', condition: 'x' }, makeCtx()), /required/);
+  await assert.rejects(() => diagnose.handler({ output: '', session_id: '' }, makeCtx()), /Provide either session_id/);
 
   turnMode = 'matched';
   const watchMatch = await watchUntil.handler(
-    { sessionId: 's1', condition: 'listening', timeoutMs: 1200, pollIntervalMs: 500 },
+    { session_id: 's1', condition: 'listening', timeout_ms: 1200, poll_interval_ms: 500 },
     makeCtx()
   );
   assert.equal(watchMatch.matched, true);
@@ -568,14 +568,14 @@ test('createTerminalTaskAgentTools covers error, read-only, disabled, watch time
 
   turnMode = 'waiting';
   const watchTimeout = await watchUntil.handler(
-    { sessionId: 's1', condition: 'never', timeoutMs: 1000, pollIntervalMs: 900 },
+    { session_id: 's1', condition: 'never', timeout_ms: 1000, poll_interval_ms: 900 },
     makeCtx()
   );
   assert.equal(watchTimeout.matched, false);
   assert.equal(watchTimeout.status, 'timeout');
 
   turnMode = 'json';
-  const diagJson = await diagnose.handler({ sessionId: 's1', command: 'npm test', exitCode: 1 }, makeCtx());
+  const diagJson = await diagnose.handler({ session_id: 's1', command: 'npm test', exit_code: 1 }, makeCtx());
   assert.equal(diagJson.rootCause, 'missing file');
   turnMode = 'plain';
   const diagPlain = await diagnose.handler({ output: 'boom' }, makeCtx());
@@ -590,7 +590,10 @@ test('createTerminalTaskAgentTools covers error, read-only, disabled, watch time
     handler: async () => ({ sessions: [] }),
   });
   readOnly = true;
-  const taskRes = await runTask.handler({ goal: 'check status', sessionId: 's1', cwd: '/tmp', shell: 'sh' }, makeCtx());
+  const taskRes = await runTask.handler(
+    { goal: 'check status', session_id: 's1', cwd: '/tmp', shell: 'sh' },
+    makeCtx()
+  );
   assert.ok(typeof taskRes.summary === 'string');
   assert.equal(taskRes.sessionId, 's1');
 });

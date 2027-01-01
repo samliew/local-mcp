@@ -252,7 +252,7 @@ test('createAutomationTools & buildMacroTools: validation, TOCTOU, readOnly, mac
 
   // list onlyEnabled
   const listEnabled = /** @type {any} */ (
-    await byName.get('automation_workflow_list').handler({ onlyEnabled: true }, LOCAL_CTX)
+    await byName.get('automation_workflow_list').handler({ only_enabled: true }, LOCAL_CTX)
   );
   assert.equal(listEnabled.structuredContent.count, 2);
 
@@ -277,11 +277,11 @@ test('createAutomationTools & buildMacroTools: validation, TOCTOU, readOnly, mac
 
   // history: missing workflowId, valid workflowId, unfiltered
   const histMissing = /** @type {any} */ (
-    await byName.get('automation_workflow_history').handler({ workflowId: 'missing' }, LOCAL_CTX)
+    await byName.get('automation_workflow_history').handler({ workflow_id: 'missing' }, LOCAL_CTX)
   );
   assert.equal(histMissing.structuredContent.count, 0);
   const histOne = /** @type {any} */ (
-    await byName.get('automation_workflow_history').handler({ workflowId: 'wf-read' }, LOCAL_CTX)
+    await byName.get('automation_workflow_history').handler({ workflow_id: 'wf-read' }, LOCAL_CTX)
   );
   assert.equal(histOne.structuredContent.count, 1);
   const histAll = /** @type {any} */ (await byName.get('automation_workflow_history').handler({}, LOCAL_CTX));
@@ -364,11 +364,11 @@ test('createAutomationTools & buildMacroTools: validation, TOCTOU, readOnly, mac
   assert.equal(updRes.structuredContent.ok, true);
 
   await assert.rejects(
-    () => byName.get('automation_workflow_delete').handler({ workflowId: 'missing' }, LOCAL_CTX),
+    () => byName.get('automation_workflow_delete').handler({ workflow_id: 'missing' }, LOCAL_CTX),
     /not found/
   );
   await assert.rejects(
-    () => byName.get('automation_webhook_configure').handler({ workflowId: 'missing', enabled: true }, LOCAL_CTX),
+    () => byName.get('automation_webhook_configure').handler({ workflow_id: 'missing', enabled: true }, LOCAL_CTX),
     /not found/
   );
 
@@ -387,11 +387,11 @@ test('createAutomationTools & buildMacroTools: validation, TOCTOU, readOnly, mac
     /Read-Only/i
   );
   await assert.rejects(
-    () => byName.get('automation_workflow_delete').handler({ workflowId: 'wf-read' }, LOCAL_CTX),
+    () => byName.get('automation_workflow_delete').handler({ workflow_id: 'wf-read' }, LOCAL_CTX),
     /Read-Only/i
   );
   await assert.rejects(
-    () => byName.get('automation_webhook_configure').handler({ workflowId: 'wf-read', enabled: true }, LOCAL_CTX),
+    () => byName.get('automation_webhook_configure').handler({ workflow_id: 'wf-read', enabled: true }, LOCAL_CTX),
     /Read-Only/i
   );
 
@@ -517,7 +517,7 @@ test('LocalAutomationService: lifecycle, telemetry, webhook secrets & panel stat
   const panel = /** @type {any} */ (await svc.callTool('automation_open_panel', {}, LOCAL_CTX));
   assert.equal(panel.workflows.length, 1);
   await assert.rejects(
-    () => svc.callTool('automation_workflow_delete', { workflowId: 'svc-wf' }, LOCAL_CTX),
+    () => svc.callTool('automation_workflow_delete', { workflow_id: 'svc-wf' }, LOCAL_CTX),
     /approval queue is unavailable/i
   );
 
