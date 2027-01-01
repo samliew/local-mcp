@@ -68,10 +68,11 @@ test('Phase 12: toolsetProfile selector, telemetry sparklines, and dedicated loc
   assert.ok(html.includes('data-toolset-profile-service="browser"'));
 });
 
-test('Phase 4 parity: all 9 service dashboard views wire renderToolsetProfileControlHtml', async () => {
+test('Phase 4 parity: all 10 service dashboard views wire renderToolsetProfileControlHtml', async () => {
   const serviceFiles = [
-    'src/local-browser/dashboard-view.js',
+    'src/shared/dashboard-ui.js',
     'src/local-folder/dashboard-view.js',
+    'src/local-agents/dashboard-view.js',
     'src/local-terminal/dashboard-view.js',
     'src/local-desktop/dashboard-view.js',
     'src/local-download/dashboard-view.js',
