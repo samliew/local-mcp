@@ -2316,28 +2316,26 @@ export function renderConnectorDashboardView(state) {
         const id = btn.getAttribute('data-conn-id') || '';
         const name = btn.getAttribute('data-conn-name') || id;
         const enabled = btn.getAttribute('data-enabled') === 'true';
-        const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
-        if (btn instanceof HTMLButtonElement) btn.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/connector/toggle', { id, enabled });
-          btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
-          btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-          btn.setAttribute('data-tooltip', enabled ? 'Disable connection' : 'Enable connection');
-          btn.setAttribute('aria-label', (enabled ? 'Disable ' : 'Enable ') + name);
-          btn.classList.toggle('btn-danger-hover', enabled);
-          const statusPill = btn.closest('tr')?.querySelector('[data-conn-status]');
-          if (statusPill) {
-            statusPill.textContent = enabled ? 'Enabled' : 'Disabled';
-            statusPill.classList.toggle('ok', enabled);
+        await window.lmcpWithButtonLock(btn, async () => {
+          try {
+            await window.lmcpPostJson('/api/connector/toggle', { id, enabled });
+            btn.setAttribute('data-enabled', enabled ? 'false' : 'true');
+            btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+            btn.setAttribute('data-tooltip', enabled ? 'Disable connection' : 'Enable connection');
+            btn.setAttribute('aria-label', (enabled ? 'Disable ' : 'Enable ') + name);
+            btn.classList.toggle('btn-danger-hover', enabled);
+            const statusPill = btn.closest('tr')?.querySelector('[data-conn-status]');
+            if (statusPill) {
+              statusPill.textContent = enabled ? 'Enabled' : 'Disabled';
+              statusPill.classList.toggle('ok', enabled);
+            }
+            window.showToast('Connection "' + name + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
+            if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
+            await refreshView();
+          } catch (err) {
+            window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
           }
-          window.showToast('Connection "' + name + '" ' + (enabled ? 'enabled' : 'disabled'), { type: 'success' });
-          if (typeof window.lmcpBlurActiveInSection === 'function') window.lmcpBlurActiveInSection('sec-connector-connections');
-          await refreshView();
-        } catch (err) {
-          window.showToast('Toggle failed: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-        } finally {
-          if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
-        }
+        });
         return;
       }
       if (action === 'conn-delete') {

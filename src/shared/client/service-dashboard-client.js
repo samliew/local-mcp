@@ -1338,10 +1338,10 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       if (nextChecked) currentDisabledTools.delete(tool);
       else currentDisabledTools.add(tool);
       syncToolGroupCheckboxes(target.closest('.subpanel[data-tool-group]') || document);
-      const prevDisabled = target.disabled;
-      target.disabled = true;
-      void saveSettings({ disabledTools: Array.from(currentDisabledTools) }).then((ok) => {
-        target.disabled = prevDisabled;
+      const lockControl =
+        typeof window.lmcpWithButtonLock === 'function' ? window.lmcpWithButtonLock : async (_el, fn) => fn();
+      void lockControl(target, async () => {
+        const ok = await saveSettings({ disabledTools: Array.from(currentDisabledTools) });
         if (!ok) {
           target.checked = !nextChecked;
           if (pill) pill.classList.toggle('disabled', nextChecked);
@@ -1410,10 +1410,10 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       const prevTitleText = titleEl ? titleEl.textContent : null;
       const rollbackRo = isRoToggle ? applyReadOnlyOverviewState(target.checked) : null;
       const patchPayload = collectAutoSavePatch();
-      const prevDisabled = isCheckbox ? target.disabled : false;
-      if (isCheckbox) target.disabled = true;
-      void saveSettings(patchPayload).then((ok) => {
-        if (isCheckbox) target.disabled = prevDisabled;
+      const lockControl =
+        typeof window.lmcpWithButtonLock === 'function' ? window.lmcpWithButtonLock : async (_el, fn) => fn();
+      void lockControl(isCheckbox ? target : null, async () => {
+        const ok = await saveSettings(patchPayload);
         if (!ok) {
           if (rollbackRo) rollbackRo();
           if (isCheckbox && prevChecked !== null) {
@@ -1680,18 +1680,18 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
     if (action === 'restart-service') {
       const sid = btn.getAttribute('data-service');
       const mode = btn.getAttribute('data-mode') || 'quick';
-      const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
-      if (btn instanceof HTMLButtonElement) btn.disabled = true;
-      try {
-        await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid || '') + '/restart', { mode });
-        if (typeof window.showToast === 'function') window.showToast('Service restarted (' + mode + ')');
-        await refreshView();
-      } catch (err) {
-        if (typeof window.showToast === 'function')
-          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-      } finally {
-        if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
-      }
+      const lockControl =
+        typeof window.lmcpWithButtonLock === 'function' ? window.lmcpWithButtonLock : async (_el, fn) => fn();
+      await lockControl(btn, async () => {
+        try {
+          await window.lmcpPostJson('/api/services/' + encodeURIComponent(sid || '') + '/restart', { mode });
+          if (typeof window.showToast === 'function') window.showToast('Service restarted (' + mode + ')');
+          await refreshView();
+        } catch (err) {
+          if (typeof window.showToast === 'function')
+            window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+        }
+      });
       return;
     }
     if (action === 'self-repair-service') {
@@ -1866,10 +1866,10 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
     const el = opts && opts.el;
     if (!(el instanceof HTMLInputElement)) return false;
     const nextVal = Boolean(opts.nextVal);
-    const prevDisabled = Boolean(el.disabled);
     const syncVisual = typeof opts.syncVisual === 'function' ? opts.syncVisual : null;
-    el.disabled = true;
-    try {
+    const lockControl =
+      typeof window.lmcpWithButtonLock === 'function' ? window.lmcpWithButtonLock : async (_el, fn) => fn();
+    return lockControl(el, async () => {
       if (typeof opts.confirm === 'function') {
         const approved = await opts.confirm();
         if (!approved) {
@@ -1898,9 +1898,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
         window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         return false;
       }
-    } finally {
-      el.disabled = prevDisabled;
-    }
+    });
   };
   window.lmcpRefreshSections = refreshView;
   window.addEventListener('lmcp:state', () => {

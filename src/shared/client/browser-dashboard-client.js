@@ -540,11 +540,7 @@
           });
           return;
         }
-        const prevDisabled = Boolean(el.disabled);
-        el.disabled = true;
-        void saveSettingPatch(patchFn(), null).finally(() => {
-          el.disabled = prevDisabled;
-        });
+        void window.lmcpWithButtonLock(el, () => saveSettingPatch(patchFn(), null));
       });
     });
     root.querySelectorAll('input[type="text"], input[type="number"]').forEach((el) => {
@@ -1551,17 +1547,15 @@
   });
   $('btn-restart-pw').addEventListener('click', async () => {
     const btn = $('btn-restart-pw');
-    const prevDisabled = btn ? btn.disabled : false;
-    if (btn) btn.disabled = true;
-    try {
-      showToast('Restarting browser engine...');
-      await apiPost('/api/playwright/restart');
-      showToast('Browser engine restarted', { type: 'success' });
-    } catch (err) {
-      showToast('Restart failed: ' + err.message, { type: 'error' });
-    } finally {
-      if (btn) btn.disabled = prevDisabled;
-    }
+    await window.lmcpWithButtonLock(btn, async () => {
+      try {
+        showToast('Restarting browser engine...');
+        await apiPost('/api/playwright/restart');
+        showToast('Browser engine restarted', { type: 'success' });
+      } catch (err) {
+        showToast('Restart failed: ' + err.message, { type: 'error' });
+      }
+    });
   });
   $('btn-browser-toggle').addEventListener('click', async () => {
     const btn = $('btn-browser-toggle');
@@ -1862,19 +1856,18 @@
       (state && state.settings && state.settings.browserMode) ||
       (state && state.playwright && state.playwright.browserMode) ||
       'extension';
-    sel.disabled = true;
-    const prevDisabled = Boolean(sel.disabled);
-    sel.disabled = true;
     try {
-      const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
-      if (!ok) {
-        sel.value = prev;
-        return;
-      }
-      const cdpRow = $('pw-cdp-row');
-      if (cdpRow) cdpRow.hidden = sel.value !== 'cdp';
+      await window.lmcpWithButtonLock(sel, async () => {
+        const ok = await saveSettingPatch({ browserMode: sel.value }, 'Switched browser mode to ' + sel.value);
+        if (!ok) {
+          sel.value = prev;
+          return;
+        }
+        const cdpRow = $('pw-cdp-row');
+        if (cdpRow) cdpRow.hidden = sel.value !== 'cdp';
+      });
     } finally {
-      sel.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
+      if (state && state.settings && state.settings.readOnlyMode) sel.disabled = true;
     }
   });
   $('btn-pw-cdp-save')?.addEventListener('click', async () => {
@@ -1905,29 +1898,29 @@
         return;
       }
     }
-    const prevDisabled = Boolean(chk.disabled);
-    chk.disabled = true;
     try {
-      const ok = await saveSettingPatch(
-        { allowRemoteCdp: chk.checked },
-        chk.checked ? 'Remote CDP enabled' : 'Remote CDP disabled'
-      );
-      if (!ok) chk.checked = !chk.checked;
+      await window.lmcpWithButtonLock(chk, async () => {
+        const ok = await saveSettingPatch(
+          { allowRemoteCdp: chk.checked },
+          chk.checked ? 'Remote CDP enabled' : 'Remote CDP disabled'
+        );
+        if (!ok) chk.checked = !chk.checked;
+      });
     } finally {
-      chk.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
+      if (state && state.settings && state.settings.readOnlyMode) chk.disabled = true;
     }
   });
   $('pw-stealth-select')?.addEventListener('change', async (ev) => {
     const sel = ev.target;
     if (!(sel instanceof HTMLSelectElement)) return;
     const prev = (state && state.settings && state.settings.stealthPreset) || 'standard';
-    const prevDisabled = Boolean(sel.disabled);
-    sel.disabled = true;
     try {
-      const ok = await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
-      if (!ok) sel.value = prev;
+      await window.lmcpWithButtonLock(sel, async () => {
+        const ok = await saveSettingPatch({ stealthPreset: sel.value }, 'Updated stealth preset to ' + sel.value);
+        if (!ok) sel.value = prev;
+      });
     } finally {
-      sel.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
+      if (state && state.settings && state.settings.readOnlyMode) sel.disabled = true;
     }
   });
   $('pw-profile-select')?.addEventListener('change', async (ev) => {
@@ -1951,16 +1944,16 @@
     }
     const delBtn = $('btn-pw-profile-delete');
     if (delBtn) delBtn.disabled = name === 'default';
-    const prevDisabled = Boolean(sel.disabled);
-    sel.disabled = true;
     try {
-      const ok = await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
-      if (!ok) {
-        sel.value = prev;
-        if (delBtn) delBtn.disabled = prev === 'default';
-      }
+      await window.lmcpWithButtonLock(sel, async () => {
+        const ok = await saveSettingPatch({ browserProfileName: name }, 'Switched browser profile to ' + name);
+        if (!ok) {
+          sel.value = prev;
+          if (delBtn) delBtn.disabled = prev === 'default';
+        }
+      });
     } finally {
-      sel.disabled = prevDisabled || Boolean(state && state.settings && state.settings.readOnlyMode);
+      if (state && state.settings && state.settings.readOnlyMode) sel.disabled = true;
     }
   });
   $('btn-pw-profile-create')?.addEventListener('click', async () => {

@@ -649,23 +649,21 @@ export function renderDeveloperHubView(state) {
   const checkBtn = document.getElementById('btn-hub-check-updates');
   if (checkBtn) {
     checkBtn.addEventListener('click', async () => {
-      const prevDisabled = checkBtn instanceof HTMLButtonElement ? checkBtn.disabled : false;
-      if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = true;
-      try {
-        const data = await window.lmcpPostJson('/api/update/check', {});
-        renderSystemUpdateUi(data);
-        if (data && data.error) {
-          window.showToast('Update check warning: ' + data.error, { type: 'error' });
-        } else if (data && data.updateAvailable) {
-          window.showToast('Update available: v' + data.latestVersion);
-        } else {
-          window.showToast('Local MCP is up to date');
+      await window.lmcpWithButtonLock(checkBtn, async () => {
+        try {
+          const data = await window.lmcpPostJson('/api/update/check', {});
+          renderSystemUpdateUi(data);
+          if (data && data.error) {
+            window.showToast('Update check warning: ' + data.error, { type: 'error' });
+          } else if (data && data.updateAvailable) {
+            window.showToast('Update available: v' + data.latestVersion);
+          } else {
+            window.showToast('Local MCP is up to date');
+          }
+        } catch (err) {
+          window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         }
-      } catch (err) {
-        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-      } finally {
-        if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = prevDisabled;
-      }
+      });
     });
   }
 
@@ -740,26 +738,24 @@ export function renderDeveloperHubView(state) {
   const refreshLogBtn = document.getElementById('btn-hub-refresh-update-log');
   if (refreshLogBtn) {
     refreshLogBtn.addEventListener('click', async () => {
-      const prevDisabled = refreshLogBtn instanceof HTMLButtonElement ? refreshLogBtn.disabled : false;
-      if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = true;
-      try {
-        const fetchOpts = { cache: 'no-store' };
-        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-          fetchOpts.signal = AbortSignal.timeout(8000);
+      await window.lmcpWithButtonLock(refreshLogBtn, async () => {
+        try {
+          const fetchOpts = { cache: 'no-store' };
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOpts.signal = AbortSignal.timeout(8000);
+          }
+          const res = await fetch('/api/update/log?lines=150', fetchOpts);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          const pre = document.getElementById('hub-update-log-pre');
+          if (pre) {
+            pre.textContent = data && data.exists && data.text ? data.text : 'No update log entries yet (~/.local-mcp/logs/update.log).';
+            pre.scrollTop = pre.scrollHeight;
+          }
+        } catch (err) {
+          window.showToast('Failed to refresh update log: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
         }
-        const res = await fetch('/api/update/log?lines=150', fetchOpts);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        const pre = document.getElementById('hub-update-log-pre');
-        if (pre) {
-          pre.textContent = data && data.exists && data.text ? data.text : 'No update log entries yet (~/.local-mcp/logs/update.log).';
-          pre.scrollTop = pre.scrollHeight;
-        }
-      } catch (err) {
-        window.showToast('Failed to refresh update log: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-      } finally {
-        if (refreshLogBtn instanceof HTMLButtonElement) refreshLogBtn.disabled = prevDisabled;
-      }
+      });
     });
   }
 
@@ -856,18 +852,16 @@ export function renderDeveloperHubView(state) {
   const refreshMaintBtn = document.getElementById('btn-hub-refresh-maintenance');
   if (refreshMaintBtn) {
     refreshMaintBtn.addEventListener('click', async () => {
-      const prevDisabled = refreshMaintBtn instanceof HTMLButtonElement ? refreshMaintBtn.disabled : false;
-      if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = true;
-      try {
-        await refreshMaintenanceStatus();
-        window.showToast('Sidecar & dependency status refreshed');
-      } catch (err) {
-        window.showToast('Failed to refresh status: ' + (err && err.message ? err.message : String(err)), {
-          type: 'error',
-        });
-      } finally {
-        if (refreshMaintBtn instanceof HTMLButtonElement) refreshMaintBtn.disabled = prevDisabled;
-      }
+      await window.lmcpWithButtonLock(refreshMaintBtn, async () => {
+        try {
+          await refreshMaintenanceStatus();
+          window.showToast('Sidecar & dependency status refreshed');
+        } catch (err) {
+          window.showToast('Failed to refresh status: ' + (err && err.message ? err.message : String(err)), {
+            type: 'error',
+          });
+        }
+      });
     });
   }
 

@@ -71,7 +71,10 @@ describe('markdown-renderer', () => {
     assert.ok(html.includes('<ol><li>Step one</li><li>Step two</li></ol>'));
     assert.ok(html.includes('<blockquote><p>Quoted note with <strong>emphasis</strong>.</p></blockquote>'));
     assert.ok(html.includes('<hr />'));
-    assert.match(html, /<div class="table-wrap"><table aria-label="Data table">/);
+    assert.match(
+      html,
+      /<div class="table-wrap" tabindex="0" role="region" aria-label="Data table"><table aria-label="Data table">/
+    );
     assert.ok(html.includes('style="text-align:center"'));
     assert.ok(html.includes('A | B'));
     assert.ok(html.includes('class="md-code-block"'));

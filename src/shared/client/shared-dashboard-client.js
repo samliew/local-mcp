@@ -1326,33 +1326,29 @@
         await refreshSharedView();
       } else if (action === 'toggle-webhooks-enabled' && el instanceof HTMLInputElement) {
         const prev = !el.checked;
-        const prevDisabled = el.disabled;
-        el.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/shared/settings', { webhooks: { enabled: el.checked } });
-          window.showToast('Alert webhooks ' + (el.checked ? 'enabled' : 'disabled'));
-          await refreshSharedView();
-        } catch (err) {
-          el.checked = prev;
-          throw err;
-        } finally {
-          el.disabled = prevDisabled;
-        }
+        await window.lmcpWithButtonLock(el, async () => {
+          try {
+            await window.lmcpPostJson('/api/shared/settings', { webhooks: { enabled: el.checked } });
+            window.showToast('Alert webhooks ' + (el.checked ? 'enabled' : 'disabled'));
+            await refreshSharedView();
+          } catch (err) {
+            el.checked = prev;
+            throw err;
+          }
+        });
       } else if (action === 'toggle-webhook-event' && el instanceof HTMLInputElement) {
         const prev = !el.checked;
-        const prevDisabled = el.disabled;
         const events = Array.from(document.querySelectorAll('.webhook-event-cb:checked')).map((c) => c.value);
-        el.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/shared/settings', { webhooks: { events } });
-          window.showToast('Webhook alert events updated');
-          await refreshSharedView();
-        } catch (err) {
-          el.checked = prev;
-          throw err;
-        } finally {
-          el.disabled = prevDisabled;
-        }
+        await window.lmcpWithButtonLock(el, async () => {
+          try {
+            await window.lmcpPostJson('/api/shared/settings', { webhooks: { events } });
+            window.showToast('Webhook alert events updated');
+            await refreshSharedView();
+          } catch (err) {
+            el.checked = prev;
+            throw err;
+          }
+        });
       } else if (action === 'set-tunnel-provider' && el instanceof HTMLSelectElement) {
         const cfBox = document.getElementById('cf-named-box');
         if (el.value === 'cloudflare-named') {
@@ -1370,18 +1366,16 @@
         }
       } else if (el.id === 'set-startup' && el instanceof HTMLInputElement) {
         const next = el.checked;
-        const prevDisabled = el.disabled;
-        el.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/startup', { enabled: next });
-          window.showToast(next ? 'Windows startup autostart enabled' : 'Windows startup autostart disabled');
-          await refreshSharedView();
-        } catch (startupErr) {
-          el.checked = !next;
-          throw startupErr;
-        } finally {
-          el.disabled = prevDisabled;
-        }
+        await window.lmcpWithButtonLock(el, async () => {
+          try {
+            await window.lmcpPostJson('/api/startup', { enabled: next });
+            window.showToast(next ? 'Windows startup autostart enabled' : 'Windows startup autostart disabled');
+            await refreshSharedView();
+          } catch (startupErr) {
+            el.checked = !next;
+            throw startupErr;
+          }
+        });
       } else if (el.hasAttribute('data-shared-setting')) {
         const key = el.getAttribute('data-shared-setting') || '';
         if (!key) return;
@@ -1420,26 +1414,24 @@
         } else {
           return;
         }
-        const prevDisabled = el instanceof HTMLInputElement ? el.disabled : false;
-        if (el instanceof HTMLInputElement) el.disabled = true;
-        try {
-          await window.lmcpPostJson('/api/shared/settings', { [key]: value });
-          if (el instanceof HTMLInputElement && el.type !== 'checkbox') {
-            el.dataset.prevValue = String(value);
-            el.defaultValue = String(value);
+        await window.lmcpWithButtonLock(el, async () => {
+          try {
+            await window.lmcpPostJson('/api/shared/settings', { [key]: value });
+            if (el instanceof HTMLInputElement && el.type !== 'checkbox') {
+              el.dataset.prevValue = String(value);
+              el.defaultValue = String(value);
+            }
+            window.showToast('Shared setting saved');
+            await refreshSharedView();
+          } catch (settingErr) {
+            if (el instanceof HTMLInputElement && el.type === 'checkbox') {
+              el.checked = prevChecked;
+            } else if (el instanceof HTMLInputElement) {
+              el.value = prevVal;
+            }
+            throw settingErr;
           }
-          window.showToast('Shared setting saved');
-          await refreshSharedView();
-        } catch (settingErr) {
-          if (el instanceof HTMLInputElement && el.type === 'checkbox') {
-            el.checked = prevChecked;
-          } else if (el instanceof HTMLInputElement) {
-            el.value = prevVal;
-          }
-          throw settingErr;
-        } finally {
-          if (el instanceof HTMLInputElement) el.disabled = prevDisabled;
-        }
+        });
       } else if (el.id === 'inspect-backup-file' && el instanceof HTMLInputElement && el.files && el.files[0]) {
         const file = el.files[0];
         try {

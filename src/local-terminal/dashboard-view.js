@@ -968,26 +968,24 @@ export function renderTerminalDashboardView(state) {
         return;
       }
     }
-    const prevDisabled = Boolean(el.disabled);
-    el.disabled = true;
-    try {
-      await window.lmcpPostJson('/api/terminal/settings', { approvalRequired: !skipApproval });
-      const field = el.closest('.toggle-field');
-      if (field) {
-        field.classList.toggle('danger-state', skipApproval);
-        const titleEl = field.querySelector('.toggle-title');
-        if (titleEl) {
-          titleEl.textContent = skipApproval ? 'Skip Approval Prompts (ON — Auto-Run)' : 'Skip Approval Prompts';
+    await window.lmcpWithButtonLock(el, async () => {
+      try {
+        await window.lmcpPostJson('/api/terminal/settings', { approvalRequired: !skipApproval });
+        const field = el.closest('.toggle-field');
+        if (field) {
+          field.classList.toggle('danger-state', skipApproval);
+          const titleEl = field.querySelector('.toggle-title');
+          if (titleEl) {
+            titleEl.textContent = skipApproval ? 'Skip Approval Prompts (ON — Auto-Run)' : 'Skip Approval Prompts';
+          }
         }
+        window.showToast(skipApproval ? 'Terminal approval prompts disabled' : 'Terminal approval prompts enabled');
+        window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+      } catch (err) {
+        el.checked = !skipApproval;
+        window.showToast(err instanceof Error ? err.message : String(err), { type: 'error' });
       }
-      window.showToast(skipApproval ? 'Terminal approval prompts disabled' : 'Terminal approval prompts enabled');
-      window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
-    } catch (err) {
-      el.checked = !skipApproval;
-      window.showToast(err instanceof Error ? err.message : String(err), { type: 'error' });
-    } finally {
-      el.disabled = prevDisabled;
-    }
+    });
   });
   function fmtGb(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 GB';

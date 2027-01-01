@@ -455,24 +455,22 @@ function renderDownloadWidgetsScript(opts) {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean);
-          const prevDisabled = Boolean(el.disabled);
-          el.disabled = true;
-          try {
-            await window.lmcpPostJson('/api/download/settings', { allowedDownloadDirs: dirs });
-            el.dataset.prevValue = el.value;
-            el.defaultValue = el.value;
-            if (typeof window.showToast === 'function') {
-              window.showToast('Updated allowed download folders', { type: 'success' });
+          await window.lmcpWithButtonLock(el, async () => {
+            try {
+              await window.lmcpPostJson('/api/download/settings', { allowedDownloadDirs: dirs });
+              el.dataset.prevValue = el.value;
+              el.defaultValue = el.value;
+              if (typeof window.showToast === 'function') {
+                window.showToast('Updated allowed download folders', { type: 'success' });
+              }
+              window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+            } catch (err) {
+              el.value = prevVal;
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+              }
             }
-            window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
-          } catch (err) {
-            el.value = prevVal;
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            el.disabled = prevDisabled;
-          }
+          });
           return;
         }
         if (el instanceof HTMLInputElement && el.id === 'set-dl-min-free-mib') {
@@ -483,24 +481,22 @@ function renderDownloadWidgetsScript(opts) {
             el.value = prevVal;
             return;
           }
-          const prevDisabled = Boolean(el.disabled);
-          el.disabled = true;
-          try {
-            await window.lmcpPostJson('/api/download/settings', { minFreeDiskBytes: mib * 1024 * 1024 });
-            el.dataset.prevValue = String(mib);
-            el.defaultValue = String(mib);
-            if (typeof window.showToast === 'function') {
-              window.showToast('Updated minimum free disk floor', { type: 'success' });
+          await window.lmcpWithButtonLock(el, async () => {
+            try {
+              await window.lmcpPostJson('/api/download/settings', { minFreeDiskBytes: mib * 1024 * 1024 });
+              el.dataset.prevValue = String(mib);
+              el.defaultValue = String(mib);
+              if (typeof window.showToast === 'function') {
+                window.showToast('Updated minimum free disk floor', { type: 'success' });
+              }
+              window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+            } catch (err) {
+              el.value = prevVal;
+              if (typeof window.showToast === 'function') {
+                window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
+              }
             }
-            window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
-          } catch (err) {
-            el.value = prevVal;
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err instanceof Error ? err.message : String(err)), { type: 'error' });
-            }
-          } finally {
-            el.disabled = prevDisabled;
-          }
+          });
           return;
         }
         if (el instanceof HTMLInputElement && (PROTECTIVE_OFF_DANGER.has(el.id) || OPT_IN_ON_DANGER.has(el.id))) {

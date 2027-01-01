@@ -820,21 +820,19 @@ export function renderFolderDashboardView(state) {
             pill.className = allowRemoteMcp ? 'pill ok' : 'pill warn';
             pill.textContent = allowRemoteMcp ? 'Allowed' : 'Local-only';
           }
-          const prevDisabled = btn instanceof HTMLButtonElement ? btn.disabled : false;
-          if (btn instanceof HTMLButtonElement) btn.disabled = true;
-          try {
-            await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
-          } catch (err) {
-            btn.setAttribute('data-allow', prevAllow);
-            btn.setAttribute('aria-pressed', prevPressed);
-            if (pill && prevPillClass !== null && prevPillText !== null) {
-              pill.className = prevPillClass;
-              pill.textContent = prevPillText;
+          await window.lmcpWithButtonLock(btn, async () => {
+            try {
+              await window.lmcpPostJson('/api/folder/mounts/remote', { name, allowRemoteMcp });
+            } catch (err) {
+              btn.setAttribute('data-allow', prevAllow);
+              btn.setAttribute('aria-pressed', prevPressed);
+              if (pill && prevPillClass !== null && prevPillText !== null) {
+                pill.className = prevPillClass;
+                pill.textContent = prevPillText;
+              }
+              throw err;
             }
-            throw err;
-          } finally {
-            if (btn instanceof HTMLButtonElement) btn.disabled = prevDisabled;
-          }
+          });
           window.showToast(allowRemoteMcp ? 'Enabled Remote AI for ' + name : 'Set ' + name + ' to Local-only');
           await refreshView();
         } else if (action === 'suggest-presets') {

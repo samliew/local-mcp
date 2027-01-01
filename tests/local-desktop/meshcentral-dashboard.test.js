@@ -746,10 +746,13 @@ describe('MeshCentral Phase 4: MeshAgent installer, /api/desktop/remote/* routes
         allowDestructivePower: false,
       },
     });
-    assert.match(powerOffHtml, /id="set-mc-allow-power" type="checkbox" role="switch" data-no-autosave="true"\s*\/>/);
     assert.match(
       powerOffHtml,
-      /id="set-mc-allow-destructive-power" type="checkbox" role="switch" data-no-autosave="true"\s+disabled/
+      /type="checkbox" role="switch" id="set-mc-allow-power"[^>]*data-no-autosave="true"\s*\/>/
+    );
+    assert.match(
+      powerOffHtml,
+      /type="checkbox" role="switch" id="set-mc-allow-destructive-power"[^>]*data-no-autosave="true"[^>]*\bdisabled\b/
     );
     assert.match(powerOffHtml, /data-tool="remote_desktop_power"\s+disabled/);
     assert.match(powerOffHtml, /Enable Remote Power Actions \(Sleep\)\?/);

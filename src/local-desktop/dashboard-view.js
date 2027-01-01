@@ -338,31 +338,33 @@ function renderDesktopWidgetsScript(opts) {
               if (destField) destField.classList.toggle('danger-state', prevDestChecked);
             }
           };
-          const prevDisabled = el.disabled;
-          el.disabled = true;
           try {
-            await window.lmcpPostJson('/api/desktop/settings', { meshcentral: mcPatch });
-            if (typeof window.showToast === 'function') {
-              window.showToast(
-                isSleepToggle
-                  ? enabling
-                    ? 'Remote power actions (sleep) enabled'
-                    : 'Remote power actions disabled'
-                  : enabling
-                    ? 'Remote reboot / shutdown enabled'
-                    : 'Remote reboot / shutdown disabled',
-                { type: 'success' }
-              );
-            }
-            window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
-          } catch (err) {
-            rollbackPowerToggles();
-            if (typeof window.showToast === 'function') {
-              window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
-            }
+            await window.lmcpWithButtonLock(el, async () => {
+              try {
+                await window.lmcpPostJson('/api/desktop/settings', { meshcentral: mcPatch });
+                if (typeof window.showToast === 'function') {
+                  window.showToast(
+                    isSleepToggle
+                      ? enabling
+                        ? 'Remote power actions (sleep) enabled'
+                        : 'Remote power actions disabled'
+                      : enabling
+                        ? 'Remote reboot / shutdown enabled'
+                        : 'Remote reboot / shutdown disabled',
+                    { type: 'success' }
+                  );
+                }
+                window.dispatchEvent(new CustomEvent('lmcp:request-refresh'));
+              } catch (err) {
+                rollbackPowerToggles();
+                if (typeof window.showToast === 'function') {
+                  window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+                }
+              }
+            });
           } finally {
             const sleepEl = document.getElementById('set-mc-allow-power');
-            el.disabled = prevDisabled || (!isSleepToggle && sleepEl instanceof HTMLInputElement && !sleepEl.checked);
+            if (!isSleepToggle && sleepEl instanceof HTMLInputElement && !sleepEl.checked) el.disabled = true;
           }
         }
       });
