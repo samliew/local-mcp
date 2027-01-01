@@ -458,6 +458,7 @@ export function createDashboardController(orch) {
         blockAltF4: orch.desktopService.blockAltF4,
         maxInputActionsPerMinute: orch.desktopService.maxInputActionsPerMinute,
         coDrivePauseOnHuman: orch.desktopService.coDrivePauseOnHuman,
+        allowWaylandInput: orch.desktopService.allowWaylandInput,
         coDriveResumeIdleSecs: orch.desktopService.coDriveResumeIdleSecs,
         coDriveMaxPauseSecs: orch.desktopService.coDriveMaxPauseSecs,
         inputBackend: orch.desktopService.inputAdapter.backendName,
@@ -539,6 +540,10 @@ export function createDashboardController(orch) {
           typeof patch.coDrivePauseOnHuman === 'boolean'
             ? patch.coDrivePauseOnHuman
             : orch.desktopService.coDrivePauseOnHuman,
+        allowWaylandInput:
+          typeof patch.allowWaylandInput === 'boolean'
+            ? patch.allowWaylandInput
+            : orch.desktopService.allowWaylandInput,
         coDriveResumeIdleSecs:
           typeof patch.coDriveResumeIdleSecs === 'number' && Number.isFinite(patch.coDriveResumeIdleSecs)
             ? Math.min(60, Math.max(3, Math.round(patch.coDriveResumeIdleSecs)))
@@ -579,6 +584,7 @@ export function createDashboardController(orch) {
       orch.desktopService.blockAltF4 = persistedDesktop.blockAltF4;
       orch.desktopService.maxInputActionsPerMinute = persistedDesktop.maxInputActionsPerMinute;
       orch.desktopService.coDrivePauseOnHuman = persistedDesktop.coDrivePauseOnHuman;
+      orch.desktopService.allowWaylandInput = Boolean(persistedDesktop.allowWaylandInput);
       orch.desktopService.coDriveResumeIdleSecs = persistedDesktop.coDriveResumeIdleSecs;
       orch.desktopService.coDriveMaxPauseSecs = persistedDesktop.coDriveMaxPauseSecs;
       orch.desktopService.maxImageWidth = persistedDesktop.maxImageWidth;

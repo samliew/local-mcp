@@ -231,6 +231,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string[]} disabledTools
  * @property {TaskAgentSettings} taskAgent
  * @property {MeshCentralSettings} meshcentral
+ * @property {boolean} [allowWaylandInput]
  */
 
 /**
@@ -902,6 +903,7 @@ export const DEFAULT_USER_SETTINGS = {
       coDrivePauseOnHuman: true,
       coDriveResumeIdleSecs: 15,
       coDriveMaxPauseSecs: 60,
+      allowWaylandInput: false,
       maxImageWidth: 1280,
       imageQuality: 80,
       disabledTools: [],
@@ -2804,6 +2806,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof dp.blockAltF4 === 'boolean') next.services.desktop.blockAltF4 = dp.blockAltF4;
       if (typeof dp.coDrivePauseOnHuman === 'boolean') {
         next.services.desktop.coDrivePauseOnHuman = dp.coDrivePauseOnHuman;
+      }
+      if (typeof dp.allowWaylandInput === 'boolean') {
+        next.services.desktop.allowWaylandInput = dp.allowWaylandInput;
       }
       if (typeof dp.coDriveResumeIdleSecs === 'number' && Number.isFinite(dp.coDriveResumeIdleSecs)) {
         next.services.desktop.coDriveResumeIdleSecs = Math.min(60, Math.max(3, Math.round(dp.coDriveResumeIdleSecs)));

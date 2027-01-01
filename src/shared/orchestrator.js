@@ -1315,6 +1315,7 @@ export class LocalBrowserMcpOrchestrator {
         this.desktopService.blockAltF4 = updated.services.desktop.blockAltF4;
         this.desktopService.maxInputActionsPerMinute = updated.services.desktop.maxInputActionsPerMinute;
         this.desktopService.coDrivePauseOnHuman = updated.services.desktop.coDrivePauseOnHuman;
+        this.desktopService.allowWaylandInput = Boolean(updated.services.desktop.allowWaylandInput);
         this.desktopService.coDriveResumeIdleSecs = updated.services.desktop.coDriveResumeIdleSecs;
         this.desktopService.coDriveMaxPauseSecs = updated.services.desktop.coDriveMaxPauseSecs;
         this.desktopService.syncInputSafetySettings();

@@ -2,6 +2,7 @@
 import { sleepAbortable } from '../shared/mcp-service-base.js';
 import { createDarwinInputBackend } from './input-darwin.js';
 import { createWin32InputBackend } from './input-win32.js';
+import { createWaylandInputBackend } from './input-wayland.js';
 import { createX11InputBackend } from './input-x11.js';
 
 export const TAKEOVER_DEADBAND_PX = 24;
@@ -302,6 +303,9 @@ export class DesktopInputAdapter {
    *   takeoverDeadbandPx?: number,
    *   dragStepDelayMs?: number,
    *   pasteSettleMs?: number,
+   *   allowWaylandInput?: boolean,
+   *   preferWaylandInput?: boolean,
+   *   env?: NodeJS.ProcessEnv,
    *   clipboard?: { readText: () => Promise<string>, writeText: (text: string) => Promise<void> } | null,
    *   getActiveWindow?: (() => Promise<{ processName?: string, title?: string } | null>) | null,
    * }} [options]
@@ -322,7 +326,11 @@ export class DesktopInputAdapter {
     } else if (this._platform === 'darwin') {
       this._backend = createDarwinInputBackend();
     } else {
-      this._backend = createX11InputBackend();
+      const env = options.env ?? process.env;
+      const isWaylandSession = Boolean(env.WAYLAND_DISPLAY) && (!env.DISPLAY || options.preferWaylandInput === true);
+      this._backend = isWaylandSession
+        ? createWaylandInputBackend({ allowWaylandInput: options.allowWaylandInput === true, env })
+        : createX11InputBackend();
     }
 
     /** @type {Promise<void>} */

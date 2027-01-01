@@ -1,4 +1,8 @@
 // @ts-check
+import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
+import os from 'node:os';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -1930,4 +1934,63 @@ export function createDesktopTools(providers = {}) {
       },
     },
   ];
+}
+
+/**
+ * Captures a screenshot on Linux Wayland via `grim` (wlroots) or `spectacle -b -n -o` (KDE Plasma),
+ * writing to a unique `0600` temp file under `/dev/shm` when writable (falling back to `os.tmpdir()`),
+ * reading into memory, and unlinking in `finally`.
+ *
+ * @param {{
+ *   execFn?: (file: string, args: string[], opts: Record<string, unknown>) => Promise<{ stdout: string }>,
+ *   shmDir?: string,
+ *   tmpDir?: string,
+ *   fsModule?: typeof fs,
+ * }} [opts]
+ * @returns {Promise<{ buffer: Buffer, tool: 'grim' | 'spectacle', tempDirUsed: string }>}
+ */
+export async function captureWaylandScreenshot(opts = {}) {
+  const fsMod = opts.fsModule ?? fs;
+  const shmDir = opts.shmDir ?? '/dev/shm';
+  const fallbackDir = opts.tmpDir ?? os.tmpdir();
+  const execFn =
+    opts.execFn ??
+    ((file, args, execOpts) =>
+      execFileAsync(file, args, { ...execOpts, encoding: 'utf8' }).then((r) => ({
+        stdout: String(r.stdout ?? ''),
+      })));
+
+  /** @type {string} */
+  let tempDirUsed;
+  try {
+    fsMod.accessSync(shmDir, fsMod.constants.W_OK);
+    tempDirUsed = shmDir;
+  } catch {
+    tempDirUsed = fallbackDir;
+  }
+
+  const tmpPath = path.join(tempDirUsed, `lmcp-wayland-${process.pid}-${crypto.randomBytes(6).toString('hex')}.png`);
+  try {
+    // Pre-create with strict 0600 permissions before invoking external capture tool
+    fsMod.writeFileSync(tmpPath, Buffer.alloc(0), { mode: 0o600 });
+    try {
+      await execFn('grim', [tmpPath], { shell: false, timeout: 8_000, env: buildMinimalSubprocessEnv() });
+      const buffer = fsMod.readFileSync(tmpPath);
+      return { buffer, tool: 'grim', tempDirUsed };
+    } catch {
+      await execFn('spectacle', ['-b', '-n', '-o', tmpPath], {
+        shell: false,
+        timeout: 8_000,
+        env: buildMinimalSubprocessEnv(),
+      });
+      const buffer = fsMod.readFileSync(tmpPath);
+      return { buffer, tool: 'spectacle', tempDirUsed };
+    }
+  } finally {
+    try {
+      if (fsMod.existsSync(tmpPath)) fsMod.unlinkSync(tmpPath);
+    } catch {
+      // Best-effort cleanup
+    }
+  }
 }

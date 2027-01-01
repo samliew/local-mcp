@@ -1,4 +1,6 @@
 // @ts-check
+import { createTempDir } from '../helpers/test-utils.js';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { describe, it, test } from 'node:test';
@@ -6,6 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import sharp from 'sharp';
 import { resolveDisplayTarget } from '../../src/local-desktop/capture-helpers.js';
+import { captureWaylandScreenshot } from '../../src/local-desktop/tools.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import {
   buildCaptureOverlaySvg,
@@ -1239,4 +1242,26 @@ test('Phase 3: resolveDisplayTarget resolves primary, cursor, internal, external
   assert.equal(resolveDisplayTarget(displays, 'dell')?.displayIndex, 1);
   assert.equal(resolveDisplayTarget(displays, undefined, null, { displayIndex: 1 })?.displayId, 'disp-1');
   assert.equal(resolveDisplayTarget([], 'primary'), null);
+});
+
+test('Phase 4: captureWaylandScreenshot uses grim/spectacle with 0600 temp file and unlinks in finally', async () => {
+  const dir = await createTempDir('lmcp-wayland-cap-');
+  let capturedPath = '';
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const res = await captureWaylandScreenshot({
+    shmDir: dir,
+    tmpDir: dir,
+    execFn: async (file, args) => {
+      if (file === 'grim') {
+        capturedPath = args[0];
+        await fs.promises.writeFile(capturedPath, pngMagic);
+        return { stdout: '' };
+      }
+      throw new Error('unexpected tool');
+    },
+  });
+  assert.equal(res.tool, 'grim');
+  assert.equal(res.tempDirUsed, dir);
+  assert.deepEqual(res.buffer, pngMagic);
+  assert.equal(fs.existsSync(capturedPath), false, 'temp screenshot file must be unlinked in finally');
 });

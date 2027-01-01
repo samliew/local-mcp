@@ -478,6 +478,7 @@ function renderDesktopWidgetsScript(opts) {
  *   coDrivePauseOnHuman?: boolean,
  *   coDriveResumeIdleSecs?: number,
  *   coDriveMaxPauseSecs?: number,
+ *   allowWaylandInput?: boolean,
  *   allowElevated?: boolean,
  *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
  *   isSameMachine?: boolean,
@@ -923,6 +924,13 @@ export function renderDesktopDashboardView(state) {
                     ${renderSwitchHtml({ id: 'set-desk-codrive-pause', attrs: `data-autosave-key="coDrivePauseOnHuman" ${state.coDrivePauseOnHuman !== false ? 'checked' : ''}` })}
                   </label>
                   <div class="field-desc">Pauses automation (Amber HUD) on physical pointer movement and resumes after idle instead of hard-aborting.</div>
+                </div>
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-allow-wayland">
+                    <span class="toggle-title">Allow Linux Wayland Input (Opt-In)</span>
+                    ${renderSwitchHtml({ id: 'set-desk-allow-wayland', attrs: `data-autosave-key="allowWaylandInput" ${state.allowWaylandInput === true ? 'checked' : ''}` })}
+                  </label>
+                  <div class="field-desc">Enable ydotool / wtype input injection on Linux Wayland sessions (requires /dev/uinput and ydotoold).</div>
                 </div>
               </div>
             </div>

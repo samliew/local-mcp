@@ -41,6 +41,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   coDrivePauseOnHuman?: boolean,
    *   coDriveResumeIdleSecs?: number,
    *   coDriveMaxPauseSecs?: number,
+   *   allowWaylandInput?: boolean,
    *   hudController?: DesktopHudController | null,
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   inputAdapter?: DesktopInputAdapter | null,
@@ -106,11 +107,13 @@ export class LocalDesktopService extends McpServiceBase {
     this.coDrivePauseOnHuman = options.coDrivePauseOnHuman ?? true;
     this.coDriveResumeIdleSecs = options.coDriveResumeIdleSecs ?? 15;
     this.coDriveMaxPauseSecs = options.coDriveMaxPauseSecs ?? 60;
+    this.allowWaylandInput = options.allowWaylandInput ?? false;
     this._elevatedHelper = options.elevatedHelper ?? null;
     this.inputAdapter =
       options.inputAdapter ??
       new DesktopInputAdapter({
         elevatedHelper: this._elevatedHelper,
+        allowWaylandInput: this.allowWaylandInput,
       });
     this.hudController =
       options.hudController ??

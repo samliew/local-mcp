@@ -1,4 +1,5 @@
 // @ts-check
+import { createWaylandInputBackend } from '../../src/local-desktop/input-wayland.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
@@ -1048,5 +1049,79 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     assert.equal(macRes.methodUsed, 'paste');
     assert.ok(ops.includes('key:cmd:down'));
     assert.ok(ops.includes('clip:mac-prev'));
+  });
+
+  it('supports opt-in Linux Wayland input backend (ydotool, wtype fallback, and fail-closed diagnostics)', async () => {
+    // 1. Fail closed when allowWaylandInput is false
+    const denied = createWaylandInputBackend({ allowWaylandInput: false });
+    await assert.rejects(() => denied.mouseMove(10, 20), /UNAVAILABLE.*allowWaylandInput/i);
+
+    // 2. Fail closed when /dev/uinput is unreadable for ydotool
+    const noUinput = createWaylandInputBackend({
+      allowWaylandInput: true,
+      whichFn: async (bin) => bin === 'ydotool',
+      isReadableFn: () => false,
+    });
+    await assert.rejects(() => noUinput.mouseMove(10, 20), /UNAVAILABLE.*uinput.*doctor --json/i);
+
+    // 3. Fail closed when ydotoold socket is missing
+    const noSock = createWaylandInputBackend({
+      allowWaylandInput: true,
+      whichFn: async (bin) => bin === 'ydotool',
+      isReadableFn: () => true,
+      existsFn: () => false,
+      env: {},
+    });
+    await assert.rejects(() => noSock.mouseMove(10, 20), /UNAVAILABLE.*ydotoold socket/i);
+
+    // 4. Happy-path ydotool pointer + keyboard dispatch
+    /** @type {Array<{ file: string, args: string[] }>} */
+    const yCalls = [];
+    const ydo = createWaylandInputBackend({
+      allowWaylandInput: true,
+      env: { YDOTOOL_SOCKET: '/tmp/.ydotool_socket' },
+      whichFn: async (bin) => bin === 'ydotool',
+      isReadableFn: () => true,
+      existsFn: (p) => p === '/tmp/.ydotool_socket',
+      execFn: async (file, args) => {
+        yCalls.push({ file, args });
+        return { stdout: '' };
+      },
+    });
+    await ydo.mouseMove(300, 400);
+    await ydo.mouseButton('left', 'down');
+    await ydo.mouseScroll(-3);
+    await ydo.keyboardKey('enter', 'down');
+    await ydo.keyboardType('hi');
+    assert.deepEqual(yCalls[0], { file: 'ydotool', args: ['mousemove', '--absolute', '-x', '300', '-y', '400'] });
+    assert.deepEqual(yCalls[1], { file: 'ydotool', args: ['click', '0x40'] });
+    assert.deepEqual(yCalls[2], { file: 'ydotool', args: ['mousemove', '-w', '-x', '0', '-y', '-3'] });
+    assert.deepEqual(yCalls[3], { file: 'ydotool', args: ['key', '28:1'] });
+    assert.deepEqual(yCalls[4], { file: 'ydotool', args: ['type', '--', 'hi'] });
+
+    // 5. wtype keyboard-only fallback rejects pointer calls cleanly
+    /** @type {Array<{ file: string, args: string[] }>} */
+    const wCalls = [];
+    const wt = createWaylandInputBackend({
+      allowWaylandInput: true,
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      whichFn: async (bin) => bin === 'wtype',
+      execFn: async (file, args) => {
+        wCalls.push({ file, args });
+        return { stdout: '' };
+      },
+    });
+    await assert.rejects(() => wt.mouseMove(10, 10), /UNAVAILABLE.*Pointer injection requires ydotool/i);
+    await wt.keyboardType('hello wayland');
+    assert.deepEqual(wCalls[0], { file: 'wtype', args: ['--', 'hello wayland'] });
+
+    // 6. DesktopInputAdapter selects linux-wayland when WAYLAND_DISPLAY is set and DISPLAY is unset
+    const adapter = new DesktopInputAdapter({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0' },
+      allowWaylandInput: false,
+    });
+    const pos = await adapter.getCursorPosition();
+    assert.equal(pos.backend, 'linux-wayland');
   });
 });

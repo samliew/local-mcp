@@ -336,6 +336,7 @@ export async function loadServiceInternal(orch, serviceId) {
         blockAltF4: s.services.desktop.blockAltF4,
         maxInputActionsPerMinute: s.services.desktop.maxInputActionsPerMinute,
         coDrivePauseOnHuman: s.services.desktop.coDrivePauseOnHuman,
+        allowWaylandInput: Boolean(s.services.desktop.allowWaylandInput),
         coDriveResumeIdleSecs: s.services.desktop.coDriveResumeIdleSecs,
         coDriveMaxPauseSecs: s.services.desktop.coDriveMaxPauseSecs,
         elevatedHelper: orch.elevatedHelper,
