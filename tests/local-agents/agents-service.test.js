@@ -114,6 +114,8 @@ describe('Phase 4.1: Local Agents service', () => {
 
     /** @type {Array<Record<string, unknown>>} */
     const persisted = [];
+    /** @type {Array<Record<string, unknown>>} */
+    const approvalRequests = [];
     const activeSecret = 'SUPER_SECRET_KEYRING_TOKEN_VALUE_1234567890';
     const svc = new LocalAgentsService({
       enabled: true,
@@ -129,7 +131,10 @@ describe('Phase 4.1: Local Agents service', () => {
         getAllSecrets: () => [activeSecret],
       }),
       approvalQueue: /** @type {any} */ ({
-        requestApproval: async () => ({ approved: true, reason: '' }),
+        requestApproval: async (req) => {
+          approvalRequests.push(req);
+          return { approved: true, reason: '' };
+        },
       }),
     });
 
@@ -209,6 +214,31 @@ describe('Phase 4.1: Local Agents service', () => {
     assert.equal(failWait.status, 'failed');
     assert.equal(failWait.exit_code, 2);
 
+    // 6b. Missing mount and worktree_id is rejected (CODE-02).
+    await assert.rejects(
+      () => svc.callTool('agent_run', { profile: 'ro', prompt: 'orphan run' }, { scopes: ['agents:write'] }),
+      /Either mount or worktree_id is required/i
+    );
+
+    // 6c. Approval prompt includes redacted prompt_preview (CODE-04).
+    const firstApprovalSummary = String(approvalRequests[0]?.argsSummary || '');
+    assert.match(firstApprovalSummary, /prompt_preview/);
+    assert.equal(firstApprovalSummary.includes(activeSecret), false);
+
+    // 6d. agent_cancel tool cancels a single active run (TEST-01).
+    const singleSlow = /** @type {any} */ (
+      await svc.callTool(
+        'agent_run',
+        { profile: 'ro', prompt: 'SLEEP_LONG', mount: 'repo' },
+        { scopes: ['agents:write'] }
+      )
+    );
+    const singleCancel = /** @type {any} */ (
+      await svc.callTool('agent_cancel', { run_id: singleSlow.run_id }, { scopes: ['agents:write'] })
+    );
+    assert.equal(singleCancel.ok, true);
+    assert.equal(singleCancel.status, 'cancelled');
+
     // 7. cancelAllRuns terminates active subprocesses immediately.
     const slowRun = /** @type {any} */ (
       await svc.callTool(
@@ -231,7 +261,7 @@ describe('Phase 4.1: Local Agents service', () => {
       services: [{ id: 'agents', name: 'Local Agents', enabled: true, running: true, dashboardPath: '/agents' }],
       paused: false,
       globalReadOnly: false,
-      version: '3.4.0',
+      version: '4.0.0',
     });
     assert.match(html, /sec-agents-overview/);
     assert.match(html, /Local Agents/);

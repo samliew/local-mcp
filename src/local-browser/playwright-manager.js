@@ -1,7 +1,7 @@
 // @ts-check
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { access, mkdir, readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import dns from 'node:dns/promises';
@@ -375,7 +375,39 @@ export function validateCdpEndpoint(rawUrl, options = {}) {
  * @param {unknown} rawUrl
  * @returns {string}
  */
-export function validateHeadlessCdpEndpoint(rawUrl) {
+/**
+ * Resolves the nearest existing ancestor of `targetPath` via `realpathSync`
+ * so symlink escapes are caught even before a socket file is created.
+ *
+ * @param {string} targetPath
+ * @returns {string}
+ */
+function resolveRealPathOrAncestor(targetPath) {
+  const abs = path.resolve(targetPath);
+  const parts = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = realpathSync(cur);
+      return parts.length > 0 ? path.join(real, ...parts.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      parts.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/**
+ * Strictly validates an opt-in external headless CDP endpoint as loopback-only
+ * (`127.0.0.1`, `localhost`, `::1`, `[::1]`, or a local Unix domain socket inside an allowed temp/CDP directory).
+ *
+ * @param {unknown} rawUrl
+ * @param {{ allowedUnixDirs?: string[] }} [options]
+ * @returns {string}
+ */
+export function validateHeadlessCdpEndpoint(rawUrl, options = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     throw new Error('headlessCdpEndpoint must be a non-empty loopback URL or Unix socket path.');
   }
@@ -387,6 +419,34 @@ export function validateHeadlessCdpEndpoint(rawUrl) {
     const sockPath = trimmed.replace(/^(?:ws\+)?unix:\/\//i, '');
     if (!sockPath.startsWith('/') || sockPath.includes('..')) {
       throw new Error('Invalid headlessCdpEndpoint Unix socket path.');
+    }
+    const allowedBases = [
+      resolveRealPathOrAncestor(os.tmpdir()),
+      resolveRealPathOrAncestor('/tmp'),
+      ...(Array.isArray(options.allowedUnixDirs)
+        ? options.allowedUnixDirs.map((d) => resolveRealPathOrAncestor(d))
+        : []),
+    ];
+    const resolvedSock = resolveRealPathOrAncestor(sockPath);
+    const withinAllowed = allowedBases.some(
+      (base) => resolvedSock === base || resolvedSock.startsWith(base + path.sep)
+    );
+    if (!withinAllowed) {
+      throw new Error(
+        `Invalid headlessCdpEndpoint Unix socket path "${sockPath}": must reside within an allowed temp/CDP directory.`
+      );
+    }
+    try {
+      const st = lstatSync(resolvedSock);
+      if (!st.isSocket()) {
+        throw new Error(
+          `Invalid headlessCdpEndpoint Unix socket path "${sockPath}": target exists and is not a socket.`
+        );
+      }
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') {
+        throw err;
+      }
     }
     return trimmed;
   }
@@ -985,6 +1045,20 @@ export class PlaywrightManager extends EventEmitter {
     /** @type {string | null} */
     let createdTargetId = null;
 
+    if (opts.url) {
+      let parsedTarget;
+      try {
+        parsedTarget = new URL(opts.url);
+      } catch {
+        throw new Error(`Invalid headless CDP target URL: "${opts.url}".`);
+      }
+      if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+        throw new Error(
+          `Headless CDP target URL scheme "${parsedTarget.protocol}" is blocked. Only http: and https: are allowed.`
+        );
+      }
+    }
+
     if (!wsUrl || !wsUrl.includes('/devtools/page/')) {
       const targetUrl = opts.url ? encodeURIComponent(opts.url) : 'about:blank';
       const newRes = await fetch(`${httpBase}/json/new?${targetUrl}`, {
@@ -1008,8 +1082,19 @@ export class PlaywrightManager extends EventEmitter {
     let nextId = 1;
     /** @type {Map<number, { resolve: (v: Record<string, unknown>) => void, reject: (e: Error) => void }>} */
     const pending = new Map();
+    /** @param {Error} err */
+    const failAllPending = (err) => {
+      for (const [id, waiter] of pending.entries()) {
+        pending.delete(id);
+        waiter.reject(err);
+      }
+    };
     const sendCmd = (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params = {}) =>
       new Promise((resolve, reject) => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          reject(new Error(`Headless CDP WebSocket is not open (state=${ws.readyState}) while sending ${method}.`));
+          return;
+        }
         const id = nextId++;
         const timer = setTimeout(() => {
           pending.delete(id);
@@ -1025,7 +1110,13 @@ export class PlaywrightManager extends EventEmitter {
             reject(err);
           },
         });
-        ws.send(JSON.stringify({ id, method, params }));
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (err) {
+          const waiter = pending.get(id);
+          pending.delete(id);
+          waiter?.reject(err instanceof Error ? err : new Error(String(err)));
+        }
       });
 
     try {
@@ -1039,6 +1130,12 @@ export class PlaywrightManager extends EventEmitter {
           clearTimeout(t);
           reject(new Error('Headless CDP WebSocket connection failed.'));
         });
+      });
+      ws.addEventListener('close', () => {
+        failAllPending(new Error('Headless CDP WebSocket closed before command completed.'));
+      });
+      ws.addEventListener('error', () => {
+        failAllPending(new Error('Headless CDP WebSocket errored before command completed.'));
       });
       ws.addEventListener('message', (ev) => {
         try {

@@ -1,5 +1,7 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -304,6 +306,178 @@ server.listen(port, '127.0.0.1');
     assert.throws(() => validateHeadlessCdpEndpoint('ws://evil.example.com:9222'), /blocked|loopback/i);
     assert.throws(() => validateHeadlessCdpEndpoint('http://192.168.1.50:9222'), /blocked|loopback/i);
     assert.throws(() => validateHeadlessCdpEndpoint('unix:///tmp/../etc/passwd'), /Unix socket/i);
+    assert.throws(() => validateHeadlessCdpEndpoint('unix:///var/run/docker.sock'), /allowed temp\/CDP directory/i);
     assert.throws(() => validateHeadlessCdpEndpoint('ws://user:pass@127.0.0.1:9222'), /credentials/i);
+  });
+
+  it('executeHeadlessCdpExtract extracts DOM over loopback CDP, enforces scheme/debugger URL guards, and fails fast on WS close', async (t) => {
+    /** @param {string} str */
+    const encodeWsTextFrame = (str) => {
+      const payload = Buffer.from(str, 'utf8');
+      if (payload.length < 126) {
+        return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+      }
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x81;
+      hdr[1] = 126;
+      hdr.writeUInt16BE(payload.length, 2);
+      return Buffer.concat([hdr, payload]);
+    };
+
+    /** @param {Buffer} buf */
+    const decodeWsClientFrame = (buf) => {
+      if (buf.length < 6) return null;
+      if ((buf[0] & 0x0f) === 0x08) return '__CLOSE__';
+      if ((buf[0] & 0x0f) !== 0x01) return null;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let offset = 2;
+      if (len === 126) {
+        if (buf.length < 8) return null;
+        len = buf.readUInt16BE(2);
+        offset = 4;
+      }
+      const mask = masked ? buf.subarray(offset, offset + 4) : null;
+      if (masked) offset += 4;
+      if (buf.length < offset + len) return null;
+      const data = Buffer.alloc(len);
+      for (let i = 0; i < len; i++) {
+        data[i] = masked && mask ? buf[offset + i] ^ mask[i % 4] : buf[offset + i];
+      }
+      return data.toString('utf8');
+    };
+
+    let mode = 'ok';
+    const closedTargets = [];
+    /** @type {Set<import('node:stream').Duplex>} */
+    const upgradedSockets = new Set();
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/json/new')) {
+        if (mode === 'http500') {
+          res.writeHead(500);
+          res.end('fail');
+          return;
+        }
+        const addr = /** @type {import('node:net').AddressInfo} */ (server.address());
+        const wsUrl =
+          mode === 'remoteWs'
+            ? 'ws://evil.example.com:9222/devtools/page/1'
+            : `ws://127.0.0.1:${addr.port}/devtools/page/t1`;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 't1', webSocketDebuggerUrl: wsUrl }));
+        return;
+      }
+      if (req.url?.startsWith('/json/close/')) {
+        closedTargets.push(req.url);
+        res.writeHead(200);
+        res.end('Target is closing');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    server.on('upgrade', (req, socket) => {
+      upgradedSockets.add(socket);
+      socket.on('close', () => upgradedSockets.delete(socket));
+      const key = req.headers['sec-websocket-key'];
+      const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`
+      );
+      socket.on('data', (chunk) => {
+        const text = decodeWsClientFrame(chunk);
+        if (!text) return;
+        if (text === '__CLOSE__') {
+          socket.destroy();
+          return;
+        }
+        let msg;
+        try {
+          msg = JSON.parse(text);
+        } catch {
+          return;
+        }
+        if (mode === 'closeOnEval' && msg.method === 'Runtime.evaluate') {
+          socket.destroy();
+          return;
+        }
+        if (mode === 'evalException' && msg.method === 'Runtime.evaluate') {
+          socket.write(
+            encodeWsTextFrame(
+              JSON.stringify({ id: msg.id, result: { exceptionDetails: { text: 'Uncaught ReferenceError' } } })
+            )
+          );
+          return;
+        }
+        if (msg.method === 'Runtime.evaluate') {
+          socket.write(encodeWsTextFrame('not-json-frame'));
+          socket.write(
+            encodeWsTextFrame(
+              JSON.stringify({ id: msg.id, result: { result: { value: JSON.stringify({ title: 'Hello CDP' }) } } })
+            )
+          );
+          return;
+        }
+        socket.write(encodeWsTextFrame(JSON.stringify({ id: msg.id, result: {} })));
+      });
+    });
+
+    const port = await getFreePort();
+    await new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(undefined)));
+    t.after(() => {
+      for (const s of upgradedSockets) s.destroy();
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(() => resolve(undefined)));
+    });
+
+    const mgr = new PlaywrightManager({
+      headlessCdpEndpoint: `http://127.0.0.1:${port}`,
+    });
+
+    // 1. Happy path
+    const extracted = await mgr.executeHeadlessCdpExtract({
+      url: 'https://example.com',
+      expression: 'JSON.stringify({ title: "Hello CDP" })',
+      timeoutMs: 5000,
+    });
+    assert.equal(extracted, '{"title":"Hello CDP"}');
+    assert.ok(closedTargets.includes('/json/close/t1'));
+
+    // 2. Non-http(s) scheme rejected before contacting CDP (CODE-01)
+    await assert.rejects(
+      () => mgr.executeHeadlessCdpExtract({ url: 'file:///etc/passwd', expression: '1' }),
+      /scheme "file:" is blocked/i
+    );
+
+    // 3. Non-loopback webSocketDebuggerUrl rejected
+    mode = 'remoteWs';
+    await assert.rejects(
+      () => mgr.executeHeadlessCdpExtract({ url: 'https://example.com', expression: '1', timeoutMs: 3000 }),
+      /blocked|loopback/i
+    );
+
+    // 4. HTTP 500 on /json/new
+    mode = 'http500';
+    await assert.rejects(
+      () => mgr.executeHeadlessCdpExtract({ url: 'https://example.com', expression: '1', timeoutMs: 3000 }),
+      /HTTP 500/
+    );
+
+    // 5. Runtime.evaluate exception
+    mode = 'evalException';
+    await assert.rejects(
+      () => mgr.executeHeadlessCdpExtract({ url: 'https://example.com', expression: 'bad()', timeoutMs: 3000 }),
+      /ReferenceError/
+    );
+
+    // 6. WebSocket close fails fast instead of hanging until timeout (CODE-09)
+    mode = 'closeOnEval';
+    const start = Date.now();
+    await assert.rejects(
+      () => mgr.executeHeadlessCdpExtract({ url: 'https://example.com', expression: '1', timeoutMs: 10_000 }),
+      /closed before command completed/i
+    );
+    assert.ok(Date.now() - start < 3000, 'expected fail-fast rejection on WebSocket close');
   });
 });

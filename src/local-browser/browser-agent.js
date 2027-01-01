@@ -2893,7 +2893,38 @@ export class BrowserTaskAgent {
       maxTextChars,
     } = opts;
 
-    if (url && engine !== 'cdp-headless') {
+    if (url && engine === 'cdp-headless') {
+      const cdpNavPayload = JSON.stringify({
+        jsonrpc: '2.0',
+        id: this._nextId(),
+        method: 'tools/call',
+        params: { name: 'browser_navigate', arguments: { url } },
+      });
+      const cdpPolicy = this._getEffectivePolicy();
+      const cdpDecision = await evaluateToolCallPolicyAsync(cdpNavPayload, cdpPolicy, this._dnsLookupFn);
+      if (cdpDecision.action === 'block') {
+        this._auditLog.record(
+          {
+            clientIp: ctx.clientIp,
+            httpMethod: 'POST',
+            transport: 'agent',
+            path: '/mcp',
+            rpcMethod: 'tools/call',
+            toolName: 'browser_extract',
+            argsSummary: redactSecretsInText(url, {}, ctx.activeToken).slice(0, 220),
+            statusCode: 403,
+            durationMs: 0,
+            outcome: 'policy_blocked',
+            note: cdpDecision.reason ?? 'Blocked by proxy security policy',
+          },
+          ctx.activeToken
+        );
+        return {
+          isError: true,
+          content: [{ type: 'text', text: cdpDecision.reason || 'URL blocked by browser security policy.' }],
+        };
+      }
+    } else if (url) {
       const navRes = await this._executeGuardedTool({
         toolName: 'browser_navigate',
         rawArgs: { url },
