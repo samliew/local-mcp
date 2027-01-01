@@ -4,6 +4,8 @@ import { open, stat } from 'node:fs/promises';
 import path from 'node:path';
 const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 import { z } from 'zod';
+import { createTwoFilesPatch } from 'diff';
+import { requireApprovalAndRevalidate } from '../shared/approval-guard.js';
 import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { createPanelHtmlLoader, McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
@@ -29,8 +31,10 @@ import { TOOL_OUTPUT_SCHEMAS } from './tools/output-schemas.js';
 import { createPresetAndShellTools } from './tools/preset-shell-tools.js';
 import { createSemanticSearchTools } from './tools/search-tools.js';
 import { createArchiveTools } from './tools/archive-tools.js';
-import { createSnapshotTools } from './tools/snapshot-tools.js';
+import { createSnapshotTools, isInsideLocalMcpDataDir } from './tools/snapshot-tools.js';
 import { createWebTools } from './tools/web-tools.js';
+import { createWorktreeTools } from './tools/worktree-tools.js';
+import { WorktreeManager } from './worktrees.js';
 
 export const MCP_APP_FOLDER_PANEL_URI = 'ui://local-folder/panel.html';
 
@@ -103,7 +107,7 @@ export class LocalFolderService extends McpServiceBase {
 
     this._enableWatcher = options.enableWatcher ?? true;
     this.mountWatcher = new MountWatcherManager({
-      getMounts: () => this.mounts.listMounts(),
+      getMounts: () => this.mounts.listPersistentMounts(),
       getSecretGuardEnabled: () => this.secretGuardEnabled,
       onResourceUpdated: (uri) => {
         this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } });
@@ -115,8 +119,9 @@ export class LocalFolderService extends McpServiceBase {
     });
 
     this.mounts = new MountManager(options.initialMounts ?? []);
+    this.worktrees = new WorktreeManager({ mountManager: this.mounts });
     this.semanticIndex = new MountSemanticIndex({
-      getMounts: () => this.mounts.listMounts(),
+      getMounts: () => this.mounts.listPersistentMounts(),
       getSecretGuardEnabled: () => this.secretGuardEnabled,
       getSettings: () => this._getSemanticSearchSettings(),
       llmRouter: this._llmRouter,
@@ -204,6 +209,7 @@ export class LocalFolderService extends McpServiceBase {
       ...createDataTools(),
       ...createPdfTools(),
       ...createSnapshotTools(),
+      ...createWorktreeTools({ worktreeManager: this.worktrees }),
       ...createArchiveTools(),
       ...createSemanticSearchTools({ getSemanticIndex: () => this.semanticIndex }),
       ...createFolderTaskAgentTools({
@@ -288,14 +294,14 @@ export class LocalFolderService extends McpServiceBase {
         },
       },
       zodSchema: z.object({
-        tab: z.enum(['mounts', 'browse', 'safety']).optional(),
+        tab: z.enum(['mounts', 'browse', 'checkpoints', 'safety']).optional(),
       }),
       inputSchema: {
         type: 'object',
         properties: {
           tab: {
             type: 'string',
-            enum: ['mounts', 'browse', 'safety'],
+            enum: ['mounts', 'browse', 'checkpoints', 'safety'],
             description: 'Optional initial tab to open inside the Local Folder & Mounts panel.',
           },
         },
@@ -513,11 +519,210 @@ export class LocalFolderService extends McpServiceBase {
         });
       },
     });
+
+    this.registerTool({
+      name: 'folder_app_list_checkpoints',
+      title: 'List Review Checkpoints for Folder Panel',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'Internal read-only review checkpoints list with bounded diffs for the Folder panel.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      zodSchema: z.object({
+        mount: z.string().optional(),
+        status: z.enum(['pending', 'accepted', 'reverted']).optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string' },
+          status: { type: 'string', enum: ['pending', 'accepted', 'reverted'] },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const mount = typeof args?.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        const status =
+          args?.status === 'pending' || args?.status === 'accepted' || args?.status === 'reverted'
+            ? args.status
+            : undefined;
+        const rawList = this.snapshots.listCheckpoints({ mount, status, limit: 50 });
+        const checkpoints = rawList.map((ckpt) => {
+          const files = ckpt.files
+            .filter((f) => !sgEnabled || !checkSecretGuard(f.path).blocked)
+            .map((f) => {
+              const snap = this.snapshots.get(f.snapshotId);
+              const diff =
+                snap && (snap.beforeContent !== null || snap.afterContent !== null)
+                  ? createTwoFilesPatch(
+                      f.path,
+                      f.path,
+                      snap.beforeContent ?? '',
+                      snap.afterContent ?? '',
+                      'before',
+                      'after',
+                      { context: 3 }
+                    ).slice(0, 8192)
+                  : '(no text content captured)';
+              return { ...f, diff };
+            });
+          return { ...ckpt, files };
+        });
+        return { count: checkpoints.length, checkpoints, isLocalhost: Boolean(ctx.isLocalhost) };
+      },
+    });
+
+    this.registerTool({
+      name: 'folder_app_accept_checkpoint',
+      title: 'Accept Review Checkpoint',
+      category: 'write',
+      requiredScope: 'folder:write',
+      readOnlyAllowed: true,
+      description: 'Internal Folder panel action to accept a pending review checkpoint without modifying files.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      zodSchema: z.object({
+        checkpoint_id: z.string().min(1),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          checkpoint_id: { type: 'string' },
+        },
+        required: ['checkpoint_id'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const accepted = this.snapshots.acceptCheckpoint(String(args.checkpoint_id || '').trim());
+        return { ok: true, checkpoint: accepted };
+      },
+    });
+
+    this.registerTool({
+      name: 'folder_app_revert_checkpoint',
+      title: 'Revert Review Checkpoint',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Localhost-only Folder panel action to newest-first revert a pending review checkpoint.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      _meta: {
+        ui: { visibility: ['app'] },
+      },
+      zodSchema: z.object({
+        checkpoint_id: z.string().min(1),
+        force: z.boolean().optional(),
+      }),
+      inputSchema: {
+        type: 'object',
+        properties: {
+          checkpoint_id: { type: 'string' },
+          force: { type: 'boolean' },
+        },
+        required: ['checkpoint_id'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        if (!ctx?.isLocalhost) {
+          throw new Error('folder_app_revert_checkpoint is restricted to localhost callers.');
+        }
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) {
+          throw new Error('Read-Only Mode is active. folder_app_revert_checkpoint is blocked.');
+        }
+        const checkpointId = String(args.checkpoint_id || '').trim();
+        const ckpt = this.snapshots.getCheckpoint(checkpointId);
+        if (!ckpt) throw new Error(`Checkpoint "${checkpointId}" not found.`);
+        const mountObj = ctx.mounts.listMounts().find((/** @type {any} */ m) => m.name === ckpt.mount);
+        if (!mountObj || mountObj.readOnly) {
+          throw new Error(`Mount "${ckpt.mount}" is read-only or no longer mounted.`);
+        }
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const shellEnabled = Boolean(sec.shellEnabled);
+        for (const f of ckpt.files) {
+          if (checkSecretGuard(f.path, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked) {
+            throw new Error(`Secret Guard blocked checkpoint revert on sensitive path "${f.path}".`);
+          }
+          const rec = this.snapshots.get(f.snapshotId);
+          if (rec && isInsideLocalMcpDataDir(rec.absPath)) {
+            throw new Error('Blocked checkpoint revert inside local-mcp data directory.');
+          }
+        }
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'folder_app_revert_checkpoint',
+          summary: `revert ${checkpointId} (${ckpt.files.length} snapshot(s) on ${ckpt.mount})`,
+          opts: { scopeKey: `checkpoint_revert:${ckpt.mount}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: () => {
+            const liveSec = ctx.getSecurity();
+            const liveMount = ctx.mounts.listMounts().find((/** @type {any} */ m) => m.name === ckpt.mount);
+            if (!liveMount || liveMount.readOnly) {
+              throw new Error(`Mount "${ckpt.mount}" became read-only or unmounted while awaiting approval.`);
+            }
+            const liveSg = liveSec.secretGuardEnabled !== false;
+            const liveShell = Boolean(liveSec.shellEnabled);
+            for (const f of ckpt.files) {
+              if (checkSecretGuard(f.path, { isWrite: true, shellEnabled: liveShell, enabled: liveSg }).blocked) {
+                throw new Error(`Secret Guard blocked checkpoint revert after approval on "${f.path}".`);
+              }
+            }
+          },
+        });
+        const res = await this.snapshots.revertCheckpoint(checkpointId, {
+          force: Boolean(args.force),
+          verifyPath: async (absPath, mountName) => {
+            if (isInsideLocalMcpDataDir(absPath)) {
+              throw new Error('Blocked checkpoint revert inside local-mcp data directory.');
+            }
+            const liveMount = ctx.mounts.listMounts().find((/** @type {any} */ m) => m.name === mountName);
+            if (!liveMount || liveMount.readOnly) {
+              throw new Error(`Mount "${mountName}" is read-only or no longer mounted.`);
+            }
+            await ctx.mounts.verifyWithinMount(absPath, mountName);
+            const rel = path.relative(path.resolve(liveMount.rootPath), path.resolve(absPath)).replace(/\\/g, '/');
+            const liveSec = ctx.getSecurity();
+            if (
+              checkSecretGuard(rel, {
+                isWrite: true,
+                shellEnabled: Boolean(liveSec.shellEnabled),
+                enabled: liveSec.secretGuardEnabled !== false,
+              }).blocked
+            ) {
+              throw new Error('Secret Guard blocked checkpoint revert on sensitive path.');
+            }
+          },
+        });
+        return res;
+      },
+    });
   }
 
   /** @returns {Promise<void>} */
   async start() {
     await super.start();
+    await this.worktrees.pruneOrphanedWorktrees().catch(() => {});
     if (this._enableWatcher && this.enabled) {
       await this.mountWatcher.syncMounts({ restart: true }).catch(() => {});
     }
@@ -537,14 +742,14 @@ export class LocalFolderService extends McpServiceBase {
 
   /** @returns {Promise<void>} */
   async quickRestart() {
-    this.snapshots.clear();
+    this.snapshots.clear({ preservePinned: true });
     await super.quickRestart();
   }
 
   /** @returns {Promise<void>} */
   async fullRestart() {
     await this.stop();
-    this.snapshots.clear();
+    this.snapshots.clear({ preservePinned: true });
     await this.start();
     this.notifyToolsListChanged();
   }

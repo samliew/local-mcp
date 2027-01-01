@@ -8,10 +8,14 @@ export { validateMountPathSafety };
 
 /**
  * @typedef {Object} FolderMount
- * @property {string} name - Workspace alias (folder basename, unique case-insensitively on Windows).
+ * @property {string} name - Workspace alias (folder basename or explicit alias, unique case-insensitively on Windows).
  * @property {string} rootPath - Canonical real absolute path to the mounted directory.
  * @property {boolean} readOnly - Optional per-mount read-only override.
  * @property {boolean} [allowRemoteMcp] - Whether remote/tunneled AI clients may access this mount.
+ * @property {boolean} [ephemeral] - True for transient managed mounts (e.g. Git worktrees) excluded from persistence/watchers/index.
+ * @property {string} [worktreeId] - Optional worktree identifier for ephemeral Git worktree mounts.
+ * @property {string} [parentMount] - Optional source mount alias for ephemeral Git worktree mounts.
+ * @property {string[]} [skill_paths] - Opt-in relative paths inside the mount root to scan for `SKILL.md` metadata.
  * @property {string} addedAt - ISO-8601 timestamp.
  */
 
@@ -57,6 +61,15 @@ export class MountManager {
   }
 
   /**
+   * Lists only persistent (non-ephemeral) mounts for config persistence, file watchers, and semantic indexing.
+   *
+   * @returns {FolderMount[]}
+   */
+  listPersistentMounts() {
+    return this._mounts.filter((m) => !m.ephemeral).map((m) => ({ ...m }));
+  }
+
+  /**
    * Normalizes a mount name for duplicate checking.
    *
    * @param {string} name
@@ -72,7 +85,7 @@ export class MountManager {
    * with the same folder name already exists.
    *
    * @param {string} folderPath
-   * @param {{ readOnly?: boolean, allowRemoteMcp?: boolean }} [options]
+   * @param {{ readOnly?: boolean, allowRemoteMcp?: boolean, name?: string, ephemeral?: boolean, worktreeId?: string, parentMount?: string, dataDir?: string, skill_paths?: string[] }} [options]
    * @returns {FolderMount}
    */
   addMount(folderPath, options = {}) {
@@ -89,12 +102,13 @@ export class MountManager {
     if (!st.isDirectory()) {
       throw new Error(`Path is not a directory: ${resolved}`);
     }
-    const safety = validateMountPathSafety(folderPath.trim());
+    const safety = validateMountPathSafety(folderPath.trim(), options.dataDir ? { dataDir: options.dataDir } : {});
     if (!safety.safe) {
       throw new Error(safety.reason || `Refused to mount unsafe path: ${resolved}`);
     }
     const canonical = realpathSync.native(resolved);
-    const name = path.basename(canonical);
+    const name =
+      typeof options.name === 'string' && options.name.trim() ? options.name.trim() : path.basename(canonical);
     if (!name || name === '.' || name === '..') {
       throw new Error(`Cannot mount root directory without a folder name: ${canonical}`);
     }
@@ -110,6 +124,10 @@ export class MountManager {
       rootPath: canonical,
       readOnly: Boolean(options.readOnly),
       allowRemoteMcp: options.allowRemoteMcp !== undefined ? Boolean(options.allowRemoteMcp) : false,
+      ...(options.ephemeral ? { ephemeral: true } : {}),
+      ...(options.worktreeId ? { worktreeId: options.worktreeId } : {}),
+      ...(options.parentMount ? { parentMount: options.parentMount } : {}),
+      ...(Array.isArray(options.skill_paths) ? { skill_paths: options.skill_paths } : {}),
       addedAt: new Date().toISOString(),
     };
     this._mounts.push(mount);

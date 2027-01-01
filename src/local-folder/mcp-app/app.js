@@ -37,6 +37,9 @@ let refreshSeq = 0;
 let dirReqSeq = 0;
 let previewReqSeq = 0;
 let searchReqSeq = 0;
+let checkpointReqSeq = 0;
+let latestIsLocalhost = false;
+let latestReadOnly = false;
 
 const PREVIEWABLE_EXT_RE =
   /\.(txt|md|mdx|markdown|json|jsonc|ya?ml|toml|ini|log|csv|tsv|js|mjs|cjs|ts|mts|cts|tsx|jsx|py|go|rs|html?|css|scss|xml|sql|sh|ps1)$/i;
@@ -68,9 +71,11 @@ function formatMtime(iso) {
   return d.toISOString().slice(0, 16).replace('T', ' ');
 }
 
-const { selectTab } = initTabs(['mounts', 'browse', 'safety'], (tab) => {
+const { selectTab } = initTabs(['mounts', 'browse', 'checkpoints', 'safety'], (tab) => {
   if (tab === 'browse' && activeMount) {
     void loadDirectory(activeMount, activeRelPath);
+  } else if (tab === 'checkpoints') {
+    void loadCheckpoints();
   }
 });
 
@@ -80,6 +85,8 @@ const { selectTab } = initTabs(['mounts', 'browse', 'safety'], (tab) => {
 function render(st) {
   if (!st) return;
 
+  latestIsLocalhost = Boolean(st.isLocalhost);
+  latestReadOnly = Boolean(st.readOnly);
   const mounts = Array.isArray(st.mounts) ? st.mounts : [];
   setBadge(
     $('badge-mode'),
@@ -406,6 +413,139 @@ async function loadDirectory(mount, relPath) {
   }
 }
 
+/**
+ * Loads grouped SQLite review checkpoints via `folder_app_list_checkpoints`.
+ */
+async function loadCheckpoints() {
+  const wrap = $('checkpoints-wrap');
+  if (!wrap || !callServerTool) return;
+  const seq = ++checkpointReqSeq;
+  wrap.setAttribute('aria-busy', 'true');
+  try {
+    const res = await callServerTool('folder_app_list_checkpoints', {});
+    if (seq !== checkpointReqSeq) return;
+    const list = Array.isArray(res?.checkpoints) ? res.checkpoints : [];
+    const isLocal = typeof res?.isLocalhost === 'boolean' ? res.isLocalhost : latestIsLocalhost;
+    clearEl(wrap);
+    wrap.className = '';
+    if (list.length === 0) {
+      wrap.className = 'empty';
+      wrap.textContent = 'No review checkpoints recorded yet.';
+      return;
+    }
+    const container = el('div', { style: 'display:flex;flex-direction:column;gap:8px;' });
+    for (const ckpt of list) {
+      const ckptId = String(ckpt.checkpointId || '');
+      const status = String(ckpt.status || 'pending');
+      const files = Array.isArray(ckpt.files) ? ckpt.files : [];
+      const badgeKind = status === 'accepted' ? 'ok' : status === 'reverted' ? 'warn' : '';
+      const actions = [];
+      if (status === 'pending') {
+        actions.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm primary',
+              onclick: () => {
+                void resolveCheckpoint(ckptId, 'accept');
+              },
+            },
+            ['Accept']
+          )
+        );
+        const revertDisabled = !isLocal || latestReadOnly;
+        const revertTitle = !isLocal
+          ? 'Revert is restricted to localhost callers'
+          : latestReadOnly
+            ? 'Blocked while Read-Only Mode is active'
+            : 'Revert checkpoint snapshots newest-first';
+        actions.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sm',
+              disabled: revertDisabled,
+              title: revertTitle,
+              onclick: () => {
+                void resolveCheckpoint(ckptId, 'revert');
+              },
+            },
+            ['Revert']
+          )
+        );
+      }
+      const fileNodes = files.map((/** @type {any} */ f) =>
+        el('details', { style: 'margin-top:4px;' }, [
+          el('summary', { className: 'mono', style: 'font-size:12px;cursor:pointer;' }, [
+            `${String(f.path || '')} (${String(f.tool || '')})`,
+          ]),
+          el(
+            'pre',
+            {
+              className: 'mono',
+              style:
+                'margin:4px 0 0;padding:6px;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:11px;background:var(--color-background-secondary, rgba(127,127,127,0.08));border-radius:6px;',
+            },
+            [String(f.diff || '(no diff)')]
+          ),
+        ])
+      );
+      container.appendChild(
+        el(
+          'div',
+          {
+            style:
+              'padding:8px;border:1px solid var(--border, var(--color-border-primary, #2a2f3a));border-radius:6px;',
+          },
+          [
+            el('div', { className: 'row-between', style: 'gap:6px;flex-wrap:wrap;' }, [
+              el('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
+                el('strong', { style: 'font-size:12px;' }, [String(ckpt.title || ckptId)]),
+                el('span', { className: 'muted mono', style: 'font-size:11px;' }, [
+                  `${String(ckpt.mount || '')} · ${files.length} edit${files.length === 1 ? '' : 's'} · ${formatMtime(ckpt.createdAt)}`,
+                ]),
+              ]),
+              el('div', { style: 'display:flex;align-items:center;gap:4px;' }, [
+                el('span', { className: badgeKind ? `badge ${badgeKind}` : 'badge' }, [status.toUpperCase()]),
+                ...actions,
+              ]),
+            ]),
+            ...fileNodes,
+          ]
+        )
+      );
+    }
+    wrap.appendChild(container);
+  } catch (err) {
+    if (seq !== checkpointReqSeq) return;
+    clearEl(wrap);
+    wrap.className = 'empty';
+    wrap.textContent = `Failed to load checkpoints: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    if (seq === checkpointReqSeq) wrap.removeAttribute('aria-busy');
+  }
+}
+
+/**
+ * Resolves a pending review checkpoint via `folder_app_accept_checkpoint` or `folder_app_revert_checkpoint`.
+ *
+ * @param {string} checkpointId
+ * @param {'accept' | 'revert'} action
+ */
+async function resolveCheckpoint(checkpointId, action) {
+  if (!callServerTool || !checkpointId) return;
+  try {
+    const tool = action === 'accept' ? 'folder_app_accept_checkpoint' : 'folder_app_revert_checkpoint';
+    await callServerTool(tool, { checkpoint_id: checkpointId });
+    showToast(action === 'accept' ? 'Checkpoint accepted.' : 'Checkpoint reverted.');
+    await loadCheckpoints();
+  } catch (err) {
+    showToast(`Checkpoint ${action} failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function refreshState() {
   if (!callServerTool) return;
   const seq = ++refreshSeq;
@@ -425,6 +565,13 @@ $('btn-refresh')?.addEventListener('click', () => {
   if (browsePanel && !browsePanel.classList.contains('hidden') && activeMount) {
     void loadDirectory(activeMount, activeRelPath);
   }
+  const ckptPanel = $('panel-checkpoints');
+  if (ckptPanel && !ckptPanel.classList.contains('hidden')) {
+    void loadCheckpoints();
+  }
+});
+$('btn-checkpoints-refresh')?.addEventListener('click', () => {
+  void loadCheckpoints();
 });
 $('mount-select')?.addEventListener('change', (ev) => {
   const nextMount = /** @type {HTMLSelectElement} */ (ev.target).value;

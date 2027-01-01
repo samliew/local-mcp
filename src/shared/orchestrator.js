@@ -1686,11 +1686,18 @@ export class LocalBrowserMcpOrchestrator {
         secretGuardEnabled: this.folderService.secretGuardEnabled,
         requireWriteApproval: this.folderService.requireWriteApproval,
         shellEnabled: this.folderService.shellEnabled,
-        mounts: this.folderService.mounts.listMounts().map((m) => ({
-          name: m.name,
-          path: m.rootPath,
-          readOnly: m.readOnly,
-        })),
+        mounts: this.folderService.mounts
+          .listMounts()
+          .filter((m) => !(/** @type {{ ephemeral?: boolean }} */ (m).ephemeral))
+          .map((m) => {
+            const skillPaths = /** @type {{ skill_paths?: string[] }} */ (m).skill_paths;
+            return {
+              name: m.name,
+              path: m.rootPath,
+              readOnly: m.readOnly,
+              ...(Array.isArray(skillPaths) ? { skill_paths: [...skillPaths] } : {}),
+            };
+          }),
         presets: this.folderService.presets.map((p) => ({
           name: p.name,
           command: p.command,

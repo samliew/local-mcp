@@ -22,6 +22,7 @@ import {
   restoreExportedBrowserRecipeFiles,
 } from '../local-browser/recipe-store.js';
 import { validateMountPathSafety } from './path-safety.js';
+import { checkSecretGuard } from './secret-guard.js';
 import { runWithConcurrency } from './mcp-service-base.js';
 import { SERVICE_IDS } from './service-catalog.js';
 import { resolveTaskAgentSettings } from './settings-store.js';
@@ -2611,9 +2612,55 @@ export function createDashboardController(orch) {
     },
     revertFolderSnapshot: async (id, force = false) => {
       try {
-        return await orch.folderService.snapshots.revert(id, {
+        const folderSvc = orch.folderService;
+        if (folderSvc.readOnly || orch.proxy?.isPaused?.() || orch.settingsStore?.get?.().readOnlyMode) {
+          const err = new Error('Read-Only Mode is active. revertFolderSnapshot is blocked.');
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+          throw err;
+        }
+        const rec = folderSvc.snapshots.get(id);
+        if (!rec) {
+          const err = new Error(`Snapshot "${id}" not found.`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 404;
+          throw err;
+        }
+        const mountObj = folderSvc.mounts.listMounts().find((m) => m.name === rec.mountName);
+        if (!mountObj) {
+          const err = new Error(`Mount "${rec.mountName}" is no longer mounted.`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        if (mountObj.readOnly) {
+          const err = new Error(`Mount "${rec.mountName}" is read-only. revertFolderSnapshot is blocked.`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+          throw err;
+        }
+        const sgEnabled = folderSvc.secretGuardEnabled !== false;
+        const shellEnabled = Boolean(folderSvc.shellEnabled);
+        if (checkSecretGuard(rec.relPath, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked) {
+          const err = new Error('Secret Guard blocked revertFolderSnapshot on sensitive path.');
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+          throw err;
+        }
+        return await folderSvc.snapshots.revert(id, {
           force,
-          verifyPath: (absPath, mountName) => orch.folderService.mounts.verifyWithinMount(absPath, mountName),
+          verifyPath: async (absPath, mountName) => {
+            const liveMount = folderSvc.mounts.listMounts().find((m) => m.name === mountName);
+            if (!liveMount || liveMount.readOnly) {
+              throw new Error(`Mount "${mountName}" is read-only or no longer mounted.`);
+            }
+            const rel = path.relative(path.resolve(liveMount.rootPath), path.resolve(absPath)).replace(/\\/g, '/');
+            if (
+              checkSecretGuard(rel, {
+                isWrite: true,
+                shellEnabled: Boolean(folderSvc.shellEnabled),
+                enabled: folderSvc.secretGuardEnabled !== false,
+              }).blocked
+            ) {
+              throw new Error('Secret Guard blocked revertFolderSnapshot on sensitive path.');
+            }
+            return folderSvc.mounts.verifyWithinMount(absPath, mountName);
+          },
         });
       } catch (err) {
         if (err instanceof Error && !('statusCode' in err)) {

@@ -654,6 +654,13 @@ export function registerDashboardServiceRoutes(deps) {
         path: String(m.path).trim(),
         readOnly: Boolean(m.readOnly),
         ...(typeof m.allowRemoteMcp === 'boolean' ? { allowRemoteMcp: m.allowRemoteMcp } : {}),
+        ...(Array.isArray(m.skill_paths)
+          ? {
+              skill_paths: m.skill_paths
+                .map((/** @type {unknown} */ s) => (typeof s === 'string' ? s.trim() : ''))
+                .filter((/** @type {string} */ s) => s && !/[\r\n\0]/.test(s)),
+            }
+          : {}),
       }));
     const result = await controller.replaceFolderMounts(mounts);
     broadcastState(await controller.getStatusSnapshot());

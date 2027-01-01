@@ -89,6 +89,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} path
  * @property {boolean} [readOnly]
  * @property {boolean} [allowRemoteMcp]
+ * @property {string[]} [skill_paths]
  */
 
 /**
@@ -2466,7 +2467,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       },
       folder: {
         ...(base.services?.folder ?? DEFAULT_USER_SETTINGS.services.folder),
-        mounts: [...(base.services?.folder?.mounts ?? [])].map((m) => ({ ...m })),
+        mounts: [...(base.services?.folder?.mounts ?? [])].map((m) => ({
+          ...m,
+          ...(Array.isArray(m.skill_paths)
+            ? { skill_paths: m.skill_paths.filter((s) => typeof s === 'string' && s.trim() && !/[\r\n\0]/.test(s)) }
+            : {}),
+        })),
         presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
         disabledTools: [...(base.services?.folder?.disabledTools ?? [])],
         taskAgent: mergeTaskAgentSettings(base.services?.folder?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
@@ -2648,11 +2654,22 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           const name = typeof m.name === 'string' ? m.name.trim() : '';
           const mPath = typeof m.path === 'string' ? m.path.trim() : '';
           if (name && mPath && !/[\r\n\0]/.test(mPath)) {
+            const rawSkills = Array.isArray(m.skill_paths) ? m.skill_paths : undefined;
+            const skillPaths = rawSkills
+              ? [
+                  ...new Set(
+                    rawSkills
+                      .map((s) => (typeof s === 'string' ? s.trim() : ''))
+                      .filter((s) => s && !/[\r\n\0]/.test(s))
+                  ),
+                ]
+              : undefined;
             normalizedMounts.push({
               name: name.slice(0, 64),
               path: mPath,
               readOnly: Boolean(m.readOnly),
               ...(typeof m.allowRemoteMcp === 'boolean' ? { allowRemoteMcp: m.allowRemoteMcp } : {}),
+              ...(skillPaths !== undefined ? { skill_paths: skillPaths } : {}),
             });
           }
         }

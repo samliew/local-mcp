@@ -304,4 +304,46 @@ export const TOOL_OUTPUT_SCHEMAS = Object.freeze({
     },
     required: ['ok', 'mount', 'checkOnly'],
   },
+  git_worktree_create: {
+    type: 'object',
+    properties: {
+      worktree_id: { type: 'string' },
+      mount: { type: 'string' },
+      session_id: { type: 'string' },
+      branch_name: { type: 'string' },
+      base_ref: { type: 'string' },
+      path: { type: 'string' },
+      created_at: { type: 'string' },
+    },
+    required: ['worktree_id', 'mount', 'session_id', 'branch_name', 'path'],
+  },
+  git_worktree_list: {
+    type: 'object',
+    properties: {
+      worktrees: { type: 'array' },
+    },
+    required: ['worktrees'],
+  },
+  git_worktree_diff: {
+    type: 'object',
+    properties: {
+      worktree_id: { type: 'string' },
+      mount: { type: 'string' },
+      branch_name: { type: 'string' },
+      base_ref: { type: 'string' },
+      status: { type: 'string' },
+      diff: { type: 'string' },
+    },
+    required: ['worktree_id', 'mount', 'branch_name', 'base_ref', 'status', 'diff'],
+  },
+  git_worktree_remove: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      worktree_id: { type: 'string' },
+      removed_path: { type: 'string' },
+      pruned: { type: 'boolean' },
+    },
+    required: ['ok', 'worktree_id', 'removed_path', 'pruned'],
+  },
 });

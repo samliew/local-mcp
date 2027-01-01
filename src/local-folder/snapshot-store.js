@@ -9,6 +9,8 @@ import zlib from 'node:zlib';
 
 const O_NOFOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 const COMPRESSED_PREFIX = 'deflate64:';
+export const DEFAULT_MAX_PENDING_CHECKPOINTS = 50;
+export const DEFAULT_MAX_CHECKPOINT_BYTES = 50 * 1024 * 1024;
 
 /**
  * Compresses snapshot text for SQLite storage.
@@ -74,6 +76,35 @@ async function readUtf8NoFollow(absPath) {
  * @property {string | null} afterSha256
  * @property {number} byteSize
  * @property {boolean} reverted
+ * @property {boolean} [pinned]
+ */
+
+/**
+ * @typedef {Object} CheckpointFileEntry
+ * @property {string} snapshotId
+ * @property {string} mount
+ * @property {string} path
+ * @property {string} tool
+ * @property {string} timestamp
+ * @property {boolean} existedBefore
+ * @property {number} byteSize
+ * @property {boolean} reverted
+ */
+
+/**
+ * @typedef {'pending' | 'accepted' | 'reverted'} CheckpointStatus
+ */
+
+/**
+ * @typedef {Object} ReviewCheckpointRecord
+ * @property {string} checkpointId
+ * @property {string} mount
+ * @property {string | null} worktreeId
+ * @property {string} title
+ * @property {string} createdAt
+ * @property {CheckpointStatus} status
+ * @property {CheckpointFileEntry[]} files
+ * @property {number} byteSize
  */
 
 /**
@@ -92,11 +123,19 @@ function sha256(content) {
  */
 export class SnapshotStore {
   /**
-   * @param {{ maxEntries?: number, maxBytes?: number, dbPath?: string | null }} [options]
+   * @param {{
+   *   maxEntries?: number,
+   *   maxBytes?: number,
+   *   maxPendingCheckpoints?: number,
+   *   maxCheckpointBytes?: number,
+   *   dbPath?: string | null,
+   * }} [options]
    */
   constructor(options = {}) {
     this.maxEntries = options.maxEntries ?? 100;
     this.maxBytes = options.maxBytes ?? 20 * 1024 * 1024;
+    this.maxPendingCheckpoints = options.maxPendingCheckpoints ?? DEFAULT_MAX_PENDING_CHECKPOINTS;
+    this.maxCheckpointBytes = options.maxCheckpointBytes ?? DEFAULT_MAX_CHECKPOINT_BYTES;
     this.dbPath = options.dbPath ?? null;
     /** @type {FileSnapshotRecord[]} */
     this._entries = [];
@@ -131,11 +170,53 @@ export class SnapshotStore {
           after_content TEXT,
           after_sha256 TEXT,
           byte_size INTEGER NOT NULL,
-          reverted INTEGER NOT NULL DEFAULT 0
+          reverted INTEGER NOT NULL DEFAULT 0,
+          pinned INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS review_checkpoints (
+          checkpoint_id TEXT PRIMARY KEY,
+          mount TEXT NOT NULL,
+          worktree_id TEXT,
+          title TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('pending', 'accepted', 'reverted')),
+          files_json TEXT NOT NULL,
+          byte_size INTEGER NOT NULL DEFAULT 0
         );
       `);
+      // Backfill `pinned` column on pre-existing databases.
+      const cols = /** @type {Array<{ name?: string }>} */ (this._db.prepare('PRAGMA table_info(snapshots)').all());
+      if (!cols.some((c) => c.name === 'pinned')) {
+        this._db.exec('ALTER TABLE snapshots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;');
+      }
       this._hydrateFromDb();
     }
+  }
+
+  /**
+   * Maps a SQLite `snapshots` row into a `FileSnapshotRecord`.
+   *
+   * @param {Record<string, unknown>} row
+   * @returns {FileSnapshotRecord}
+   */
+  _rowToSnapshot(row) {
+    return {
+      id: String(row.id),
+      timestamp: String(row.timestamp),
+      tool: String(row.tool),
+      mountName: String(row.mount_name),
+      relPath: String(row.rel_path),
+      absPath: String(row.abs_path),
+      movedFromAbs: row.moved_from_abs !== null ? String(row.moved_from_abs) : null,
+      movedFromMountName: row.moved_from_mount_name !== null ? String(row.moved_from_mount_name) : null,
+      existedBefore: Boolean(row.existed_before),
+      beforeContent: decompressSnapshotText(row.before_content),
+      afterContent: decompressSnapshotText(row.after_content),
+      afterSha256: row.after_sha256 !== null ? String(row.after_sha256) : null,
+      byteSize: Number(row.byte_size) || 0,
+      reverted: Boolean(row.reverted),
+      pinned: Boolean(row.pinned),
+    };
   }
 
   /**
@@ -147,8 +228,8 @@ export class SnapshotStore {
       this._db
         .prepare(
           `SELECT id, timestamp, tool, mount_name, rel_path, abs_path, moved_from_abs, moved_from_mount_name,
-                  existed_before, before_content, after_content, after_sha256, byte_size, reverted
-           FROM snapshots ORDER BY seq DESC LIMIT ?`
+                  existed_before, before_content, after_content, after_sha256, byte_size, reverted, pinned
+           FROM snapshots WHERE pinned = 0 ORDER BY seq DESC LIMIT ?`
         )
         .all(this.maxEntries)
     );
@@ -157,22 +238,7 @@ export class SnapshotStore {
       const byteSize = Number(row.byte_size) || 0;
       if (this._entries.length >= 1 && totalBytes + byteSize > this.maxBytes) break;
       totalBytes += byteSize;
-      this._entries.push({
-        id: String(row.id),
-        timestamp: String(row.timestamp),
-        tool: String(row.tool),
-        mountName: String(row.mount_name),
-        relPath: String(row.rel_path),
-        absPath: String(row.abs_path),
-        movedFromAbs: row.moved_from_abs !== null ? String(row.moved_from_abs) : null,
-        movedFromMountName: row.moved_from_mount_name !== null ? String(row.moved_from_mount_name) : null,
-        existedBefore: Boolean(row.existed_before),
-        beforeContent: decompressSnapshotText(row.before_content),
-        afterContent: decompressSnapshotText(row.after_content),
-        afterSha256: row.after_sha256 !== null ? String(row.after_sha256) : null,
-        byteSize,
-        reverted: Boolean(row.reverted),
-      });
+      this._entries.push(this._rowToSnapshot(row));
     }
   }
 
@@ -262,19 +328,26 @@ export class SnapshotStore {
       const keepIds = this._entries.map((e) => e.id);
       if (keepIds.length > 0) {
         const placeholders = keepIds.map(() => '?').join(', ');
-        this._db.prepare(`DELETE FROM snapshots WHERE id NOT IN (${placeholders})`).run(...keepIds);
+        this._db.prepare(`DELETE FROM snapshots WHERE pinned = 0 AND id NOT IN (${placeholders})`).run(...keepIds);
       }
     }
     return rec;
   }
 
   /**
-   * Clears all recorded snapshots.
+   * Clears recorded non-pinned Undo snapshots. By default preserves pinned checkpoint rows in SQLite.
+   *
+   * @param {{ preservePinned?: boolean }} [options]
    */
-  clear() {
+  clear(options = {}) {
+    const preservePinned = options.preservePinned ?? true;
     this._entries = [];
     if (this._db) {
-      this._db.exec('DELETE FROM snapshots');
+      if (preservePinned) {
+        this._db.exec('DELETE FROM snapshots WHERE pinned = 0');
+      } else {
+        this._db.exec('DELETE FROM snapshots; DELETE FROM review_checkpoints;');
+      }
     }
   }
 
@@ -289,13 +362,312 @@ export class SnapshotStore {
   }
 
   /**
-   * Finds a snapshot by ID.
+   * Finds a snapshot by ID (checks in-memory ring buffer first, then SQLite for pinned checkpoint rows).
    *
    * @param {string} id
    * @returns {FileSnapshotRecord | null}
    */
   get(id) {
-    return this._entries.find((e) => e.id === id) ?? null;
+    const inMem = this._entries.find((e) => e.id === id);
+    if (inMem) return inMem;
+    if (!this._db) return null;
+    const row = /** @type {Record<string, unknown> | undefined} */ (
+      this._db
+        .prepare(
+          `SELECT id, timestamp, tool, mount_name, rel_path, abs_path, moved_from_abs, moved_from_mount_name,
+                  existed_before, before_content, after_content, after_sha256, byte_size, reverted, pinned
+           FROM snapshots WHERE id = ?`
+        )
+        .get(id)
+    );
+    return row ? this._rowToSnapshot(row) : null;
+  }
+
+  /**
+   * Returns current pinned checkpoint storage metrics.
+   *
+   * @returns {{ pendingCheckpoints: number, pinnedSnapshots: number, pinnedBytes: number }}
+   */
+  getPinnedStats() {
+    if (!this._db) {
+      return { pendingCheckpoints: 0, pinnedSnapshots: 0, pinnedBytes: 0 };
+    }
+    const pendingRow = /** @type {{ cnt?: number } | undefined} */ (
+      this._db.prepare("SELECT COUNT(*) AS cnt FROM review_checkpoints WHERE status = 'pending'").get()
+    );
+    const snapRow = /** @type {{ cnt?: number, bytes?: number } | undefined} */ (
+      this._db
+        .prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS bytes FROM snapshots WHERE pinned = 1')
+        .get()
+    );
+    return {
+      pendingCheckpoints: Number(pendingRow?.cnt ?? 0),
+      pinnedSnapshots: Number(snapRow?.cnt ?? 0),
+      pinnedBytes: Number(snapRow?.bytes ?? 0),
+    };
+  }
+
+  /**
+   * Unpins any snapshot IDs that are no longer referenced by a pending checkpoint.
+   *
+   * @param {string[]} candidateIds
+   */
+  _unpinUnreferenced(candidateIds) {
+    if (!this._db || candidateIds.length === 0) return;
+    const pendingRows = /** @type {Array<{ files_json: string }>} */ (
+      this._db.prepare("SELECT files_json FROM review_checkpoints WHERE status = 'pending'").all()
+    );
+    /** @type {Set<string>} */
+    const stillReferenced = new Set();
+    for (const row of pendingRows) {
+      try {
+        const files = /** @type {CheckpointFileEntry[]} */ (JSON.parse(row.files_json));
+        for (const f of files) {
+          if (f?.snapshotId) stillReferenced.add(f.snapshotId);
+        }
+      } catch {
+        // Ignore malformed historical rows.
+      }
+    }
+    const toUnpin = candidateIds.filter((id) => !stillReferenced.has(id));
+    if (toUnpin.length === 0) return;
+    const placeholders = toUnpin.map(() => '?').join(', ');
+    this._db.prepare(`UPDATE snapshots SET pinned = 0 WHERE id IN (${placeholders})`).run(...toUnpin);
+  }
+
+  /**
+   * Creates a persisted review checkpoint pinning the referenced snapshot IDs in SQLite only.
+   *
+   * @param {{ mount: string, title: string, snapshotIds: string[], worktreeId?: string | null }} input
+   * @returns {ReviewCheckpointRecord}
+   */
+  createCheckpoint(input) {
+    if (!this._db) {
+      throw new Error('Review checkpoints require a SQLite-backed SnapshotStore (dbPath).');
+    }
+    const mount = String(input.mount || '').trim();
+    const title = String(input.title || '').trim();
+    if (!mount) throw new Error('Checkpoint mount is required.');
+    if (!title) throw new Error('Checkpoint title is required.');
+    const uniqueIds = [...new Set((input.snapshotIds ?? []).map((id) => String(id).trim()).filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      throw new Error('Checkpoint requires at least one snapshot_id.');
+    }
+
+    const stats = this.getPinnedStats();
+    if (stats.pendingCheckpoints >= this.maxPendingCheckpoints) {
+      throw new Error(
+        `Checkpoint quota exceeded: max ${this.maxPendingCheckpoints} pending checkpoints reached. Accept or revert an existing checkpoint first.`
+      );
+    }
+
+    /** @type {CheckpointFileEntry[]} */
+    const files = [];
+    let checkpointBytes = 0;
+    let newlyPinnedBytes = 0;
+    for (const snapId of uniqueIds) {
+      const rec = this.get(snapId);
+      if (!rec) {
+        throw new Error(`Snapshot "${snapId}" not found.`);
+      }
+      if (rec.mountName !== mount) {
+        throw new Error(`Snapshot "${snapId}" belongs to mount "${rec.mountName}", not "${mount}".`);
+      }
+      checkpointBytes += rec.byteSize;
+      if (!rec.pinned) {
+        newlyPinnedBytes += rec.byteSize;
+      }
+      files.push({
+        snapshotId: rec.id,
+        mount: rec.mountName,
+        path: rec.relPath,
+        tool: rec.tool,
+        timestamp: rec.timestamp,
+        existedBefore: rec.existedBefore,
+        byteSize: rec.byteSize,
+        reverted: rec.reverted,
+      });
+    }
+
+    if (stats.pinnedBytes + newlyPinnedBytes > this.maxCheckpointBytes) {
+      throw new Error(
+        `Checkpoint storage quota exceeded (${Math.round(this.maxCheckpointBytes / (1024 * 1024))} MB limit). Accept or revert pending checkpoints first.`
+      );
+    }
+
+    const checkpointId = `ckpt_${crypto.randomBytes(6).toString('hex')}`;
+    const createdAt = new Date().toISOString();
+    const worktreeId = input.worktreeId ? String(input.worktreeId).trim() : null;
+
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    this._db.prepare(`UPDATE snapshots SET pinned = 1 WHERE id IN (${placeholders})`).run(...uniqueIds);
+    this._db
+      .prepare(
+        `INSERT INTO review_checkpoints (checkpoint_id, mount, worktree_id, title, created_at, status, files_json, byte_size)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
+      )
+      .run(checkpointId, mount, worktreeId, title, createdAt, JSON.stringify(files), checkpointBytes);
+
+    // Update in-memory flags so subsequent reads stay consistent.
+    for (const entry of this._entries) {
+      if (uniqueIds.includes(entry.id)) entry.pinned = true;
+    }
+
+    return {
+      checkpointId,
+      mount,
+      worktreeId,
+      title,
+      createdAt,
+      status: 'pending',
+      files,
+      byteSize: checkpointBytes,
+    };
+  }
+
+  /**
+   * Lists persisted review checkpoints (newest first).
+   *
+   * @param {{ mount?: string, status?: CheckpointStatus, limit?: number }} [filters]
+   * @returns {ReviewCheckpointRecord[]}
+   */
+  listCheckpoints(filters = {}) {
+    if (!this._db) return [];
+    const limit = Math.min(200, Math.max(1, Number(filters.limit) || 50));
+    /** @type {string[]} */
+    const clauses = [];
+    /** @type {Array<string | number>} */
+    const params = [];
+    if (filters.mount) {
+      clauses.push('mount = ?');
+      params.push(filters.mount);
+    }
+    if (filters.status) {
+      clauses.push('status = ?');
+      params.push(filters.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = /** @type {Array<Record<string, unknown>>} */ (
+      this._db
+        .prepare(
+          `SELECT checkpoint_id, mount, worktree_id, title, created_at, status, files_json, byte_size
+           FROM review_checkpoints ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`
+        )
+        .all(...params, limit)
+    );
+    return rows.map((row) => this._rowToCheckpoint(row));
+  }
+
+  /**
+   * Finds a persisted review checkpoint by ID.
+   *
+   * @param {string} checkpointId
+   * @returns {ReviewCheckpointRecord | null}
+   */
+  getCheckpoint(checkpointId) {
+    if (!this._db) return null;
+    const row = /** @type {Record<string, unknown> | undefined} */ (
+      this._db
+        .prepare(
+          `SELECT checkpoint_id, mount, worktree_id, title, created_at, status, files_json, byte_size
+           FROM review_checkpoints WHERE checkpoint_id = ?`
+        )
+        .get(checkpointId)
+    );
+    return row ? this._rowToCheckpoint(row) : null;
+  }
+
+  /**
+   * @param {Record<string, unknown>} row
+   * @returns {ReviewCheckpointRecord}
+   */
+  _rowToCheckpoint(row) {
+    /** @type {CheckpointFileEntry[]} */
+    let files = [];
+    try {
+      const parsed = JSON.parse(String(row.files_json || '[]'));
+      if (Array.isArray(parsed)) files = parsed;
+    } catch {
+      files = [];
+    }
+    return {
+      checkpointId: String(row.checkpoint_id),
+      mount: String(row.mount),
+      worktreeId: row.worktree_id !== null ? String(row.worktree_id) : null,
+      title: String(row.title),
+      createdAt: String(row.created_at),
+      status: /** @type {CheckpointStatus} */ (String(row.status)),
+      files,
+      byteSize: Number(row.byte_size) || 0,
+    };
+  }
+
+  /**
+   * Marks a checkpoint accepted without modifying files on disk.
+   *
+   * @param {string} checkpointId
+   * @returns {ReviewCheckpointRecord}
+   */
+  acceptCheckpoint(checkpointId) {
+    if (!this._db) throw new Error('Review checkpoints require a SQLite-backed SnapshotStore.');
+    const ckpt = this.getCheckpoint(checkpointId);
+    if (!ckpt) throw new Error(`Checkpoint "${checkpointId}" not found.`);
+    if (ckpt.status !== 'pending') {
+      throw new Error(`Checkpoint "${checkpointId}" is already ${ckpt.status}.`);
+    }
+    this._db.prepare("UPDATE review_checkpoints SET status = 'accepted' WHERE checkpoint_id = ?").run(checkpointId);
+    this._unpinUnreferenced(ckpt.files.map((f) => f.snapshotId));
+    return { ...ckpt, status: 'accepted' };
+  }
+
+  /**
+   * Reverts all snapshots in a pending checkpoint in **newest-first** order so repeated
+   * edits to the same file pass SHA-256 conflict checks cleanly.
+   *
+   * @param {string} checkpointId
+   * @param {{ force?: boolean, verifyPath?: (absPath: string, mountName: string) => Promise<void> }} [options]
+   * @returns {Promise<{
+   *   ok: true,
+   *   checkpointId: string,
+   *   status: 'reverted',
+   *   reverted: Array<{ id: string, action: string }>,
+   * }>}
+   */
+  async revertCheckpoint(checkpointId, options = {}) {
+    if (!this._db) throw new Error('Review checkpoints require a SQLite-backed SnapshotStore.');
+    const ckpt = this.getCheckpoint(checkpointId);
+    if (!ckpt) throw new Error(`Checkpoint "${checkpointId}" not found.`);
+    if (ckpt.status !== 'pending') {
+      throw new Error(`Checkpoint "${checkpointId}" is already ${ckpt.status}.`);
+    }
+
+    const snapIds = ckpt.files.map((f) => f.snapshotId);
+    const placeholders = snapIds.map(() => '?').join(', ');
+    const orderedRows = /** @type {Array<{ id: string, seq: number }>} */ (
+      this._db.prepare(`SELECT id, seq FROM snapshots WHERE id IN (${placeholders}) ORDER BY seq DESC`).all(...snapIds)
+    );
+    const orderedIds = orderedRows.length > 0 ? orderedRows.map((r) => r.id) : [...snapIds].reverse();
+
+    /** @type {Array<{ id: string, action: string }>} */
+    const reverted = [];
+    for (const snapId of orderedIds) {
+      const rec = this.get(snapId);
+      if (!rec) {
+        throw new Error(`Snapshot "${snapId}" referenced by checkpoint "${checkpointId}" is missing.`);
+      }
+      if (rec.reverted) continue;
+      const res = await this.revert(snapId, options);
+      reverted.push({ id: res.id, action: res.action });
+    }
+
+    this._db.prepare("UPDATE review_checkpoints SET status = 'reverted' WHERE checkpoint_id = ?").run(checkpointId);
+    this._unpinUnreferenced(snapIds);
+    return {
+      ok: true,
+      checkpointId,
+      status: 'reverted',
+      reverted,
+    };
   }
 
   /**

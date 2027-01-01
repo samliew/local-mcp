@@ -9,17 +9,23 @@ import { checkSecretGuard } from '../secret-guard.js';
 const MAX_DIFF_PREVIEW_CHARS = 16 * 1024;
 
 /**
- * Checks whether an absolute path resolves inside the `~/.local-mcp` data directory.
+ * Checks whether an absolute path resolves inside the resolved `local-mcp` data directory,
+ * carving an explicit scoped exception solely for `<dataDir>/worktrees/<mount_id>/<session_id>/`.
  *
  * @param {string} absPath
  * @returns {boolean}
  */
-function isInsideLocalMcpDataDir(absPath) {
+export function isInsideLocalMcpDataDir(absPath) {
   const normalized = path.resolve(absPath);
   const dirs = new Set([path.resolve(homedir(), '.local-mcp'), getDefaultDataDir()]);
   for (const dataDir of dirs) {
     const rel = path.relative(dataDir, normalized);
     if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      // Allow scoped ephemeral worktrees: <dataDir>/worktrees/<mount_id>/<session_id>(/...)
+      const segments = rel.split(/[\\/]+/).filter(Boolean);
+      if (segments.length >= 3 && segments[0] === 'worktrees' && segments[1] !== '.' && segments[2] !== '.') {
+        return false;
+      }
       return true;
     }
   }
@@ -232,6 +238,181 @@ export function createSnapshotTools() {
           mount: rec.mountName,
           path: rec.relPath,
           action: result.action,
+        };
+      },
+    },
+    {
+      name: 'folder_checkpoint_create',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Pin one or more Undo snapshots into a persisted SQLite review checkpoint.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Mount alias owning the snapshots.' },
+          title: { type: 'string', description: 'Short label describing the grouped changes.' },
+          snapshot_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'One or more snapshot IDs to pin in this checkpoint.',
+          },
+          worktree_id: { type: 'string', description: 'Optional ephemeral worktree ID.' },
+        },
+        required: ['mount', 'title', 'snapshot_ids'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const mount = String(args.mount || '').trim();
+        const title = String(args.title || '').trim();
+        const snapshotIds = Array.isArray(args.snapshot_ids) ? args.snapshot_ids.map((id) => String(id)) : [];
+        const worktreeId = typeof args.worktree_id === 'string' ? args.worktree_id.trim() : null;
+        if (typeof ctx.snapshots.createCheckpoint !== 'function') {
+          throw new Error('Review checkpoints are not supported by this SnapshotStore.');
+        }
+        const ckpt = ctx.snapshots.createCheckpoint({ mount, title, snapshotIds, worktreeId });
+        return { ok: true, checkpoint: ckpt };
+      },
+    },
+    {
+      name: 'folder_checkpoint_list',
+      category: 'read',
+      requiredScope: 'folder:read',
+      readOnlyAllowed: true,
+      description: 'List persisted SQLite review checkpoints with optional mount and status filters.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mount: { type: 'string', description: 'Optional mount alias filter.' },
+          status: { type: 'string', enum: ['pending', 'accepted', 'reverted'] },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        if (typeof ctx.snapshots.listCheckpoints !== 'function') {
+          return { count: 0, checkpoints: [] };
+        }
+        const mount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        const status =
+          args.status === 'pending' || args.status === 'accepted' || args.status === 'reverted'
+            ? args.status
+            : undefined;
+        const sec = ctx.getSecurity();
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const checkpoints = ctx.snapshots.listCheckpoints({ mount, status }).map((ckpt) => ({
+          ...ckpt,
+          files: sgEnabled ? ckpt.files.filter((f) => !checkSecretGuard(f.path).blocked) : ckpt.files,
+        }));
+        return { count: checkpoints.length, checkpoints };
+      },
+    },
+    {
+      name: 'folder_checkpoint_resolve',
+      category: 'write',
+      requiredScope: 'folder:write',
+      description: 'Accept or newest-first revert a pending SQLite review checkpoint.',
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          checkpoint_id: { type: 'string', description: 'Checkpoint ID to resolve.' },
+          action: { type: 'string', enum: ['accept', 'revert'] },
+          force: { type: 'boolean', description: 'Force revert even if files changed externally.' },
+        },
+        required: ['checkpoint_id', 'action'],
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const checkpointId = String(args.checkpoint_id || '').trim();
+        const action = String(args.action || '').trim();
+        if (!checkpointId) throw new Error('checkpoint_id is required.');
+        if (action !== 'accept' && action !== 'revert') {
+          throw new Error('action must be "accept" or "revert".');
+        }
+        if (action === 'accept') {
+          const accepted = ctx.snapshots.acceptCheckpoint(checkpointId);
+          return { ok: true, checkpoint_id: checkpointId, status: accepted.status, reverted: [] };
+        }
+
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) {
+          throw new Error('Read-Only Mode is active. folder_checkpoint_resolve revert is blocked.');
+        }
+        const ckpt = ctx.snapshots.getCheckpoint(checkpointId);
+        if (!ckpt) throw new Error(`Checkpoint "${checkpointId}" not found.`);
+        const mountObj = ctx.mounts.listMounts().find((m) => m.name === ckpt.mount);
+        if (!mountObj) throw new Error(`Mount "${ckpt.mount}" is no longer mounted.`);
+        if (mountObj.readOnly) {
+          throw new Error(`Mount "${ckpt.mount}" is read-only. folder_checkpoint_resolve revert is blocked.`);
+        }
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const shellEnabled = Boolean(sec.shellEnabled);
+        for (const f of ckpt.files) {
+          if (checkSecretGuard(f.path, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked) {
+            throw new Error(`Secret Guard blocked checkpoint revert on sensitive path "${f.path}".`);
+          }
+          const rec = ctx.snapshots.get(f.snapshotId);
+          if (rec && isInsideLocalMcpDataDir(rec.absPath)) {
+            throw new Error('Blocked checkpoint revert inside local-mcp data directory.');
+          }
+        }
+
+        await requireApprovalAndRevalidate({
+          ctx,
+          toolName: 'folder_checkpoint_resolve',
+          summary: `revert ${checkpointId} (${ckpt.files.length} snapshot(s) on ${ckpt.mount})`,
+          opts: { scopeKey: `checkpoint_revert:${ckpt.mount}` },
+          getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+          revalidate: () => {
+            const liveSec = ctx.getSecurity();
+            const liveMount = ctx.mounts.listMounts().find((m) => m.name === ckpt.mount);
+            if (!liveMount || liveMount.readOnly) {
+              throw new Error(`Mount "${ckpt.mount}" became read-only or unmounted while awaiting approval.`);
+            }
+            const liveSg = liveSec.secretGuardEnabled !== false;
+            const liveShell = Boolean(liveSec.shellEnabled);
+            for (const f of ckpt.files) {
+              if (checkSecretGuard(f.path, { isWrite: true, shellEnabled: liveShell, enabled: liveSg }).blocked) {
+                throw new Error(`Secret Guard blocked checkpoint revert after approval on "${f.path}".`);
+              }
+            }
+          },
+        });
+
+        const res = await ctx.snapshots.revertCheckpoint(checkpointId, {
+          force: Boolean(args.force),
+          verifyPath: async (absPath, mountName) => {
+            if (isInsideLocalMcpDataDir(absPath)) {
+              throw new Error('Blocked checkpoint revert inside local-mcp data directory.');
+            }
+            const liveMount = ctx.mounts.listMounts().find((m) => m.name === mountName);
+            if (!liveMount) throw new Error(`Mount "${mountName}" is no longer mounted.`);
+            if (liveMount.readOnly) throw new Error(`Mount "${mountName}" is read-only.`);
+            const rel = path.relative(path.resolve(liveMount.rootPath), path.resolve(absPath));
+            if (rel.startsWith('..') || path.isAbsolute(rel)) {
+              throw new Error('Snapshot target is outside its mounted root.');
+            }
+            if (typeof ctx.mounts.verifyWithinMount === 'function') {
+              await ctx.mounts.verifyWithinMount(absPath, mountName);
+            }
+            const liveSec = ctx.getSecurity();
+            if (
+              checkSecretGuard(rel.replace(/\\/g, '/'), {
+                isWrite: true,
+                shellEnabled: Boolean(liveSec.shellEnabled),
+                enabled: liveSec.secretGuardEnabled !== false,
+              }).blocked
+            ) {
+              throw new Error('Secret Guard blocked checkpoint revert on sensitive path.');
+            }
+          },
+        });
+        return {
+          ok: true,
+          checkpoint_id: res.checkpointId,
+          status: res.status,
+          reverted: res.reverted,
         };
       },
     },

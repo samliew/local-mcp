@@ -38,6 +38,7 @@ Use `node scripts/find-symbol.mjs <file> [query]` to locate exact line ranges in
 - **Exceptions**:
   - `POST /oauth/introspect` requires `isSameMachineRequest(req)` (rejects proxy/tunnel forwarding headers even over loopback sockets).
   - MCP App Inspector mutations (`browser_app_decide_approval`, `browser_app_set_read_only`) are rejected at the MCP layer and must be performed via the dashboard HTTP UI.
+  - Intentional exception: `folder_app_revert_checkpoint` executes over `callServerTool` as a **localhost-only** MCP App action gated by Read-Only Mode, `ApprovalQueue`, mount containment, and Secret Guard (`folder_app_accept_checkpoint` only marks metadata resolved without mutating disk).
 
 ## 4. Runtime Data Directory (`~/.local-mcp/`)
 - `config.json`, `keys.json` / `token`, `oauth.json`, `recipes.json`, `assistant-history.json` (`0o600`): Settings, Master Keyring, OAuth state, secret-free browser recipes, Operator Assistant rolling chat history.

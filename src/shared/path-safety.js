@@ -24,14 +24,38 @@ const POSIX_BLOCKED_PREFIXES = [
 ];
 
 const WIN_SYSTEM_SEGMENTS = new Set(['windows', 'program files', 'program files (x86)', 'programdata']);
+const SAFE_WORKTREE_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * Checks whether a normalized path resides strictly inside the scoped ephemeral
+ * worktree subtree `<dataDir>/worktrees/<mount_id>/<session_id>` (never the
+ * data dir root, `worktrees/` itself, or a sibling secrets file).
+ *
+ * @param {string} normPath
+ * @param {string} dataDir
+ * @param {typeof path.posix | typeof path.win32} pathApi
+ * @param {NodeJS.Platform} platform
+ * @returns {boolean}
+ */
+export function isScopedWorktreeSubpath(normPath, dataDir, pathApi, platform) {
+  const sep = platform === 'win32' ? '\\' : '/';
+  const wtRoot = pathApi.join(dataDir, 'worktrees');
+  const normWtRoot = platform === 'win32' ? wtRoot.toLowerCase().replace(/\/+/g, '\\') : wtRoot.replace(/\/+$/, '');
+  if (!normPath.startsWith(`${normWtRoot}${sep}`)) return false;
+  const rel = normPath.slice(normWtRoot.length + 1);
+  const parts = rel.split(sep).filter(Boolean);
+  if (parts.length < 2) return false;
+  return SAFE_WORKTREE_SEG_RE.test(parts[0]) && SAFE_WORKTREE_SEG_RE.test(parts[1]);
+}
 
 /**
  * Validates that a candidate directory is safe to mount or target for downloads
- * (blocks filesystem roots, OS system directories, `~/.local-mcp`, UNC roots,
- * and raw user home unless overridden).
+ * (blocks filesystem roots, OS system directories, `~/.local-mcp` except scoped
+ * `<dataDir>/worktrees/<mount_id>/<session_id>/`, UNC roots, and raw user home
+ * unless overridden).
  *
  * @param {string} candidatePath
- * @param {{ allowUnsafeHome?: boolean, platform?: NodeJS.Platform, homeDir?: string, skipRealpath?: boolean }} [opts]
+ * @param {{ allowUnsafeHome?: boolean, platform?: NodeJS.Platform, homeDir?: string, dataDir?: string, skipRealpath?: boolean }} [opts]
  * @returns {{ safe: boolean, resolvedPath: string, reason?: string }}
  */
 export function validateMountPathSafety(candidatePath, opts = {}) {
@@ -99,7 +123,21 @@ export function validateMountPathSafety(candidatePath, opts = {}) {
   }
 
   // 4. ~/.local-mcp (and active data dir override) runtime/secrets directory
+  //    Explicit scoped exception solely for <dataDir>/worktrees/<mount_id>/<session_id>/
   const blockedDataDirs = [pathApi.join(homeDir, '.local-mcp')];
+  if (opts.dataDir) {
+    let customDataDir = pathApi.resolve(opts.dataDir);
+    if (!opts.skipRealpath && platform === process.platform) {
+      try {
+        customDataDir = realpathSync.native(customDataDir);
+      } catch {
+        // Keep resolved path
+      }
+    }
+    if (!blockedDataDirs.includes(customDataDir)) {
+      blockedDataDirs.push(customDataDir);
+    }
+  }
   if (!opts.homeDir) {
     const activeDataDir = getDefaultDataDir();
     if (activeDataDir && !blockedDataDirs.includes(activeDataDir)) {
@@ -108,8 +146,11 @@ export function validateMountPathSafety(candidatePath, opts = {}) {
   }
   const sep = platform === 'win32' ? '\\' : '/';
   for (const lmcpDir of blockedDataDirs) {
-    const normLmcp = platform === 'win32' ? lmcpDir.toLowerCase() : lmcpDir;
+    const normLmcp = platform === 'win32' ? lmcpDir.toLowerCase().replace(/\/+/g, '\\') : lmcpDir.replace(/\/+$/, '');
     if (norm === normLmcp || norm.startsWith(`${normLmcp}${sep}`)) {
+      if (isScopedWorktreeSubpath(norm, lmcpDir, pathApi, platform)) {
+        continue;
+      }
       return { safe: false, resolvedPath: resolved, reason: `Mounting "${lmcpDir}" is blocked for security.` };
     }
   }

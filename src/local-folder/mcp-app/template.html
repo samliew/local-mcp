@@ -54,6 +54,17 @@
         Browse
       </button>
       <button
+        id="tab-btn-checkpoints"
+        class="tab-btn"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-checkpoints"
+        tabindex="-1"
+      >
+        Review Checkpoints
+      </button>
+      <button
         id="tab-btn-safety"
         class="tab-btn"
         type="button"
@@ -120,6 +131,16 @@
               border-radius: 6px;
             "
           ></pre>
+        </div>
+      </section>
+
+      <section id="panel-checkpoints" class="hidden" role="tabpanel" aria-labelledby="tab-btn-checkpoints">
+        <div class="card">
+          <div class="row-between" style="margin-bottom: 6px">
+            <h2>Review Checkpoints</h2>
+            <button id="btn-checkpoints-refresh" type="button" class="sm">Reload</button>
+          </div>
+          <div id="checkpoints-wrap" class="empty">No review checkpoints recorded yet.</div>
         </div>
       </section>
 

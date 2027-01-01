@@ -1,5 +1,7 @@
 // @ts-check
 import { execFile, spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { processRegistry } from '../../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../../shared/subprocess-env.js';
@@ -882,8 +884,74 @@ export function createGitTools() {
           });
         }
         const gitArgs = checkOnly ? ['apply', '--check', '-'] : ['apply', '-'];
+        /** @type {string[]} */
+        const touchedPaths = [];
+        /** @type {Map<string, { existedBefore: boolean, beforeContent: string | null }>} */
+        const beforeStates = new Map();
+        if (!checkOnly && ctx.snapshots) {
+          const seen = new Set();
+          for (const line of patch.split(/\r?\n/)) {
+            const m = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
+            if (!m) continue;
+            const rawTarget = (m[1].split('\t', 1)[0] ?? '').trim();
+            const rel = unquoteGitPath(rawTarget);
+            if (!rel || rel === '/dev/null' || seen.has(rel)) continue;
+            seen.add(rel);
+            touchedPaths.push(rel);
+          }
+          for (const rel of touchedPaths) {
+            try {
+              const targetAbs = path.resolve(absPath, rel);
+              const buf = await readFile(targetAbs);
+              if (buf.length <= 512 * 1024 && !buf.includes(0)) {
+                beforeStates.set(rel, { existedBefore: true, beforeContent: buf.toString('utf8') });
+              } else {
+                beforeStates.set(rel, { existedBefore: true, beforeContent: null });
+              }
+            } catch (err) {
+              if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') {
+                beforeStates.set(rel, { existedBefore: false, beforeContent: null });
+              }
+            }
+          }
+        }
         const output = await runGitWithStdin(absPath, gitArgs, patch, ctx.signal);
-        return { ok: true, mount: mount.name, checkOnly, output: output.trim() };
+        /** @type {string[]} */
+        const snapshotIds = [];
+        if (!checkOnly && ctx.snapshots && touchedPaths.length > 0) {
+          for (const rel of touchedPaths) {
+            const prev = beforeStates.get(rel);
+            if (!prev) continue;
+            const targetAbs = path.resolve(absPath, rel);
+            /** @type {string | null} */
+            let afterContent = null;
+            try {
+              const buf = await readFile(targetAbs);
+              if (buf.length <= 512 * 1024 && !buf.includes(0)) {
+                afterContent = buf.toString('utf8');
+              }
+            } catch {
+              afterContent = null;
+            }
+            const snap = ctx.snapshots.record({
+              tool: 'git_diff_apply',
+              mountName: mount.name,
+              relPath: rel,
+              absPath: targetAbs,
+              existedBefore: prev.existedBefore,
+              beforeContent: prev.beforeContent,
+              afterContent,
+            });
+            snapshotIds.push(snap.id);
+          }
+        }
+        return {
+          ok: true,
+          mount: mount.name,
+          checkOnly,
+          output: output.trim(),
+          ...(snapshotIds.length > 0 ? { snapshot_ids: snapshotIds } : {}),
+        };
       },
     },
   ];

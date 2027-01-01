@@ -19,6 +19,7 @@ import { applyPatch, createTwoFilesPatch } from 'diff';
 import ignore from 'ignore';
 import pLimit from 'p-limit';
 import { glob, isDynamicPattern } from 'tinyglobby';
+import { redactInlineCredentials } from '../../shared/audit-log.js';
 import { checkSecretGuard, SECRET_GUARD_IGNORE_GLOBS } from '../secret-guard.js';
 import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
 import { decodeCursor, encodeCursor } from '../cursor.js';
@@ -65,6 +66,7 @@ async function writeFileNoFollow(targetPath, content) {
  * @property {AbortSignal} [signal] Aborted when the client cancels the request or disconnects.
  * @property {(progress: number, total?: number, message?: string) => void} [reportProgress] Emits `notifications/progress` when the client sent a progressToken.
  * @property {string} [sessionNonce] Per-session nonce for untrusted-content envelopes.
+ * @property {{ redact?: (input: string) => string } | null} [keyring] Optional keyring for secret redaction.
  */
 
 /**
@@ -93,6 +95,151 @@ export const IGNORED_DIRS = new Set([
 const READ_FILE_MAX_BYTES = 256 * 1024;
 const MAX_SAFE_READ_BYTES = 5 * 1024 * 1024;
 const READ_FILES_TOTAL_BUDGET = 1024 * 1024;
+const INSTRUCTION_FILENAMES = ['AGENTS.md', 'CLAUDE.md'];
+const INSTRUCTIONS_MAX_BYTES = 16 * 1024;
+const SKILL_MD_MAX_BYTES = 16 * 1024;
+
+/**
+ * Redacts inline credentials and keyring secrets from trusted workspace context text.
+ * Intentionally does NOT wrap in `wrapUntrustedContent` (operator-mounted repos are trusted context).
+ *
+ * @param {string} text
+ * @param {FolderToolContext} ctx
+ * @returns {string}
+ */
+function redactWorkspaceText(text, ctx) {
+  let out = redactInlineCredentials(text);
+  if (typeof ctx.keyring?.redact === 'function') {
+    out = ctx.keyring.redact(out);
+  }
+  return out;
+}
+
+/**
+ * Checks whether `candidateReal` is strictly inside or equal to `rootReal`.
+ *
+ * @param {string} rootReal
+ * @param {string} candidateReal
+ * @returns {boolean}
+ */
+function isPathInsideRoot(rootReal, candidateReal) {
+  const normRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+  const normCand = process.platform === 'win32' ? candidateReal.toLowerCase() : candidateReal;
+  const rel = path.relative(normRoot, normCand);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Parses `name` and `description` from simple YAML frontmatter in a `SKILL.md` file.
+ *
+ * @param {string} raw
+ * @returns {{ name: string, description: string }}
+ */
+function parseSkillFrontmatter(raw) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+  let name = '';
+  let description = '';
+  if (m) {
+    for (const line of m[1].split(/\r?\n/)) {
+      const kv = /^([a-zA-Z_][a-zA-Z0-9_-]*):\s*(.*)$/.exec(line.trim());
+      if (!kv) continue;
+      const val = kv[2].trim().replace(/^(['"])([\s\S]*)\1$/, '$2');
+      if (kv[1] === 'name') name = val;
+      if (kv[1] === 'description') description = val;
+    }
+  }
+  return { name, description };
+}
+
+/**
+ * Discovers, caps, and secret-redacts repo-level instruction files (`AGENTS.md`, `CLAUDE.md`).
+ *
+ * @param {string} mountRoot
+ * @param {boolean} sgEnabled
+ * @param {FolderToolContext} ctx
+ * @returns {Promise<Array<{ file: string, content: string, bytes: number, truncated: boolean }>>}
+ */
+async function discoverWorkspaceInstructions(mountRoot, sgEnabled, ctx) {
+  /** @type {Array<{ file: string, content: string, bytes: number, truncated: boolean }>} */
+  const out = [];
+  const rootReal = await realpath(mountRoot).catch(() => mountRoot);
+  for (const filename of INSTRUCTION_FILENAMES) {
+    const candidate = path.join(mountRoot, filename);
+    const safe = await inspectSafeChild(mountRoot, candidate, sgEnabled);
+    if (!safe.ok || safe.isDir) continue;
+    try {
+      const real = await realpath(candidate);
+      if (!isPathInsideRoot(rootReal, real)) continue;
+      const buf = await readFile(real);
+      const totalBytes = buf.byteLength;
+      const truncated = totalBytes > INSTRUCTIONS_MAX_BYTES;
+      const rawText = (truncated ? buf.subarray(0, INSTRUCTIONS_MAX_BYTES) : buf).toString('utf8');
+      out.push({
+        file: filename,
+        content: redactWorkspaceText(rawText, ctx),
+        bytes: totalBytes,
+        truncated,
+      });
+    } catch {
+      // Skip unreadable instruction files cleanly.
+    }
+  }
+  return out;
+}
+
+/**
+ * Scans ONLY explicitly opted-in `skill_paths` strictly inside the mount root for `SKILL.md` metadata.
+ *
+ * @param {{ name: string, rootPath: string, skill_paths?: string[] }} mount
+ * @param {boolean} sgEnabled
+ * @param {FolderToolContext} ctx
+ * @returns {Promise<Array<{ path: string, name: string, description: string }>>}
+ */
+async function discoverOptInSkills(mount, sgEnabled, ctx) {
+  const configured = Array.isArray(mount.skill_paths) ? mount.skill_paths : [];
+  if (configured.length === 0) return [];
+  /** @type {Array<{ path: string, name: string, description: string }>} */
+  const skills = [];
+  const rootReal = await realpath(mount.rootPath).catch(() => mount.rootPath);
+
+  for (const rawEntry of configured) {
+    const entry = typeof rawEntry === 'string' ? rawEntry.trim() : '';
+    if (!entry || /[\r\n\0]/.test(entry)) continue;
+    if (path.isAbsolute(entry)) continue;
+    const normEntry = entry.replace(/\\/g, '/');
+    if (normEntry.split('/').includes('..')) continue;
+
+    try {
+      const resolved = await ctx.mounts.resolvePath({ mount: mount.name, path: entry, mustExist: true });
+      const safe = await inspectSafeChild(mount.rootPath, resolved.absPath, sgEnabled);
+      if (!safe.ok) continue;
+
+      const candidateReal = await realpath(resolved.absPath);
+      if (!isPathInsideRoot(rootReal, candidateReal)) continue;
+
+      const skillFile = safe.isDir ? path.join(candidateReal, 'SKILL.md') : candidateReal;
+      const safeFile = await inspectSafeChild(mount.rootPath, skillFile, sgEnabled);
+      if (!safeFile.ok || safeFile.isDir) continue;
+      const skillFileReal = await realpath(skillFile);
+      if (!isPathInsideRoot(rootReal, skillFileReal)) continue;
+
+      const buf = await readFile(skillFileReal);
+      const rawText = (buf.byteLength > SKILL_MD_MAX_BYTES ? buf.subarray(0, SKILL_MD_MAX_BYTES) : buf).toString(
+        'utf8'
+      );
+      const parsed = parseSkillFrontmatter(rawText);
+      const relPath = path.relative(rootReal, skillFileReal).replace(/\\/g, '/');
+      skills.push({
+        path: relPath,
+        name: redactWorkspaceText(parsed.name || path.basename(path.dirname(skillFileReal)), ctx),
+        description: redactWorkspaceText(parsed.description, ctx),
+      });
+    } catch {
+      // Reject escaping, missing, or unreadable skill paths without failing project_summary.
+    }
+  }
+  return skills;
+}
 const SNAPSHOT_MAX_BYTES = 512 * 1024;
 const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -328,7 +475,11 @@ export function createFsTools() {
           topLevel.push({ name: e.name, type: safe.isDir ? 'dir' : 'file' });
           if (topLevel.length >= 100) break;
         }
-        return { mount: mount.name, entryCount: entries.length, topLevel };
+        const [instructions, skills] = await Promise.all([
+          discoverWorkspaceInstructions(mount.rootPath, sgEnabled, ctx),
+          discoverOptInSkills(/** @type {any} */ (mount), sgEnabled, ctx),
+        ]);
+        return { mount: mount.name, entryCount: entries.length, topLevel, instructions, skills };
       },
     },
     {
