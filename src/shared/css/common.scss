@@ -10,6 +10,7 @@
   --surface-2: #192130;
   --surface-3: #1f293b;
   --border: #253045;
+  --control-border: #5b6f91;
   --text: #e6ecf5;
   --muted: #93a3ba;
   --accent: #38bdf8;
@@ -101,8 +102,7 @@ h3,
   text-wrap: balance;
 }
 
-p,
-.field-desc {
+p {
   text-wrap: pretty;
 }
 
@@ -371,7 +371,7 @@ button {
   gap: 6px;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-2);
   color: var(--text);
   font-family: inherit;
@@ -388,7 +388,7 @@ button {
   }
 
   &:disabled {
-    opacity: 0.5;
+    opacity: 0.6;
     cursor: not-allowed;
   }
 
@@ -475,7 +475,7 @@ select,
 textarea {
   background: var(--bg);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
   padding: 8px 10px;
   font-family: inherit;
@@ -602,6 +602,10 @@ table {
 
 table td .chip-wrap {
   flex-wrap: nowrap;
+
+  @media (max-width: 640px) {
+    flex-wrap: wrap;
+  }
 }
 
 .num {
@@ -802,6 +806,7 @@ dialog.lmcp-payload-dialog {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.4;
+  text-wrap: pretty;
 }
 
 .dot {
@@ -1259,8 +1264,11 @@ details.sec-details {
   position: absolute;
   inset: 0;
   background: var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 999px;
-  transition: background 0.15s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
 
   &::before {
     content: '';
@@ -3669,7 +3677,7 @@ dialog.lmcp-diff-dialog {
   font-size: 12px;
   justify-content: flex-start;
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -3688,7 +3696,7 @@ dialog.lmcp-diff-dialog {
   gap: 6px;
   padding: 4px 8px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   background: var(--surface-2);
   font-size: 12px;
   color: var(--text);
@@ -5501,7 +5509,9 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   .audit-payload-link,
   .hub-tab,
   .setup-compact-summary,
-  .lmcp-section-drawer-item {
+  .lmcp-section-drawer-item,
+  .advanced-toggle-btn,
+  a.skip-link {
     min-height: 44px;
   }
 
