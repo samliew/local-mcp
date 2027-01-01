@@ -36,6 +36,13 @@ import {
   READ_ONLY_ALLOWED_TOOLS,
 } from './policy-engine.js';
 import {
+  BROWSER_SESSION_TOOL_DEFS,
+  BROWSER_SESSION_TOOL_NAMES,
+  BrowserSessionRegistry,
+  DEFAULT_SESSION_ID,
+  normalizeSessionId,
+} from './session-registry.js';
+import {
   BROWSER_STATE_RECIPE_TOOL_DEFS,
   BROWSER_STATE_RECIPE_TOOL_NAMES,
   executeBrowserStateRecipeTool,
@@ -120,7 +127,11 @@ const SYNTHETIC_INSPECTOR_TOOLS = new Set([
   'browser_app_set_read_only',
 ]);
 
-const SYNTHETIC_LOCAL_UTILITY_TOOLS = new Set([...BROWSER_STATE_RECIPE_TOOL_NAMES, 'browser_screenshot_diff']);
+const SYNTHETIC_LOCAL_UTILITY_TOOLS = new Set([
+  ...BROWSER_STATE_RECIPE_TOOL_NAMES,
+  ...BROWSER_SESSION_TOOL_NAMES,
+  'browser_screenshot_diff',
+]);
 
 const SYNTHETIC_COMBO_TOOLS = new Set([
   'browser_batch_steps',
@@ -181,6 +192,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {() => Promise<{ cookies: unknown[], origins: unknown[] }>} [onCaptureStorageState]
  * @property {(recipe: import('./recipe-store.js').SemanticRecipe, params: Record<string, unknown>) => Promise<unknown>} [onRunRecipe]
  * @property {(recipe: import('./recipe-store.js').SemanticRecipe, error: Error, params: Record<string, unknown>) => Promise<Record<string, unknown>>} [onSelfHealRecipe]
+ * @property {BrowserSessionRegistry | null} [sessionRegistry]
  */
 
 /** @type {import('./policy-engine.js').ToolPolicyConfig} */
@@ -644,10 +656,57 @@ export class AuthProxyServer {
     this._sessionOwnedTabs = new Map();
     /** @type {SnapshotBaselineCache} */
     this._snapshotBaselineCache = new SnapshotBaselineCache();
+    /** @type {BrowserSessionRegistry} */
+    this._sessionRegistry = options.sessionRegistry ?? new BrowserSessionRegistry();
+    this._sessionRegistry.onEvict((sessionId) => this._cleanupSessionState(sessionId));
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
     /** @type {Map<string, http.ServerResponse>} */
     this._legacySseSessions = new Map();
+  }
+
+  /**
+   * Returns the active explicit browser session registry.
+   *
+   * @returns {BrowserSessionRegistry}
+   */
+  getSessionRegistry() {
+    return this._sessionRegistry;
+  }
+
+  /**
+   * Appends a non-default explicit `session_id` segment to a client session cache key.
+   *
+   * @param {string} baseKey
+   * @param {string | null | undefined} sessionId
+   * @returns {string}
+   */
+  _scopeSessionKey(baseKey, sessionId) {
+    return typeof sessionId === 'string' && sessionId && sessionId !== DEFAULT_SESSION_ID
+      ? `${baseKey}::${sessionId}`
+      : baseKey;
+  }
+
+  /**
+   * Releases per-session refs, tabs, nonces, and snapshot baselines when a session is closed or evicted.
+   *
+   * @param {string} sessionId
+   */
+  _cleanupSessionState(sessionId) {
+    const suffix = `::${sessionId}`;
+    for (const key of [...this._sessionMap.keys()]) {
+      if (key === sessionId || key.endsWith(suffix)) this._sessionMap.delete(key);
+    }
+    for (const key of [...this._sessionNonces.keys()]) {
+      if (key === sessionId || key.endsWith(suffix)) this._sessionNonces.delete(key);
+    }
+    for (const key of [...this._sessionRefRegistries.keys()]) {
+      if (key === sessionId || key.endsWith(suffix)) this._sessionRefRegistries.delete(key);
+    }
+    for (const key of [...this._sessionOwnedTabs.keys()]) {
+      if (key === sessionId || key.endsWith(suffix)) this._sessionOwnedTabs.delete(key);
+    }
+    this._snapshotBaselineCache.deleteByPrefix(sessionId);
   }
 
   /**
@@ -681,6 +740,7 @@ export class AuthProxyServer {
     });
 
     this._server = server;
+    this._sessionRegistry.startSweeper();
     return this.getPort();
   }
 
@@ -692,6 +752,7 @@ export class AuthProxyServer {
   async stop() {
     const server = this._server;
     this._server = null;
+    this._sessionRegistry.stopSweeper();
     this._approvalQueue?.rejectAll('Proxy server stopping.');
     this._abortInFlight('Proxy stopping');
     this._upstreamAgent.destroy();
@@ -1037,7 +1098,7 @@ export class AuthProxyServer {
    *
    * @param {http.IncomingMessage} req
    * @param {{ readOnlyMode: boolean, disabledTools?: string[] }} policy
-   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string, diffMode?: import('./mcp-transform.js').SnapshotDiffMode, viewportOnly?: boolean, tabId?: string | number }} meta
+   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string, diffMode?: import('./mcp-transform.js').SnapshotDiffMode, viewportOnly?: boolean, sessionId?: string, tabId?: string | number }} meta
    * @returns {Promise<import('./mcp-transform.js').TransformMcpContext>}
    */
   async _buildTransformOptions(req, policy, meta) {
@@ -1048,7 +1109,8 @@ export class AuthProxyServer {
     const caps = this._getBrowserCapabilities();
     const rawSid = req.headers['mcp-session-id'];
     const clientSid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? '');
-    const nonceKey = meta.sessionNonceKey || clientSid || this._deriveInitCacheKey(req, req.socket?.remoteAddress);
+    const baseNonceKey = meta.sessionNonceKey || clientSid || this._deriveInitCacheKey(req, req.socket?.remoteAddress);
+    const nonceKey = this._scopeSessionKey(baseNonceKey, meta.sessionId);
     const sessionNonce = meta.sessionNonce || this._getOrCreateSessionNonce(nonceKey);
     const elementRefRegistry = this._getOrCreateRefRegistry(nonceKey);
     const restrictToOwnedTabs = this._getBrowserMode() === 'extension' && !this._getPolicy().capabilities?.allTabs;
@@ -1094,6 +1156,7 @@ export class AuthProxyServer {
       BROWSER_APP_GET_SCREENSHOT_TOOL,
       BROWSER_SCREENSHOT_DIFF_TOOL,
       ...BROWSER_STATE_RECIPE_TOOL_DEFS,
+      ...BROWSER_SESSION_TOOL_DEFS,
     ];
     if (this._browserAgent) {
       injected.push(
@@ -1503,8 +1566,21 @@ export class AuthProxyServer {
       }
 
       const rawPolicySid = req.headers['mcp-session-id'];
-      const policySessionKey =
+      const basePolicyKey =
         (Array.isArray(rawPolicySid) ? rawPolicySid[0] : rawPolicySid) || this._deriveInitCacheKey(req, clientIp);
+      let explicitPolicySid = DEFAULT_SESSION_ID;
+      for (const item of batchCallItems) {
+        if (item.toolName && BROWSER_SESSION_TOOL_NAMES.has(item.toolName)) continue;
+        if (typeof item.args?.session_id === 'string' && item.args.session_id.trim()) {
+          try {
+            explicitPolicySid = normalizeSessionId(item.args.session_id);
+          } catch {
+            // Invalid session_id will be rejected with -32602 by the request parser below.
+          }
+          break;
+        }
+      }
+      const policySessionKey = this._scopeSessionKey(basePolicyKey, explicitPolicySid);
 
       // Tab-ownership isolation in Bridge/attached (`extension`) mode when `allTabs` is false
       if (this._getBrowserMode() === 'extension' && !policy.capabilities?.allTabs) {
@@ -1845,38 +1921,47 @@ export class AuthProxyServer {
       }
     }
 
-    // Strip synthetic `diff_mode` and `viewport_only` (and inspect `tab_id`) from upstream Playwright MCP args before forwarding.
+    // Strip synthetic `diff_mode`, `viewport_only`, and `session_id` (plus inspect `tab_id`) before forwarding upstream.
     /** @type {import('./mcp-transform.js').SnapshotDiffMode | undefined} */
     let requestDiffMode;
     let requestViewportOnly = false;
+    let requestSessionId = DEFAULT_SESSION_ID;
     /** @type {string | number} */
     let requestTabId = '0';
-    if (
-      httpMethod === 'POST' &&
-      !batchInfo.isBatch &&
-      bodyBuf &&
-      bodyText &&
-      rpcInfo.rpcMethod === 'tools/call' &&
-      rpcInfo.toolName &&
-      (DIFF_CAPABLE_MUTATING_TOOLS.has(rpcInfo.toolName) || rpcInfo.toolName === 'browser_snapshot')
-    ) {
+    if (httpMethod === 'POST' && !batchInfo.isBatch && bodyBuf && bodyText && rpcInfo.rpcMethod === 'tools/call') {
       try {
         const rpcObj = JSON.parse(bodyText);
         const args = rpcObj?.params?.arguments;
         if (args && typeof args === 'object' && !Array.isArray(args)) {
           let stripped = false;
-          if (args.diff_mode === 'auto' || args.diff_mode === 'full' || args.diff_mode === 'diff') {
-            requestDiffMode = args.diff_mode;
+          if (
+            rpcInfo.toolName &&
+            (DIFF_CAPABLE_MUTATING_TOOLS.has(rpcInfo.toolName) || rpcInfo.toolName === 'browser_snapshot')
+          ) {
+            if (args.diff_mode === 'auto' || args.diff_mode === 'full' || args.diff_mode === 'diff') {
+              requestDiffMode = args.diff_mode;
+            }
+            if (Object.prototype.hasOwnProperty.call(args, 'diff_mode')) {
+              delete args.diff_mode;
+              stripped = true;
+            }
+            if (args.viewport_only === true && rpcInfo.toolName === 'browser_snapshot') {
+              requestViewportOnly = true;
+            }
+            if (Object.prototype.hasOwnProperty.call(args, 'viewport_only')) {
+              delete args.viewport_only;
+              stripped = true;
+            }
           }
-          if (Object.prototype.hasOwnProperty.call(args, 'diff_mode')) {
-            delete args.diff_mode;
-            stripped = true;
-          }
-          if (args.viewport_only === true && rpcInfo.toolName === 'browser_snapshot') {
-            requestViewportOnly = true;
-          }
-          if (Object.prototype.hasOwnProperty.call(args, 'viewport_only')) {
-            delete args.viewport_only;
+          if (
+            Object.prototype.hasOwnProperty.call(args, 'session_id') &&
+            !(rpcInfo.toolName && BROWSER_SESSION_TOOL_NAMES.has(rpcInfo.toolName))
+          ) {
+            if (typeof args.session_id === 'string' && args.session_id.trim()) {
+              requestSessionId = normalizeSessionId(args.session_id);
+              this._sessionRegistry.ensureOrTouch(requestSessionId);
+            }
+            delete args.session_id;
             stripped = true;
           }
           if (typeof args.tab_id === 'string' || typeof args.tab_id === 'number') {
@@ -1887,7 +1972,15 @@ export class AuthProxyServer {
             bodyBuf = Buffer.from(bodyText, 'utf8');
           }
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && /Invalid session_id/i.test(err.message)) {
+          sendJson(res, 400, {
+            jsonrpc: '2.0',
+            id: rpcInfo.rpcId ?? null,
+            error: { code: -32602, message: err.message },
+          });
+          return;
+        }
         // Leave body unchanged if malformed.
       }
     }
@@ -2182,6 +2275,7 @@ export class AuthProxyServer {
           startedAt,
           requestDiffMode,
           requestViewportOnly,
+          requestSessionId,
           requestTabId,
         });
       } finally {
@@ -2586,6 +2680,7 @@ export class AuthProxyServer {
    *   startedAt: number,
    *   requestDiffMode?: import('./mcp-transform.js').SnapshotDiffMode,
    *   requestViewportOnly?: boolean,
+   *   requestSessionId?: string,
    *   requestTabId?: string | number
    * }} ctx
    * @returns {Promise<void>}
@@ -2675,6 +2770,7 @@ export class AuthProxyServer {
                   sessionNonce: sseSessionNonce,
                   diffMode: ctx.requestDiffMode,
                   viewportOnly: ctx.requestViewportOnly,
+                  sessionId: ctx.requestSessionId,
                   tabId: ctx.requestTabId,
                 });
                 const decoder = new StringDecoder('utf8');
@@ -2695,7 +2791,11 @@ export class AuthProxyServer {
                       .trim();
                     if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
                       if (rpcInfo.toolName === 'browser_tabs' && !batchInfo?.isBatch) {
-                        this._recordOwnedTabUpdate(sessionNonceKey, bodyBuf, jsonStr);
+                        this._recordOwnedTabUpdate(
+                          this._scopeSessionKey(sessionNonceKey, ctx.requestSessionId),
+                          bodyBuf,
+                          jsonStr
+                        );
                       }
                       try {
                         const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', sseTxOpts);
@@ -3024,7 +3124,11 @@ export class AuthProxyServer {
       const sessionNonceKey = clientSessionId || respSidStr || initCacheKey;
       // Track agent-opened tab indices so Bridge/extension ownership isolation allows acting on own tabs.
       if (rpcInfo.toolName === 'browser_tabs' && !batchInfo?.isBatch) {
-        this._recordOwnedTabUpdate(sessionNonceKey, bodyBuf, finalBuf.toString('utf8'));
+        this._recordOwnedTabUpdate(
+          this._scopeSessionKey(sessionNonceKey, ctx.requestSessionId),
+          bodyBuf,
+          finalBuf.toString('utf8')
+        );
       }
       const freshInitNonce =
         batchInfo?.hasInitialize && !recoveredSession && !respSidStr
@@ -3044,6 +3148,7 @@ export class AuthProxyServer {
         sessionNonce: freshInitNonce,
         diffMode: ctx.requestDiffMode,
         viewportOnly: ctx.requestViewportOnly,
+        sessionId: ctx.requestSessionId,
         tabId: ctx.requestTabId,
       });
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, txOpts);
@@ -3376,6 +3481,7 @@ export class AuthProxyServer {
     }));
     const screenshots = this._screenshotGallery?.list?.('browser') ?? [];
     const recentTraces = this._browserAgent?.getRecentTraces?.() ?? [];
+    const sessions = this._sessionRegistry.listSessions();
 
     const statePayload = {
       isLocalhost: Boolean(isLocalhost),
@@ -3389,6 +3495,7 @@ export class AuthProxyServer {
       pendingApprovals,
       screenshots,
       recentTraces,
+      sessions,
     };
 
     if (toolName === 'browser_app_decide_approval') {
@@ -3512,6 +3619,12 @@ export class AuthProxyServer {
       { tool: BROWSER_APP_SET_READ_ONLY_TOOL, category: 'app', ready: true, offReason: '' },
       { tool: BROWSER_SCREENSHOT_DIFF_TOOL, category: 'app', ready: true, offReason: '' },
       ...BROWSER_STATE_RECIPE_TOOL_DEFS.map((tool) => ({
+        tool,
+        category: /** @type {'app'} */ ('app'),
+        ready: true,
+        offReason: '',
+      })),
+      ...BROWSER_SESSION_TOOL_DEFS.map((tool) => ({
         tool,
         category: /** @type {'app'} */ ('app'),
         ready: true,
@@ -3682,6 +3795,52 @@ export class AuthProxyServer {
           isError: false,
           content: [{ type: 'text', text: JSON.stringify(structuredContent, null, 2) }],
           structuredContent,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { isError: true, content: [{ type: 'text', text: msg }] };
+      }
+    }
+
+    if (toolName === 'browser_session_list') {
+      const sessions = this._sessionRegistry.listSessions();
+      const payload = { count: sessions.length, sessions };
+      return {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      };
+    }
+
+    if (toolName === 'browser_session_new') {
+      try {
+        const session = this._sessionRegistry.createSession({
+          sessionId: typeof toolArgs.session_id === 'string' ? toolArgs.session_id : undefined,
+          isolated: toolArgs.isolated !== false,
+          attached: toolArgs.attached === true,
+        });
+        return {
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(session, null, 2) }],
+          structuredContent: /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (session)),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { isError: true, content: [{ type: 'text', text: msg }] };
+      }
+    }
+
+    if (toolName === 'browser_session_close') {
+      const rawSid = typeof toolArgs.session_id === 'string' ? toolArgs.session_id : '';
+      if (!rawSid.trim()) {
+        return { isError: true, content: [{ type: 'text', text: 'session_id is required.' }] };
+      }
+      try {
+        const closed = this._sessionRegistry.closeSession(rawSid);
+        return {
+          isError: !closed.ok,
+          content: [{ type: 'text', text: JSON.stringify(closed, null, 2) }],
+          structuredContent: closed,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

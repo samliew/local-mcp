@@ -8,7 +8,9 @@ import { RateLimiter } from '../../src/shared/rate-limiter.js';
 import { AuthProxyServer, BROWSER_SCREENSHOT_DIFF_TOOL } from '../../src/local-browser/browser-proxy.js';
 import { READ_ONLY_ALLOWED_TOOLS } from '../../src/local-browser/policy-engine.js';
 import { RecipeStore } from '../../src/local-browser/recipe-store.js';
+import { BrowserSessionRegistry, BROWSER_SESSION_TOOL_DEFS } from '../../src/local-browser/session-registry.js';
 import { BROWSER_STATE_RECIPE_TOOL_DEFS } from '../../src/local-browser/state-recipe-tools.js';
+import { SERVICE_OUTPUT_SCHEMAS } from '../../src/shared/output-schemas.js';
 import { createTempDir } from '../helpers/test-utils.js';
 
 /**
@@ -160,5 +162,130 @@ describe('local-browser state-recipe-tools and visual-diff wiring', () => {
     assert.equal(sc.matched, false);
     assert.equal(sc.diffRatio, 1);
     assert.ok(typeof sc.diffPngBase64 === 'string' && sc.diffPngBase64.length > 0);
+  });
+
+  it('manages explicit browser session handles with maxSessions, idle TTL eviction, Read-Only gating, and outputSchema parity', async () => {
+    let nowMs = 1_000_000;
+    /** @type {string[]} */
+    const evicted = [];
+    const registry = new BrowserSessionRegistry({
+      maxSessions: 2,
+      idleTtlMs: 5_000,
+      nowFn: () => nowMs,
+      onEvict: (id) => {
+        evicted.push(id);
+      },
+    });
+
+    const sA = registry.createSession({ sessionId: 'agent-a', isolated: true });
+    const sB = registry.createSession({ isolated: true });
+    assert.equal(sA.sessionId, 'agent-a');
+    assert.equal(sA.mode, 'isolated');
+    assert.equal(sB.isolated, true);
+    assert.throws(() => registry.createSession({ sessionId: 'agent-c' }), /Maximum active browser sessions/);
+
+    // Touching agent-a keeps it alive while agent-b idles out
+    nowMs += 4_000;
+    registry.getOrTouch('agent-a');
+    nowMs += 2_000;
+    const evictedIds = registry.evictIdle();
+    assert.deepEqual(evictedIds, [sB.sessionId]);
+    assert.deepEqual(evicted, [sB.sessionId]);
+
+    // Default session cannot be closed
+    assert.equal(registry.closeSession('default').ok, false);
+    assert.equal(registry.closeSession('agent-a').closed, true);
+
+    // Verify sweeper starts and stops cleanly without hanging handles
+    registry.startSweeper(10_000);
+    registry.stopSweeper();
+
+    // Proxy wiring + Read-Only gating + outputSchema validation
+    const proxy = new AuthProxyServer({
+      listenPort: 0,
+      upstreamPort: 19999,
+      getActiveToken: () => 'tok',
+      rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 }),
+      auditLog: new AuditLog(20),
+      sessionRegistry: registry,
+    });
+
+    for (const def of BROWSER_SESSION_TOOL_DEFS) {
+      assert.ok(SERVICE_OUTPUT_SCHEMAS[def.name], `missing outputSchema for ${def.name}`);
+      assert.equal(typeof def.annotations.readOnlyHint, 'boolean');
+      assert.equal(typeof def.annotations.destructiveHint, 'boolean');
+      assert.equal(typeof def.annotations.idempotentHint, 'boolean');
+      assert.equal(typeof def.annotations.openWorldHint, 'boolean');
+    }
+    assert.equal(READ_ONLY_ALLOWED_TOOLS.has('browser_session_list'), true);
+    assert.equal(READ_ONLY_ALLOWED_TOOLS.has('browser_session_new'), false);
+    assert.equal(READ_ONLY_ALLOWED_TOOLS.has('browser_session_close'), false);
+
+    const roNew = await proxy._executeLocalUtilityTool(
+      'browser_session_new',
+      { session_id: 'ro-blocked' },
+      { isLocalhost: true, forceReadOnly: true, clientIp: '127.0.0.1' }
+    );
+    assert.equal(roNew.isError, true);
+
+    const roList = await proxy._executeLocalUtilityTool(
+      'browser_session_list',
+      {},
+      { isLocalhost: true, forceReadOnly: true, clientIp: '127.0.0.1' }
+    );
+    assert.equal(roList.isError, false);
+    assert.ok(Array.isArray(/** @type {any} */ (roList.structuredContent).sessions));
+
+    const created = await proxy._executeLocalUtilityTool(
+      'browser_session_new',
+      { session_id: 'worker-1', isolated: true },
+      { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
+    );
+    assert.equal(created.isError, false);
+    assert.equal(/** @type {any} */ (created.structuredContent).sessionId, 'worker-1');
+
+    // Seed per-session state and confirm close cleans it up without touching another session
+    proxy._getOrCreateRefRegistry('clientA::worker-1');
+    proxy._getOrCreateRefRegistry('clientA::worker-2');
+    proxy._getOrCreateOwnedTabs('clientA::worker-1').add(2);
+    proxy._snapshotBaselineCache.set('clientA::worker-1::0', {
+      hash: 'h1',
+      url: 'https://example.com',
+      originPath: 'https://example.com/',
+      title: 'Example',
+      lines: ['snap1'],
+      timestamp: Date.now(),
+    });
+    // Sibling session ID sharing the same prefix must NOT be evicted when worker-1 closes.
+    proxy._snapshotBaselineCache.set('clientA::worker-10::0', {
+      hash: 'h10',
+      url: 'https://example.com/10',
+      originPath: 'https://example.com/10',
+      title: 'Example 10',
+      lines: ['snap10'],
+      timestamp: Date.now(),
+    });
+    proxy._snapshotBaselineCache.set('clientA::worker-10:0', {
+      hash: 'h10b',
+      url: 'https://example.com/10b',
+      originPath: 'https://example.com/10b',
+      title: 'Example 10b',
+      lines: ['snap10b'],
+      timestamp: Date.now(),
+    });
+    const closed = await proxy._executeLocalUtilityTool(
+      'browser_session_close',
+      { session_id: 'worker-1' },
+      { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
+    );
+    assert.equal(closed.isError, false);
+    assert.equal(/** @type {any} */ (closed.structuredContent).closed, true);
+    assert.equal(proxy._sessionRefRegistries.has('clientA::worker-1'), false);
+    assert.equal(proxy._sessionRefRegistries.has('clientA::worker-2'), true);
+    assert.equal(proxy._sessionOwnedTabs.has('clientA::worker-1'), false);
+    assert.equal(proxy._snapshotBaselineCache.get('clientA::worker-1::0'), null);
+    assert.equal(proxy._snapshotBaselineCache.get('clientA::worker-10::0')?.hash, 'h10');
+    assert.equal(proxy._snapshotBaselineCache.get('clientA::worker-10:0')?.hash, 'h10b');
+    await proxy.stop();
   });
 });

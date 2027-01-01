@@ -267,6 +267,25 @@ export class SnapshotBaselineCache {
     this._cache.delete(key);
   }
 
+  /**
+   * Deletes all cached baselines belonging to a specific session key prefix.
+   *
+   * @param {string} prefix
+   */
+  deleteByPrefix(prefix) {
+    for (const key of this._cache.keys()) {
+      if (
+        key === prefix ||
+        key.startsWith(`${prefix}:`) ||
+        key.startsWith(`${prefix}::`) ||
+        key.includes(`::${prefix}:`) ||
+        key.endsWith(`::${prefix}`)
+      ) {
+        this._cache.delete(key);
+      }
+    }
+  }
+
   get size() {
     return this._cache.size;
   }
@@ -1951,6 +1970,31 @@ async function transformRpcObject(obj, ctx) {
               type: 'boolean',
               description:
                 'When true, filters the accessibility snapshot to viewport-visible nodes plus landmark ancestors.',
+            },
+          };
+          modified = true;
+        }
+      }
+      // Accept optional `session_id` across existing browser_* tools (excluding browser_session_*).
+      const toolNameStr = typeof tRec.name === 'string' ? tRec.name : '';
+      if (
+        toolNameStr.startsWith('browser_') &&
+        !toolNameStr.startsWith('browser_session_') &&
+        tRec.inputSchema &&
+        typeof tRec.inputSchema === 'object'
+      ) {
+        const schema = /** @type {Record<string, unknown>} */ (tRec.inputSchema);
+        const props =
+          schema.properties && typeof schema.properties === 'object'
+            ? /** @type {Record<string, unknown>} */ (schema.properties)
+            : {};
+        if (!Object.prototype.hasOwnProperty.call(props, 'session_id')) {
+          schema.properties = {
+            ...props,
+            session_id: {
+              type: 'string',
+              description:
+                'Optional browser session handle from browser_session_new to isolate or share context state across calls.',
             },
           };
           modified = true;

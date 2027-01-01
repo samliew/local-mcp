@@ -1689,6 +1689,24 @@ export function createDashboardController(orch) {
         replace: mode === 'replace',
       });
     },
+    listBrowserSessions: () => {
+      const sessions = orch.playwright.getSessions();
+      return { count: sessions.length, sessions };
+    },
+    closeBrowserSession: ({ sessionId, isLoopback }) => {
+      if (!isLoopback) {
+        const err = new Error('Closing browser sessions is restricted to loopback requests.');
+        /** @type {any} */ (err).statusCode = 403;
+        throw err;
+      }
+      const settings = orch.settingsStore.getReadOnly();
+      if (settings.readOnlyMode || settings.services?.browser?.readOnly) {
+        const err = new Error('Read-Only Mode is active. Closing browser sessions is blocked.');
+        /** @type {any} */ (err).statusCode = 403;
+        throw err;
+      }
+      return orch.playwright.sessionRegistry.closeSession(sessionId);
+    },
     installMdmSidecar: async ({ isLoopback, version } = {}) => {
       if (!isLoopback) {
         return {

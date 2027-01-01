@@ -8,6 +8,7 @@
   let lastSyntheticToolsKey = '';
   let lastBrowserToolsKey = '';
   let lastBrowserTracesKey = '';
+  let lastBrowserSessionsKey = '';
   const autoSaveTimers = {};
 
   const $ = (id) => document.getElementById(id);
@@ -221,6 +222,9 @@
     browser_run_code: 'Runs a short Playwright script directly against the active browser page.',
     browser_run_task: 'Hands a high-level web task to the built-in browser agent to complete step by step.',
     browser_scroll_capture: 'Scrolls down a page and captures content or screenshots along the way.',
+    browser_session_close: 'Closes a named browser session handle and cleans up its isolated state.',
+    browser_session_list: 'Lists active explicit browser sessions with mode, tab count, and last active time.',
+    browser_session_new: 'Creates a named or UUID browser session handle for isolated parallel workflows.',
     browser_select_option: 'Chooses an option from a dropdown menu on the page.',
     browser_snapshot: 'Captures a clean accessibility outline of the page so the AI can read and target elements.',
     browser_tab_list: 'Lists all open browser tabs with their titles and URLs.',
@@ -1021,6 +1025,62 @@
     renderSyntheticTools();
     renderBrowserToolToggles();
     void refreshRecentBrowserTraces();
+    void refreshActiveBrowserSessions();
+  }
+
+  async function refreshActiveBrowserSessions() {
+    const host = $('browser-active-sessions');
+    if (!host) return;
+    try {
+      const r = await fetch('/api/browser/sessions', { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const data = await r.json();
+      const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+      const key = sessions.map((s) => `${s.sessionId}:${s.mode}:${s.tabCount}:${s.lastActiveAt}`).join('|');
+      if (key === lastBrowserSessionsKey && host.children.length > 0) return;
+      lastBrowserSessionsKey = key;
+      host.replaceChildren();
+      if (!sessions.length) {
+        const empty = document.createElement('span');
+        empty.className = 'meta';
+        empty.textContent = 'No active browser sessions.';
+        host.appendChild(empty);
+        return;
+      }
+      for (const s of sessions) {
+        const row = document.createElement('div');
+        row.className = 'row mt-8';
+        row.style.justifyContent = 'space-between';
+        row.style.gap = '8px';
+        row.style.flexWrap = 'wrap';
+        const info = document.createElement('span');
+        info.className = 'mono';
+        info.textContent = `${s.sessionId} • ${s.mode} • ${s.tabCount || 0} tab(s) • ${s.lastActiveAt || ''}`;
+        row.appendChild(info);
+        if (s.sessionId !== 'default') {
+          const btnClose = document.createElement('button');
+          btnClose.type = 'button';
+          btnClose.className = 'btn';
+          btnClose.textContent = 'Close';
+          btnClose.addEventListener('click', async () => {
+            btnClose.disabled = true;
+            try {
+              await apiPost('/api/browser/sessions/close', { sessionId: s.sessionId });
+              showToast('Closed session "' + s.sessionId + '"', { type: 'success' });
+              lastBrowserSessionsKey = '';
+              await refreshActiveBrowserSessions();
+            } catch (err) {
+              showToast('Close session failed: ' + err.message, { type: 'error' });
+              btnClose.disabled = false;
+            }
+          });
+          row.appendChild(btnClose);
+        }
+        host.appendChild(row);
+      }
+    } catch {
+      // Non-fatal session fetch failure
+    }
   }
 
   async function refreshRecentBrowserTraces() {

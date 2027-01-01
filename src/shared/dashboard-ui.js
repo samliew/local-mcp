@@ -554,6 +554,11 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <div class="field-desc">Export completed <code>browser_run_task</code> traces as parameterized <code>browser_batch_steps</code> recipes or <code>Local Automation</code> YAML DAG workflows.</div>
                 <div id="browser-recent-traces" class="mt-8"><span class="meta">No completed task traces captured yet.</span></div>
                 <pre id="browser-trace-export-preview" class="mono mt-8" hidden></pre>
+              </div>
+              <div class="mt-10" id="browser-active-sessions-wrap">
+                <div class="subpanel-title">Active Browser Sessions</div>
+                <div class="field-desc">Explicit multi-agent session handles created via <code>browser_session_new</code> (plus the implicit <code>default</code> session).</div>
+                <div id="browser-active-sessions" class="mt-8"><span class="meta">Loading sessions...</span></div>
               </div>`,
     })}
 

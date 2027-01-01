@@ -597,6 +597,39 @@ export function registerDashboardServiceRoutes(deps) {
     }
   });
 
+  on('GET', '/api/browser/sessions', async ({ req, res }) => {
+    if (!controller.listBrowserSessions) {
+      sendJson(res, 501, { error: 'Browser session listing is not enabled.' });
+      return;
+    }
+    await sendCompressedJson(req, res, 200, await controller.listBrowserSessions());
+  });
+
+  on('POST', '/api/browser/sessions/close', async ({ req, res }) => {
+    if (!controller.closeBrowserSession) {
+      sendJson(res, 501, { error: 'Browser session management is not enabled.' });
+      return;
+    }
+    const isLoopback = isTrustedLocalRequest(req);
+    if (!isLoopback) {
+      sendJson(res, 403, { error: 'Closing browser sessions is restricted to loopback requests.' });
+      return;
+    }
+    const body = /** @type {Record<string, unknown>} */ (await readJsonBody(req).catch(() => ({})));
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    if (!sessionId) {
+      sendJson(res, 400, { error: 'Field "sessionId" is required.' });
+      return;
+    }
+    try {
+      const result = await controller.closeBrowserSession({ sessionId, isLoopback });
+      sendJson(res, result.ok === false ? 400 : 200, result);
+    } catch (err) {
+      const statusCode = /** @type {{ statusCode?: number }} */ (err)?.statusCode ?? 400;
+      sendJson(res, statusCode, { error: formatSafeErrorMessage(err) });
+    }
+  });
+
   on('POST', '/api/playwright/restart', async ({ res }) => {
     const status = await controller.restartPlaywright();
     broadcastState(status);

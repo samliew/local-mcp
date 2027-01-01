@@ -54,6 +54,7 @@ import {
  * @property {Array<Record<string, unknown>>} [pendingApprovals]
  * @property {Array<{ id: string, timestamp: string, toolName: string, mimeType: string, optimizedBytes: number }>} [screenshots]
  * @property {Array<{ traceId: string, task: string, startUrl?: string | null, status: string, steps: Array<Record<string, unknown>> }>} [recentTraces]
+ * @property {Array<{ sessionId: string, mode: string, tabCount: number, lastActiveAt: string }>} [sessions]
  */
 
 const app = new App(
@@ -290,6 +291,23 @@ function renderServerState(state) {
   }
 
   renderScreenshotList(Array.isArray(state.screenshots) ? state.screenshots : []);
+  const sessionsCard = $('sessions-card');
+  const sessionsList = $('sessions-list');
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  if (sessionsCard && sessionsList) {
+    if (sessions.length > 0) {
+      sessionsCard.classList.remove('hidden');
+      sessionsList.replaceChildren();
+      for (const s of sessions) {
+        const row = document.createElement('div');
+        row.className = 'mono muted';
+        row.textContent = `${String(s.sessionId || 'default')} • ${String(s.mode || 'default')} • ${Number(s.tabCount || 0)} tab(s) • ${String(s.lastActiveAt || '')}`;
+        sessionsList.appendChild(row);
+      }
+    } else {
+      sessionsCard.classList.add('hidden');
+    }
+  }
   const exportCard = $('trace-export-actions');
   if (exportCard) {
     exportCard.classList.toggle('hidden', !resolveExportableTrace());

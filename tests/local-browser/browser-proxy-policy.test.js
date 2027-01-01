@@ -187,6 +187,7 @@ describe('AuthProxyServer (policy & agent)', () => {
         'browser_state_list',
         'browser_state_export',
         'browser_recipe_list',
+        'browser_session_list',
       ]
     );
     activePolicy.readOnlyMode = false;
@@ -467,9 +468,9 @@ describe('AuthProxyServer (policy & agent)', () => {
         const abortedRpc = JSON.parse(abortedRes.body);
         assert.equal(JSON.parse(abortedRpc.result.content[0].text).status, 'aborted');
 
-        // Verify getSyntheticToolsStatus reports all 20 synthetic tools accurately
+        // Verify getSyntheticToolsStatus reports all 23 synthetic tools accurately
         const statusAll = slowProxy.getSyntheticToolsStatus(true);
-        assert.equal(statusAll.length, 20);
+        assert.equal(statusAll.length, 23);
         assert.equal(
           statusAll.every((t) => t.injected === true),
           true
@@ -790,5 +791,142 @@ describe('AuthProxyServer (policy & agent)', () => {
     assert.ok(lastHit);
     const forwarded = JSON.parse(lastHit.body);
     assert.equal(Object.prototype.hasOwnProperty.call(forwarded.params.arguments, 'viewport_only'), false);
+  });
+
+  it('strips session_id before forwarding upstream and isolates concurrent session_id states while sharing matching session_ids', async () => {
+    const reqOptsA = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 601,
+      method: 'tools/call',
+      params: { name: 'browser_snapshot', arguments: { session_id: 'alpha' } },
+    });
+    const resA = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(reqOptsA)) },
+      reqOptsA
+    );
+    assert.equal(resA.statusCode, 200);
+    const forwardedA = JSON.parse(fx.upstreamHits[fx.upstreamHits.length - 1].body);
+    assert.equal(Object.prototype.hasOwnProperty.call(forwardedA.params.arguments, 'session_id'), false);
+
+    // Distinct session_ids get isolated nonces, refs, and snapshot caches; matching session_id shares them.
+    const fakeReq = /** @type {any} */ ({
+      headers: { 'mcp-session-id': 'shared-client' },
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    const policy = { readOnlyMode: false, disabledTools: [] };
+    const txAlpha1 = await fx.proxy._buildTransformOptions(fakeReq, policy, {
+      rpcMethod: 'tools/call',
+      toolName: 'browser_snapshot',
+      includeExtraTools: false,
+      sessionId: 'alpha',
+    });
+    const txAlpha2 = await fx.proxy._buildTransformOptions(fakeReq, policy, {
+      rpcMethod: 'tools/call',
+      toolName: 'browser_snapshot',
+      includeExtraTools: false,
+      sessionId: 'alpha',
+    });
+    const txBeta = await fx.proxy._buildTransformOptions(fakeReq, policy, {
+      rpcMethod: 'tools/call',
+      toolName: 'browser_snapshot',
+      includeExtraTools: false,
+      sessionId: 'beta',
+    });
+    assert.equal(txAlpha1.elementRefRegistry, txAlpha2.elementRefRegistry);
+    assert.equal(txAlpha1.sessionNonce, txAlpha2.sessionNonce);
+    assert.notEqual(txAlpha1.elementRefRegistry, txBeta.elementRefRegistry);
+    assert.notEqual(txAlpha1.sessionNonce, txBeta.sessionNonce);
+
+    // Regression: stale-ref checks and tab-ownership isolation strictly scope by explicit session_id.
+    const alphaReg = fx.proxy._getOrCreateRefRegistry('shared-client::alpha');
+    alphaReg.registerSnapshot('- button "First" [ref=el-1]', 'https://example.com');
+    alphaReg.registerSnapshot('- button "Second" [ref=el-2]', 'https://example.com');
+    const staleAlphaBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 602,
+      method: 'tools/call',
+      params: { name: 'browser_click', arguments: { session_id: 'alpha', ref: 'el-1' } },
+    });
+    const staleAlphaRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      {
+        'content-type': 'application/json',
+        'mcp-session-id': 'shared-client',
+        'content-length': String(Buffer.byteLength(staleAlphaBody)),
+      },
+      staleAlphaBody
+    );
+    assert.equal(staleAlphaRes.statusCode, 409);
+    assert.equal(JSON.parse(staleAlphaRes.body).error?.data?.code, 'STALE_ELEMENT_REF');
+
+    const freshBetaBody = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 603,
+      method: 'tools/call',
+      params: { name: 'browser_click', arguments: { session_id: 'beta', ref: 'el-1' } },
+    });
+    const freshBetaRes = await rawRequest(
+      proxyPort,
+      'POST',
+      `/mcp/${activeToken}`,
+      {
+        'content-type': 'application/json',
+        'mcp-session-id': 'shared-client',
+        'content-length': String(Buffer.byteLength(freshBetaBody)),
+      },
+      freshBetaBody
+    );
+    assert.equal(freshBetaRes.statusCode, 200);
+
+    const prevMode = fx.proxy._getBrowserMode;
+    fx.proxy._getBrowserMode = () => 'extension';
+    try {
+      fx.proxy._getOrCreateOwnedTabs('shared-client::alpha').add(7);
+      const selectBetaBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 604,
+        method: 'tools/call',
+        params: { name: 'browser_tabs', arguments: { session_id: 'beta', action: 'select', index: 7 } },
+      });
+      const selectBetaRes = await rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          'mcp-session-id': 'shared-client',
+          'content-length': String(Buffer.byteLength(selectBetaBody)),
+        },
+        selectBetaBody
+      );
+      assert.equal(selectBetaRes.statusCode, 403);
+      assert.equal(JSON.parse(selectBetaRes.body).error?.data?.code, 'POLICY_SCOPE_REQUIRED');
+
+      const selectAlphaBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 605,
+        method: 'tools/call',
+        params: { name: 'browser_tabs', arguments: { session_id: 'alpha', action: 'select', index: 7 } },
+      });
+      const selectAlphaRes = await rawRequest(
+        proxyPort,
+        'POST',
+        `/mcp/${activeToken}`,
+        {
+          'content-type': 'application/json',
+          'mcp-session-id': 'shared-client',
+          'content-length': String(Buffer.byteLength(selectAlphaBody)),
+        },
+        selectAlphaBody
+      );
+      assert.equal(selectAlphaRes.statusCode, 200);
+    } finally {
+      fx.proxy._getBrowserMode = prevMode;
+    }
   });
 });

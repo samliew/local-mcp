@@ -267,8 +267,9 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
     assert.equal(stateRes.result.isError, false);
     assert.equal(stateRes.result.structuredContent.screenshots.length, 1);
     assert.ok(Array.isArray(stateRes.result.structuredContent.recentTraces));
+    assert.ok(Array.isArray(stateRes.result.structuredContent.sessions));
 
-    // Verify trace export buttons exist in MCP App template without innerHTML in app.js
+    // Verify trace export buttons and sessions card exist in MCP App template without innerHTML in app.js
     const fs = await import('node:fs/promises');
     const path = await import('node:path');
     const tpl = await fs.readFile(path.join(process.cwd(), 'src/local-browser/mcp-app/template.html'), 'utf8');
@@ -276,6 +277,8 @@ test('AuthProxyServer serves resources/list, resources/read, and read-only inspe
     assert.match(tpl, /id="btn-export-recipe"/);
     assert.match(tpl, /id="btn-export-yaml"/);
     assert.match(tpl, /id="trace-export-pre"/);
+    assert.match(tpl, /id="sessions-card"/);
+    assert.match(tpl, /id="sessions-list"/);
     assert.ok(!/\.innerHTML\s*=/.test(appSrc), 'MCP App script must not assign innerHTML');
 
     const shotRes = await rpc({

@@ -89,6 +89,8 @@ const INTERACT_SCOPE_TOOLS = new Set([
   'browser_mouse_move_xy',
   'browser_mouse_drag_xy',
   'browser_scroll_capture',
+  'browser_session_new',
+  'browser_session_close',
   'click',
   'type',
   'fill',
@@ -108,6 +110,7 @@ const INSPECT_SCOPE_TOOLS = new Set([
   'browser_find',
   'browser_pdf_save',
   'browser_screenshot_diff',
+  'browser_session_list',
 ]);
 
 /**
@@ -398,6 +401,7 @@ export const READ_ONLY_ALLOWED_TOOLS = new Set([
   'browser_extract',
   'browser_read_article',
   'browser_scroll_capture',
+  'browser_session_list',
   'browser_open_monitor',
   'browser_app_get_state',
   'browser_app_get_screenshot',

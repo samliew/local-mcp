@@ -256,6 +256,37 @@ export const SERVICE_OUTPUT_SCHEMAS = {
     },
     required: ['content', 'format', 'truncated'],
   },
+  browser_session_new: {
+    type: 'object',
+    properties: {
+      sessionId: { type: 'string' },
+      mode: { type: 'string' },
+      isolated: { type: 'boolean' },
+      attached: { type: 'boolean' },
+      tabCount: { type: 'integer' },
+      createdAt: { type: 'string' },
+      lastActiveAt: { type: 'string' },
+    },
+    required: ['sessionId', 'mode', 'isolated', 'attached', 'tabCount'],
+  },
+  browser_session_list: {
+    type: 'object',
+    properties: {
+      count: { type: 'integer' },
+      sessions: { type: 'array' },
+    },
+    required: ['count', 'sessions'],
+  },
+  browser_session_close: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      sessionId: { type: 'string' },
+      closed: { type: 'boolean' },
+      reason: { type: 'string' },
+    },
+    required: ['ok', 'sessionId', 'closed'],
+  },
   browser_scroll_capture: {
     type: 'object',
     properties: {

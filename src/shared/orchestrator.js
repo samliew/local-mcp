@@ -560,6 +560,7 @@ export class LocalBrowserMcpOrchestrator {
       getBrowserEngine: () => this.settingsStore.getReadOnly().browserEngine || 'chrome',
       getBrowserMode: () => this.settingsStore.getReadOnly().browserMode || 'extension',
       getRecipeStore: () => this.recipeStore,
+      sessionRegistry: this.playwright.sessionRegistry,
       onApplyStorageState: async (name) => {
         await this.applySettings({ storageStateName: name });
         return true;

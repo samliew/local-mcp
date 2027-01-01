@@ -11,6 +11,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { redactInlineCredentials } from '../shared/audit-log.js';
+import { BrowserSessionRegistry } from './session-registry.js';
 import { redactToken } from '../shared/keyring-store.js';
 import { processRegistry } from '../shared/process-registry.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
@@ -899,6 +900,16 @@ export class PlaywrightManager extends EventEmitter {
     this._restartTimer = null;
     /** @type {Promise<void>} */
     this._lifecycleLock = Promise.resolve();
+    this.sessionRegistry = new BrowserSessionRegistry();
+  }
+
+  /**
+   * Returns active explicit browser sessions tracked by this manager.
+   *
+   * @returns {import('./session-registry.js').BrowserSessionSnapshot[]}
+   */
+  getSessions() {
+    return this.sessionRegistry.listSessions();
   }
 
   /**
