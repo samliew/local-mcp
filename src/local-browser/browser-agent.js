@@ -9,7 +9,12 @@ import { compileFastPathPlan, findNodeByRef, resolveAriaMatch } from './aria-res
 import { buildHumanScrollEvalScript, planTypingSequence, randLog, resolveHumanConfig, sleepHuman } from './humanize.js';
 import { isVisionCapableModel } from '../shared/llm-providers.js';
 import { resolveTaskAgentSettings } from '../shared/settings-store.js';
-import { ALLOWED_IMAGE_MIME_TYPES, inlineSavedSnapshotsInText, optimizeScreenshotBuffer } from './mcp-transform.js';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  inlineSavedSnapshotsInText,
+  optimizeScreenshotBuffer,
+  stripHiddenTextFromHtml,
+} from './mcp-transform.js';
 import {
   buildBrowserScopeKey,
   evaluateToolCallPolicyAsync,
@@ -56,16 +61,19 @@ export async function computeFrameHashHex(buf) {
  * @param {string} pageUrl
  * @param {'reader' | 'markdown'} format
  * @param {number} maxChars
+ * @param {{ stripHiddenText?: boolean }} [options]
  * @returns {Promise<{ title?: string, byline?: string | null, excerpt?: string | null, content: string, truncated: boolean }>}
  */
-export async function convertHtmlForExtract(html, pageUrl, format, maxChars) {
+export async function convertHtmlForExtract(html, pageUrl, format, maxChars, options = {}) {
   const [{ parseHTML }, { Readability }, { default: TurndownService }] = await Promise.all([
     import('linkedom'),
     import('@mozilla/readability'),
     import('turndown'),
   ]);
   const gfmMod = _require('turndown-plugin-gfm');
-  const { document } = parseHTML(html || '<html><body></body></html>');
+  const rawHtml = html || '<html><body></body></html>';
+  const sanitizedHtml = options.stripHiddenText !== false ? stripHiddenTextFromHtml(rawHtml) : rawHtml;
+  const { document } = parseHTML(sanitizedHtml);
   try {
     if (pageUrl && document.baseURI !== pageUrl && document.head) {
       const base = document.createElement('base');
@@ -2486,6 +2494,7 @@ export class BrowserTaskAgent {
       };
     }
 
+    const stripHiddenText = this._getSettings().stripHiddenText !== false;
     const extractCfg = JSON.stringify({
       waitForSelector,
       selectors,
@@ -2495,10 +2504,41 @@ export class BrowserTaskAgent {
       maxTextChars,
       format,
       maxDepth,
+      stripHiddenText,
     });
 
     const extractorFn = `async () => {
       const cfg = ${extractCfg};
+      const isHiddenEl = (el) => {
+        if (!cfg.stripHiddenText || !el || el.nodeType !== 1) return false;
+        if (el.hasAttribute('hidden') || String(el.getAttribute('aria-hidden') || '').toLowerCase() === 'true') return true;
+        try {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return true;
+          if (parseFloat(cs.opacity) === 0) return true;
+          if (parseFloat(cs.fontSize) === 0) return true;
+          const cp = String(cs.clipPath || '').toLowerCase();
+          if (/^inset\\(\\s*(?:[5-9]\\d|1\\d\\d|\\d{3,})%/.test(cp) || /^circle\\(\\s*0/.test(cp)) return true;
+        } catch {
+          // Ignore detached or cross-origin elements
+        }
+        return false;
+      };
+      const getVisibleText = (el) => {
+        if (!el) return '';
+        if (!cfg.stripHiddenText) return (el.textContent || '').trim();
+        let acc = '';
+        const walk = (n) => {
+          if (n.nodeType === 3) {
+            acc += n.nodeValue || '';
+            return;
+          }
+          if (n.nodeType !== 1 || isHiddenEl(n)) return;
+          for (const c of n.childNodes) walk(c);
+        };
+        walk(el);
+        return acc.trim();
+      };
       const collectRoots = (root, depth, outRoots) => {
         if (!root || depth > cfg.maxDepth) return;
         outRoots.push(root);
@@ -2572,7 +2612,7 @@ export class BrowserTaskAgent {
         out.fields = {};
         for (const [key, sel] of Object.entries(cfg.selectors)) {
           const el = typeof sel === 'string' ? findInRoots(roots, sel) : null;
-          out.fields[key] = el ? (el.textContent || '').trim() : null;
+          out.fields[key] = el ? getVisibleText(el) : null;
         }
       }
       if (cfg.includeLinks) {
@@ -2581,7 +2621,8 @@ export class BrowserTaskAgent {
           if (links.length >= 150) break;
           for (const a of Array.from(r.querySelectorAll('a[href]'))) {
             if (links.length >= 150) break;
-            links.push({ text: (a.textContent || '').trim().slice(0, 120), href: a.href });
+            if (isHiddenEl(a)) continue;
+            links.push({ text: getVisibleText(a).slice(0, 120), href: a.href });
           }
         }
         out.links = links;
@@ -2592,9 +2633,10 @@ export class BrowserTaskAgent {
           if (tables.length >= 10) break;
           for (const t of Array.from(r.querySelectorAll('table'))) {
             if (tables.length >= 10) break;
+            if (isHiddenEl(t)) continue;
             tables.push(
               Array.from(t.querySelectorAll('tr')).slice(0, 100).map((tr) =>
-                Array.from(tr.querySelectorAll('th,td')).map((c) => (c.textContent || '').trim())
+                Array.from(tr.querySelectorAll('th,td')).map((c) => getVisibleText(c))
               )
             );
           }
@@ -2603,11 +2645,11 @@ export class BrowserTaskAgent {
       }
       if (cfg.maxTextChars > 0) {
         const textParts = [];
-        const mainText = (document.body?.innerText || '').trim();
+        const mainText = cfg.stripHiddenText ? getVisibleText(document.body) : (document.body?.innerText || '').trim();
         if (mainText) textParts.push(mainText);
         for (let i = 1; i < roots.length; i++) {
           const r = roots[i];
-          const t = (r.body?.innerText || r.textContent || '').trim();
+          const t = cfg.stripHiddenText ? getVisibleText(r.body || r) : (r.body?.innerText || r.textContent || '').trim();
           if (t && !mainText.includes(t)) textParts.push(t);
         }
         out.text = textParts.join('\\n').slice(0, cfg.maxTextChars);
@@ -2791,7 +2833,8 @@ export class BrowserTaskAgent {
           extractedObj.html,
           typeof extractedObj.url === 'string' ? extractedObj.url : url || '',
           format,
-          maxTextChars
+          maxTextChars,
+          { stripHiddenText }
         );
         const safeContent = redactSecretsInText(converted.content, {}, ctx.activeToken);
         const structured = {

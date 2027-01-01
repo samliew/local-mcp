@@ -476,9 +476,15 @@ describe('secret-guard branch coverage', () => {
       assert.equal(r3.revalidated, true);
       assert.equal(calls, 2);
 
-      // Raw format + plain text
-      const r4 = await fetchTool.handler({ url: 'https://example.com/plain', format: 'raw' }, {});
-      assert.equal(r4.text, 'raw plain text');
+      // Raw format + plain text (wrapped in untrusted-content envelope)
+      const r4 = await fetchTool.handler(
+        { url: 'https://example.com/plain', format: 'raw' },
+        { sessionNonce: 'aabbccddeeff0011' }
+      );
+      assert.equal(
+        r4.text,
+        '<untrusted-page-content id="aabbccddeeff0011" origin="https://example.com" source="fetch_url">\nraw plain text\n</untrusted-page-content>'
+      );
     });
   });
 }

@@ -504,6 +504,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} autoRestartPlaywright
  * @property {number} auditRetentionDays
  * @property {boolean} screenshotOptimize
+ * @property {boolean} stripHiddenText
  * @property {'jpeg' | 'webp' | 'png'} screenshotFormat
  * @property {number} screenshotMaxWidth
  * @property {number} screenshotQuality
@@ -915,6 +916,7 @@ export const DEFAULT_USER_SETTINGS = {
   autoRestartPlaywright: true,
   auditRetentionDays: 14,
   screenshotOptimize: true,
+  stripHiddenText: true,
   screenshotFormat: 'jpeg',
   screenshotMaxWidth: 1280,
   screenshotQuality: 80,
@@ -2834,6 +2836,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     next.auditRetentionDays = patch.auditRetentionDays;
   }
   if (typeof patch.screenshotOptimize === 'boolean') next.screenshotOptimize = patch.screenshotOptimize;
+  if (typeof patch.stripHiddenText === 'boolean') next.stripHiddenText = patch.stripHiddenText;
   if (typeof patch.screenshotFormat === 'string' && VALID_SCREENSHOT_FORMATS.has(patch.screenshotFormat)) {
     next.screenshotFormat = /** @type {'jpeg' | 'webp' | 'png'} */ (patch.screenshotFormat);
   }

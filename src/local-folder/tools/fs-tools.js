@@ -64,6 +64,7 @@ async function writeFileNoFollow(targetPath, content) {
  * @property {(mountName: string, options?: { reportProgress?: (progress: number, total?: number, message?: string) => void, signal?: AbortSignal }) => Promise<string[] | null>} [getIndexedFiles]
  * @property {AbortSignal} [signal] Aborted when the client cancels the request or disconnects.
  * @property {(progress: number, total?: number, message?: string) => void} [reportProgress] Emits `notifications/progress` when the client sent a progressToken.
+ * @property {string} [sessionNonce] Per-session nonce for untrusted-content envelopes.
  */
 
 /**

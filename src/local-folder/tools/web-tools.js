@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 
 import { z } from 'zod';
 import { pinnedFetch } from '../../shared/ssrf-guard.js';
+import { createSessionNonce, wrapUntrustedContent } from '../../shared/untrusted-content.js';
 import { LruCache } from '../perf.js';
 
 const FETCH_FRESH_MS = 60_000;
@@ -168,11 +169,30 @@ export function createWebTools(options = {}) {
           // Keep fragment/query stripped fallback key.
         }
         const cacheKey = `${safeUrlKey}|${format}|${maxChars}`;
-        const cached = /** @type {{ at: number, etag?: string, out: Record<string, unknown> } | undefined} */ (
-          etagFetchCache.get(cacheKey)
-        );
+        const cached =
+          /** @type {{ at: number, etag?: string, base: Record<string, unknown>, rawText: string } | undefined} */ (
+            etagFetchCache.get(cacheKey)
+          );
+        const sessionNonce =
+          typeof ctx?.sessionNonce === 'string' && ctx.sessionNonce.trim()
+            ? ctx.sessionNonce.trim()
+            : createSessionNonce();
+        /**
+         * @param {Record<string, unknown>} base
+         * @param {string} rawText
+         * @param {Record<string, unknown>} [extra]
+         */
+        const buildWrappedResponse = (base, rawText, extra = {}) => ({
+          ...base,
+          text: wrapUntrustedContent(rawText, {
+            source: 'fetch_url',
+            nonce: sessionNonce,
+            url: typeof base.url === 'string' ? base.url : rawUrl,
+          }),
+          ...extra,
+        });
         if (cached && Date.now() - cached.at <= freshMs) {
-          return { ...cached.out, cached: true };
+          return buildWrappedResponse(cached.base, cached.rawText, { cached: true });
         }
         /** @type {Record<string, string>} */
         const headers = { 'user-agent': 'local-mcp-folder/0.5' };
@@ -187,9 +207,14 @@ export function createWebTools(options = {}) {
           signal: ctx?.signal,
         });
         if (res.status === 304 && cached) {
-          const refreshed = { at: Date.now(), etag: res.etag ?? cached.etag, out: cached.out };
+          const refreshed = {
+            at: Date.now(),
+            etag: res.etag ?? cached.etag,
+            base: cached.base,
+            rawText: cached.rawText,
+          };
           etagFetchCache.set(cacheKey, refreshed);
-          return { ...cached.out, cached: true, revalidated: true };
+          return buildWrappedResponse(cached.base, cached.rawText, { cached: true, revalidated: true });
         }
         const bodyStr = res.body.toString('utf8');
         const isHtml = res.contentType.toLowerCase().includes('text/html');
@@ -200,19 +225,19 @@ export function createWebTools(options = {}) {
           title = extracted.title;
           text = extracted.text;
         }
-        const out = {
+        const rawText = text.slice(0, maxChars);
+        const base = {
           url: res.finalUrl,
           status: res.status,
           contentType: res.contentType,
           ...(title ? { title } : {}),
           format,
-          text: text.slice(0, maxChars),
           truncated: text.length > maxChars,
         };
         if (res.status === 200) {
-          etagFetchCache.set(cacheKey, { at: Date.now(), etag: res.etag, out });
+          etagFetchCache.set(cacheKey, { at: Date.now(), etag: res.etag, base, rawText });
         }
-        return out;
+        return buildWrappedResponse(base, rawText);
       },
     },
   ];

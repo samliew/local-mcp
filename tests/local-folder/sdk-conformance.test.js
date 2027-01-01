@@ -416,9 +416,13 @@ test('search_files cursor pagination, fetch_url ETag revalidation, and per-sessi
     mounts: svc.mounts,
     snapshots: svc.snapshots,
     getSecurity: () => ({ readOnly: false, shellEnabled: false, secretGuardEnabled: true }),
+    sessionNonce: '0011223344556677',
   };
   const r1 = /** @type {any} */ (await fetchTool.handler({ url: 'https://example.test/doc' }, ctx));
-  assert.equal(r1.text, 'hello world');
+  assert.equal(
+    r1.text,
+    '<untrusted-page-content id="0011223344556677" origin="https://example.test" source="fetch_url">\nhello world\n</untrusted-page-content>'
+  );
   const r2 = /** @type {any} */ (await fetchTool.handler({ url: 'https://example.test/doc' }, ctx));
   assert.equal(r2.cached, true);
   assert.equal(fetchCalls, 1);
@@ -428,7 +432,10 @@ test('search_files cursor pagination, fetch_url ETag revalidation, and per-sessi
   assert.equal(sawIfNoneMatch, '"v1"');
   assert.equal(r3.cached, true);
   assert.equal(r3.revalidated, true);
-  assert.equal(r3.text, 'hello world');
+  assert.equal(
+    r3.text,
+    '<untrusted-page-content id="0011223344556677" origin="https://example.test" source="fetch_url">\nhello world\n</untrusted-page-content>'
+  );
 
   // 3. Per-session log levels isolate session A from session B
   await svc._dispatchRpc(

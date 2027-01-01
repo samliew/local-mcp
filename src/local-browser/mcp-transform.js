@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 /** @type {Promise<typeof import('sharp')> | null} */
@@ -9,7 +10,17 @@ let _sharpModPromise = null;
 async function loadSharp() {
   return (await (_sharpModPromise ??= import('sharp'))).default;
 }
+const _require = createRequire(import.meta.url);
+/** @type {typeof import('linkedom').parseHTML | null} */
+let _parseHtmlFn = null;
+function loadParseHtml() {
+  if (!_parseHtmlFn) {
+    _parseHtmlFn = _require('linkedom').parseHTML;
+  }
+  return /** @type {typeof import('linkedom').parseHTML} */ (_parseHtmlFn);
+}
 import { redactInlineCredentials } from '../shared/audit-log.js';
+import { buildUntrustedTrustNotice, createSessionNonce, wrapUntrustedContent } from '../shared/untrusted-content.js';
 import { READ_ONLY_ALLOWED_TOOLS } from './policy-engine.js';
 
 /**
@@ -491,6 +502,672 @@ export async function optimizeScreenshotBuffer(inputBuf, inputMime, options) {
 export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
 
 /**
+ * Browser MCP tools whose text outputs contain untrusted page-authored content
+ * (DOM/ARIA trees, titles, JS dialogs, console logs, network payloads, eval results).
+ */
+export const UNTRUSTED_BROWSER_TOOLS = new Set([
+  'browser_navigate',
+  'browser_navigate_back',
+  'browser_navigate_forward',
+  'browser_snapshot',
+  'browser_click',
+  'browser_type',
+  'browser_fill_form',
+  'browser_hover',
+  'browser_select_option',
+  'browser_drag',
+  'browser_press_key',
+  'browser_evaluate',
+  'browser_run_code',
+  'browser_console_messages',
+  'browser_network_request',
+  'browser_network_requests',
+  'browser_handle_dialog',
+  'browser_find',
+  'browser_wait_for',
+  'browser_extract',
+  'browser_scroll_capture',
+  'browser_tabs',
+  'browser_take_screenshot',
+]);
+
+const DISPLAY_NONE_RE = /(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)/i;
+const VISIBILITY_HIDDEN_RE = /(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)(?:\s*!important)?\s*(?:;|$)/i;
+const VISIBILITY_VISIBLE_RE = /(?:^|;)\s*visibility\s*:\s*visible(?:\s*!important)?\s*(?:;|$)/i;
+const OPACITY_ZERO_RE = /(?:^|;)\s*opacity\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:\s*!important)?\s*(?:;|$)/i;
+const FONT_SIZE_ZERO_RE =
+  /(?:^|;)\s*font-size\s*:\s*0+(?:\.0+)?(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vw|vh|vmin|vmax|%)?(?:\s*!important)?\s*(?:;|$)/i;
+const CLIP_PATH_RE = /(?:^|;)\s*clip-path\s*:\s*([^;]+)/i;
+const LEGACY_CLIP_RECT_RE = /(?:^|;)\s*clip\s*:\s*rect\(\s*([^)]+)\)/i;
+
+/**
+ * Returns `true` if a CSS `clip-path` or legacy `clip: rect(...)` declaration hides an element off-screen
+ * or collapses its rendered area to zero.
+ *
+ * @param {string} styleText
+ * @returns {boolean}
+ */
+function isClippedOffscreen(styleText) {
+  const clipPathMatch = CLIP_PATH_RE.exec(styleText);
+  if (clipPathMatch?.[1]) {
+    const val = clipPathMatch[1].trim().toLowerCase();
+    const insetMatch = /^inset\(\s*([^)]+?)(?:\s+round\s+[^)]+)?\s*\)$/i.exec(val);
+    if (insetMatch?.[1]) {
+      const parts = insetMatch[1].trim().split(/\s+/);
+      const pct = parts.map((p) => {
+        const m = /^(-?\d+(?:\.\d+)?)%$/.exec(p);
+        return m ? Number(m[1]) : null;
+      });
+      const top = pct[0] ?? 0;
+      const right = pct[1] ?? pct[0] ?? 0;
+      const bottom = pct[2] ?? pct[0] ?? 0;
+      const left = pct[3] ?? pct[1] ?? pct[0] ?? 0;
+      if (top + bottom >= 100 || left + right >= 100 || top >= 100 || right >= 100 || bottom >= 100 || left >= 100) {
+        return true;
+      }
+    }
+    if (/^circle\(\s*0+(?:\.0+)?[a-z%]*\b/i.test(val) || /^ellipse\(\s*0+(?:\.0+)?[a-z%]*\b/i.test(val)) {
+      return true;
+    }
+    const polyMatch = /^polygon\(\s*([^)]+)\)$/i.exec(val);
+    if (polyMatch?.[1]) {
+      const pairs = polyMatch[1]
+        .split(',')
+        .map((pair) => pair.trim().split(/\s+/))
+        .filter((p) => p.length >= 2);
+      if (pairs.length >= 2) {
+        const xs = new Set(pairs.map((p) => p[0]));
+        const ys = new Set(pairs.map((p) => p[1]));
+        if (xs.size === 1 || ys.size === 1) return true;
+      }
+    }
+  }
+  const rectMatch = LEGACY_CLIP_RECT_RE.exec(styleText);
+  if (rectMatch?.[1]) {
+    const nums = rectMatch[1]
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map((t) => Number.parseFloat(t));
+    if (nums.length === 4 && nums.every((n) => Number.isFinite(n))) {
+      const [top, right, bottom, left] = nums;
+      if (bottom <= top || right <= left || nums.every((n) => n === 0)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Classifies whether an inline CSS `style` attribute visually hides an element.
+ *
+ * @param {string} styleText
+ * @returns {'display' | 'visibility' | 'opacity' | 'font-size' | 'clip' | null}
+ */
+export function isHiddenElementStyle(styleText) {
+  if (typeof styleText !== 'string' || !styleText.trim()) return null;
+  if (DISPLAY_NONE_RE.test(styleText)) return 'display';
+  if (VISIBILITY_HIDDEN_RE.test(styleText)) return 'visibility';
+  if (OPACITY_ZERO_RE.test(styleText)) return 'opacity';
+  if (FONT_SIZE_ZERO_RE.test(styleText)) return 'font-size';
+  if (isClippedOffscreen(styleText)) return 'clip';
+  return null;
+}
+
+/**
+ * Strips visually non-rendered text nodes and hidden elements from HTML (`display:none`,
+ * `visibility:hidden`, `opacity:0`, `font-size:0`, `aria-hidden="true"`, `hidden`,
+ * off-screen `clip-path`, and zero-area `clip: rect(...)`) while preserving visible
+ * interactive elements and their accessible names (`aria-label`, `title`, `alt`).
+ *
+ * @param {string} html
+ * @returns {string}
+ */
+export function stripHiddenTextFromHtml(html) {
+  if (typeof html !== 'string' || !html) return html;
+  const parseHTML = loadParseHtml();
+  const isFullDoc = /<(?:html|body)\b/i.test(html);
+  const input = isFullDoc ? html : `<html><body>${html}</body></html>`;
+  const { document } = parseHTML(input);
+  const root = isFullDoc ? document.documentElement || document.body : document.body;
+  if (!root) return html;
+
+  /**
+   * @param {any} node
+   * @param {boolean} parentVisHidden
+   * @returns {boolean} True when this node (or a descendant) retains visible content.
+   */
+  const pruneNode = (node, parentVisHidden) => {
+    let hasVisibleDescendant = false;
+    const children = Array.from(node.childNodes || []);
+    for (const child of children) {
+      if (child.nodeType === 3) {
+        if (parentVisHidden) {
+          child.remove();
+        } else if (String(child.nodeValue || '').trim().length > 0) {
+          hasVisibleDescendant = true;
+        }
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const ariaHidden = String(child.getAttribute?.('aria-hidden') ?? '')
+        .trim()
+        .toLowerCase();
+      if (ariaHidden === 'true' || child.hasAttribute?.('hidden')) {
+        child.remove();
+        continue;
+      }
+      const styleAttr = String(child.getAttribute?.('style') ?? '');
+      const hiddenReason = isHiddenElementStyle(styleAttr);
+      if (
+        hiddenReason === 'display' ||
+        hiddenReason === 'opacity' ||
+        hiddenReason === 'font-size' ||
+        hiddenReason === 'clip'
+      ) {
+        child.remove();
+        continue;
+      }
+      const nextVisHidden =
+        hiddenReason === 'visibility' ? true : VISIBILITY_VISIBLE_RE.test(styleAttr) ? false : parentVisHidden;
+      const childHasVisible = pruneNode(child, nextVisHidden);
+      if (nextVisHidden && !childHasVisible) {
+        child.remove();
+      } else {
+        hasVisibleDescendant = true;
+      }
+    }
+    return hasVisibleDescendant;
+  };
+
+  pruneNode(root, false);
+  return isFullDoc ? document.toString() : document.body.innerHTML;
+}
+
+const SNAPSHOT_HIDDEN_LINE_RE = /(?:\[hidden\]|\baria-hidden\s*=\s*["']?true["']?)/i;
+const SNAPSHOT_STYLE_ATTR_RE = /\bstyle\s*=\s*["']([^"']+)["']/i;
+const SNAPSHOT_INLINE_HIDDEN_STYLE_RE =
+  /(?<![\w-])(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:\s|;|$)|font-size\s*:\s*0+(?:\.0+)?(?:px|em|rem|pt|%)?(?:\s|;|$)|clip-path\s*:\s*(?:inset\(\s*(?:[5-9]\d|1\d\d)%|circle\(\s*0))/i;
+
+/**
+ * Strips hidden YAML/ARIA snapshot lines (and their indented child subtrees) flagged with
+ * `[hidden]`, `aria-hidden="true"`, or hidden inline CSS style hints.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripHiddenTextFromSnapshot(text) {
+  if (typeof text !== 'string' || !text) return text;
+  const lines = text.split('\n');
+  /** @type {string[]} */
+  const out = [];
+  /** @type {number | null} */
+  let skipIndent = null;
+  let inFence = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      skipIndent = null;
+      out.push(rawLine);
+      continue;
+    }
+    if (!trimmed) {
+      if (skipIndent === null) out.push(rawLine);
+      continue;
+    }
+    const indent = rawLine.search(/\S/);
+    if (skipIndent !== null) {
+      if (indent > skipIndent) {
+        continue;
+      }
+      skipIndent = null;
+    }
+    const styleMatch = SNAPSHOT_STYLE_ATTR_RE.exec(rawLine);
+    const isHiddenStyle =
+      (styleMatch?.[1] ? isHiddenElementStyle(styleMatch[1]) !== null : false) ||
+      SNAPSHOT_INLINE_HIDDEN_STYLE_RE.test(rawLine);
+    if (SNAPSHOT_HIDDEN_LINE_RE.test(rawLine) || isHiddenStyle) {
+      skipIndent = indent;
+      continue;
+    }
+    out.push(rawLine);
+  }
+  return out.join('\n');
+}
+
+const TRUSTED_NOTICE_LINE_RE =
+  /^\s*-\s*(?:Page URL:|\[Screenshot\b|Tab closed\b|Closed tab\b|Blocked download\b|Download blocked\b|File saved\b)/i;
+
+const KNOWN_SECTION_HEADING_RE =
+  /^###\s+(?:Page|Open tabs|Snapshot|Page state|Modal state|Events|Result|Ran Playwright code)\s*$/i;
+
+/**
+ * Tools whose `### Result` payloads are arbitrary page-authored content and must
+ * never be exempted by `TRUSTED_NOTICE_LINE_RE`.
+ */
+const ARBITRARY_PAGE_OUTPUT_TOOLS = new Set([
+  'browser_evaluate',
+  'browser_run_code',
+  'browser_extract',
+  'browser_network_request',
+  'browser_network_requests',
+  'browser_console_messages',
+  'browser_handle_dialog',
+  'browser_snapshot',
+]);
+
+/**
+ * Checks whether a line at `idx` opens a real fenced JS block for `### Ran Playwright code`
+ * (and has a closing fence) before another heading or EOF.
+ *
+ * @param {string[]} lines
+ * @param {number} idx
+ * @returns {boolean}
+ */
+function hasValidCodeFenceAfterHeading(lines, idx) {
+  let i = idx + 1;
+  while (i < lines.length && !lines[i].trim()) i += 1;
+  if (i >= lines.length) return false;
+  const openMatch = /^(`{3,}|~{3,})(?:js|javascript|ts|typescript)\s*$/i.exec(lines[i].trim());
+  if (!openMatch) return false;
+  const fenceChar = openMatch[1][0];
+  const fenceLen = openMatch[1].length;
+  const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+  for (let j = i + 1; j < lines.length; j += 1) {
+    if (closeRe.test(lines[j].trim())) return true;
+  }
+  return false;
+}
+
+/**
+ * Detects whether accumulated `### Modal state` lines contain an unclosed dialog quote
+ * (preventing injected `### ...` headings inside dialog messages from breaking out).
+ *
+ * @param {string[]} bodyLines
+ * @returns {boolean}
+ */
+function hasUnclosedModalQuote(bodyLines) {
+  const joined = bodyLines.join('\n');
+  let inQuotes = false;
+  for (let i = 0; i < joined.length; i += 1) {
+    if (joined[i] === '\\' && inQuotes) {
+      i += 1;
+      continue;
+    }
+    if (joined[i] === '"') {
+      inQuotes = !inQuotes;
+    }
+  }
+  return inQuotes;
+}
+
+/**
+ * Splits Playwright MCP output into top-level sections while ignoring headings inside
+ * fenced code blocks, unclosed `### Modal state` dialog quotes, and forged
+ * `### Ran Playwright code` headings without a valid JS code fence.
+ *
+ * @param {string} text
+ * @returns {Array<{ heading: string | null, lines: string[] }>}
+ */
+function parseMcpSections(text) {
+  const lines = text.split('\n');
+  /** @type {Array<{ heading: string | null, lines: string[] }>} */
+  const sections = [];
+  /** @type {string | null} */
+  let currentHeading = null;
+  /** @type {string[]} */
+  let currentLines = [];
+  /** @type {string | null} */
+  let fenceChar = null;
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (fenceChar !== null) {
+      currentLines.push(line);
+      if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const fenceOpen = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceOpen) {
+      fenceChar = fenceOpen[1][0];
+      fenceLen = fenceOpen[1].length;
+      currentLines.push(line);
+      continue;
+    }
+
+    if (KNOWN_SECTION_HEADING_RE.test(trimmed)) {
+      const currentLower = (currentHeading ?? '').toLowerCase();
+      const targetLower = trimmed.toLowerCase();
+      const insideOpenModal = /^###\s+modal state\b/i.test(currentLower) && hasUnclosedModalQuote(currentLines);
+      const invalidCodeSection =
+        /^###\s+ran playwright code\s*$/i.test(targetLower) && !hasValidCodeFenceAfterHeading(lines, i);
+      if (!insideOpenModal && !invalidCodeSection) {
+        if (currentHeading !== null || currentLines.length > 0) {
+          sections.push({ heading: currentHeading, lines: currentLines });
+        }
+        currentHeading = line;
+        currentLines = [];
+        continue;
+      }
+    }
+
+    currentLines.push(line);
+  }
+  if (currentHeading !== null || currentLines.length > 0) {
+    sections.push({ heading: currentHeading, lines: currentLines });
+  }
+  return sections;
+}
+
+/**
+ * Resolves the envelope `source` label for a given browser tool name.
+ *
+ * @param {string | null} toolName
+ * @returns {string}
+ */
+function resolveToolUntrustedSource(toolName) {
+  if (toolName === 'browser_handle_dialog') return 'browser-dialog';
+  if (toolName === 'browser_console_messages') return 'browser-console';
+  if (toolName === 'browser_network_request' || toolName === 'browser_network_requests') return 'browser-network';
+  if (toolName === 'browser_snapshot') return 'browser-snapshot';
+  return 'browser-result';
+}
+
+/**
+ * Optionally strips hidden text from untrusted HTML fragments or ARIA snapshots.
+ *
+ * @param {string} body
+ * @param {boolean} stripHiddenText
+ * @param {boolean} allowHtmlStrip
+ * @returns {string}
+ */
+function sanitizeUntrustedBody(body, stripHiddenText, allowHtmlStrip) {
+  if (!stripHiddenText || !body) return body;
+  let next = body;
+  if (allowHtmlStrip && !next.includes('```') && /<[a-z][^>]*(?:style=|aria-hidden=|\bhidden\b)/i.test(next)) {
+    next = stripHiddenTextFromHtml(next);
+  }
+  return stripHiddenTextFromSnapshot(next);
+}
+
+/**
+ * Separates trusted Playwright MCP browser notices (navigated URL, saved screenshot links,
+ * blocked downloads, tab closed notices, Playwright code blocks) from untrusted page-authored
+ * content (DOM/ARIA snapshots, `document.title`, JS dialogs, console output, tool results),
+ * wrapping only the untrusted portions in `<untrusted-page-content>`.
+ *
+ * @param {string} text
+ * @param {{ nonce: string, toolName: string | null, stripHiddenText?: boolean }} options
+ * @returns {string}
+ */
+export function wrapBrowserMcpText(text, options) {
+  if (typeof text !== 'string' || !text) return text;
+  const nonce = options.nonce;
+  const toolName = options.toolName;
+  const stripHiddenText = options.stripHiddenText !== false;
+
+  const sections = parseMcpSections(text);
+  const hasSections = sections.some((s) => s.heading !== null);
+  if (!hasSections) {
+    if (!UNTRUSTED_BROWSER_TOOLS.has(toolName ?? '') && !/\[ref=|New console entries:/i.test(text)) {
+      return text;
+    }
+    const allowTrustedExempt = toolName === 'browser_take_screenshot' || toolName === 'browser_tabs';
+    if (allowTrustedExempt && text.split('\n').every((l) => !l.trim() || TRUSTED_NOTICE_LINE_RE.test(l))) {
+      return text;
+    }
+    const sanitized = sanitizeUntrustedBody(text, stripHiddenText, true);
+    return wrapUntrustedContent(sanitized, { source: resolveToolUntrustedSource(toolName), nonce, url: null });
+  }
+
+  // Derive `pageUrl` strictly from the trusted `### Page` section (never from `### Result` or snapshots).
+  /** @type {string | null} */
+  let pageUrl = null;
+  for (const sec of sections) {
+    if (!sec.heading || !/^###\s+page\s*$/i.test(sec.heading.trim())) continue;
+    for (const line of sec.lines) {
+      const m = /^\s*-\s*Page URL:\s*(\S+)/i.exec(line);
+      if (m?.[1]) {
+        pageUrl = m[1];
+        break;
+      }
+    }
+    if (pageUrl) break;
+  }
+
+  /** @type {string[]} */
+  const rebuilt = [];
+  for (const sec of sections) {
+    if (!sec.heading) {
+      const preBody = sec.lines.join('\n');
+      if (preBody.trim()) {
+        rebuilt.push(preBody);
+      }
+      continue;
+    }
+    const headingLower = sec.heading.trim().toLowerCase();
+    const body = sec.lines.join('\n');
+    const trimmedBody = body.trim();
+    if (!trimmedBody) {
+      rebuilt.push(sec.lines.length > 0 ? `${sec.heading}\n${body}` : sec.heading);
+      continue;
+    }
+
+    if (/^###\s+ran playwright code\s*$/i.test(headingLower)) {
+      // Keep only the single JS code fence outside the wrapper; wrap any trailing non-fence lines.
+      /** @type {string[]} */
+      const codeLines = [];
+      /** @type {string[]} */
+      const trailingLines = [];
+      let state = 'before';
+      let fenceChar = '';
+      let fenceLen = 0;
+      for (const line of sec.lines) {
+        const t = line.trim();
+        if (state === 'before') {
+          codeLines.push(line);
+          const open = /^(`{3,}|~{3,})(?:js|javascript|ts|typescript)\s*$/i.exec(t);
+          if (open) {
+            state = 'in';
+            fenceChar = open[1][0];
+            fenceLen = open[1].length;
+          }
+        } else if (state === 'in') {
+          codeLines.push(line);
+          if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(t)) {
+            state = 'after';
+          }
+        } else if (!t) {
+          if (trailingLines.length > 0) trailingLines.push(line);
+        } else {
+          trailingLines.push(line);
+        }
+      }
+      const trailingText = trailingLines.join('\n').trim();
+      if (trailingText) {
+        rebuilt.push(
+          `${sec.heading}\n${codeLines.join('\n')}\n${wrapUntrustedContent(trailingText, {
+            source: 'browser-result',
+            nonce,
+            url: pageUrl,
+          })}`
+        );
+      } else {
+        rebuilt.push(`${sec.heading}\n${codeLines.join('\n')}`);
+      }
+      continue;
+    }
+
+    if (/^###\s+page\s*$/i.test(headingLower)) {
+      /** @type {string[]} */
+      const outLines = [];
+      /** @type {'none' | 'title' | 'console'} */
+      let activeField = 'none';
+      /** @type {string} */
+      let activePrefix = '';
+      /** @type {string[]} */
+      let activeBuf = [];
+      const flushField = () => {
+        if (activeField === 'none') return;
+        const val = activeBuf.join('\n');
+        const src = activeField === 'title' ? 'browser-title' : 'browser-console';
+        outLines.push(`${activePrefix}${wrapUntrustedContent(val, { source: src, nonce, url: pageUrl })}`);
+        activeField = 'none';
+        activePrefix = '';
+        activeBuf = [];
+      };
+      for (const line of sec.lines) {
+        const urlMatch = /^\s*-\s*Page URL:\s*/i.exec(line);
+        if (urlMatch) {
+          flushField();
+          outLines.push(line);
+          continue;
+        }
+        const titleMatch = /^(\s*-\s*Page Title:\s*)(.*)$/i.exec(line);
+        if (titleMatch) {
+          flushField();
+          activeField = 'title';
+          activePrefix = titleMatch[1];
+          activeBuf = [titleMatch[2]];
+          continue;
+        }
+        const consoleMatch = /^(\s*-\s*Console:\s*)(.*)$/i.exec(line);
+        if (consoleMatch) {
+          flushField();
+          activeField = 'console';
+          activePrefix = consoleMatch[1];
+          activeBuf = [consoleMatch[2]];
+          continue;
+        }
+        if (activeField !== 'none') {
+          activeBuf.push(line);
+        } else if (!line.trim()) {
+          outLines.push(line);
+        } else {
+          outLines.push(wrapUntrustedContent(line, { source: 'browser-result', nonce, url: pageUrl }));
+        }
+      }
+      flushField();
+      rebuilt.push(`${sec.heading}\n${outLines.join('\n')}`);
+      continue;
+    }
+
+    if (/^###\s+open tabs\b/i.test(headingLower)) {
+      const lines = sec.lines.map((line) => {
+        const tabMatch = /^(\s*-\s*\d+:\s*(?:\(current\)\s*)?)\[([^\]]+)\]\(([^)]+)\)(.*)$/.exec(line);
+        if (tabMatch) {
+          return `${tabMatch[1]}[${wrapUntrustedContent(tabMatch[2], {
+            source: 'browser-title',
+            nonce,
+            url: tabMatch[3],
+          })}](${tabMatch[3]})${tabMatch[4]}`;
+        }
+        return line;
+      });
+      rebuilt.push(`${sec.heading}\n${lines.join('\n')}`);
+      continue;
+    }
+
+    if (/^###\s+(?:snapshot|page state)\b/i.test(headingLower)) {
+      const lines = sec.lines;
+      /** @type {string[]} */
+      const prefix = [];
+      let i = 0;
+      while (i < lines.length && (/^\s*-\s*\[Snapshot\]\([^)]+\)\s*$/i.test(lines[i]) || !lines[i].trim())) {
+        prefix.push(lines[i]);
+        i += 1;
+      }
+      const snapBody = lines.slice(i).join('\n').trim();
+      if (!snapBody) {
+        rebuilt.push(`${sec.heading}\n${body}`);
+        continue;
+      }
+      const sanitized = sanitizeUntrustedBody(snapBody, stripHiddenText, false);
+      const wrapped = wrapUntrustedContent(sanitized, { source: 'browser-snapshot', nonce, url: pageUrl });
+      const prefixStr = prefix.length > 0 ? `${prefix.join('\n')}\n` : '';
+      rebuilt.push(`${sec.heading}\n${prefixStr}${wrapped}`);
+      continue;
+    }
+
+    if (/^###\s+modal state\b/i.test(headingLower)) {
+      const wrapped = wrapUntrustedContent(trimmedBody, { source: 'browser-dialog', nonce, url: pageUrl });
+      rebuilt.push(`${sec.heading}\n${wrapped}`);
+      continue;
+    }
+
+    if (/^###\s+events\b/i.test(headingLower)) {
+      const lines = sec.lines;
+      /** @type {string[]} */
+      const outLines = [];
+      /** @type {string[]} */
+      let logBuf = [];
+      let inLogFence = false;
+      const flushLog = () => {
+        if (logBuf.length > 0) {
+          outLines.push(wrapUntrustedContent(logBuf.join('\n'), { source: 'browser-console', nonce, url: pageUrl }));
+          logBuf = [];
+        }
+      };
+      for (const line of lines) {
+        if (!inLogFence && /^\s*```log\b/i.test(line)) {
+          inLogFence = true;
+          logBuf.push(line);
+          continue;
+        }
+        if (inLogFence) {
+          logBuf.push(line);
+          if (/^\s*```\s*$/.test(line)) {
+            inLogFence = false;
+            flushLog();
+          }
+          continue;
+        }
+        if (!line.trim() || /^\s*-\s*New console entries:/i.test(line) || TRUSTED_NOTICE_LINE_RE.test(line)) {
+          outLines.push(line);
+        } else {
+          outLines.push(wrapUntrustedContent(line, { source: 'browser-console', nonce, url: pageUrl }));
+        }
+      }
+      flushLog();
+      rebuilt.push(`${sec.heading}\n${outLines.join('\n')}`);
+      continue;
+    }
+
+    if (/^###\s+result\b/i.test(headingLower)) {
+      const lines = trimmedBody.split('\n');
+      const allowTrustedExempt =
+        !ARBITRARY_PAGE_OUTPUT_TOOLS.has(toolName ?? '') &&
+        (toolName === 'browser_take_screenshot' || toolName === 'browser_tabs');
+      if (allowTrustedExempt && lines.every((l) => !l.trim() || TRUSTED_NOTICE_LINE_RE.test(l))) {
+        rebuilt.push(`${sec.heading}\n${body}`);
+        continue;
+      }
+      const sanitized = sanitizeUntrustedBody(trimmedBody, stripHiddenText, true);
+      const wrapped = wrapUntrustedContent(sanitized, {
+        source: resolveToolUntrustedSource(toolName),
+        nonce,
+        url: pageUrl,
+      });
+      rebuilt.push(`${sec.heading}\n${wrapped}`);
+      continue;
+    }
+
+    rebuilt.push(`${sec.heading}\n${body}`);
+  }
+
+  return rebuilt.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+/**
  * @typedef {Object} TransformMcpContext
  * @property {boolean} readOnlyMode
  * @property {string | null} rpcMethod
@@ -503,6 +1180,9 @@ export const DEFAULT_MCP_SERVER_NAME = 'Local Browser';
  * @property {string[]} [allowedRoots]
  * @property {boolean} [isBatch]
  * @property {boolean} [supportsPdf]
+ * @property {string} [sessionNonce]
+ * @property {boolean} [stripHiddenText]
+ * @property {boolean} [wrapUntrusted]
  */
 
 /**
@@ -548,6 +1228,14 @@ async function transformRpcObject(obj, ctx) {
       }
       if (typeof serverInfo.title === 'string' && serverInfo.title !== targetName) {
         serverInfo.title = targetName;
+        modified = true;
+      }
+    }
+    if (ctx.wrapUntrusted !== false && ctx.sessionNonce) {
+      const notice = buildUntrustedTrustNotice(ctx.sessionNonce);
+      const existing = typeof resObj.instructions === 'string' ? resObj.instructions.trim() : '';
+      if (!existing.includes('<untrusted-page-content')) {
+        resObj.instructions = existing ? `${existing}\n\n${notice}` : notice;
         modified = true;
       }
     }
@@ -607,7 +1295,7 @@ async function transformRpcObject(obj, ctx) {
         if (item.type !== 'text' || typeof item.text !== 'string') continue;
         const origText = item.text;
         const inlined = await inlineSavedSnapshotsInText(origText, allowedRoots);
-        const currentText = inlined !== null ? inlined : origText;
+        let currentText = inlined !== null ? inlined : origText;
         if (inlined !== null) {
           item.text = inlined;
           modified = true;
@@ -615,7 +1303,20 @@ async function transformRpcObject(obj, ctx) {
         if (ctx.toolName === 'browser_network_request') {
           const redacted = redactNetworkRequestText(currentText);
           if (redacted !== currentText) {
+            currentText = redacted;
             item.text = redacted;
+            modified = true;
+          }
+        }
+        if (ctx.wrapUntrusted !== false && (ctx.sessionNonce || UNTRUSTED_BROWSER_TOOLS.has(ctx.toolName ?? ''))) {
+          const nonce = ctx.sessionNonce || createSessionNonce();
+          const wrapped = wrapBrowserMcpText(currentText, {
+            nonce,
+            toolName: ctx.toolName,
+            stripHiddenText: ctx.stripHiddenText !== false,
+          });
+          if (wrapped !== currentText) {
+            item.text = wrapped;
             modified = true;
           }
         }

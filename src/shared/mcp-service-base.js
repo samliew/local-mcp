@@ -25,6 +25,7 @@ import { Semaphore } from './perf.js';
 import { extractClientIp } from './rate-limiter.js';
 import { jsonSchemaToZod, validateWithZod, zodToToolInputSchema } from './schemas.js';
 import { TelemetryTracker } from './telemetry.js';
+import { createSessionNonce } from './untrusted-content.js';
 
 export {
   formatJsonRpcError,
@@ -367,6 +368,37 @@ export class McpServiceBase {
     this._logLevel = 'info';
     /** @type {Map<string, string>} */
     this._sessionLogLevels = new Map();
+    /** @type {Map<string, string>} */
+    this._sessionNonces = new Map();
+  }
+
+  /**
+   * Returns (or creates) a CSPRNG session nonce bound to `sessionKey` (bounded FIFO cap of 500 entries).
+   *
+   * @param {string | undefined} sessionKey
+   * @returns {string}
+   */
+  _getOrCreateSessionNonce(sessionKey) {
+    const key = sessionKey || 'default';
+    const existing = this._sessionNonces.get(key);
+    if (existing) return existing;
+    const nonce = createSessionNonce();
+    if (this._sessionNonces.size >= 500) {
+      const oldest = this._sessionNonces.keys().next().value;
+      if (oldest !== undefined) this._sessionNonces.delete(oldest);
+    }
+    this._sessionNonces.set(key, nonce);
+    return nonce;
+  }
+
+  /**
+   * Override in subclasses to return MCP `initialize` `instructions` (e.g. untrusted-content boundary notice).
+   *
+   * @param {string | undefined} _sessionKey
+   * @returns {string | undefined}
+   */
+  _getServerInstructions(_sessionKey) {
+    return undefined;
   }
 
   /** @param {McpToolEntry} tool */
@@ -931,7 +963,7 @@ export class McpServiceBase {
    * @param {string} name
    * @param {Record<string, unknown>} args
    * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string }} [runtime]
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string, sessionKey?: string }} [runtime]
    * @returns {Promise<unknown>}
    */
   async callTool(name, args, authContext, runtime = {}) {
@@ -1026,6 +1058,7 @@ export class McpServiceBase {
     }
 
     if (method === 'initialize') {
+      const instructions = this._getServerInstructions(rpcCtx.sessionKey);
       return {
         jsonrpc: '2.0',
         id,
@@ -1033,6 +1066,7 @@ export class McpServiceBase {
           protocolVersion: negotiateProtocolVersion(params.protocolVersion),
           capabilities: this._getServerCapabilities(),
           serverInfo: { name: this.name, version: this.serverVersion },
+          ...(instructions ? { instructions } : {}),
         },
       };
     }
@@ -1114,6 +1148,7 @@ export class McpServiceBase {
           signal: abort.signal,
           progress,
           clientIp,
+          sessionKey: rpcCtx.sessionKey,
         });
         const durationMs = Date.now() - startedAt;
         this._telemetryTracker.recordRequest(durationMs, toolName);

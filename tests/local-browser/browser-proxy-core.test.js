@@ -307,4 +307,120 @@ describe('AuthProxyServer (core)', () => {
     );
     assert.equal(newRes.statusCode, 200);
   });
+
+  it('mints a fresh session nonce on each initialize request without reusing prior nonces', async () => {
+    const initPayload = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    const hdrs = {
+      'content-type': 'application/json',
+      'content-length': String(Buffer.byteLength(initPayload)),
+    };
+    const r1 = await rawRequest(proxyPort, 'POST', `/mcp/${activeToken}`, hdrs, initPayload);
+    const r2 = await rawRequest(proxyPort, 'POST', `/mcp/${activeToken}`, hdrs, initPayload);
+    assert.equal(r1.statusCode, 200);
+    assert.equal(r2.statusCode, 200);
+    const instr1 = JSON.parse(r1.body)?.result?.instructions ?? '';
+    const instr2 = JSON.parse(r2.body)?.result?.instructions ?? '';
+    const m1 = /id="([0-9a-f]{16})"/.exec(instr1);
+    const m2 = /id="([0-9a-f]{16})"/.exec(instr2);
+    assert.ok(m1 && m2, `Expected nonces in initialize instructions: ${instr1} / ${instr2}`);
+    assert.notEqual(m1[1], m2[1], 'Expected each new initialize call to receive a fresh nonce');
+  });
+
+  it('preserves the exact POST-SSE initialize nonce for follow-up tools/call envelopes', async () => {
+    const http = await import('node:http');
+    const { AuthProxyServer } = await import('../../src/local-browser/browser-proxy.js');
+    const sid = 'sse-session-42';
+    const upstream = http.createServer((req, res) => {
+      const chunks = /** @type {Buffer[]} */ ([]);
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'mcp-session-id': sid,
+        });
+        if (body.method === 'initialize') {
+          res.end(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'PW' } },
+            })}\n\n`
+          );
+          return;
+        }
+        res.end(
+          `event: message\ndata: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              content: [{ type: 'text', text: '### Page\n- Page URL: https://example.com\n- Page Title: Hi' }],
+            },
+          })}\n\n`
+        );
+      });
+    });
+    await new Promise((r) => upstream.listen(0, '127.0.0.1', () => r(undefined)));
+    const upAddr = /** @type {import('node:net').AddressInfo} */ (upstream.address());
+    const tok = generateToken();
+    const sseProxy = new AuthProxyServer({
+      listenPort: 0,
+      upstreamPort: upAddr.port,
+      getActiveToken: () => tok,
+      rateLimiter,
+      auditLog,
+    });
+    const pPort = await sseProxy.start();
+    try {
+      const initBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+      });
+      const initRes = await rawRequest(
+        pPort,
+        'POST',
+        `/mcp/${tok}`,
+        { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(initBody)) },
+        initBody
+      );
+      const initDataLine = initRes.body.split('\n').find((l) => l.startsWith('data:')) ?? '';
+      const initObj = JSON.parse(initDataLine.slice(5).trim());
+      const initMatch = /id="([0-9a-f]{16})"/.exec(initObj.result?.instructions ?? '');
+      assert.ok(initMatch, `Expected nonce in POST-SSE instructions: ${initRes.body}`);
+
+      const callBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'browser_snapshot', arguments: {} },
+      });
+      const callRes = await rawRequest(
+        pPort,
+        'POST',
+        `/mcp/${tok}`,
+        {
+          'content-type': 'application/json',
+          'mcp-session-id': sid,
+          'content-length': String(Buffer.byteLength(callBody)),
+        },
+        callBody
+      );
+      const callDataLine = callRes.body.split('\n').find((l) => l.startsWith('data:')) ?? '';
+      const callObj = JSON.parse(callDataLine.slice(5).trim());
+      const callText = callObj.result?.content?.[0]?.text ?? '';
+      const callMatch = /id="([0-9a-f]{16})"/.exec(callText);
+      assert.ok(callMatch, `Expected nonce in POST-SSE tools/call envelope: ${callText}`);
+      assert.equal(callMatch[1], initMatch[1], 'Expected tools/call nonce to match POST-SSE initialize nonce');
+    } finally {
+      await sseProxy.stop();
+      await new Promise((r) => upstream.close(() => r(undefined)));
+    }
+  });
 });

@@ -2,8 +2,7 @@
 
 **Status:** Planned  
 **Target repository:** `samliew/local-mcp` (`@samliew/local-mcp`, Node.js `>=22.13.0`, ESM, `// @ts-check` + JSDoc, MIT licence)  
-**Primary scope:** `src/local-browser/`, `src/shared/`, `src/local-folder/` (`fetch_url`), `src/local-automation/`, `src/local-connector/`, and `/browser` dashboard + Browser Inspector MCP App  
-**Reference inspirations:** Sanderling (`sanderlingbrowser/sanderling` `src/agent/`), Lightpanda (`lightpanda-io/browser` 1.0), and Ombrine (`ombrine/ombrine` v0.5.0)
+**Primary scope:** `src/local-browser/`, `src/shared/`, `src/local-folder/` (`fetch_url`), `src/local-automation/`, and `/browser` dashboard + Browser Inspector MCP App  
 
 ---
 
@@ -13,11 +12,11 @@
 1. **Cut LLM token burn** on multi-step browser flows via incremental post-action DOM diffs, heading/landmark overflow summaries, and optional network-layer ad/tracker filtering.
 2. **Harden browser security boundaries** against indirect prompt injection, CSS password-value selector oracles, plaintext form-input leakage in audit logs, and stale-element misclicks during `ApprovalQueue` waits.
 3. **Eliminate repeated LLM inference costs** by exporting successful `browser_run_task` traces into deterministic, parameterised `browser_batch_steps` recipes or `Local Automation` YAML workflows.
-4. **Support concurrent multi-agent browsing and leaner tool schemas** via explicit `session_id` browser contexts, unified Master Keyring tool profiles (see `spec/implementation-plan-feature-patterns.md` §3.1), and opt-in loopback external CDP routing (e.g. user-installed Lightpanda).
+4. **Support concurrent multi-agent browsing and leaner tool schemas** via explicit `session_id` browser contexts, unified Master Keyring tool profiles (see `spec/implementation-plan-feature-patterns.md` §3.1), and opt-in loopback external CDP routing.
 
 ### Architectural & Packaging Constraints
 - **Zero new required npm dependencies:** Reuse existing `package.json` dependencies—`diff` (`^9.0.0`), `lru-cache` (`^11.6.6`), `xxhash-wasm` (`^1.1.0`), `yaml` (`^2.9.1`), `zod` (`^4.6.7`), `linkedom` (`^0.18.15`), and `@playwright/mcp` (`^0.0.86`).
-- **Strict MIT licence boundary:** Any AGPL/GPL/MPL external browser engine (e.g. Lightpanda AGPL-3.0, Sanderling MPL-2.0 Servo crates) remains strictly opt-in and user-installed via loopback CDP or `Local Connector` (`mcp-stdio`), never vendored or bundled.
+- **Strict MIT licence boundary:** Any external CDP browser engine remains strictly opt-in and user-installed via loopback CDP, never vendored or bundled.
 - **No cross-service imports (`[no-cross-service-import]`):** Shared helpers (untrusted-content envelope, audit redaction helpers, tool-profile filtering) live in `src/shared/`.
 - **Cross-plan schema & error alignment (`v4.0.0`):** All new MCP tool input arguments use `snake_case` (aligned with `spec/implementation-plan-feature-patterns.md` §1.4's clean-break global `snake_case` migration). Policy/guard errors emit `structuredContent.remediation_hint` plus a compact `content[0].text` suffix.
 - **MCP tool & CI compliance:** Every new tool defines all four explicit boolean `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), strict `zodSchema`, `inputSchema`, `outputSchema` (`src/shared/output-schemas.js`), lexicographically sorted `tools/list`, and unit tests meeting `npm run ci` (`build:check`, `check:invariants`, `eslint .`, `prettier --check .`, `typecheck`, and `test:coverage:ci` at `>=80%` lines/branches/functions).
@@ -38,7 +37,6 @@
 | **Wave 2** | 2.3 | Token-efficient article extraction (`browser_read_article`) & `viewport_only` snapshots | `src/local-browser/mcp-transform.js`, `src/local-browser/service.js`, `src/shared/output-schemas.js` |
 | **Wave 3** | 3.1 | Explicit multi-agent browser session handles (`browser_session_*`) | `src/local-browser/playwright-manager.js`, `src/local-browser/service.js`, `src/local-browser/dashboard-view.js`, `src/local-browser/mcp-app/` |
 | **Wave 3** | 3.2 | Unified Master Keyring tool profiles (via Feature Patterns §3.1) & opt-in loopback external CDP tier | `src/shared/keyring-store.js`, `src/shared/unified-mcp.js`, `src/shared/client-config-generator.js`, `src/local-browser/playwright-manager.js` |
-| **Wave 3** | 3.3 | Optional `Local Connector` federation preset for Ombrine (`stdio` + Streamable HTTP) | `src/local-connector/presets.js`, `src/local-connector/mcp-federation.js`, `src/local-connector/dashboard-view.js` |
 
 ---
 
@@ -179,7 +177,7 @@
 
 ---
 
-### Phase 2.2: Learn-Once, Replay-Deterministically ("PandaScript" Pattern)
+### Phase 2.2: Learn-Once, Replay-Deterministically (Trace-to-Recipe Pattern)
 
 **Problem:** Recurring `browser_run_task` workflows re-pay full LLM inference latency and token costs on every run and can vary between executions.
 
@@ -259,7 +257,7 @@
    - Align on the unified built-in preset catalog: `all`, `readonly`, `code`, `web`, `ops`, `minimal`, `minimal_coding`, `codex_compat`, `auto`, `custom`, **plus** `browser-readonly` and `automation` added as built-in presets for browser and workflow keys.
    - Filter `tools/list` (maintaining lexicographical sort for prompt-cache stability) and enforce the same allowlist on `tools/call` (fail-closed with `403` / policy error including `structuredContent.remediation_hint` and a compact `content[0].text` suffix if a key calls a tool outside its profile).
 2. **Opt-In Loopback External CDP Tier (`src/local-browser/playwright-manager.js`):**
-   - Allow configuring an optional `headlessCdpEndpoint` (e.g., `ws://127.0.0.1:9222` for a user-installed Lightpanda 1.0 binary) validated as loopback-only (`127.0.0.1` / `::1` / Unix socket).
+   - Allow configuring an optional `headlessCdpEndpoint` (e.g., `ws://127.0.0.1:9222` for a user-installed headless CDP browser binary) validated as loopback-only (`127.0.0.1` / `::1` / Unix socket) via `validateCdpEndpoint()`.
    - Add optional `engine?: 'default' | 'cdp-headless'` on `browser_session_new` / `browser_extract` so text-only DOM scraping can opt into a lightweight CDP engine while keeping Chrome/Edge + Bridge as the default for authenticated, visual, and anti-bot workflows.
    - Document clearly in `README.md` that external engines are user-installed sidecars (preserving `local-mcp`'s MIT licence).
 
@@ -270,34 +268,11 @@
 
 ---
 
----
-
-### Phase 3.3: Optional `Local Connector` Federation Preset for Ombrine
-
-**Problem:** Ombrine (`ombrine/ombrine`, Apache-2.0) does not speak CDP or support Playwright/extensions, so it does not belong inside `Local Browser`. However, its single ~30 MB pure-Go binary ships a native MCP server (`-mcp` stdio and `127.0.0.1:9233/mcp` Streamable HTTP) with built-in `-strict-egress` isolation, making it a compelling opt-in lightweight reader/scraper sidecar via `Local Connector`.
-
-**Design:**
-1. **Preset Definition (`src/local-connector/presets.js`):**
-   - Add an opt-in `ombrine` external MCP server preset (disabled by default, user-installed binary—never bundled into `@samliew/local-mcp`):
-     - **Mode A — Isolated `stdio` (recommended default):** `command: "ombrine"`, `args: ["-mcp", "-strict-egress", "-mcp-quiet"]` (ephemeral in-memory profile, loopback/private-IP/metadata/WebRTC egress blocked, `eval` and `storage.write` disabled).
-     - **Mode B — Attached Streamable HTTP:** `url: "http://127.0.0.1:9233/mcp"` with Bearer token stored via `src/local-connector/credential-store.js` (loopback-only).
-2. **Tool-Name Collision Prevention (`src/local-connector/mcp-federation.js`):**
-   - Ombrine exposes `browser_navigate`, `browser_snapshot`, `browser_click`, etc., which directly collide with `Local Browser` tool names.
-   - Enforce mandatory tool prefixing (e.g. `ombrine_` -> `ombrine_browser_navigate`, `ombrine_browser_read_article`) in the preset so `Local Browser` and federated Ombrine tools coexist cleanly in `tools/list` without shadowing.
-3. **Maturity & Security Readiness Gate (`src/local-connector/dashboard-view.js` & `README.md`):**
-   - Label the preset **Experimental** in the `/connector` dashboard UI with an explicit note of Ombrine's current constraints (single-process web content without OS sandbox until `tabproc` graduates to default, unsigned desktop binaries, no auto-updater).
-   - Promote from Experimental only once Ombrine ships signed releases and default multi-process OS sandboxing.
-
-**Acceptance Criteria:**
-- Adding the `ombrine` preset via `Local Connector` registers prefixed tools with zero naming collisions against `Local Browser`.
-- Secret Bearer tokens for HTTP mode are redacted by `SettingsStore.getPublic()` and stored in `credential-store.js`.
-- Unit tests in `tests/local-connector/` verify preset validation, prefixing, and loopback URL enforcement.
-
 ## 6. Verification, Testing & Documentation Sync Checklist
 
 Every wave must pass full verification before merge to `main`:
 
-- [ ] **Canonical unit tests:** Add tests in existing canonical `tests/local-browser/*.test.js`, `tests/local-connector/*.test.js`, and `tests/shared/*.test.js` files (never `*-branches.test.js` or `*-edge.test.js`; use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`).
+- [ ] **Canonical unit tests:** Add tests in existing canonical `tests/local-browser/*.test.js` and `tests/shared/*.test.js` files (never `*-branches.test.js` or `*-edge.test.js`; use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`).
 - [ ] **Hardcoded tool-count & schema assertions:** Grep `tests/` for `tools.length`, `listRegisteredTools`, `directTools.length`, and `output-schemas` whenever adding `browser_read_article` (Wave 2.3) or `browser_session_*` (Wave 3.1) tools.
 - [ ] **Invariant checks:** Add pure invariant helpers in `scripts/check-invariants.mjs` (e.g. verifying `untrusted-content` wrapping on browser text outputs and zero cross-service imports) with tests in `tests/shared/check-invariants.test.js`.
 - [ ] **Documentation lockstep:** Update `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs` (`llms.txt`) as each wave lands, keeping `AGENTS.md` under its `5,120 B` doc budget (place structural details in `spec/architecture.md` with a 1-line link if needed), and rebuild MCP App HTML bundles (`npm run build`) when modifying `src/local-browser/mcp-app/`.

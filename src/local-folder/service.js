@@ -8,6 +8,7 @@ import { DEFAULT_PAGE_SIZE, paginate } from '../shared/cursor.js';
 import { createPanelHtmlLoader, McpServiceBase, raceAbort } from '../shared/mcp-service-base.js';
 import { validateWithZod } from '../shared/schemas.js';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
+import { buildUntrustedTrustNotice } from '../shared/untrusted-content.js';
 import { MountManager } from './mount-manager.js';
 import { MountWatcherManager } from './mount-watcher.js';
 import { MountSemanticIndex } from './semantic-index.js';
@@ -648,7 +649,16 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string }} runtime
+   * @override
+   * @param {string | undefined} sessionKey
+   * @returns {string}
+   */
+  _getServerInstructions(sessionKey) {
+    return buildUntrustedTrustNotice(this._getOrCreateSessionNonce(sessionKey));
+  }
+
+  /**
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, scopes?: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string, clientIp?: string, sessionKey?: string }} runtime
    * @returns {Record<string, unknown>}
    */
   _buildToolContext(runtime) {
@@ -656,6 +666,7 @@ export class LocalFolderService extends McpServiceBase {
     return {
       mounts: scopedMounts,
       snapshots: this.snapshots,
+      sessionNonce: this._getOrCreateSessionNonce(runtime.sessionKey),
       getSecurity: () => ({
         readOnly: this.readOnly || this._isGlobalReadOnly(),
         shellEnabled: this.shellEnabled,
@@ -687,7 +698,7 @@ export class LocalFolderService extends McpServiceBase {
    * @param {string} name
    * @param {Record<string, unknown>} args
    * @param {{ scopes: string[], isLocalhost?: boolean, isRemoteClient?: boolean, toolProfile?: string }} authContext
-   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string }} [runtime]
+   * @param {{ signal?: AbortSignal, progress?: (progress: number, total?: number, message?: string) => void, clientIp?: string, sessionKey?: string }} [runtime]
    * @returns {Promise<unknown>}
    */
   async callTool(name, args, authContext, runtime = {}) {

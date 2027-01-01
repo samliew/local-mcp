@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { parseMcpRpcSummary, redactInlineCredentials } from '../shared/audit-log.js';
+import { createSessionNonce } from '../shared/untrusted-content.js';
 import {
   BROWSER_APP_DECIDE_APPROVAL_TOOL,
   BROWSER_APP_GET_SCREENSHOT_TOOL,
@@ -150,6 +151,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {() => number} [getApprovalTimeoutMs]
  * @property {() => import('./mcp-transform.js').ScreenshotOptimizeOptions} [getScreenshotOptions]
  * @property {() => boolean} [isSessionRecoveryEnabled]
+ * @property {() => boolean} [isStripHiddenTextEnabled]
  * @property {() => number} [getDashboardPort]
  * @property {() => string} [getPlaywrightOutputDir]
  * @property {() => { supportsExtension: boolean, supportsPdf: boolean }} [getBrowserCapabilities]
@@ -550,6 +552,7 @@ export class AuthProxyServer {
     this._getApprovalTimeoutMs = options.getApprovalTimeoutMs ?? (() => 60_000);
     this._getScreenshotOptions = options.getScreenshotOptions ?? (() => DEFAULT_SCREENSHOT_OPTIONS);
     this._isSessionRecoveryEnabled = options.isSessionRecoveryEnabled ?? (() => true);
+    this._isStripHiddenTextEnabled = options.isStripHiddenTextEnabled ?? (() => true);
     this._getDashboardPort = options.getDashboardPort ?? (() => 8933);
     this._getPlaywrightOutputDir =
       options.getPlaywrightOutputDir ?? (() => path.join(os.homedir(), '.local-mcp', 'output'));
@@ -625,6 +628,8 @@ export class AuthProxyServer {
     this._clientInitCache = new Map();
     /** @type {Map<string, string>} */
     this._sessionMap = new Map();
+    /** @type {Map<string, string>} */
+    this._sessionNonces = new Map();
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
     /** @type {Map<string, http.ServerResponse>} */
@@ -910,18 +915,45 @@ export class AuthProxyServer {
   }
 
   /**
-   * Builds the list of synthetic tools to inject into `tools/list` responses.
+   * Returns (or creates) a CSPRNG session nonce bound to `sessionKey` (bounded FIFO cap of 200 entries).
    *
-   * @param {boolean} [isLocalhost]
-   * @returns {Promise<Array<Record<string, unknown>>>}
+   * @param {string} sessionKey
+   * @returns {string}
    */
+  _getOrCreateSessionNonce(sessionKey) {
+    const key = sessionKey || 'default';
+    const existing = this._sessionNonces.get(key);
+    if (existing) return existing;
+    const nonce = createSessionNonce();
+    this._bindSessionNonce(key, nonce);
+    return nonce;
+  }
+
+  /**
+   * Binds `sessionKey` to `nonce` (bounded FIFO cap of 200 entries) so `initialize` instructions
+   * and subsequent `tools/call` envelopes share the exact same per-session delimiter.
+   *
+   * @param {string} sessionKey
+   * @param {string} nonce
+   */
+  _bindSessionNonce(sessionKey, nonce) {
+    if (!sessionKey || !nonce) return;
+    if (this._sessionNonces.has(sessionKey)) {
+      this._sessionNonces.delete(sessionKey);
+    } else if (this._sessionNonces.size >= 200) {
+      const oldest = this._sessionNonces.keys().next().value;
+      if (oldest !== undefined) this._sessionNonces.delete(oldest);
+    }
+    this._sessionNonces.set(sessionKey, nonce);
+  }
+
   /**
    * Builds shared `transformMcpResponsePayload` options for `tools/list` injection and capability gating.
    * Consolidates the legacy SSE, buffered-POST SSE, and buffered-POST JSON transformation paths.
    *
    * @param {http.IncomingMessage} req
    * @param {{ readOnlyMode: boolean, disabledTools?: string[] }} policy
-   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean }} meta
+   * @param {{ rpcMethod: string | null, toolName: string | null, isBatch?: boolean, includeExtraTools: boolean, sessionNonceKey?: string, sessionNonce?: string }} meta
    * @returns {Promise<import('./mcp-transform.js').TransformMcpContext>}
    */
   async _buildTransformOptions(req, policy, meta) {
@@ -930,6 +962,10 @@ export class AuthProxyServer {
       : undefined;
     const outputDir = this._getPlaywrightOutputDir() || path.join(os.homedir(), '.local-mcp', 'output');
     const caps = this._getBrowserCapabilities();
+    const rawSid = req.headers['mcp-session-id'];
+    const clientSid = Array.isArray(rawSid) ? rawSid[0] : (rawSid ?? '');
+    const nonceKey = meta.sessionNonceKey || clientSid || this._deriveInitCacheKey(req, req.socket?.remoteAddress);
+    const sessionNonce = meta.sessionNonce || this._getOrCreateSessionNonce(nonceKey);
     return {
       readOnlyMode: policy.readOnlyMode,
       disabledTools: policy.disabledTools,
@@ -941,9 +977,17 @@ export class AuthProxyServer {
       allowedRoots: [outputDir],
       isBatch: meta.isBatch ?? false,
       supportsPdf: caps.supportsPdf,
+      sessionNonce,
+      stripHiddenText: Boolean(this._isStripHiddenTextEnabled()),
     };
   }
 
+  /**
+   * Builds the list of synthetic tools to inject into `tools/list` responses.
+   *
+   * @param {boolean} [_isLocalhost]
+   * @returns {Promise<Array<Record<string, unknown>>>}
+   */
   async _buildInjectedTools(_isLocalhost = false) {
     /** @type {Array<Record<string, unknown>>} */
     const injected = [
@@ -2286,7 +2330,7 @@ export class AuthProxyServer {
      * Executes one upstream POST attempt and returns buffered status/headers/body.
      *
      * @param {string | null} sessionId
-     * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer, streamed?: boolean }>}
+     * @returns {Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer, streamed?: boolean, streamedInitNonce?: string }>}
      */
     const executeAttempt = (sessionId) =>
       new Promise((resolve, reject) => {
@@ -2325,11 +2369,26 @@ export class AuthProxyServer {
                   res.flushHeaders();
                 }
 
+                const initCacheKey = this._deriveInitCacheKey(req, clientIp);
+                const respSidHeader = upstreamRes.headers['mcp-session-id'];
+                const respSidStr = Array.isArray(respSidHeader) ? respSidHeader[0] : respSidHeader;
+                const sessionNonceKey = clientSessionId || respSidStr || initCacheKey;
+                const sseSessionNonce = batchInfo?.hasInitialize
+                  ? (() => {
+                      const fresh = createSessionNonce();
+                      if (respSidStr) this._bindSessionNonce(respSidStr, fresh);
+                      if (clientSessionId) this._bindSessionNonce(clientSessionId, fresh);
+                      this._bindSessionNonce(initCacheKey, fresh);
+                      return fresh;
+                    })()
+                  : undefined;
                 const sseTxOpts = await this._buildTransformOptions(req, policy, {
                   rpcMethod: rpcInfo.rpcMethod,
                   toolName: rpcInfo.toolName,
                   isBatch: batchInfo?.isBatch ?? false,
                   includeExtraTools: Boolean(batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'),
+                  sessionNonceKey,
+                  sessionNonce: sseSessionNonce,
                 });
                 const decoder = new StringDecoder('utf8');
                 let rem = '';
@@ -2393,7 +2452,13 @@ export class AuthProxyServer {
                   if (entry) this._inFlight.delete(entry);
                   if (err) reject(err);
                   else
-                    resolve({ statusCode: 200, headers: upstreamRes.headers, body: Buffer.alloc(0), streamed: true });
+                    resolve({
+                      statusCode: 200,
+                      headers: upstreamRes.headers,
+                      body: Buffer.alloc(0),
+                      streamed: true,
+                      ...(sseSessionNonce ? { streamedInitNonce: sseSessionNonce } : {}),
+                    });
                 };
                 let frameQueue = Promise.resolve();
                 let pendingFrames = 0;
@@ -2507,7 +2572,7 @@ export class AuthProxyServer {
         upstreamReq.end(bodyBuf);
       });
 
-    /** @type {{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer, streamed?: boolean }} */
+    /** @type {{ statusCode: number, headers: http.IncomingHttpHeaders, body: Buffer, streamed?: boolean, streamedInitNonce?: string }} */
     let upstream;
     let recoveredSession = false;
 
@@ -2601,6 +2666,10 @@ export class AuthProxyServer {
           this._clientInitCache.delete(initCacheKey);
         }
         this._setBoundedInitEntry(this._clientInitCache, initCacheKey, initEntry);
+        const initNonce = upstream.streamedInitNonce ?? createSessionNonce();
+        this._bindSessionNonce(sidStr, initNonce);
+        if (clientSessionId) this._bindSessionNonce(clientSessionId, initNonce);
+        this._bindSessionNonce(initCacheKey, initNonce);
       }
       const durationMs = Date.now() - startedAt;
       this._telemetry?.recordRequest(durationMs, rpcInfo.toolName, upstream.statusCode >= 500 ? 'error' : 'allowed');
@@ -2642,6 +2711,10 @@ export class AuthProxyServer {
           this._clientInitCache.delete(initCacheKey);
         }
         this._setBoundedInitEntry(this._clientInitCache, initCacheKey, initEntry);
+        const initNonce = createSessionNonce();
+        this._bindSessionNonce(sidStr, initNonce);
+        if (clientSessionId) this._bindSessionNonce(clientSessionId, initNonce);
+        this._bindSessionNonce(initCacheKey, initNonce);
       }
     }
 
@@ -2655,11 +2728,26 @@ export class AuthProxyServer {
     let extraNote = recoveredSession ? 'Session auto-recovered' : null;
 
     if (upstream.statusCode >= 200 && upstream.statusCode < 300 && finalBuf.length > 0) {
+      const initCacheKey = this._deriveInitCacheKey(req, clientIp);
+      const respSidHeader = upstream.headers['mcp-session-id'];
+      const respSidStr = Array.isArray(respSidHeader) ? respSidHeader[0] : respSidHeader;
+      const sessionNonceKey = clientSessionId || respSidStr || initCacheKey;
+      const freshInitNonce =
+        batchInfo?.hasInitialize && !recoveredSession && !respSidStr
+          ? (() => {
+              const fresh = createSessionNonce();
+              if (clientSessionId) this._bindSessionNonce(clientSessionId, fresh);
+              this._bindSessionNonce(initCacheKey, fresh);
+              return fresh;
+            })()
+          : undefined;
       const txOpts = await this._buildTransformOptions(req, policy, {
         rpcMethod: rpcInfo.rpcMethod,
         toolName: rpcInfo.toolName,
         isBatch: batchInfo?.isBatch ?? false,
         includeExtraTools: Boolean(batchInfo?.hasToolsList || rpcInfo.rpcMethod === 'tools/list'),
+        sessionNonceKey,
+        sessionNonce: freshInitNonce,
       });
       const transformed = await transformMcpResponsePayload(finalBuf.toString('utf8'), contentType, txOpts);
       if (transformed.modified) {
