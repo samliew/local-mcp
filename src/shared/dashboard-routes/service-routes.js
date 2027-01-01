@@ -133,6 +133,7 @@ export function registerDashboardServiceRoutes(deps) {
       /** @type {Record<string, unknown>} */ (
         /** @type {unknown} */ ({
           paused: Boolean(proxyInfo?.paused),
+          advancedMode: Boolean(snapSettings?.dashboardAdvancedMode),
           settings: snapSettings,
           serviceStatus,
           serviceEnabled,
@@ -366,6 +367,7 @@ export function registerDashboardServiceRoutes(deps) {
         portableMode: Boolean(snapshot.portableMode),
       },
       proxy: proxyObj,
+      advancedMode: Boolean(/** @type {any} */ (snapshot?.settings)?.dashboardAdvancedMode),
       update: updateStatus,
       releaseNotesHtml,
       updateLog,

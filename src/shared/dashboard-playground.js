@@ -546,5 +546,6 @@ export function renderPlaygroundView(state) {
     bodyHtml,
     scriptHtml,
     paused: state.proxy?.paused,
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
   });
 }

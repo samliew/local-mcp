@@ -1563,6 +1563,7 @@ export function renderDesktopDashboardView(state) {
     navItems,
     topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'desktop'),
     paused: Boolean(state.proxy?.paused),
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
     bodyHtml,
     scriptHtml:
       scriptHtml +

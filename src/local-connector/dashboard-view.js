@@ -2615,5 +2615,6 @@ export function renderConnectorDashboardView(state) {
     bodyHtml,
     scriptHtml: `${scriptHtml}\n${taskAgentScript}\n${widgetsScript}\n${renderConnectorWizardScript()}`,
     paused: Boolean(state.paused),
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
   });
 }

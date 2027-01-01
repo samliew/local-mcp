@@ -3563,6 +3563,7 @@
         if (!(child instanceof HTMLElement)) continue;
         if (!child.id) continue;
         if (child.classList.contains('hidden') || child.style.display === 'none') continue;
+        if (document.documentElement.dataset.advanced !== 'true' && child.closest('[data-advanced-only="true"]')) continue;
         if (child.classList.contains('banner') || child.classList.contains('banner-card')) continue;
         const isSection =
           child.classList.contains('section') ||
@@ -3786,9 +3787,81 @@
       syncSectionNav();
     }
     window.addEventListener('lmcp:view-refreshed', syncSectionNav);
+    window.addEventListener('lmcp:advanced-mode-changed', syncSectionNav);
     window.lmcpSyncSectionNav = syncSectionNav;
   })();
 })();
+(function () {
+  function isAdvancedActive() {
+    return document.documentElement.dataset.advanced === 'true';
+  }
+
+  function applyAdvancedModeUi(enabled) {
+    const on = Boolean(enabled);
+    if (on) document.documentElement.dataset.advanced = 'true';
+    else delete document.documentElement.dataset.advanced;
+    const btn = document.getElementById('lmcp-advanced-toggle');
+    if (btn) {
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const cb = document.getElementById('set-dashboard-advanced-mode');
+    if (cb instanceof HTMLInputElement) {
+      cb.checked = on;
+    }
+    window.dispatchEvent(new CustomEvent('lmcp:advanced-mode-changed', { detail: { enabled: on } }));
+  }
+
+  window.lmcpIsAdvancedMode = isAdvancedActive;
+  window.lmcpSetAdvancedMode = async function (next, opts) {
+    const target = Boolean(next);
+    const prev = isAdvancedActive();
+    const shouldPersist = !opts || opts.persist !== false;
+    const silent = Boolean(opts && opts.silent);
+    applyAdvancedModeUi(target);
+    if (!shouldPersist) return true;
+    const btn = document.getElementById('lmcp-advanced-toggle');
+    if (btn instanceof HTMLButtonElement) btn.disabled = true;
+    try {
+      await window.lmcpPostJson('/api/settings', { dashboardAdvancedMode: target });
+      if (!silent && typeof window.showToast === 'function') {
+        window.showToast(
+          target ? 'Advanced Mode enabled — showing all controls and developer tools.' : 'Simple Mode enabled — showing essential controls.',
+          { type: 'success' }
+        );
+      }
+      return true;
+    } catch (err) {
+      applyAdvancedModeUi(prev);
+      if (typeof window.showToast === 'function') {
+        window.showToast('Error: ' + (err && err.message ? err.message : String(err)), { type: 'error' });
+      }
+      return false;
+    } finally {
+      if (btn instanceof HTMLButtonElement) btn.disabled = false;
+    }
+  };
+
+  document.addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest('#lmcp-advanced-toggle, [data-action="enable-advanced-mode"]') : null;
+    if (!target) return;
+    if (target.id === 'lmcp-advanced-toggle') {
+      void window.lmcpSetAdvancedMode(!isAdvancedActive());
+    } else {
+      void window.lmcpSetAdvancedMode(true);
+    }
+  });
+
+  window.addEventListener('lmcp:state', (ev) => {
+    const payload = ev && ev.detail;
+    if (payload && payload.settings && typeof payload.settings.dashboardAdvancedMode === 'boolean') {
+      if (payload.settings.dashboardAdvancedMode !== isAdvancedActive()) {
+        applyAdvancedModeUi(payload.settings.dashboardAdvancedMode);
+      }
+    }
+  });
+})();
+
 
 (function () {
   let editorPromise = null;

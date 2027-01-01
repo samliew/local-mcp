@@ -127,6 +127,7 @@ export { PACKAGE_VERSION };
  * @property {string} playwrightExtensionToken
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
+ * @property {boolean} dashboardAdvancedMode
  * @property {boolean} dashboardSetupDismissed
  * @property {Record<string, boolean>} dashboardSetupDismissedPages
  * @property {Record<string, 'pending' | 'done' | 'skipped'>} dashboardSetupSteps
@@ -553,6 +554,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     '';
   const playwrightOutputDir = persisted.playwrightOutputDir || path.join(resolvedDataDir, 'output');
   const dashboardCollapsedSections = { ...persisted.dashboardCollapsedSections };
+  const dashboardAdvancedMode = Boolean(persisted.dashboardAdvancedMode);
   const dashboardSetupDismissed = persisted.dashboardSetupDismissed;
   const dashboardSetupDismissedPages = { ...(persisted.dashboardSetupDismissedPages ?? {}) };
   const dashboardSetupSteps = { ...persisted.dashboardSetupSteps };
@@ -1122,6 +1124,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     playwrightExtensionToken,
     playwrightOutputDir,
     dashboardCollapsedSections,
+    dashboardAdvancedMode,
     dashboardSetupDismissed,
     dashboardSetupDismissedPages,
     dashboardSetupSteps,

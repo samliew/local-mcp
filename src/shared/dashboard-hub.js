@@ -928,6 +928,7 @@ export function renderDeveloperHubView(state) {
     bodyHtml,
     scriptHtml,
     paused: state.proxy?.paused,
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
     version: state.runtime.version,
     canRunMaintenance,
   });

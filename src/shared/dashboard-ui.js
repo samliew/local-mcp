@@ -585,6 +585,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
     activeId: 'browser',
     navItems: resolvedNavItems,
     paused: Boolean(opts?.paused),
+    advancedMode: Boolean(opts?.advancedMode ?? s.dashboardAdvancedMode),
     topbarActionsHtml,
     bodyHtml,
     scriptHtml,

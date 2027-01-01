@@ -908,6 +908,7 @@ export function renderSharedDashboardView(state) {
     title: 'Shared Settings',
     activeId: 'shared',
     canRunMaintenance,
+    advancedMode: Boolean(state.settings?.dashboardAdvancedMode),
     navItems,
     topbarActionsHtml,
     bodyHtml,

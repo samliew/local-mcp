@@ -201,6 +201,7 @@ export class LocalBrowserMcpOrchestrator {
       playwrightExtensionToken: this.config.playwrightExtensionToken,
       playwrightOutputDir: this.config.playwrightOutputDir,
       dashboardCollapsedSections: this.config.dashboardCollapsedSections,
+      dashboardAdvancedMode: Boolean(this.config.dashboardAdvancedMode),
       dashboardSetupDismissed: this.config.dashboardSetupDismissed,
       dashboardSetupDismissedPages: this.config.dashboardSetupDismissedPages,
       dashboardSetupSteps: this.config.dashboardSetupSteps,

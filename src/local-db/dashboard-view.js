@@ -1004,5 +1004,6 @@ export function renderDbDashboardView(data) {
     bodyHtml,
     scriptHtml: `${scriptHtml}\n${widgetsScript}`,
     paused: isPaused,
+    advancedMode: Boolean(data.advancedMode ?? data.settings?.dashboardAdvancedMode),
   });
 }

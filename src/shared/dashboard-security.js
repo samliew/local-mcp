@@ -493,6 +493,7 @@ export function hasProxyForwardingHeaders(req) {
  */
 const UI_ONLY_SETTING_KEYS = new Set([
   'dashboardCollapsedSections',
+  'dashboardAdvancedMode',
   'dashboardSetupDismissed',
   'dashboardSetupDismissedPages',
   'dashboardSetupSteps',

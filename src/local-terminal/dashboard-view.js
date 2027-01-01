@@ -465,6 +465,7 @@ export function renderTerminalDashboardView(state) {
     extraStylesheets: [getVersionedAssetUrl('/assets/xterm.css')],
     topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'terminal'),
     paused: Boolean(state.proxy?.paused),
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
     bodyHtml,
     scriptHtml:
       scriptHtml +

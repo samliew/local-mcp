@@ -1203,5 +1203,6 @@ export function renderAutomationDashboardView(data) {
     bodyHtml,
     scriptHtml,
     paused: isPaused,
+    advancedMode: Boolean(data.advancedMode ?? data.settings?.dashboardAdvancedMode),
   });
 }

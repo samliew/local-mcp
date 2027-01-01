@@ -576,6 +576,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} playwrightExtensionToken
  * @property {string} playwrightOutputDir
  * @property {Record<string, boolean>} dashboardCollapsedSections
+ * @property {boolean} dashboardAdvancedMode
  * @property {boolean} dashboardSetupDismissed
  * @property {boolean} updateCheckEnabled
  * @property {boolean} autoUpdateEnabled
@@ -1035,6 +1036,7 @@ export const DEFAULT_USER_SETTINGS = {
   playwrightExtensionToken: '',
   playwrightOutputDir: '',
   dashboardCollapsedSections: { 'sec-logs': true },
+  dashboardAdvancedMode: false,
   dashboardSetupDismissed: false,
   updateCheckEnabled: true,
   autoUpdateEnabled: false,
@@ -2552,6 +2554,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     agentLocalFallbackOrder: [...base.agentLocalFallbackOrder],
     agentCloudFallbackOrder: [...base.agentCloudFallbackOrder],
     dashboardCollapsedSections: { ...base.dashboardCollapsedSections },
+    dashboardAdvancedMode: Boolean(base.dashboardAdvancedMode),
     dashboardSetupDismissedPages: { ...(base.dashboardSetupDismissedPages ?? {}) },
     dashboardSetupSteps: { ...base.dashboardSetupSteps },
   };
@@ -3208,6 +3211,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       }
     }
     next.dashboardCollapsedSections = mergedCollapsed;
+  }
+  if (typeof patch.dashboardAdvancedMode === 'boolean') {
+    next.dashboardAdvancedMode = patch.dashboardAdvancedMode;
   }
   if (typeof patch.dashboardSetupDismissed === 'boolean') {
     next.dashboardSetupDismissed = patch.dashboardSetupDismissed;

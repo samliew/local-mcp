@@ -235,6 +235,7 @@ export function getCommandPaletteClientScript() {
           });
         });
 
+        const isAdv = document.documentElement.dataset.advanced === 'true';
         items.push({
           id: 'nav-hub-system',
           group: 'Navigation',
@@ -245,8 +246,46 @@ export function getCommandPaletteClientScript() {
             window.location.href = '/hub?tab=system';
           },
         });
+        items.push({
+          id: 'nav-hub-api',
+          group: 'Navigation',
+          label: 'Developer Hub — API Reference',
+          keywords: 'api docs reference endpoints rest json hub',
+          hint: isAdv ? '/hub?tab=api' : 'Advanced · /hub?tab=api',
+          run: async () => {
+            if (!isAdv && typeof window.lmcpSetAdvancedMode === 'function') {
+              await window.lmcpSetAdvancedMode(true, { silent: true });
+            }
+            window.location.href = '/hub?tab=api';
+          },
+        });
+        items.push({
+          id: 'nav-hub-playground',
+          group: 'Navigation',
+          label: 'Developer Hub — Tool Playground',
+          keywords: 'playground test invoke tools mcp hub',
+          hint: isAdv ? '/hub?tab=playground' : 'Advanced · /hub?tab=playground',
+          run: async () => {
+            if (!isAdv && typeof window.lmcpSetAdvancedMode === 'function') {
+              await window.lmcpSetAdvancedMode(true, { silent: true });
+            }
+            window.location.href = '/hub?tab=playground';
+          },
+        });
 
         // 3. Operator Controls
+        items.push({
+          id: 'op-advanced-mode',
+          group: 'Operator Controls',
+          label: isAdv ? 'Switch to Simple Mode (Hide Advanced Controls)' : 'Enable Advanced Mode (Show All Controls)',
+          keywords: 'advanced simple mode toggle settings telemetry developer tools',
+          hint: isAdv ? 'Currently ON' : 'Currently OFF',
+          run: async () => {
+            if (typeof window.lmcpSetAdvancedMode === 'function') {
+              await window.lmcpSetAdvancedMode(!isAdv);
+            }
+          },
+        });
         items.push({
           id: 'op-assistant',
           group: 'Operator Controls',
@@ -459,13 +498,17 @@ export function getCommandPaletteClientScript() {
             .replace(/\\s+/g, ' ')
             .trim();
           if (!label) label = id;
+          const isAdvOnlySec = Boolean(sec.closest('[data-advanced-only="true"]'));
           items.push({
             id: 'sec-' + id,
             group: 'On This Page',
             label: label,
-            keywords: 'section jump scroll ' + id.replace(/[-_]/g, ' '),
-            hint: '#' + id,
-            run: () => {
+            keywords: 'section jump scroll ' + id.replace(/[-_]/g, ' ') + (isAdvOnlySec ? ' advanced' : ''),
+            hint: isAdvOnlySec && !isAdv ? 'Advanced · #' + id : '#' + id,
+            run: async () => {
+              if (isAdvOnlySec && document.documentElement.dataset.advanced !== 'true' && typeof window.lmcpSetAdvancedMode === 'function') {
+                await window.lmcpSetAdvancedMode(true);
+              }
               if (typeof window.__lmcpExpandHashTarget === 'function') {
                 window.__lmcpExpandHashTarget(id, true);
               } else {

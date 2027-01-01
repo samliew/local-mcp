@@ -913,5 +913,6 @@ export function renderFolderDashboardView(state) {
     bodyHtml,
     scriptHtml,
     paused: isPaused,
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
   });
 }

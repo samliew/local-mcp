@@ -1401,6 +1401,7 @@ export function renderDownloadDashboardView(state) {
     navItems,
     topbarActionsHtml: renderReopenSetupButton(setupDismissed, 'download'),
     paused: Boolean(state.proxy?.paused),
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
     bodyHtml,
     scriptHtml:
       scriptHtml +

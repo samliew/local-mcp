@@ -436,5 +436,6 @@ export function renderApiDocsView(state) {
     bodyHtml,
     scriptHtml,
     paused: state.proxy?.paused,
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
   });
 }

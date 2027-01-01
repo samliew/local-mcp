@@ -188,6 +188,7 @@ export function renderAgentsDashboardView(state) {
     activeId: 'agents',
     navItems,
     paused: Boolean(state.paused),
+    advancedMode: Boolean(state.advancedMode ?? state.settings?.dashboardAdvancedMode),
     version: String(state.version || ''),
     bodyHtml,
   });

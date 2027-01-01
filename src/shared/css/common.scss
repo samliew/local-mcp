@@ -5793,3 +5793,31 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
     align-items: stretch;
   }
 }
+
+html:not([data-advanced='true']) [data-advanced-only='true'] {
+  display: none !important;
+}
+
+.advanced-toggle-btn.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-text);
+}
+
+.hub-advanced-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.08);
+  font-size: 13px;
+}
+
+html[data-advanced='true'] .hub-advanced-notice {
+  display: none !important;
+}

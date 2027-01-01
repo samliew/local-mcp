@@ -918,5 +918,6 @@ export function renderSshDashboardHtml(state) {
     bodyHtml,
     scriptHtml,
     paused: Boolean(state.paused),
+    advancedMode: Boolean(state.advancedMode ?? state.sharedSettings?.dashboardAdvancedMode),
   });
 }

@@ -550,7 +550,7 @@ export const API_ENDPOINTS = [
     category: 'settings-security',
     summary: 'Update runtime settings and broadcast state',
     description:
-      'Applies a partial patch to persistent `~/.local-mcp/config.json` settings (such as `readOnlyMode`, browser policy, or `dashboardCollapsedSections`) and broadcasts updated state to SSE clients.',
+      'Applies a partial patch to persistent `~/.local-mcp/config.json` settings (such as `readOnlyMode`, browser policy, `dashboardCollapsedSections`, or `dashboardAdvancedMode`) and broadcasts updated state to SSE clients.',
     requestExample: { readOnlyMode: true, humanizeMode: 'default' },
     responseExample: { ok: true, status: { settings: { readOnlyMode: true, humanizeMode: 'default' } } },
     statusCodes: [
