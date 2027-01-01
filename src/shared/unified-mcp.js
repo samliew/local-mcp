@@ -75,11 +75,44 @@ const CORE_MINIMAL_TOOLS = new Set([
   'browser_navigate',
   'browser_snapshot',
   'read_file',
-  'list_dir',
+  'list_directory',
   'search_files',
   'terminal_list',
   'terminal_exec',
   'active_window',
+]);
+
+const MINIMAL_CODING_TOOLS = new Set([
+  'read_file',
+  'read_files',
+  'read_slices',
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'list_directory',
+  'find_files',
+  'search_files',
+  'git_status',
+  'git_diff',
+  'git_log',
+  'terminal_exec',
+  'terminal_list',
+  'terminal_read',
+  'terminal_write',
+]);
+
+const CODEX_COMPAT_TOOLS = new Set([
+  'apply_patch',
+  'read_file',
+  'list_directory',
+  'find_files',
+  'search_files',
+  'git_status',
+  'git_diff',
+  'terminal_exec',
+  'terminal_write',
+  'terminal_read',
+  'terminal_list',
 ]);
 
 const DYNAMIC_META_TOOLS = [
@@ -969,7 +1002,16 @@ export class UnifiedMcpGateway extends McpServiceBase {
         if (!originalName) continue;
         const collides = (nameCounts.get(originalName) ?? 0) > 1;
         const exposedName = collides ? `${entry.plugin.id}_${originalName}` : originalName;
-        if (!this._isToolAllowedByProfile(exposedName, originalName, entry.plugin.id, authContext, tool)) {
+        if (
+          !this._isToolAllowedByProfile(
+            exposedName,
+            originalName,
+            entry.plugin.id,
+            authContext,
+            tool,
+            rpcCtx.sessionKey
+          )
+        ) {
           continue;
         }
         tools.push(collides ? { ...tool, name: exposedName } : tool);
@@ -985,6 +1027,38 @@ export class UnifiedMcpGateway extends McpServiceBase {
   }
 
   /**
+   * Resolves the effective tool profile for a caller/session (`auto` maps clientInfo.name per session).
+   *
+   * @param {UnifiedAuthContext} authContext
+   * @param {string | undefined} [sessionKey]
+   * @returns {string}
+   */
+  _resolveEffectiveProfile(authContext, sessionKey) {
+    const profile = authContext.toolProfile || 'all';
+    if (profile !== 'auto') return profile;
+    const clientName = this.getSessionClientName(sessionKey);
+    if (clientName && /codex/i.test(clientName)) {
+      return 'codex_compat';
+    }
+    return 'all';
+  }
+
+  /**
+   * Builds the cache key for `_toolsCache`, isolating resolved `auto` profiles per session.
+   *
+   * @param {UnifiedAuthContext} authContext
+   * @param {string | undefined} [sessionKey]
+   * @returns {string}
+   */
+  _buildToolsCacheKey(authContext, sessionKey) {
+    const rawProfile = authContext.toolProfile ?? 'all';
+    const effectiveProfile = this._resolveEffectiveProfile(authContext, sessionKey);
+    const profileSegment =
+      rawProfile === 'auto' ? `auto:${effectiveProfile}:${sessionKey ?? 'stateless'}` : effectiveProfile;
+    return `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${[...(authContext.scopes ?? [])].sort().join(',')}:${Array.isArray(authContext.allowedServices) ? [...authContext.allowedServices].sort().join(',') : '*'}:${profileSegment}:${Array.isArray(authContext.allowedTools) ? [...authContext.allowedTools].sort().join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+  }
+
+  /**
    * Checks whether a tool passes the caller's `toolProfile` / `allowedTools` policy.
    *
    * @param {string} exposedName
@@ -992,15 +1066,16 @@ export class UnifiedMcpGateway extends McpServiceBase {
    * @param {string} pluginId
    * @param {UnifiedAuthContext} authContext
    * @param {Record<string, unknown>} [tool]
+   * @param {string | undefined} [sessionKey]
    * @returns {boolean}
    */
-  _isToolAllowedByProfile(exposedName, originalName, pluginId, authContext, tool) {
-    const profile = authContext.toolProfile || 'all';
+  _isToolAllowedByProfile(exposedName, originalName, pluginId, authContext, tool, sessionKey) {
+    const profile = this._resolveEffectiveProfile(authContext, sessionKey);
     const allowList = authContext.allowedTools;
     if (profile === 'custom') {
       return Array.isArray(allowList) && (allowList.includes(exposedName) || allowList.includes(originalName));
     }
-    if (profile === 'all' || profile === 'full' || profile === 'auto') {
+    if (profile === 'all' || profile === 'full') {
       if (Array.isArray(allowList) && allowList.length > 0) {
         return allowList.includes(exposedName) || allowList.includes(originalName);
       }
@@ -1034,20 +1109,17 @@ export class UnifiedMcpGateway extends McpServiceBase {
         originalName === 'browser_batch_steps'
       );
     }
-    if (profile === 'code' || profile === 'minimal_coding') {
+    if (profile === 'code') {
       return pluginId === 'folder' || pluginId === 'terminal';
     }
+    if (profile === 'minimal_coding') {
+      return MINIMAL_CODING_TOOLS.has(originalName) || MINIMAL_CODING_TOOLS.has(exposedName);
+    }
     if (profile === 'codex_compat') {
-      return (
-        pluginId === 'folder' ||
-        pluginId === 'terminal' ||
-        pluginId === 'browser' ||
-        CORE_MINIMAL_TOOLS.has(originalName) ||
-        CORE_MINIMAL_TOOLS.has(exposedName)
-      );
+      return CODEX_COMPAT_TOOLS.has(originalName) || CODEX_COMPAT_TOOLS.has(exposedName);
     }
     if (profile === 'web') {
-      return pluginId === 'browser' || pluginId === 'download' || originalName === 'fetch_web_page';
+      return pluginId === 'browser' || pluginId === 'download' || originalName === 'fetch_url';
     }
     if (profile === 'ops') {
       return (
@@ -1523,7 +1595,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
 
     if (method === 'tools/list') {
       try {
-        const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${[...(authContext.scopes ?? [])].sort().join(',')}:${Array.isArray(authContext.allowedServices) ? [...authContext.allowedServices].sort().join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? [...authContext.allowedTools].sort().join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+        const cacheKey = this._buildToolsCacheKey(authContext, rpcCtx.sessionKey);
         const cached = this._toolsCache.get(cacheKey);
         let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
         if (!collected) {
@@ -1669,12 +1741,44 @@ export class UnifiedMcpGateway extends McpServiceBase {
           },
         };
       }
-      const cacheKey = `${authContext.keyId ?? authContext.clientId ?? 'anon'}:${[...(authContext.scopes ?? [])].sort().join(',')}:${Array.isArray(authContext.allowedServices) ? [...authContext.allowedServices].sort().join(',') : '*'}:${authContext.toolProfile ?? 'all'}:${Array.isArray(authContext.allowedTools) ? [...authContext.allowedTools].sort().join(',') : '*'}:${authContext.isLocalhost ? 'local' : 'remote'}`;
+      const cacheKey = this._buildToolsCacheKey(authContext, rpcCtx.sessionKey);
       const cached = this._toolsCache.get(cacheKey);
       let collected = cached && cached.expiresAt > Date.now() ? cached.value : null;
       if (!collected) {
         collected = await this._collectTools(authContext, clientIp, rpcCtx);
         setBoundedRouteCache(this._toolsCache, cacheKey, collected);
+      }
+      if (authContext.dynamicTools) {
+        const sessionId = rpcCtx.sessionKey || authContext.keyId || 'default';
+        const enabledSet = this._sessionEnabledTools.get(sessionId);
+        if (!CORE_MINIMAL_TOOLS.has(toolName) && !enabledSet?.has(toolName)) {
+          this._auditLog?.record(
+            {
+              clientIp,
+              httpMethod,
+              transport: 'gateway',
+              path: rawPath,
+              rpcMethod: 'tools/call',
+              toolName,
+              argsSummary: null,
+              statusCode: 403,
+              durationMs: Date.now() - callStartedAt,
+              outcome: 'denied',
+              note: `Tool not enabled in dynamic session: ${toolName}`,
+            },
+            redactTokens
+          );
+          const hint = `Call tools_enable with { "tools": ["${toolName}"] } before invoking it in this dynamicTools session.`;
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: `Tool "${toolName}" is not enabled in this session. Hint: ${hint}` }],
+              structuredContent: { code: 'TOOL_NOT_ENABLED', remediation_hint: hint },
+              isError: true,
+            },
+          };
+        }
       }
       let target = collected.routeMap.get(toolName);
       if (!target && cached) {

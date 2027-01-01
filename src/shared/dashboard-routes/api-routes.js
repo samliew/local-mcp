@@ -859,6 +859,22 @@ export function registerDashboardApiRoutes(deps) {
     sendJson(res, 200, { ok: true, result });
   });
 
+  const VALID_KEY_TOOL_PROFILES = new Set([
+    'all',
+    'full',
+    'readonly',
+    'browser-readonly',
+    'automation',
+    'code',
+    'minimal_coding',
+    'codex_compat',
+    'web',
+    'ops',
+    'minimal',
+    'auto',
+    'custom',
+  ]);
+
   on('POST', '/api/keyring/add', async ({ req, res }) => {
     if (!controller.addKeyringKey) {
       sendJson(res, 501, { error: 'Keyring management is not enabled.' });
@@ -868,7 +884,77 @@ export function registerDashboardApiRoutes(deps) {
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Master Key';
     const allowedServices = Array.isArray(body.allowedServices) ? body.allowedServices.map((s) => String(s)) : null;
     const allowedScopes = Array.isArray(body.allowedScopes) ? body.allowedScopes.map((s) => String(s)) : null;
-    const result = await controller.addKeyringKey(name, allowedServices, allowedScopes);
+    /** @type {{ toolProfile?: string, allowedTools?: string[] | null, dynamicTools?: boolean, expiresAt?: string | null, rateLimitPerMin?: number | null }} */
+    const extra = {};
+    if (typeof body.toolProfile === 'string' && body.toolProfile.trim()) {
+      const tp = body.toolProfile.trim();
+      if (!VALID_KEY_TOOL_PROFILES.has(tp)) {
+        sendJson(res, 400, { error: `Invalid toolProfile "${tp}".` });
+        return;
+      }
+      extra.toolProfile = tp;
+    }
+    if (body.allowedTools !== undefined) {
+      extra.allowedTools = Array.isArray(body.allowedTools)
+        ? body.allowedTools.map((t) => String(t).trim()).filter(Boolean)
+        : null;
+    }
+    if (body.dynamicTools !== undefined) {
+      extra.dynamicTools = Boolean(body.dynamicTools);
+    }
+    if (body.expiresAt !== undefined) {
+      extra.expiresAt = typeof body.expiresAt === 'string' && body.expiresAt.trim() ? body.expiresAt.trim() : null;
+    }
+    if (body.rateLimitPerMin !== undefined) {
+      const r = Number(body.rateLimitPerMin);
+      extra.rateLimitPerMin = body.rateLimitPerMin === null || !Number.isFinite(r) || r <= 0 ? null : Math.floor(r);
+    }
+    const result = await controller.addKeyringKey(name, allowedServices, allowedScopes, extra);
+    broadcastState(await controller.getStatusSnapshot());
+    sendJson(res, 200, { ok: true, result });
+  });
+
+  on('POST', '/api/keyring/update', async ({ req, res }) => {
+    if (!controller.updateKeyringKey) {
+      sendJson(res, 501, { error: 'Keyring update is not enabled.' });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (typeof body.keyId !== 'string' || !body.keyId.trim()) {
+      sendJson(res, 400, { error: 'Missing "keyId" field.' });
+      return;
+    }
+    /** @type {Record<string, unknown>} */
+    const patch = {};
+    if (typeof body.name === 'string' && body.name.trim()) patch.name = body.name.trim();
+    if (body.allowedServices !== undefined) {
+      patch.allowedServices = Array.isArray(body.allowedServices) ? body.allowedServices.map((s) => String(s)) : null;
+    }
+    if (body.allowedScopes !== undefined) {
+      patch.allowedScopes = Array.isArray(body.allowedScopes) ? body.allowedScopes.map((s) => String(s)) : null;
+    }
+    if (typeof body.toolProfile === 'string' && body.toolProfile.trim()) {
+      const tp = body.toolProfile.trim();
+      if (!VALID_KEY_TOOL_PROFILES.has(tp)) {
+        sendJson(res, 400, { error: `Invalid toolProfile "${tp}".` });
+        return;
+      }
+      patch.toolProfile = tp;
+    }
+    if (body.allowedTools !== undefined) {
+      patch.allowedTools = Array.isArray(body.allowedTools)
+        ? body.allowedTools.map((t) => String(t).trim()).filter(Boolean)
+        : null;
+    }
+    if (body.dynamicTools !== undefined) patch.dynamicTools = Boolean(body.dynamicTools);
+    if (body.expiresAt !== undefined) {
+      patch.expiresAt = typeof body.expiresAt === 'string' && body.expiresAt.trim() ? body.expiresAt.trim() : null;
+    }
+    if (body.rateLimitPerMin !== undefined) {
+      const r = Number(body.rateLimitPerMin);
+      patch.rateLimitPerMin = body.rateLimitPerMin === null || !Number.isFinite(r) || r <= 0 ? null : Math.floor(r);
+    }
+    const result = await controller.updateKeyringKey(body.keyId.trim(), patch);
     broadcastState(await controller.getStatusSnapshot());
     sendJson(res, 200, { ok: true, result });
   });

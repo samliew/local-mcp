@@ -801,12 +801,42 @@ export const API_ENDPOINTS = [
     path: '/api/keyring/add',
     category: 'tokens-oauth',
     summary: 'Create a new scoped Master Keyring key',
-    description: 'Mints a new `lmcp_…` key with optional service and scope restrictions.',
-    requestExample: { name: 'CI Read-Only Key', allowedServices: ['folder'], allowedScopes: ['folder:read'] },
-    responseExample: { ok: true, result: { id: 'key_2', name: 'CI Read-Only Key', secret: 'lmcp_new_key' } },
+    description:
+      'Mints a new `lmcp_…` key with optional service, scope, toolProfile, allowedTools, dynamicTools, expiry, and rate limit restrictions.',
+    requestExample: {
+      name: 'CI Read-Only Key',
+      allowedServices: ['folder'],
+      allowedScopes: ['folder:read'],
+      toolProfile: 'minimal_coding',
+    },
+    responseExample: {
+      ok: true,
+      result: { id: 'key_2', name: 'CI Read-Only Key', secret: 'lmcp_new_key', toolProfile: 'minimal_coding' },
+    },
     statusCodes: [
       { code: 200, description: 'Keyring key created.' },
+      { code: 400, description: 'Invalid toolProfile or request payload.' },
       { code: 501, description: 'Keyring management is not enabled.' },
+    ],
+  },
+  {
+    id: 'keyring-update-post',
+    method: 'POST',
+    path: '/api/keyring/update',
+    category: 'tokens-oauth',
+    summary: 'Update an existing Master Keyring key without rotating its secret',
+    description:
+      'Updates `name`, `allowedServices`, `allowedScopes`, `toolProfile`, `allowedTools`, `dynamicTools`, `expiresAt`, or `rateLimitPerMin` for a key.',
+    requestExample: { keyId: 'key_2', toolProfile: 'codex_compat', dynamicTools: false },
+    responseExample: {
+      ok: true,
+      result: { id: 'key_2', name: 'CI Read-Only Key', toolProfile: 'codex_compat', dynamicTools: false },
+    },
+    statusCodes: [
+      { code: 200, description: 'Keyring key updated.' },
+      { code: 400, description: 'Missing keyId or invalid toolProfile.' },
+      { code: 404, description: 'Key not found.' },
+      { code: 501, description: 'Keyring update is not enabled.' },
     ],
   },
   {

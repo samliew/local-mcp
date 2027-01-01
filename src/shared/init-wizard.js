@@ -97,6 +97,34 @@ export async function detectEnvironment(opts = {}) {
   };
 }
 
+const VALID_INIT_SERVICES = new Set([
+  'browser',
+  'folder',
+  'terminal',
+  'desktop',
+  'download',
+  'connector',
+  'db',
+  'automation',
+  'ssh',
+]);
+
+const VALID_TOOL_PROFILES = new Set([
+  'all',
+  'full',
+  'readonly',
+  'browser-readonly',
+  'automation',
+  'code',
+  'minimal_coding',
+  'codex_compat',
+  'web',
+  'ops',
+  'minimal',
+  'auto',
+  'custom',
+]);
+
 /**
  * Builds the `SettingsStore.update(...)` patch from wizard selections without
  * clobbering existing secrets/tokens unless `reset` is true.
@@ -107,14 +135,20 @@ export async function detectEnvironment(opts = {}) {
  *   readOnlyMode: boolean,
  *   exposureMode: 'local-only' | 'tailscale-funnel' | 'cloudflare-tunnel',
  *   llmProvider?: 'auto' | 'ollama' | 'lmstudio' | 'none',
+ *   proxyPort?: number | null,
  *   existingServices?: Record<string, Record<string, unknown>>,
  *   reset?: boolean,
  * }} choices
  * @returns {Record<string, unknown>}
  */
 export function buildInitSettingsPatch(choices) {
+  for (const id of choices.enabledServices) {
+    if (!VALID_INIT_SERVICES.has(id)) {
+      throw new Error(`Unknown service "${id}". Valid services: ${[...VALID_INIT_SERVICES].join(', ')}.`);
+    }
+  }
   const enabledSet = new Set(choices.enabledServices);
-  const serviceIds = ['browser', 'folder', 'terminal', 'desktop', 'download', 'connector', 'db', 'automation'];
+  const serviceIds = [...VALID_INIT_SERVICES];
   /** @type {Record<string, Record<string, unknown>>} */
   const services = {};
 
@@ -127,20 +161,35 @@ export function buildInitSettingsPatch(choices) {
   }
 
   if (choices.mountPaths.length > 0) {
-    const validatedMounts = [];
+    /** @type {Array<Record<string, unknown>>} */
+    const nextMounts = [];
+    const seenPaths = new Set();
+    if (!choices.reset && Array.isArray(services.folder.mounts)) {
+      for (const existingMount of services.folder.mounts) {
+        if (!existingMount || typeof existingMount !== 'object') continue;
+        const p = typeof existingMount.path === 'string' ? path.resolve(existingMount.path) : '';
+        if (!p) continue;
+        seenPaths.add(p.toLowerCase());
+        nextMounts.push(existingMount);
+      }
+    }
     for (const rawPath of choices.mountPaths) {
       const check = validateMountPathSafety(rawPath);
       if (!check.safe) {
         throw new Error(`Unsafe mount path "${rawPath}": ${check.reason || 'blocked by path safety guard'}`);
       }
       const resolved = path.resolve(rawPath);
-      validatedMounts.push({
+      const dedupeKey = resolved.toLowerCase();
+      if (seenPaths.has(dedupeKey)) continue;
+      seenPaths.add(dedupeKey);
+      nextMounts.push({
         name: path.basename(resolved) || 'workspace',
         path: resolved,
         readOnly: choices.readOnlyMode,
+        allowRemoteMcp: false,
       });
     }
-    services.folder.mounts = validatedMounts;
+    services.folder.mounts = nextMounts;
   }
 
   const tunnelMode =
@@ -160,6 +209,10 @@ export function buildInitSettingsPatch(choices) {
     services,
   };
 
+  if (typeof choices.proxyPort === 'number' && Number.isInteger(choices.proxyPort)) {
+    patch.proxyPort = choices.proxyPort;
+  }
+
   if (choices.llmProvider === 'none') {
     patch.agentEnabled = false;
   } else if (choices.llmProvider && choices.llmProvider !== 'auto') {
@@ -176,9 +229,17 @@ export function buildInitSettingsPatch(choices) {
  * @param {{
  *   config: { dataDir?: string, meshcentralDir?: string, mdmBinDir?: string, configFile?: string, services?: Record<string, Record<string, unknown>> },
  *   settingsStore: { load: () => Promise<Record<string, unknown>>, update: (patch: Record<string, unknown>) => Promise<unknown> },
+ *   keyringStore?: { ensure: () => Promise<{ activeKey: { id: string } }>, updateKey?: (keyId: string, patch: Record<string, unknown>) => Promise<unknown> },
  *   nonInteractive?: boolean,
  *   yes?: boolean,
  *   reset?: boolean,
+ *   services?: string[] | null,
+ *   mounts?: string[] | null,
+ *   port?: number | null,
+ *   readOnly?: boolean,
+ *   toolProfile?: string | null,
+ *   tunnel?: boolean,
+ *   json?: boolean,
  *   isTTY?: boolean,
  *   detectEnvFn?: () => Promise<DetectedEnvironment>,
  *   promptApi?: typeof clack,
@@ -209,18 +270,56 @@ export async function runInitWizard(opts) {
   }
 
   if (nonInteractive) {
-    const defaultExposure = env.tailscaleAvailable ? 'tailscale-funnel' : 'local-only';
+    const enabledServices = opts.services && opts.services.length > 0 ? opts.services : ['browser', 'folder'];
+    const mountPaths = opts.mounts && opts.mounts.length > 0 ? opts.mounts : [];
+    const readOnlyMode = Boolean(opts.readOnly);
+    const exposureMode = opts.tunnel ? 'tailscale-funnel' : 'local-only';
+    const toolProfile =
+      typeof opts.toolProfile === 'string' && opts.toolProfile.trim() ? opts.toolProfile.trim() : null;
+    if (toolProfile && !VALID_TOOL_PROFILES.has(toolProfile)) {
+      throw new Error(
+        `Invalid --tool-profile "${toolProfile}". Valid profiles: ${[...VALID_TOOL_PROFILES].join(', ')}.`
+      );
+    }
+
     const patch = buildInitSettingsPatch({
-      enabledServices: ['browser', 'folder'],
-      mountPaths: [],
-      readOnlyMode: false,
-      exposureMode: defaultExposure,
+      enabledServices,
+      mountPaths,
+      readOnlyMode,
+      exposureMode,
+      proxyPort: typeof opts.port === 'number' ? opts.port : null,
       llmProvider: env.ollamaRunning ? 'ollama' : env.lmStudioRunning ? 'lmstudio' : 'auto',
       existingServices,
       reset: opts.reset,
     });
     await opts.settingsStore.update(patch);
-    stdout(`Initialized local-mcp configuration (${defaultExposure}; services: browser, folder).`);
+
+    if (toolProfile && opts.keyringStore) {
+      const ensured = await opts.keyringStore.ensure();
+      if (typeof opts.keyringStore.updateKey === 'function') {
+        await opts.keyringStore.updateKey(ensured.activeKey.id, { toolProfile });
+      }
+    }
+
+    const savedFolder = /** @type {{ mounts?: unknown[] } | undefined} */ (
+      /** @type {Record<string, unknown>} */ (patch.services)?.folder
+    );
+    if (opts.json) {
+      stdout(
+        JSON.stringify({
+          ok: true,
+          exposureMode,
+          services: enabledServices,
+          mounts: Array.isArray(savedFolder?.mounts) ? savedFolder.mounts : [],
+          proxyPort: typeof opts.port === 'number' ? opts.port : null,
+          readOnlyMode,
+          toolProfile,
+          configFile: opts.config.configFile ?? null,
+        })
+      );
+    } else {
+      stdout(`Initialized local-mcp configuration (${exposureMode}; services: ${enabledServices.join(', ')}).`);
+    }
     return { ok: true, env, patch };
   }
 
@@ -250,6 +349,7 @@ export async function runInitWizard(opts) {
       { value: 'connector', label: 'Local Connector', hint: 'Authenticated APIs, webhooks & external MCP' },
       { value: 'db', label: 'Local Database', hint: 'SQLite, PostgreSQL, MySQL, DuckDB, Redis' },
       { value: 'automation', label: 'Local Automation', hint: 'Cross-service DAG workflows & cron scheduler' },
+      { value: 'ssh', label: 'Local SSH', hint: 'Managed SSH & SFTP with host-key pinning' },
     ],
     initialValues: ['browser', 'folder'],
     required: true,

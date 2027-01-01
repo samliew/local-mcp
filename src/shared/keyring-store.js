@@ -341,6 +341,60 @@ export class KeyringStore {
   }
 
   /**
+   * Updates mutable metadata/policy fields on an existing key without rotating its secret.
+   * Returns the updated public key metadata, or `null` if `keyId` was not found.
+   *
+   * @param {string} keyId
+   * @param {{
+   *   name?: string,
+   *   allowedServices?: string[] | null,
+   *   allowedScopes?: string[] | null,
+   *   toolProfile?: KeyringEntry['toolProfile'],
+   *   allowedTools?: string[] | null,
+   *   dynamicTools?: boolean,
+   *   expiresAt?: string | null,
+   *   rateLimitPerMin?: number | null,
+   * }} patch
+   * @returns {Promise<PublicKeyringEntry | null>}
+   */
+  async updateKey(keyId, patch) {
+    if (!this._loaded) await this.ensure();
+    const found = this.keys.find((k) => k.id === keyId);
+    if (!found) return null;
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      found.name = patch.name.trim().slice(0, 64);
+    }
+    if (patch.allowedServices !== undefined) {
+      found.allowedServices = Array.isArray(patch.allowedServices)
+        ? patch.allowedServices.map(String).filter(Boolean)
+        : null;
+    }
+    if (patch.allowedScopes !== undefined) {
+      found.allowedScopes = Array.isArray(patch.allowedScopes) ? patch.allowedScopes.map(String).filter(Boolean) : null;
+    }
+    if (patch.toolProfile !== undefined) {
+      found.toolProfile = patch.toolProfile;
+    }
+    if (patch.allowedTools !== undefined) {
+      found.allowedTools = Array.isArray(patch.allowedTools) ? patch.allowedTools.map(String).filter(Boolean) : null;
+    }
+    if (patch.dynamicTools !== undefined) {
+      found.dynamicTools = Boolean(patch.dynamicTools);
+    }
+    if (patch.expiresAt !== undefined) {
+      found.expiresAt = patch.expiresAt ? String(patch.expiresAt) : null;
+    }
+    if (patch.rateLimitPerMin !== undefined) {
+      found.rateLimitPerMin =
+        typeof patch.rateLimitPerMin === 'number' && Number.isFinite(patch.rateLimitPerMin) && patch.rateLimitPerMin > 0
+          ? Math.floor(patch.rateLimitPerMin)
+          : null;
+    }
+    await this._persist();
+    return this.listPublicKeys().find((k) => k.id === keyId) ?? null;
+  }
+
+  /**
    * Sets an existing key as the active key.
    *
    * @param {string} keyId

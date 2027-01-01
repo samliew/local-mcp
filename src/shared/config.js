@@ -41,6 +41,13 @@ export { PACKAGE_VERSION };
  * @property {string | null} clientConfigTarget
  * @property {boolean} initYes
  * @property {boolean} initReset
+ * @property {boolean} initReadOnly
+ * @property {boolean} initTunnel
+ * @property {string[] | null} initServices
+ * @property {string[] | null} initMounts
+ * @property {number | null} initPort
+ * @property {string | null} initToolProfile
+ * @property {boolean} json
  * @property {boolean} clientConfigWrite
  * @property {boolean} clientConfigReveal
  * @property {boolean} clientConfigForce
@@ -574,6 +581,17 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
   let clientConfigTarget = null;
   let initYes = false;
   let initReset = false;
+  let initReadOnly = false;
+  let initTunnel = false;
+  /** @type {string[] | null} */
+  let initServices = null;
+  /** @type {string[] | null} */
+  let initMounts = null;
+  /** @type {number | null} */
+  let initPort = null;
+  /** @type {string | null} */
+  let initToolProfile = null;
+  let json = false;
   let clientConfigWrite = false;
   let clientConfigReveal = false;
   let clientConfigForce = false;
@@ -636,8 +654,10 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     const arg = mainArgs[idx];
     switch (arg) {
       case '-h':
-      case '--json':
       case '--fix':
+        break;
+      case '--json':
+        json = true;
         break;
       case '--help':
         command = 'help';
@@ -650,6 +670,42 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
       case '--reset':
         initReset = true;
         break;
+      case '--tunnel':
+        initTunnel = true;
+        break;
+      case '--services': {
+        const raw = nextValue(arg);
+        const list = raw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (list.length === 0) throw new Error('--services requires at least one service ID.');
+        initServices = list;
+        break;
+      }
+      case '--mounts': {
+        const raw = nextValue(arg);
+        const list = raw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (list.length === 0) throw new Error('--mounts requires at least one folder path.');
+        initMounts = list;
+        break;
+      }
+      case '--port': {
+        const parsedPort = parsePort(nextValue(arg), '--port');
+        proxyPort = parsedPort;
+        initPort = parsedPort;
+        break;
+      }
+      case '--tool-profile':
+      case '--surface': {
+        const val = nextValue(arg).trim();
+        if (!val) throw new Error(`${arg} requires a profile preset name.`);
+        initToolProfile = val;
+        break;
+      }
       case '--write':
         clientConfigWrite = true;
         break;
@@ -761,6 +817,7 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
         break;
       case '--read-only':
         readOnlyMode = true;
+        initReadOnly = true;
         break;
       case '--no-read-only':
         readOnlyMode = false;
@@ -954,6 +1011,13 @@ export function parseConfig(argv = process.argv.slice(2), env = process.env) {
     clientConfigTarget,
     initYes,
     initReset,
+    initReadOnly,
+    initTunnel,
+    initServices,
+    initMounts,
+    initPort,
+    initToolProfile,
+    json,
     clientConfigWrite,
     clientConfigReveal,
     clientConfigForce,

@@ -345,13 +345,22 @@ async function main() {
 
   if (config.command === 'init') {
     const store = new SettingsStore(config.configFile);
+    const keyring = new KeyringStore(config.keysFile);
     const { runInitWizard } = await import('../src/shared/init-wizard.js');
     await runInitWizard({
       config,
       settingsStore: store,
+      keyringStore: keyring,
       nonInteractive: config.initYes,
       yes: config.initYes,
       reset: config.initReset,
+      services: config.initServices,
+      mounts: config.initMounts,
+      port: config.initPort,
+      readOnly: config.initReadOnly,
+      toolProfile: config.initToolProfile,
+      tunnel: config.initTunnel,
+      json: config.json,
     });
     return;
   }

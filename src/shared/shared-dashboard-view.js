@@ -204,13 +204,33 @@ export function renderSharedDashboardView(state) {
     })
     .join('\n');
 
+  const toolProfileOptions = [
+    'all',
+    'auto',
+    'minimal_coding',
+    'codex_compat',
+    'code',
+    'readonly',
+    'browser-readonly',
+    'automation',
+    'web',
+    'ops',
+    'minimal',
+    'custom',
+  ];
+  const toolProfileOptionsHtml = toolProfileOptions
+    .map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`)
+    .join('');
+
   const keysRowsHtml = state.keys
     .map(
       (k) => `<tr>
         <td>${escapeHtml(k.name)} ${k.active ? '<span class="pill ok">ACTIVE</span>' : ''}</td>
         <td class="mono">${escapeHtml(k.maskedKey ?? k.fingerprint ?? '…')}</td>
+        <td><span class="pill">${escapeHtml(k.toolProfile ?? 'all')}</span></td>
         <td>${escapeHtml(k.allowedServices ? k.allowedServices.join(', ') : 'All services')}</td>
         <td class="row">
+          <button type="button" class="btn" data-action="edit-key" data-key-id="${escapeHtml(k.id)}" data-key-name="${escapeHtml(k.name)}" data-key-profile="${escapeHtml(k.toolProfile ?? 'all')}" data-key-allowed-tools="${escapeHtml(Array.isArray(k.allowedTools) ? k.allowedTools.join(', ') : '')}" data-key-dynamic="${k.dynamicTools ? 'true' : 'false'}">Edit</button>
           ${
             k.active
               ? ''
@@ -664,13 +684,16 @@ export function renderSharedDashboardView(state) {
           <div id="new-key-reveal" role="status" aria-live="polite" class="card banner-card banner-accent mb-12"></div>
           <div class="table-wrap" tabindex="0" role="region" aria-label="Master keyring"><table aria-label="Master keyring">
             <thead>
-              <tr><th scope="col" class="col-md">Key Name</th><th scope="col" class="col-md">Key</th><th scope="col" class="col-lg">Allowed Services</th><th scope="col" class="nowrap">Actions</th></tr>
+              <tr><th scope="col" class="col-md">Key Name</th><th scope="col" class="col-md">Key</th><th scope="col" class="col-sm">Tool Profile</th><th scope="col" class="col-lg">Allowed Services</th><th scope="col" class="nowrap">Actions</th></tr>
             </thead>
             <tbody id="keyring-tbody">${keysRowsHtml}</tbody>
             <tfoot>
               <tr>
                 <td><input type="text" id="new-key-name" class="max-w-260" aria-label="New key label" placeholder="Key label (e.g. Claude Desktop)" /></td>
                 <td class="muted">—</td>
+                <td>
+                  <select id="new-key-tool-profile" aria-label="Tool profile for new key" class="w-auto">${toolProfileOptionsHtml}</select>
+                </td>
                 <td>
                   <div class="row">
                     ${state.services
@@ -687,6 +710,20 @@ export function renderSharedDashboardView(state) {
               </tr>
             </tfoot>
           </table></div>
+          <dialog id="edit-key-dialog" class="card" aria-labelledby="edit-key-dialog-title">
+            <form method="dialog" id="edit-key-form">
+              <h3 id="edit-key-dialog-title">Edit Key Tool Profile</h3>
+              <input type="hidden" id="edit-key-id" />
+              <div class="mb-8"><label for="edit-key-name">Key Name</label><input type="text" id="edit-key-name" class="w-full" /></div>
+              <div class="mb-8"><label for="edit-key-tool-profile">Tool Profile</label><select id="edit-key-tool-profile" class="w-full">${toolProfileOptionsHtml}</select></div>
+              <div class="mb-8"><label for="edit-key-allowed-tools">Allowed Tools (comma-separated, optional)</label><input type="text" id="edit-key-allowed-tools" class="w-full" placeholder="e.g. read_file, edit_file" /></div>
+              <div class="mb-12"><label class="pill cursor-pointer"><span class="switch switch-sm"><input type="checkbox" role="switch" id="edit-key-dynamic" class="w-auto" /><span class="slider"></span></span> Dynamic tools</label></div>
+              <div class="row">
+                <button type="button" class="btn" data-action="save-edit-key">Save</button>
+                <button type="button" class="btn" data-action="cancel-edit-key">Cancel</button>
+              </div>
+            </form>
+          </dialog>
         </div>
       </details>
     </div>

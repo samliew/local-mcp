@@ -37,7 +37,7 @@ describe('Phase 2.2 workspace instructions & opt-in skills', () => {
           snapshots: /** @type {any} */ ({}),
           getSecurity: () => ({ readOnly: true, shellEnabled: false, secretGuardEnabled: true }),
           keyring: {
-            redact: (s) => s.replaceAll(secretVal, '[REDACTED_KEY]'),
+            redact: (/** @type {string} */ s) => s.replaceAll(secretVal, '[REDACTED_KEY]'),
           },
         }
       )

@@ -2363,13 +2363,34 @@ export function createDashboardController(orch) {
         throw e;
       }
     },
-    addKeyringKey: async (name, allowedServices, allowedScopes = null) => {
+    addKeyringKey: async (name, allowedServices, allowedScopes = null, extra = {}) => {
       const entry = await orch.keyringStore.createKey({
         name,
         allowedServices: allowedServices ?? null,
         allowedScopes: allowedScopes ?? null,
+        ...(extra.toolProfile !== undefined ? { toolProfile: /** @type {any} */ (extra.toolProfile) } : {}),
+        ...(extra.allowedTools !== undefined ? { allowedTools: extra.allowedTools } : {}),
+        ...(extra.dynamicTools !== undefined ? { dynamicTools: Boolean(extra.dynamicTools) } : {}),
+        ...(extra.expiresAt !== undefined ? { expiresAt: extra.expiresAt } : {}),
+        ...(extra.rateLimitPerMin !== undefined ? { rateLimitPerMin: extra.rateLimitPerMin } : {}),
       });
-      return { id: entry.id, name: entry.name, secret: entry.secret };
+      return {
+        id: entry.id,
+        name: entry.name,
+        secret: entry.secret,
+        toolProfile: entry.toolProfile ?? 'all',
+        allowedTools: entry.allowedTools ?? null,
+        dynamicTools: Boolean(entry.dynamicTools),
+      };
+    },
+    updateKeyringKey: async (keyId, patch) => {
+      const updated = await orch.keyringStore.updateKey(keyId, /** @type {any} */ (patch));
+      if (!updated) {
+        const e = new Error(`Key "${keyId}" not found.`);
+        /** @type {Error & { statusCode?: number }} */ (e).statusCode = 404;
+        throw e;
+      }
+      return updated;
     },
     setActiveKeyringKey: async (keyId) => {
       try {

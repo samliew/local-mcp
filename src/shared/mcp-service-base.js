@@ -370,6 +370,8 @@ export class McpServiceBase {
     /** @type {Map<string, string>} */
     this._sessionLogLevels = new Map();
     /** @type {Map<string, string>} */
+    this._sessionClientNames = new Map();
+    /** @type {Map<string, string>} */
     this._sessionNonces = new Map();
   }
 
@@ -490,6 +492,7 @@ export class McpServiceBase {
     this._inflight.clear();
     this._sseManager.closeAll();
     this._sessionLogLevels.clear();
+    this._sessionClientNames.clear();
     this.state = 'stopped';
   }
 
@@ -556,6 +559,17 @@ export class McpServiceBase {
    */
   _broadcast(message) {
     this._sseManager.broadcastMessage(message);
+  }
+
+  /**
+   * Returns the `clientInfo.name` captured during MCP `initialize` for a session, or `null`.
+   *
+   * @param {string | undefined} sessionKey
+   * @returns {string | null}
+   */
+  getSessionClientName(sessionKey) {
+    if (!sessionKey) return null;
+    return this._sessionClientNames.get(sessionKey) ?? null;
   }
 
   /**
@@ -1071,6 +1085,18 @@ export class McpServiceBase {
     }
 
     if (method === 'initialize') {
+      const clientInfo =
+        params.clientInfo && typeof params.clientInfo === 'object'
+          ? /** @type {{ name?: unknown }} */ (params.clientInfo)
+          : null;
+      const clientName = typeof clientInfo?.name === 'string' ? clientInfo.name.trim().slice(0, 128) : '';
+      if (rpcCtx.sessionKey && clientName) {
+        if (!this._sessionClientNames.has(rpcCtx.sessionKey) && this._sessionClientNames.size >= 500) {
+          const oldest = this._sessionClientNames.keys().next().value;
+          if (oldest !== undefined) this._sessionClientNames.delete(oldest);
+        }
+        this._sessionClientNames.set(rpcCtx.sessionKey, clientName);
+      }
       const instructions = this._getServerInstructions(rpcCtx.sessionKey);
       return {
         jsonrpc: '2.0',

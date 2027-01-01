@@ -1028,6 +1028,9 @@
         }
       } else if (
         action === 'add-key' ||
+        action === 'edit-key' ||
+        action === 'save-edit-key' ||
+        action === 'cancel-edit-key' ||
         action === 'activate-key' ||
         action === 'rotate-key' ||
         action === 'delete-key' ||
@@ -1038,7 +1041,9 @@
           if (action === 'add-key') {
             const name = ((document.getElementById('new-key-name') || {}).value || '').trim() || 'API Key';
             const allowedServices = Array.from(document.querySelectorAll('.new-key-svc:checked')).map((c) => c.value);
-            const res = await window.lmcpPostJson('/api/keyring/add', { name, allowedServices });
+            const toolProfileEl = document.getElementById('new-key-tool-profile');
+            const toolProfile = toolProfileEl ? toolProfileEl.value || 'all' : 'all';
+            const res = await window.lmcpPostJson('/api/keyring/add', { name, allowedServices, toolProfile });
             const reveal = document.getElementById('new-key-reveal');
             const secret = res.result?.secret ?? res.secret;
             if (reveal && secret) {
@@ -1057,6 +1062,42 @@
             }
             await refreshSharedView();
             window.showToast('Added key: ' + name);
+          } else if (action === 'edit-key') {
+            const dlg = document.getElementById('edit-key-dialog');
+            if (dlg && typeof dlg.showModal === 'function') {
+              document.getElementById('edit-key-id').value = el.getAttribute('data-key-id') || '';
+              document.getElementById('edit-key-name').value = el.getAttribute('data-key-name') || '';
+              document.getElementById('edit-key-tool-profile').value = el.getAttribute('data-key-profile') || 'all';
+              document.getElementById('edit-key-allowed-tools').value = el.getAttribute('data-key-allowed-tools') || '';
+              document.getElementById('edit-key-dynamic').checked = el.getAttribute('data-key-dynamic') === 'true';
+              dlg.showModal();
+            }
+          } else if (action === 'cancel-edit-key') {
+            const dlg = document.getElementById('edit-key-dialog');
+            if (dlg && typeof dlg.close === 'function') dlg.close();
+          } else if (action === 'save-edit-key') {
+            const keyId = (document.getElementById('edit-key-id').value || '').trim();
+            const name = (document.getElementById('edit-key-name').value || '').trim();
+            const toolProfile = document.getElementById('edit-key-tool-profile').value || 'all';
+            const rawAllowed = (document.getElementById('edit-key-allowed-tools').value || '').trim();
+            const allowedTools = rawAllowed
+              ? rawAllowed
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : null;
+            const dynamicTools = Boolean(document.getElementById('edit-key-dynamic').checked);
+            await window.lmcpPostJson('/api/keyring/update', {
+              keyId,
+              ...(name ? { name } : {}),
+              toolProfile,
+              allowedTools,
+              dynamicTools,
+            });
+            const dlg = document.getElementById('edit-key-dialog');
+            if (dlg && typeof dlg.close === 'function') dlg.close();
+            window.showToast('Key tool profile updated');
+            await refreshSharedView();
           } else if (action === 'activate-key') {
             const keyId = el.getAttribute('data-key-id') || '';
             await window.lmcpPostJson('/api/keyring/active', { keyId });

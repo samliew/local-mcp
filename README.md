@@ -239,6 +239,19 @@ npm run stop
 
 Then open the dashboard at <http://127.0.0.1:8933> to copy your Connector URL, choose the auth mode, and enable/disable services.
 
+### Let your coding agent set this up
+
+Paste this prompt into Claude Code, Codex, or Cursor:
+
+```text
+Set up local-mcp on this machine in safe localhost-only mode:
+1. Run: npx @samliew/local-mcp init --yes --services folder,terminal --mounts "<workspace-path>" --tool-profile minimal_coding --json
+2. Run: npx @samliew/local-mcp doctor --json --fix
+3. Verify the JSON output shows ok: true and no critical failures, and confirm whether any existing headless commands (`local-mcp keys`, `local-mcp config`, `local-mcp audit`, `local-mcp logs`) are needed to inspect or adjust setup.
+```
+
+> **Note:** Non-interactive `init --yes` defaults to `local-only` (pass `--tunnel` explicitly to enable Tailscale Funnel), merges `--mounts` into existing mounts unless `--reset` is passed, and accepts `--surface` as an alias for `--tool-profile`.
+
 ## Connecting AI Clients
 
 1. Start `local-mcp` with a tunnel enabled (omit `--no-funnel`), or use `start:local` for same-machine clients.

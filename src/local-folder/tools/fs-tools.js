@@ -19,6 +19,7 @@ import { applyPatch, createTwoFilesPatch } from 'diff';
 import ignore from 'ignore';
 import pLimit from 'p-limit';
 import { glob, isDynamicPattern } from 'tinyglobby';
+import { requireApprovalAndRevalidate } from '../../shared/approval-guard.js';
 import { redactInlineCredentials } from '../../shared/audit-log.js';
 import { checkSecretGuard, SECRET_GUARD_IGNORE_GLOBS } from '../secret-guard.js';
 import { extractAstOutline, extractSymbolBodies, searchWithRipgrep } from './code-intel.js';
@@ -423,6 +424,107 @@ async function revalidateWriteAfterApproval(ctx, mountName, targetPath, opts = {
   });
   if (liveGuard.blocked) throw new Error(liveGuard.reason);
   return resolved;
+}
+
+/**
+ * Parses a Codex multi-file patch (`*** Begin Patch` ... `*** End Patch`) into
+ * structured add/update/delete file operations.
+ *
+ * @param {string} patchText
+ * @returns {Array<{ kind: 'add' | 'update' | 'delete', path: string, lines: string[] }>}
+ */
+function parseCodexPatch(patchText) {
+  const rawLines = patchText.replace(/\r\n/g, '\n').split('\n');
+  const startIdx = rawLines.findIndex((l) => l.trim() === '*** Begin Patch');
+  const endIdx = rawLines.findIndex((l, i) => i > startIdx && l.trim() === '*** End Patch');
+  if (startIdx === -1 || endIdx === -1) {
+    throw new Error('Malformed Codex patch: missing "*** Begin Patch" or "*** End Patch" marker.');
+  }
+  /** @type {Array<{ kind: 'add' | 'update' | 'delete', path: string, lines: string[] }>} */
+  const ops = [];
+  /** @type {{ kind: 'add' | 'update' | 'delete', path: string, lines: string[] } | null} */
+  let current = null;
+  for (let i = startIdx + 1; i < endIdx; i += 1) {
+    const line = rawLines[i];
+    const addMatch = /^\*\*\*\s+Add File:\s*(.+)$/.exec(line);
+    const updateMatch = /^\*\*\*\s+Update File:\s*(.+)$/.exec(line);
+    const deleteMatch = /^\*\*\*\s+Delete File:\s*(.+)$/.exec(line);
+    if (addMatch) {
+      if (current) ops.push(current);
+      current = { kind: 'add', path: addMatch[1].trim(), lines: [] };
+    } else if (updateMatch) {
+      if (current) ops.push(current);
+      current = { kind: 'update', path: updateMatch[1].trim(), lines: [] };
+    } else if (deleteMatch) {
+      if (current) ops.push(current);
+      current = { kind: 'delete', path: deleteMatch[1].trim(), lines: [] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  if (current) ops.push(current);
+  if (ops.length === 0) {
+    throw new Error('Codex patch contains no file operations.');
+  }
+  return ops;
+}
+
+/**
+ * Applies Codex `@@` hunk lines to `beforeContent`.
+ *
+ * @param {string} beforeContent
+ * @param {string[]} hunkLines
+ * @returns {string}
+ */
+function applyCodexUpdateLines(beforeContent, hunkLines) {
+  const eol = beforeContent.includes('\r\n') ? '\r\n' : '\n';
+  let resultLines = beforeContent.replace(/\r\n/g, '\n').split('\n');
+  /** @type {string[][]} */
+  const hunks = [];
+  /** @type {string[]} */
+  let cur = [];
+  for (const line of hunkLines) {
+    if (line.startsWith('@@')) {
+      if (cur.length > 0) hunks.push(cur);
+      cur = [];
+      continue;
+    }
+    if (line === '*** End of File') continue;
+    if (line.startsWith(' ') || line.startsWith('+') || line.startsWith('-')) {
+      cur.push(line);
+    }
+  }
+  if (cur.length > 0) hunks.push(cur);
+
+  let searchFrom = 0;
+  for (const hunk of hunks) {
+    const oldLines = hunk.filter((l) => l.startsWith(' ') || l.startsWith('-')).map((l) => l.slice(1));
+    const newLines = hunk.filter((l) => l.startsWith(' ') || l.startsWith('+')).map((l) => l.slice(1));
+    if (oldLines.length === 0) {
+      resultLines = resultLines.concat(newLines);
+      continue;
+    }
+    let matchIdx = -1;
+    for (let i = searchFrom; i <= resultLines.length - oldLines.length; i += 1) {
+      let ok = true;
+      for (let j = 0; j < oldLines.length; j += 1) {
+        if (resultLines[i + j] !== oldLines[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx === -1) {
+      throw new Error(`Codex patch hunk failed to match: "${oldLines[0]}"`);
+    }
+    resultLines.splice(matchIdx, oldLines.length, ...newLines);
+    searchFrom = matchIdx + newLines.length;
+  }
+  return resultLines.join(eol);
 }
 
 /**
@@ -1538,23 +1640,189 @@ export function createFsTools() {
       name: 'apply_patch',
       category: 'write',
       requiredScope: 'folder:write',
-      description: 'Apply a unified diff patch to a file within a mounted folder (records 1-click Undo snapshot).',
+      description:
+        'Apply a unified diff or Codex multi-file `*** Begin Patch` patch inside mounted folders (records Undo snapshots).',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
           mount: { type: 'string' },
-          path: { type: 'string' },
+          path: {
+            type: 'string',
+            description: 'Required for single-file unified diff; omitted for Codex multi-file patches.',
+          },
           patch: { type: 'string' },
         },
-        required: ['path', 'patch'],
+        required: ['patch'],
       },
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
         if (sec.readOnly) throw new Error('Local Folder is in Read-Only mode.');
+        const patchText = String(args.patch || '');
+        if (!patchText.trim()) throw new Error('patch is required.');
+
+        // Auto-detect Codex multi-file patch format (`*** Begin Patch` ... `*** End Patch`).
+        if (patchText.includes('*** Begin Patch')) {
+          const ops = parseCodexPatch(patchText);
+          const defaultMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+          /** @type {Array<{ op: typeof ops[number], mount: import('../mount-manager.js').FolderMount, absPath: string, relPath: string, existedBefore: boolean, beforeContent: string | null, afterContent: string | null, diff: string }>} */
+          const planned = [];
+          for (const op of ops) {
+            const mustExist = op.kind !== 'add';
+            const resolved = await ctx.mounts.resolvePath({
+              mount: defaultMount,
+              path: op.path,
+              mustExist,
+            });
+            if (resolved.mount.readOnly) throw new Error(`Mount "${resolved.mount.name}" is read-only.`);
+            const guard = checkSecretGuard(resolved.relPath, {
+              isWrite: true,
+              shellEnabled: sec.shellEnabled,
+              enabled: sec.secretGuardEnabled !== false,
+            });
+            if (guard.blocked) throw new Error(guard.reason);
+
+            if (op.kind === 'add') {
+              const afterContent = op.lines
+                .filter((l) => l.startsWith('+'))
+                .map((l) => l.slice(1))
+                .join('\n');
+              let existedBefore = false;
+              /** @type {string | null} */
+              let beforeContent = null;
+              try {
+                const raw = await readFile(resolved.absPath);
+                if (raw.includes(0)) throw new Error(`Cannot patch binary file "${resolved.relPath}".`);
+                beforeContent = utf8FatalDecoder.decode(raw);
+                existedBefore = true;
+              } catch (err) {
+                if (/** @type {{ code?: string }} */ (err)?.code !== 'ENOENT') throw err;
+              }
+              const diff = createTwoFilesPatch(
+                resolved.relPath,
+                resolved.relPath,
+                beforeContent ?? '',
+                afterContent,
+                'before',
+                'after',
+                { context: 3 }
+              );
+              planned.push({ op, ...resolved, existedBefore, beforeContent, afterContent, diff });
+            } else if (op.kind === 'delete') {
+              const raw = await readFile(resolved.absPath);
+              if (raw.includes(0)) throw new Error(`Cannot delete binary file via patch "${resolved.relPath}".`);
+              const beforeContent = utf8FatalDecoder.decode(raw);
+              const diff = createTwoFilesPatch(resolved.relPath, '/dev/null', beforeContent, '', 'before', 'deleted', {
+                context: 3,
+              });
+              planned.push({ op, ...resolved, existedBefore: true, beforeContent, afterContent: null, diff });
+            } else {
+              const st = await stat(resolved.absPath);
+              if (st.size > MAX_SAFE_READ_BYTES) {
+                throw new Error(
+                  `File "${resolved.relPath}" exceeds maximum safe edit size (${MAX_SAFE_READ_BYTES} bytes).`
+                );
+              }
+              const raw = await readFile(resolved.absPath);
+              if (raw.includes(0)) throw new Error(`Cannot patch binary file "${resolved.relPath}".`);
+              const beforeContent = utf8FatalDecoder.decode(raw);
+              const afterContent = applyCodexUpdateLines(beforeContent, op.lines);
+              const diff = createTwoFilesPatch(
+                resolved.relPath,
+                resolved.relPath,
+                beforeContent,
+                afterContent,
+                'before',
+                'after',
+                { context: 3 }
+              );
+              planned.push({ op, ...resolved, existedBefore: true, beforeContent, afterContent, diff });
+            }
+          }
+
+          if (sec.requireWriteApproval) {
+            const combinedDiff = planned.map((p) => p.diff).join('\n');
+            await requireApprovalAndRevalidate({
+              ctx,
+              toolName: 'apply_patch',
+              summary: {
+                format: 'codex',
+                fileCount: planned.length,
+                files: planned.map((p) => `${p.op.kind}:${p.mount.name}/${p.relPath}`),
+              },
+              opts: {
+                scopeKey: `folder:codex-patch:${planned.map((p) => `${p.mount.name}:${p.relPath}`).join(',')}`,
+                preview: {
+                  kind: 'diff',
+                  title: `Codex patch (${planned.length} file${planned.length === 1 ? '' : 's'})`,
+                  filePath: planned.map((p) => `${p.mount.name}/${p.relPath}`).join(', '),
+                  language: 'diff',
+                  unifiedDiff: combinedDiff,
+                },
+              },
+              getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+              revalidate: async () => {
+                for (const item of planned) {
+                  const reval = await revalidateWriteAfterApproval(ctx, item.mount.name, item.relPath, {
+                    mustExist: item.op.kind !== 'add',
+                  });
+                  item.absPath = reval.absPath;
+                  if (item.existedBefore && item.beforeContent !== null) {
+                    const postBuf = await readFile(reval.absPath);
+                    if (utf8FatalDecoder.decode(postBuf) !== item.beforeContent) {
+                      throw new Error(`File "${item.relPath}" changed on disk while awaiting approval; patch aborted.`);
+                    }
+                  }
+                }
+              },
+            });
+          }
+
+          /** @type {Array<{ op: string, mount: string, path: string, snapshotId: string }>} */
+          const results = [];
+          for (const item of planned) {
+            if (item.op.kind === 'delete') {
+              await unlink(item.absPath);
+              const snap = ctx.snapshots.record({
+                tool: 'apply_patch',
+                mountName: item.mount.name,
+                relPath: item.relPath,
+                absPath: item.absPath,
+                existedBefore: true,
+                beforeContent: item.beforeContent ?? '',
+                afterContent: null,
+              });
+              results.push({ op: 'delete', mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
+            } else {
+              await mkdir(path.dirname(item.absPath), { recursive: true });
+              await writeFileNoFollow(item.absPath, item.afterContent ?? '');
+              const snap = ctx.snapshots.record({
+                tool: 'apply_patch',
+                mountName: item.mount.name,
+                relPath: item.relPath,
+                absPath: item.absPath,
+                existedBefore: item.existedBefore,
+                beforeContent: item.beforeContent ?? '',
+                afterContent: item.afterContent ?? '',
+              });
+              results.push({ op: item.op.kind, mount: item.mount.name, path: item.relPath, snapshotId: snap.id });
+            }
+          }
+          return {
+            ok: true,
+            format: 'codex',
+            filesChanged: results.length,
+            results,
+          };
+        }
+
+        // Single-file unified diff path.
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          throw new Error('path is required for single-file unified diff patches.');
+        }
         const { mount, absPath, relPath } = await ctx.mounts.resolvePath({
           mount: typeof args.mount === 'string' ? args.mount : undefined,
-          path: String(args.path || ''),
+          path: String(args.path),
           mustExist: true,
         });
         if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
@@ -1565,8 +1833,6 @@ export function createFsTools() {
         });
         if (guard.blocked) throw new Error(guard.reason);
 
-        const patchText = String(args.patch || '');
-        if (!patchText.trim()) throw new Error('patch is required.');
         const st = await stat(absPath);
         if (st.size > MAX_SAFE_READ_BYTES) {
           throw new Error(`File exceeds maximum safe edit size (${MAX_SAFE_READ_BYTES} bytes).`);
@@ -1591,35 +1857,35 @@ export function createFsTools() {
         });
         let targetAbsPath = absPath;
         if (sec.requireWriteApproval) {
-          if (typeof ctx.requestApproval !== 'function') {
-            throw new Error(
-              'Write operation "apply_patch" requires operator approval, but approval queue is unavailable.'
-            );
-          }
-          const decision = await ctx.requestApproval('apply_patch', `${mount.name}:${relPath}`, {
-            scopeKey: `folder:${mount.name}:${relPath}`,
-            preview: {
-              kind: 'diff',
-              title: `Patch ${relPath}`,
-              filePath: `${mount.name}/${relPath}`,
-              language: path.extname(relPath).replace(/^\./, '') || 'text',
-              unifiedDiff: fullDiff,
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'apply_patch',
+            summary: `${mount.name}:${relPath}`,
+            opts: {
+              scopeKey: `folder:${mount.name}:${relPath}`,
+              preview: {
+                kind: 'diff',
+                title: `Patch ${relPath}`,
+                filePath: `${mount.name}/${relPath}`,
+                language: path.extname(relPath).replace(/^\./, '') || 'text',
+                unifiedDiff: fullDiff,
+              },
+            },
+            getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
+            revalidate: async () => {
+              const revalidated = await revalidateWriteAfterApproval(
+                ctx,
+                typeof args.mount === 'string' ? args.mount : undefined,
+                String(args.path || ''),
+                { mustExist: true }
+              );
+              targetAbsPath = revalidated.absPath;
+              const postBuf = await readFile(targetAbsPath);
+              if (utf8FatalDecoder.decode(postBuf) !== beforeContent) {
+                throw new Error(`File "${relPath}" changed on disk while awaiting approval; patch aborted.`);
+              }
             },
           });
-          if (!decision.approved) {
-            throw new Error(`Operator denied apply_patch: ${decision.reason}`);
-          }
-          const revalidated = await revalidateWriteAfterApproval(
-            ctx,
-            typeof args.mount === 'string' ? args.mount : undefined,
-            String(args.path || ''),
-            { mustExist: true }
-          );
-          targetAbsPath = revalidated.absPath;
-          const postBuf = await readFile(targetAbsPath);
-          if (utf8FatalDecoder.decode(postBuf) !== beforeContent) {
-            throw new Error(`File "${relPath}" changed on disk while awaiting approval; patch aborted.`);
-          }
         }
         await writeFileNoFollow(targetAbsPath, patched);
         const snap = ctx.snapshots.record({
