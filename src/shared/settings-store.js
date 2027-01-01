@@ -223,6 +223,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} escapeKillSwitchEnabled
  * @property {boolean} blockAltF4
  * @property {number} maxInputActionsPerMinute
+ * @property {boolean} coDrivePauseOnHuman
+ * @property {number} coDriveResumeIdleSecs
+ * @property {number} coDriveMaxPauseSecs
  * @property {number} maxImageWidth
  * @property {number} imageQuality
  * @property {string[]} disabledTools
@@ -896,6 +899,9 @@ export const DEFAULT_USER_SETTINGS = {
       escapeKillSwitchEnabled: true,
       blockAltF4: false,
       maxInputActionsPerMinute: 300,
+      coDrivePauseOnHuman: true,
+      coDriveResumeIdleSecs: 15,
+      coDriveMaxPauseSecs: 60,
       maxImageWidth: 1280,
       imageQuality: 80,
       disabledTools: [],
@@ -2796,6 +2802,15 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         next.services.desktop.escapeKillSwitchEnabled = dp.escapeKillSwitchEnabled;
       }
       if (typeof dp.blockAltF4 === 'boolean') next.services.desktop.blockAltF4 = dp.blockAltF4;
+      if (typeof dp.coDrivePauseOnHuman === 'boolean') {
+        next.services.desktop.coDrivePauseOnHuman = dp.coDrivePauseOnHuman;
+      }
+      if (typeof dp.coDriveResumeIdleSecs === 'number' && Number.isFinite(dp.coDriveResumeIdleSecs)) {
+        next.services.desktop.coDriveResumeIdleSecs = Math.min(60, Math.max(3, Math.round(dp.coDriveResumeIdleSecs)));
+      }
+      if (typeof dp.coDriveMaxPauseSecs === 'number' && Number.isFinite(dp.coDriveMaxPauseSecs)) {
+        next.services.desktop.coDriveMaxPauseSecs = Math.min(300, Math.max(15, Math.round(dp.coDriveMaxPauseSecs)));
+      }
       if (typeof dp.maxInputActionsPerMinute === 'number' && Number.isFinite(dp.maxInputActionsPerMinute)) {
         next.services.desktop.maxInputActionsPerMinute = Math.min(
           1000,

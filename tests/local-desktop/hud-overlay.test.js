@@ -210,4 +210,75 @@ describe('hud-worker dirty-rect rendering', () => {
     assert.ok(dirty.every((r) => !(50 >= r.left && 50 < r.right && 150 >= r.top && 150 < r.bottom)));
     assert.equal(incremental[sentinelIdx + 3], 77);
   });
+
+  it('renders 4 co-driving HUD visual states and click ripple dirty rects', () => {
+    const w = 320;
+    const h = 180;
+    const states = /** @type {const} */ (['active', 'paused', 'aborted', 'done']);
+    const frames = states.map((hudState) => {
+      const buf = new Uint8Array(w * h * 4);
+      renderHudFrameBgra(buf, w, h, { cursorX: 160, cursorY: 90, pulseActive: true, rippleActive: true, hudState });
+      return buf;
+    });
+    // Each visual state produces a distinct top-left border colour
+    const borderRgb = frames.map((buf) => `${buf[2]},${buf[1]},${buf[0]}`);
+    assert.equal(new Set(borderRgb).size, 4);
+
+    // State transition triggers full dirty redraw; ripple transition stays incremental
+    const inc = new Uint8Array(w * h * 4);
+    const ref = new Uint8Array(w * h * 4);
+    const d1 = renderHudFrameDirtyRects(inc, w, h, null, { cursorX: 100, cursorY: 90, hudState: 'active' });
+    assert.equal(d1.length, 1);
+    const d2 = renderHudFrameDirtyRects(
+      inc,
+      w,
+      h,
+      { cursorX: 100, cursorY: 90, hudState: 'active' },
+      { cursorX: 100, cursorY: 90, hudState: 'active', rippleActive: true }
+    );
+    renderHudFrameBgra(ref, w, h, { cursorX: 100, cursorY: 90, hudState: 'active', rippleActive: true });
+    assert.deepEqual(inc, ref);
+    assert.ok(d2.length >= 1);
+    const d3 = renderHudFrameDirtyRects(
+      inc,
+      w,
+      h,
+      { cursorX: 100, cursorY: 90, hudState: 'active', rippleActive: true },
+      { cursorX: 100, cursorY: 90, hudState: 'paused', bannerText: 'PAUSED - HUMAN CONTROL 12S' }
+    );
+    assert.deepEqual(d3, [{ left: 0, top: 0, right: w, bottom: h }]);
+  });
+
+  it('tracks 4-state co-driving transitions via DesktopHudController.setState', () => {
+    /** @type {Array<Record<string, unknown>>} */
+    const posted = [];
+    const hud = new DesktopHudController({
+      enabled: true,
+      platform: 'win32',
+      workerFactory: () => ({
+        on() {},
+        postMessage(/** @type {Record<string, unknown>} */ msg) {
+          posted.push(msg);
+        },
+        terminate() {
+          return Promise.resolve(0);
+        },
+      }),
+    });
+    hud.setState('active');
+    assert.equal(hud.getStatus().state, 'active');
+    hud.setState('paused', { remainingSecs: 10 });
+    assert.equal(hud.getStatus().state, 'paused');
+    assert.equal(hud.getStatus().pausedSecondsRemaining, 10);
+    hud.setState('done');
+    assert.equal(hud.getStatus().state, 'done');
+    hud.setState('aborted');
+    assert.equal(hud.getStatus().state, 'aborted');
+    assert.equal(hud.isEscaped(), true);
+    hud.resetEscape();
+    assert.equal(hud.getStatus().state, 'idle');
+    hud.stop();
+    assert.ok(posted.some((m) => m.type === 'state' && m.hudState === 'paused'));
+    assert.ok(posted.some((m) => m.type === 'state' && m.hudState === 'done'));
+  });
 });

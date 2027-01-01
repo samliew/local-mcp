@@ -24,6 +24,12 @@ const displayBoundsSchema = z.object({
 
 const desktopCursorPositionSchema = z.object({});
 
+const desktopHudSchema = z
+  .object({
+    action: z.enum(['start', 'done', 'hide', 'status']),
+  })
+  .strict();
+
 const desktopMouseSchema = z.object({
   action: z.enum(['move', 'click', 'double_click', 'down', 'up', 'drag', 'scroll']),
   x: z.number().finite().optional(),
@@ -262,12 +268,14 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter 
  *
  * @param {{
  *   getAdapter: () => import('./input-adapter.js').DesktopInputAdapter,
+ *   getHudController?: () => import('./hud-overlay.js').DesktopHudController | null,
  *   captureScreen?: (args: Record<string, unknown>, ctx: Record<string, any>) => Promise<Record<string, any>>,
  * }} options
  * @returns {import('../shared/mcp-service-base.js').McpToolEntry[]}
  */
 export function createDesktopInputTools(options) {
   const getAdapter = options.getAdapter;
+  const getHudController = options.getHudController ?? (() => null);
   const captureScreen = options.captureScreen;
 
   return [
@@ -381,6 +389,8 @@ export function createDesktopInputTools(options) {
         const results = [];
         /** @type {{ x: number, y: number } | null} */
         let lastExpectedPos = null;
+        let resumedAfterUserPause = false;
+        let totalPausedMs = 0;
 
         invalidateUiTreeCache();
         await adapter.runBatch(
@@ -417,7 +427,11 @@ export function createDesktopInputTools(options) {
               const step = steps[i];
               try {
                 if (lastExpectedPos) {
-                  await batchApi.checkTakeover(lastExpectedPos.x, lastExpectedPos.y);
+                  const takeoverRes = await batchApi.checkTakeover(lastExpectedPos.x, lastExpectedPos.y, ctx?.signal);
+                  if (takeoverRes?.resumedAfterUserPause) {
+                    resumedAfterUserPause = true;
+                    totalPausedMs += takeoverRes.pausedMs ?? 0;
+                  }
                 }
                 if (step.kind === 'wait') {
                   const ms = Math.min(MAX_WAIT_MS, Math.max(1, Math.trunc(step.ms)));
@@ -450,7 +464,7 @@ export function createDesktopInputTools(options) {
                   error: errMsg,
                 });
                 const isKillSwitch =
-                  /PHYSICAL_TAKEOVER|KILL_SWITCH|USER_ESCAPED|FAILSAFE_CORNER|RATE_LIMIT_EXCEEDED|corner|aborted/i.test(
+                  /PHYSICAL_TAKEOVER|USER_TOOK_OVER|KILL_SWITCH|USER_ESCAPED|FAILSAFE_CORNER|RATE_LIMIT_EXCEEDED|corner|aborted/i.test(
                     errMsg
                   );
                 if (stopOnError || isKillSwitch) break;
@@ -469,10 +483,11 @@ export function createDesktopInputTools(options) {
           completed,
           failed,
           elevated: adapter.isElevated,
+          ...(resumedAfterUserPause ? { resumedAfterUserPause: true, pausedMs: totalPausedMs } : {}),
           results,
         };
 
-        if (args.post_screenshot && typeof captureScreen === 'function') {
+        if ((args.post_screenshot || resumedAfterUserPause) && typeof captureScreen === 'function') {
           try {
             const shotArgs =
               typeof args.post_screenshot === 'object'
@@ -492,6 +507,59 @@ export function createDesktopInputTools(options) {
         }
 
         return payload;
+      },
+    },
+    {
+      name: 'desktop_hud',
+      category: 'read',
+      requiredScope: 'desktop:read',
+      readOnlyAllowed: true,
+      description: 'Control or inspect the Local Desktop co-driving HUD overlay (start, done, hide, status).',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      zodSchema: desktopHudSchema,
+      inputSchema: zodToToolInputSchema(desktopHudSchema),
+      outputSchema: {
+        type: 'object',
+        properties: {
+          state: { type: 'string' },
+          supported: { type: 'boolean' },
+          enabled: { type: 'boolean' },
+          visible: { type: 'boolean' },
+          pausedSecondsRemaining: { type: ['integer', 'null'] },
+          escaped: { type: 'boolean' },
+        },
+        required: ['state', 'supported', 'enabled', 'visible', 'escaped'],
+      },
+      handler: async (args) => {
+        const hud = getHudController();
+        if (!hud) {
+          return {
+            state: 'idle',
+            supported: false,
+            enabled: false,
+            visible: false,
+            pausedSecondsRemaining: null,
+            escaped: false,
+          };
+        }
+        const action = String(args.action);
+        if (action === 'start') {
+          hud.resetEscape();
+          hud.setState('active');
+        } else if (action === 'done') {
+          hud.setState('done');
+        } else if (action === 'hide') {
+          hud.setState('idle');
+        }
+        const st = hud.getStatus();
+        return {
+          state: st.state,
+          supported: st.supported,
+          enabled: st.enabled,
+          visible: st.active,
+          pausedSecondsRemaining: st.pausedSecondsRemaining,
+          escaped: st.escaped,
+        };
       },
     },
   ];

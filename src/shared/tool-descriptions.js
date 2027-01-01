@@ -114,6 +114,7 @@ export const TOOL_LAYMAN_DESCRIPTIONS = {
   desktop_analyze_screen: 'Captures the screen and summarizes what is visible on it.',
   desktop_app_get_state: 'Reads current desktop status and displays for the Local Desktop panel.',
   desktop_cursor_position: 'Returns the current screen coordinates of the mouse pointer.',
+  desktop_hud: 'Controls or checks the live co-driving HUD overlay (start, done, hide, or status).',
   desktop_input_batch: 'Runs a sequence of mouse and keyboard actions in one call.',
   desktop_keyboard: 'Types text or presses keyboard shortcuts on the active desktop window.',
   desktop_mouse: 'Moves, clicks, scrolls, or drags the mouse on your desktop screen.',

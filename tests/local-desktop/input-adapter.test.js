@@ -899,4 +899,67 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     const noDisplay = createX11InputBackend({ env: {} });
     assert.equal(await noDisplay.isEscapeKeyDown?.(), false);
   });
+
+  it('supports co-driving soft pause/resume and USER_TOOK_OVER yield', async () => {
+    let curX = 200;
+    let curY = 200;
+    let escDown = false;
+    /** @type {string[]} */
+    const hudStates = [];
+    const backend = {
+      name: 'mock-codrive',
+      async getCursorPosition() {
+        return { x: curX, y: curY, virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 } };
+      },
+      async mouseMove(/** @type {number} */ x, /** @type {number} */ y) {
+        curX = x;
+        curY = y;
+      },
+      async mouseButton() {},
+      async mouseScroll() {},
+      async keyboardKey() {},
+      async keyboardType() {},
+      async isEscapeKeyDown() {
+        return escDown;
+      },
+    };
+    const adapter = new DesktopInputAdapter({ backend });
+    adapter.setHudController({
+      setState(st) {
+        hudStates.push(st);
+      },
+    });
+    adapter.setSafetyConfig({
+      coDrivePauseOnHuman: true,
+      coDriveResumeIdleSecs: 0.04,
+      coDriveMaxPauseSecs: 0.25,
+      coDrivePollIntervalMs: 10,
+    });
+
+    // Human drifts cursor 100px away, then stays idle -> resumes cleanly
+    curX = 300;
+    const res = await adapter._checkTakeover(200, 200);
+    assert.equal(res.resumedAfterUserPause, true);
+    assert.ok(res.pausedMs >= 20);
+    assert.ok(hudStates.includes('paused'));
+    assert.equal(hudStates.at(-1), 'active');
+
+    // Continuous human movement exceeds maxPauseSecs -> USER_TOOK_OVER
+    adapter.setSafetyConfig({
+      coDrivePauseOnHuman: true,
+      coDriveResumeIdleSecs: 0.08,
+      coDriveMaxPauseSecs: 0.09,
+      coDrivePollIntervalMs: 10,
+    });
+    let calls = 0;
+    backend.getCursorPosition = async () => {
+      calls += 1;
+      return { x: 400 + calls * 20, y: 200, virtualBounds: { left: 0, top: 0, width: 1920, height: 1080 } };
+    };
+    await assert.rejects(() => adapter._checkTakeover(200, 200), /USER_TOOK_OVER/);
+
+    // ESC pressed during pause -> USER_ESCAPED
+    escDown = true;
+    await assert.rejects(() => adapter._checkTakeover(200, 200), /USER_ESCAPED/);
+  });
 });

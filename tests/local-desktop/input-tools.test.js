@@ -558,4 +558,36 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.equal(reqs[0].opts.grantable, true);
     assert.equal(reqs[0].opts.maxGrantTtlMs, 300_000);
   });
+
+  it('controls and inspects HUD state via desktop_hud even in Read-Only mode', async () => {
+    const { createDesktopInputTools } = await import('../../src/local-desktop/input-tools.js');
+    const { DesktopHudController } = await import('../../src/local-desktop/hud-overlay.js');
+    const mock = createMockBackend();
+    const adapter = new DesktopInputAdapter({ backend: mock.backend });
+    const hud = new DesktopHudController({
+      enabled: true,
+      platform: 'win32',
+      workerFactory: () => ({
+        on() {},
+        postMessage() {},
+        terminate() {
+          return Promise.resolve(0);
+        },
+      }),
+    });
+    const tools = createDesktopInputTools({ getAdapter: () => adapter, getHudController: () => hud });
+    const hudTool = tools.find((t) => t.name === 'desktop_hud');
+    assert.ok(hudTool);
+    assert.equal(hudTool.readOnlyAllowed, true);
+
+    const s1 = /** @type {Record<string, any>} */ (await hudTool.handler({ action: 'start' }, {}));
+    assert.equal(s1.state, 'active');
+    const s2 = /** @type {Record<string, any>} */ (await hudTool.handler({ action: 'status' }, {}));
+    assert.equal(s2.state, 'active');
+    const s3 = /** @type {Record<string, any>} */ (await hudTool.handler({ action: 'done' }, {}));
+    assert.equal(s3.state, 'done');
+    const s4 = /** @type {Record<string, any>} */ (await hudTool.handler({ action: 'hide' }, {}));
+    assert.equal(s4.state, 'idle');
+    hud.stop();
+  });
 });

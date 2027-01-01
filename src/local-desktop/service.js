@@ -38,6 +38,9 @@ export class LocalDesktopService extends McpServiceBase {
    *   escapeKillSwitchEnabled?: boolean,
    *   blockAltF4?: boolean,
    *   maxInputActionsPerMinute?: number,
+   *   coDrivePauseOnHuman?: boolean,
+   *   coDriveResumeIdleSecs?: number,
+   *   coDriveMaxPauseSecs?: number,
    *   hudController?: DesktopHudController | null,
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   inputAdapter?: DesktopInputAdapter | null,
@@ -100,6 +103,9 @@ export class LocalDesktopService extends McpServiceBase {
     this.escapeKillSwitchEnabled = options.escapeKillSwitchEnabled ?? true;
     this.blockAltF4 = options.blockAltF4 ?? false;
     this.maxInputActionsPerMinute = options.maxInputActionsPerMinute ?? 300;
+    this.coDrivePauseOnHuman = options.coDrivePauseOnHuman ?? true;
+    this.coDriveResumeIdleSecs = options.coDriveResumeIdleSecs ?? 15;
+    this.coDriveMaxPauseSecs = options.coDriveMaxPauseSecs ?? 60;
     this._elevatedHelper = options.elevatedHelper ?? null;
     this.inputAdapter =
       options.inputAdapter ??
@@ -142,6 +148,7 @@ export class LocalDesktopService extends McpServiceBase {
       ...createDesktopTools(options.providers),
       ...createDesktopInputTools({
         getAdapter: () => this.inputAdapter,
+        getHudController: () => this.hudController,
         captureScreen: async (shotArgs, ctx) => {
           const scTool = this._tools.get('screen_capture');
           if (!scTool) throw new Error('screen_capture tool is unavailable.');
@@ -341,6 +348,9 @@ export class LocalDesktopService extends McpServiceBase {
       escapeKillSwitchEnabled: this.escapeKillSwitchEnabled,
       blockAltF4: this.blockAltF4,
       maxActionsPerMinute: this.maxInputActionsPerMinute,
+      coDrivePauseOnHuman: this.coDrivePauseOnHuman,
+      coDriveResumeIdleSecs: this.coDriveResumeIdleSecs,
+      coDriveMaxPauseSecs: this.coDriveMaxPauseSecs,
     });
     this.hudController.setEnabled(this.allowDesktopInput && this.hudOverlayEnabled);
   }

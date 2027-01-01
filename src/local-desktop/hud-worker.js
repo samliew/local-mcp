@@ -3,6 +3,28 @@ import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 export const HUD_BANNER_TEXT = 'LOCAL MCP ACTIVE - PRESS ESC TO STOP';
 
+/** @typedef {'active' | 'paused' | 'aborted' | 'done'} HudVisualState */
+
+/** @type {Record<HudVisualState, { outer: [number, number, number], inner: [number, number, number], banner: string }>} */
+export const HUD_STATE_STYLES = Object.freeze({
+  active: { outer: [56, 189, 248], inner: [59, 130, 246], banner: HUD_BANNER_TEXT },
+  paused: { outer: [251, 191, 36], inner: [245, 158, 11], banner: 'PAUSED - HUMAN CONTROL' },
+  aborted: { outer: [248, 113, 113], inner: [239, 68, 68], banner: 'STOPPED BY USER - CONTROL RETURNED' },
+  done: { outer: [52, 211, 153], inner: [16, 185, 129], banner: 'LOCAL MCP DONE' },
+});
+
+/**
+ * Resolves the colour palette and default banner text for a HUD visual state.
+ *
+ * @param {string | undefined} hudState
+ */
+export function getHudStateStyle(hudState) {
+  if (hudState === 'paused' || hudState === 'aborted' || hudState === 'done') {
+    return HUD_STATE_STYLES[hudState];
+  }
+  return HUD_STATE_STYLES.active;
+}
+
 /**
  * Compact 5x7 uppercase bitmap font (each entry is 7 rows of 5-bit masks).
  * Covers A-Z, 0-9, space, and hyphen so the HUD needs zero external TTF assets.
@@ -12,18 +34,40 @@ export const HUD_BANNER_TEXT = 'LOCAL MCP ACTIVE - PRESS ESC TO STOP';
 const FONT_5X7 = Object.freeze({
   ' ': [0, 0, 0, 0, 0, 0, 0],
   '-': [0, 0, 0, 0b11111, 0, 0, 0],
+  0: [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+  1: [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+  2: [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+  3: [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+  4: [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+  5: [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+  6: [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+  7: [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+  8: [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+  9: [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
   A: [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+  B: [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
   C: [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+  D: [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
   E: [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+  F: [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+  G: [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+  H: [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
   I: [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111],
+  K: [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
   L: [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
   M: [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+  N: [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
   O: [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
   P: [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
   R: [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
   S: [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
   T: [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+  U: [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
   V: [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+  W: [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+  X: [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+  Y: [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+  Z: [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
 });
 
 /**
@@ -62,6 +106,8 @@ function blendPixelBgra(buf, width, height, x, y, r, g, b, a) {
  *   cursorX?: number | null,
  *   cursorY?: number | null,
  *   pulseActive?: boolean,
+ *   rippleActive?: boolean,
+ *   hudState?: HudVisualState,
  *   bannerText?: string,
  * }} HudFrameState
  */
@@ -198,7 +244,7 @@ function computeHudLayout(width, height, bannerText) {
  * @param {boolean | undefined} pulseActive
  * @returns {HudDirtyRect | null}
  */
-export function getHudCursorRect(width, height, cursorX, cursorY, pulseActive) {
+export function getHudCursorRect(width, height, cursorX, cursorY, pulseActive, rippleActive = false) {
   if (
     typeof cursorX !== 'number' ||
     typeof cursorY !== 'number' ||
@@ -209,7 +255,7 @@ export function getHudCursorRect(width, height, cursorX, cursorY, pulseActive) {
   }
   const cx = Math.round(cursorX);
   const cy = Math.round(cursorY);
-  const outerR = pulseActive ? 22 : 16;
+  const outerR = rippleActive ? 30 : pulseActive ? 22 : 16;
   const pad = outerR + 2;
   return clipToFrame({ left: cx - pad, top: cy - pad, right: cx + pad + 1, bottom: cy + pad + 1 }, width, height);
 }
@@ -224,8 +270,9 @@ export function getHudCursorRect(width, height, cursorX, cursorY, pulseActive) {
  * @param {boolean} pulseActive
  * @param {HudDirtyRect | null} [clipRect]
  */
-function drawHudBorder(buf, w, h, borderThickness, pulseActive, clipRect = null) {
+function drawHudBorder(buf, w, h, borderThickness, pulseActive, clipRect = null, hudState = 'active') {
   const glowBoost = pulseActive ? 1.15 : 1.0;
+  const style = getHudStateStyle(hudState);
   const minX = clipRect ? clipRect.left : 0;
   const maxX = clipRect ? clipRect.right : w;
   const minY = clipRect ? clipRect.top : 0;
@@ -234,9 +281,7 @@ function drawHudBorder(buf, w, h, borderThickness, pulseActive, clipRect = null)
   for (let d = 0; d < borderThickness; d += 1) {
     const falloff = 1 - d / borderThickness;
     const alpha = Math.min(245, Math.round((d < 2 ? 230 : 185 * falloff * falloff) * glowBoost));
-    const r = d < 2 ? 56 : 59;
-    const g = d < 2 ? 189 : 130;
-    const b = d < 2 ? 248 : 246;
+    const [r, g, b] = d < 2 ? style.outer : style.inner;
     const drawTop = d >= minY && d < maxY;
     const botY = h - 1 - d;
     const drawBot = botY >= minY && botY < maxY;
@@ -269,7 +314,8 @@ function drawHudBorder(buf, w, h, borderThickness, pulseActive, clipRect = null)
  * @param {HudLayout} layout
  * @param {HudDirtyRect | null} [clipRect]
  */
-function drawHudPill(buf, layout, clipRect = null) {
+function drawHudPill(buf, layout, clipRect = null, hudState = 'active') {
+  const style = getHudStateStyle(hudState);
   const { w, h, text, scale, charAdvance, textW, textH, pillX, pillY, pillW, pillH, radius } = layout;
   if (pillW <= 12 || pillH <= 8) return;
   const pillRect = { left: pillX, top: pillY, right: pillX + pillW, bottom: pillY + pillH };
@@ -290,7 +336,8 @@ function drawHudPill(buf, layout, clipRect = null) {
       if (dx > 0 && dist > radius) continue;
       const isEdge = py === 0 || py === pillH - 1 || (dx > 0 && dist >= radius - 1.5);
       if (isEdge) {
-        blendPixelBgra(buf, w, h, pillX + px, pillY + py, 56, 189, 248, 220);
+        const [er, eg, eb] = style.outer;
+        blendPixelBgra(buf, w, h, pillX + px, pillY + py, er, eg, eb, 220);
       } else {
         blendPixelBgra(buf, w, h, pillX + px, pillY + py, 15, 23, 42, 215);
       }
@@ -343,14 +390,19 @@ function drawHudCursor(buf, w, h, state) {
   }
   const cx = Math.round(state.cursorX);
   const cy = Math.round(state.cursorY);
-  const outerR = state.pulseActive ? 22 : 16;
+  const style = getHudStateStyle(state.hudState);
+  const [or, og, ob] = style.outer;
+  const [ir, ig, ib] = style.inner;
+  const outerR = state.rippleActive ? 30 : state.pulseActive ? 22 : 16;
   for (let dy = -outerR - 2; dy <= outerR + 2; dy += 1) {
     for (let dx = -outerR - 2; dx <= outerR + 2; dx += 1) {
       const dist = Math.hypot(dx, dy);
       if (Math.abs(dist - 14) <= 1.6) {
-        blendPixelBgra(buf, w, h, cx + dx, cy + dy, 56, 189, 248, 225);
-      } else if (state.pulseActive && Math.abs(dist - outerR) <= 1.4) {
-        blendPixelBgra(buf, w, h, cx + dx, cy + dy, 59, 130, 246, 165);
+        blendPixelBgra(buf, w, h, cx + dx, cy + dy, or, og, ob, 225);
+      } else if (state.pulseActive && Math.abs(dist - 22) <= 1.4) {
+        blendPixelBgra(buf, w, h, cx + dx, cy + dy, ir, ig, ib, 165);
+      } else if (state.rippleActive && Math.abs(dist - 30) <= 1.4) {
+        blendPixelBgra(buf, w, h, cx + dx, cy + dy, or, og, ob, 135);
       }
     }
   }
@@ -369,9 +421,11 @@ function drawHudCursor(buf, w, h, state) {
  */
 export function renderHudFrameBgra(buf, width, height, state = {}) {
   buf.fill(0);
-  const layout = computeHudLayout(width, height, state.bannerText);
-  drawHudBorder(buf, layout.w, layout.h, layout.borderThickness, Boolean(state.pulseActive));
-  drawHudPill(buf, layout);
+  const hudState = state.hudState ?? 'active';
+  const banner = state.bannerText ?? getHudStateStyle(hudState).banner;
+  const layout = computeHudLayout(width, height, banner);
+  drawHudBorder(buf, layout.w, layout.h, layout.borderThickness, Boolean(state.pulseActive), null, hudState);
+  drawHudPill(buf, layout, null, hudState);
   drawHudCursor(buf, layout.w, layout.h, state);
 }
 
@@ -389,18 +443,36 @@ export function renderHudFrameBgra(buf, width, height, state = {}) {
  * @returns {HudDirtyRect[]}
  */
 export function renderHudFrameDirtyRects(buf, width, height, prevState, nextState) {
-  const layout = computeHudLayout(width, height, nextState.bannerText);
+  const nextHudState = nextState.hudState ?? 'active';
+  const prevHudState = prevState ? (prevState.hudState ?? 'active') : null;
+  const nextBanner = nextState.bannerText ?? getHudStateStyle(nextHudState).banner;
+  const prevBanner = prevState ? (prevState.bannerText ?? getHudStateStyle(prevHudState ?? 'active').banner) : null;
+  const layout = computeHudLayout(width, height, nextBanner);
   const { w, h, borderThickness, pillX, pillY, pillW, pillH } = layout;
-  const nextText = String(nextState.bannerText ?? HUD_BANNER_TEXT).toUpperCase();
-  const prevText = prevState ? String(prevState.bannerText ?? HUD_BANNER_TEXT).toUpperCase() : null;
+  const nextText = String(nextBanner).toUpperCase();
+  const prevText = prevBanner !== null ? String(prevBanner).toUpperCase() : null;
 
-  if (!prevState || prevText !== nextText) {
+  if (!prevState || prevText !== nextText || prevHudState !== nextHudState) {
     renderHudFrameBgra(buf, w, h, nextState);
     return [{ left: 0, top: 0, right: w, bottom: h }];
   }
 
-  const prevCursorRect = getHudCursorRect(w, h, prevState.cursorX, prevState.cursorY, prevState.pulseActive);
-  const nextCursorRect = getHudCursorRect(w, h, nextState.cursorX, nextState.cursorY, nextState.pulseActive);
+  const prevCursorRect = getHudCursorRect(
+    w,
+    h,
+    prevState.cursorX,
+    prevState.cursorY,
+    prevState.pulseActive,
+    Boolean(prevState.rippleActive)
+  );
+  const nextCursorRect = getHudCursorRect(
+    w,
+    h,
+    nextState.cursorX,
+    nextState.cursorY,
+    nextState.pulseActive,
+    Boolean(nextState.rippleActive)
+  );
   const pulseChanged = Boolean(prevState.pulseActive) !== Boolean(nextState.pulseActive);
 
   /** @type {Array<HudDirtyRect | null>} */
@@ -420,8 +492,8 @@ export function renderHudFrameDirtyRects(buf, width, height, prevState, nextStat
   const dirtyRects = mergeOverlappingRects(rawDirty);
   for (const rect of dirtyRects) {
     clearBufRect(buf, w, rect);
-    drawHudBorder(buf, w, h, borderThickness, Boolean(nextState.pulseActive), rect);
-    drawHudPill(buf, layout, rect);
+    drawHudBorder(buf, w, h, borderThickness, Boolean(nextState.pulseActive), rect, nextHudState);
+    drawHudPill(buf, layout, rect, nextHudState);
   }
   drawHudCursor(buf, w, h, nextState);
   return dirtyRects;
@@ -438,11 +510,39 @@ async function runWin32HudWorker() {
 
   let running = true;
   let pulseUntil = 0;
+  let rippleUntil = 0;
+  /** @type {HudVisualState} */
+  let currentHudState = 'active';
+  /** @type {string | undefined} */
+  let currentBannerText = undefined;
   parentPort.on('message', (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'stop') {
       running = false;
     } else if (msg.type === 'activity') {
+      pulseUntil = Date.now() + 450;
+      if (msg.ripple) rippleUntil = Date.now() + 350;
+      if (
+        msg.hudState === 'active' ||
+        msg.hudState === 'paused' ||
+        msg.hudState === 'aborted' ||
+        msg.hudState === 'done'
+      ) {
+        currentHudState = msg.hudState;
+      }
+      if (typeof msg.bannerText === 'string') {
+        currentBannerText = msg.bannerText;
+      }
+    } else if (msg.type === 'state') {
+      if (
+        msg.hudState === 'active' ||
+        msg.hudState === 'paused' ||
+        msg.hudState === 'aborted' ||
+        msg.hudState === 'done'
+      ) {
+        currentHudState = msg.hudState;
+      }
+      currentBannerText = typeof msg.bannerText === 'string' ? msg.bannerText : undefined;
       pulseUntil = Date.now() + 450;
     }
   });
@@ -656,14 +756,25 @@ async function runWin32HudWorker() {
           const cursorX = Number(pt.x) - left;
           const cursorY = Number(pt.y) - top;
           const pulseActive = now < pulseUntil;
+          const rippleActive = now < rippleUntil;
           if (
             !prevState ||
             cursorX !== prevState.cursorX ||
             cursorY !== prevState.cursorY ||
-            pulseActive !== prevState.pulseActive
+            pulseActive !== prevState.pulseActive ||
+            rippleActive !== prevState.rippleActive ||
+            currentHudState !== prevState.hudState ||
+            currentBannerText !== prevState.bannerText
           ) {
             /** @type {HudFrameState} */
-            const nextState = { cursorX, cursorY, pulseActive };
+            const nextState = {
+              cursorX,
+              cursorY,
+              pulseActive,
+              rippleActive,
+              hudState: currentHudState,
+              bannerText: currentBannerText,
+            };
             const dirtyRects = renderHudFrameDirtyRects(frameBuf, width, height, prevState, nextState);
             prevState = nextState;
             if (!directView) {

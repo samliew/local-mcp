@@ -475,6 +475,9 @@ function renderDesktopWidgetsScript(opts) {
  *   escapeKillSwitchEnabled?: boolean,
  *   blockAltF4?: boolean,
  *   maxInputActionsPerMinute?: number,
+ *   coDrivePauseOnHuman?: boolean,
+ *   coDriveResumeIdleSecs?: number,
+ *   coDriveMaxPauseSecs?: number,
  *   allowElevated?: boolean,
  *   elevatedHelper?: { active?: boolean, method?: string, taskInstalled?: boolean, taskAllowElevatedTerminal?: boolean },
  *   isSameMachine?: boolean,
@@ -909,6 +912,37 @@ export function renderDesktopDashboardView(state) {
               <div class="field-desc">Rolling 60-second safety rate limit for desktop input (10–1000).</div>
             </div>
           </div>
+          ${
+            state.advancedMode
+              ? `<div class="grid-2col mt-10" data-advanced-subpanel="desktop-codrive">
+            <div class="field">
+              <div class="toggle-list">
+                <div class="toggle-field">
+                  <label class="toggle-row" for="set-desk-codrive-pause">
+                    <span class="toggle-title">Co-Driving Pause on Human Input</span>
+                    ${renderSwitchHtml({ id: 'set-desk-codrive-pause', attrs: `data-autosave-key="coDrivePauseOnHuman" ${state.coDrivePauseOnHuman !== false ? 'checked' : ''}` })}
+                  </label>
+                  <div class="field-desc">Pauses automation (Amber HUD) on physical pointer movement and resumes after idle instead of hard-aborting.</div>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <div class="row">
+                <div class="field">
+                  <label for="set-desk-codrive-idle">Resume Idle (s)</label>
+                  <input id="set-desk-codrive-idle" type="number" min="3" max="60" data-autosave-key="coDriveResumeIdleSecs" value="${state.coDriveResumeIdleSecs ?? 15}" />
+                  <div class="field-desc">Seconds of human inactivity before resuming (3–60).</div>
+                </div>
+                <div class="field">
+                  <label for="set-desk-codrive-max">Max Pause (s)</label>
+                  <input id="set-desk-codrive-max" type="number" min="15" max="300" data-autosave-key="coDriveMaxPauseSecs" value="${state.coDriveMaxPauseSecs ?? 60}" />
+                  <div class="field-desc">Max human pause before yielding to chat (15–300).</div>
+                </div>
+              </div>
+            </div>
+          </div>`
+              : ''
+          }
           ${renderOpenApiToggleHtml({
             serviceId: 'desktop',
             enableOpenApi: Boolean(state.enableOpenApi),

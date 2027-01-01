@@ -457,6 +457,9 @@ export function createDashboardController(orch) {
         escapeKillSwitchEnabled: orch.desktopService.escapeKillSwitchEnabled,
         blockAltF4: orch.desktopService.blockAltF4,
         maxInputActionsPerMinute: orch.desktopService.maxInputActionsPerMinute,
+        coDrivePauseOnHuman: orch.desktopService.coDrivePauseOnHuman,
+        coDriveResumeIdleSecs: orch.desktopService.coDriveResumeIdleSecs,
+        coDriveMaxPauseSecs: orch.desktopService.coDriveMaxPauseSecs,
         inputBackend: orch.desktopService.inputAdapter.backendName,
         elevatedHelper: orch.elevatedHelper.getStatus(),
         enableOpenApi: Boolean(s.services?.desktop?.enableOpenApi),
@@ -532,6 +535,18 @@ export function createDashboardController(orch) {
           typeof patch.maxInputActionsPerMinute === 'number' && Number.isFinite(patch.maxInputActionsPerMinute)
             ? Math.min(1000, Math.max(10, Math.round(patch.maxInputActionsPerMinute)))
             : orch.desktopService.maxInputActionsPerMinute,
+        coDrivePauseOnHuman:
+          typeof patch.coDrivePauseOnHuman === 'boolean'
+            ? patch.coDrivePauseOnHuman
+            : orch.desktopService.coDrivePauseOnHuman,
+        coDriveResumeIdleSecs:
+          typeof patch.coDriveResumeIdleSecs === 'number' && Number.isFinite(patch.coDriveResumeIdleSecs)
+            ? Math.min(60, Math.max(3, Math.round(patch.coDriveResumeIdleSecs)))
+            : orch.desktopService.coDriveResumeIdleSecs,
+        coDriveMaxPauseSecs:
+          typeof patch.coDriveMaxPauseSecs === 'number' && Number.isFinite(patch.coDriveMaxPauseSecs)
+            ? Math.min(300, Math.max(15, Math.round(patch.coDriveMaxPauseSecs)))
+            : orch.desktopService.coDriveMaxPauseSecs,
         maxImageWidth:
           typeof patch.maxImageWidth === 'number' && Number.isFinite(patch.maxImageWidth)
             ? Math.min(3840, Math.max(320, Math.round(patch.maxImageWidth)))
@@ -563,6 +578,9 @@ export function createDashboardController(orch) {
       orch.desktopService.escapeKillSwitchEnabled = persistedDesktop.escapeKillSwitchEnabled;
       orch.desktopService.blockAltF4 = persistedDesktop.blockAltF4;
       orch.desktopService.maxInputActionsPerMinute = persistedDesktop.maxInputActionsPerMinute;
+      orch.desktopService.coDrivePauseOnHuman = persistedDesktop.coDrivePauseOnHuman;
+      orch.desktopService.coDriveResumeIdleSecs = persistedDesktop.coDriveResumeIdleSecs;
+      orch.desktopService.coDriveMaxPauseSecs = persistedDesktop.coDriveMaxPauseSecs;
       orch.desktopService.maxImageWidth = persistedDesktop.maxImageWidth;
       orch.desktopService.imageQuality = persistedDesktop.imageQuality;
       orch.desktopService.disabledTools = new Set(persistedDesktop.disabledTools);

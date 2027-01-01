@@ -7,6 +7,9 @@ import { createX11InputBackend } from './input-x11.js';
 export const TAKEOVER_DEADBAND_PX = 24;
 export const DEFAULT_CORNER_FAILSAFE_PX = 4;
 export const DEFAULT_MAX_ACTIONS_PER_MINUTE = 300;
+export const DEFAULT_CODRIVE_RESUME_IDLE_SECS = 15;
+export const DEFAULT_CODRIVE_MAX_PAUSE_SECS = 60;
+export const DEFAULT_CODRIVE_POLL_MS = 250;
 export const MAX_SCROLL_NOTCHES = 20;
 export const MAX_TYPE_CHARS = 2_000;
 export const MAX_TYPE_DELAY_MS = 100;
@@ -301,8 +304,12 @@ export class DesktopInputAdapter {
       escapeKillSwitchEnabled: true,
       blockAltF4: false,
       maxActionsPerMinute: DEFAULT_MAX_ACTIONS_PER_MINUTE,
+      coDrivePauseOnHuman: false,
+      coDriveResumeIdleSecs: DEFAULT_CODRIVE_RESUME_IDLE_SECS,
+      coDriveMaxPauseSecs: DEFAULT_CODRIVE_MAX_PAUSE_SECS,
+      coDrivePollIntervalMs: DEFAULT_CODRIVE_POLL_MS,
     };
-    /** @type {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean } | null} */
+    /** @type {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean, setState?: (state: 'idle' | 'active' | 'paused' | 'aborted' | 'done', details?: Record<string, unknown>) => void } | null} */
     this._hudController = null;
   }
 
@@ -323,6 +330,10 @@ export class DesktopInputAdapter {
    *   escapeKillSwitchEnabled: boolean,
    *   blockAltF4: boolean,
    *   maxActionsPerMinute: number,
+   *   coDrivePauseOnHuman: boolean,
+   *   coDriveResumeIdleSecs: number,
+   *   coDriveMaxPauseSecs: number,
+   *   coDrivePollIntervalMs: number,
    * }>} patch
    */
   setSafetyConfig(patch) {
@@ -342,13 +353,25 @@ export class DesktopInputAdapter {
     if (typeof patch.maxActionsPerMinute === 'number' && Number.isFinite(patch.maxActionsPerMinute)) {
       this._safety.maxActionsPerMinute = Math.max(10, Math.min(1000, Math.round(patch.maxActionsPerMinute)));
     }
+    if (typeof patch.coDrivePauseOnHuman === 'boolean') {
+      this._safety.coDrivePauseOnHuman = patch.coDrivePauseOnHuman;
+    }
+    if (typeof patch.coDriveResumeIdleSecs === 'number' && Number.isFinite(patch.coDriveResumeIdleSecs)) {
+      this._safety.coDriveResumeIdleSecs = Math.max(0.02, Math.min(60, patch.coDriveResumeIdleSecs));
+    }
+    if (typeof patch.coDriveMaxPauseSecs === 'number' && Number.isFinite(patch.coDriveMaxPauseSecs)) {
+      this._safety.coDriveMaxPauseSecs = Math.max(0.05, Math.min(300, patch.coDriveMaxPauseSecs));
+    }
+    if (typeof patch.coDrivePollIntervalMs === 'number' && Number.isFinite(patch.coDrivePollIntervalMs)) {
+      this._safety.coDrivePollIntervalMs = Math.max(5, Math.min(1000, Math.round(patch.coDrivePollIntervalMs)));
+    }
   }
 
   getSafetyConfig() {
     return { ...this._safety };
   }
 
-  /** @param {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean } | null} hud */
+  /** @param {{ notifyActivity?: (opts?: Record<string, unknown>) => void, isEscaped?: () => boolean, setState?: (state: 'idle' | 'active' | 'paused' | 'aborted' | 'done', details?: Record<string, unknown>) => void } | null} hud */
   setHudController(hud) {
     this._hudController = hud;
   }
@@ -363,6 +386,7 @@ export class DesktopInputAdapter {
     if (typeof backend.isEscapeKeyDown === 'function') {
       const esc = await backend.isEscapeKeyDown();
       if (esc) {
+        this._hudController?.setState?.('aborted');
         throw new Error('USER_ESCAPED: Escape kill-switch pressed; automation halted.');
       }
     }
@@ -474,7 +498,7 @@ export class DesktopInputAdapter {
    * @param {(api: {
    *   mouse: DesktopInputAdapter['mouse'],
    *   keyboard: DesktopInputAdapter['keyboard'],
-   *   checkTakeover: (x: number, y: number) => Promise<void>,
+   *   checkTakeover: (x: number, y: number, signal?: AbortSignal) => Promise<{ resumedAfterUserPause: boolean, pausedMs: number }>,
    *   checkEscapeKillSwitch: () => Promise<void>,
    * }) => Promise<T>} fn
    * @param {{ allowElevated?: boolean }} [options]
@@ -491,7 +515,7 @@ export class DesktopInputAdapter {
         return await fn({
           mouse: (params) => this._mouseUnlocked(params),
           keyboard: (params) => this._keyboardUnlocked(params),
-          checkTakeover: (x, y) => this._checkTakeover(x, y),
+          checkTakeover: (x, y, signal) => this._checkTakeover(x, y, signal),
           checkEscapeKillSwitch: () => this.checkEscapeKillSwitch(),
         });
       } finally {
@@ -510,10 +534,17 @@ export class DesktopInputAdapter {
   }
 
   /**
+   * Checks for emergency corner failsafe or physical pointer takeover.
+   * When `coDrivePauseOnHuman` is enabled, non-corner pointer drift enters an Amber paused
+   * countdown (resetting on further human motion) and resumes once idle, or throws
+   * `USER_TOOK_OVER` if continuous human activity exceeds `coDriveMaxPauseSecs`.
+   *
    * @param {number} expectedX
    * @param {number} expectedY
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ resumedAfterUserPause: boolean, pausedMs: number }>}
    */
-  async _checkTakeover(expectedX, expectedY) {
+  async _checkTakeover(expectedX, expectedY, signal) {
     const live = await this._backend.getCursorPosition();
     const originX = Number.isFinite(live.virtualBounds?.left) ? Number(live.virtualBounds.left) : 0;
     const originY = Number.isFinite(live.virtualBounds?.top) ? Number(live.virtualBounds.top) : 0;
@@ -527,15 +558,79 @@ export class DesktopInputAdapter {
       live.y <= originY + corner &&
       !(expectedX >= originX && expectedX <= originX + corner && expectedY >= originY && expectedY <= originY + corner);
     if (atExactOrigin || inCorner) {
+      this._hudController?.setState?.('aborted');
       throw new Error(
         `PHYSICAL_TAKEOVER: Pointer moved to top-left (${originX}, ${originY}) emergency kill-switch corner; aborting automation.`
       );
     }
     const dist = Math.hypot(live.x - expectedX, live.y - expectedY);
-    if (dist > this._takeoverDeadbandPx) {
+    if (dist <= this._takeoverDeadbandPx) {
+      return { resumedAfterUserPause: false, pausedMs: 0 };
+    }
+    if (!this._safety.coDrivePauseOnHuman) {
       throw new Error(
         `PHYSICAL_TAKEOVER: Pointer moved ${Math.round(dist)}px from expected (${expectedX}, ${expectedY}) to (${live.x}, ${live.y}); aborting automation.`
       );
+    }
+
+    // Soft co-driving pause: release any held buttons/keys so human input is unimpeded.
+    await this.releaseAllHeld();
+    const resumeIdleMs = Math.max(20, Math.round(this._safety.coDriveResumeIdleSecs * 1000));
+    const maxPauseMs = Math.max(resumeIdleMs, Math.round(this._safety.coDriveMaxPauseSecs * 1000));
+    const pollMs = this._safety.coDrivePollIntervalMs;
+    const pauseStartedAt = Date.now();
+    let lastHumanMoveAt = pauseStartedAt;
+    let lastX = live.x;
+    let lastY = live.y;
+
+    this._hudController?.setState?.('paused', { remainingSecs: Math.ceil(resumeIdleMs / 1000) });
+
+    while (true) {
+      if (signal?.aborted) {
+        this._hudController?.setState?.('idle');
+        throw new Error('Co-driving pause aborted.');
+      }
+      await this.checkEscapeKillSwitch();
+      await sleepAbortable(pollMs, signal);
+      await this.checkEscapeKillSwitch();
+
+      const cur = await this._backend.getCursorPosition();
+      const cOriginX = Number.isFinite(cur.virtualBounds?.left) ? Number(cur.virtualBounds.left) : 0;
+      const cOriginY = Number.isFinite(cur.virtualBounds?.top) ? Number(cur.virtualBounds.top) : 0;
+      if (
+        this._safety.cornerFailsafeEnabled &&
+        cur.x >= cOriginX &&
+        cur.x <= cOriginX + corner &&
+        cur.y >= cOriginY &&
+        cur.y <= cOriginY + corner
+      ) {
+        this._hudController?.setState?.('aborted');
+        throw new Error(
+          `PHYSICAL_TAKEOVER: Pointer moved to top-left (${cOriginX}, ${cOriginY}) emergency kill-switch corner; aborting automation.`
+        );
+      }
+
+      const now = Date.now();
+      if (Math.hypot(cur.x - lastX, cur.y - lastY) > 4) {
+        lastHumanMoveAt = now;
+        lastX = cur.x;
+        lastY = cur.y;
+      }
+
+      const idleMs = now - lastHumanMoveAt;
+      const totalPausedMs = now - pauseStartedAt;
+      if (idleMs >= resumeIdleMs) {
+        this._hudController?.setState?.('active');
+        return { resumedAfterUserPause: true, pausedMs: totalPausedMs };
+      }
+      if (totalPausedMs >= maxPauseMs) {
+        this._hudController?.setState?.('idle');
+        throw new Error(
+          `USER_TOOK_OVER: Human retained physical control for ${Math.round(totalPausedMs / 1000)}s (max ${Math.round(maxPauseMs / 1000)}s); yielding to chat.`
+        );
+      }
+      const remainingSecs = Math.max(1, Math.ceil((resumeIdleMs - idleMs) / 1000));
+      this._hudController?.setState?.('paused', { remainingSecs });
     }
   }
 
@@ -663,7 +758,8 @@ export class DesktopInputAdapter {
     const cur = await this._backend.getCursorPosition();
     this._checkCornerFailsafe(cur, cur.virtualBounds);
     this._checkAndRecordRateLimit();
-    this._hudController?.notifyActivity?.({ kind: 'mouse', action: params.action });
+    const isClickAction = params.action === 'click' || params.action === 'double_click';
+    this._hudController?.notifyActivity?.({ kind: 'mouse', action: params.action, ripple: isClickAction });
     const resolvePt = (/** @type {number} */ px, /** @type {number} */ py) =>
       resolveInputCoordinates({
         x: px,
@@ -722,7 +818,7 @@ export class DesktopInputAdapter {
         for (let i = 1; i <= steps; i += 1) {
           if (localAc.signal.aborted) throw new Error('Drag aborted.');
           await this.checkEscapeKillSwitch();
-          await this._checkTakeover(expectedX, expectedY);
+          await this._checkTakeover(expectedX, expectedY, localAc.signal);
           const t = i / steps;
           expectedX = Math.round(start.x + (end.x - start.x) * t);
           expectedY = Math.round(start.y + (end.y - start.y) * t);
