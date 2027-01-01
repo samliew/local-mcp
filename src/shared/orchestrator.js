@@ -142,6 +142,9 @@ export class LocalBrowserMcpOrchestrator {
       blockInternalUrls: this.config.blockInternalUrls,
       blockedDomains: this.config.blockedDomains,
       allowedDomains: this.config.allowedDomains,
+      blockAdsAndTrackers: false,
+      blockHeavyResourcesInTextMode: false,
+      adBlockBypassDomains: [],
       approvalEnabled: this.config.approvalEnabled,
       approvalTools: this.config.approvalTools,
       approvalTimeoutMs: this.config.approvalTimeoutMs,
@@ -263,6 +266,9 @@ export class LocalBrowserMcpOrchestrator {
         blockInternalUrls: s.blockInternalUrls,
         blockedDomains: s.blockedDomains,
         allowedDomains: s.allowedDomains,
+        blockAdsAndTrackers: Boolean(s.blockAdsAndTrackers),
+        blockHeavyResourcesInTextMode: Boolean(s.blockHeavyResourcesInTextMode),
+        adBlockBypassDomains: s.adBlockBypassDomains ?? [],
         approvalEnabled: s.approvalEnabled,
         approvalTools: s.approvalTools,
         disabledTools: s.services?.browser?.disabledTools ?? [],
@@ -299,6 +305,7 @@ export class LocalBrowserMcpOrchestrator {
       screenshotGallery: this.screenshotGallery,
       telemetry: this.telemetry,
       recipeStore: this.recipeStore,
+      getBlockedRequestStats: () => this.playwright.getBlockedRequestStats(),
       isPaused: /** @returns {boolean} */ () => (this.proxy ? this.proxy.isPaused() : false),
     });
 
@@ -1045,10 +1052,18 @@ export class LocalBrowserMcpOrchestrator {
    * @returns {Promise<Record<string, unknown>>}
    */
   async _applySettingsSerialized(patch) {
+    const prevSettings = this.settingsStore.getReadOnly();
+    const prevNeedsEgress = Boolean(
+      prevSettings.blockInternalUrls || prevSettings.blockAdsAndTrackers || prevSettings.blockHeavyResourcesInTextMode
+    );
     const updated = await this.settingsStore.update(patch);
+    const nextNeedsEgress = Boolean(
+      updated.blockInternalUrls || updated.blockAdsAndTrackers || updated.blockHeavyResourcesInTextMode
+    );
 
     this.playwright.setAutoRestart(updated.autoRestartPlaywright);
     const pwOptsChanged =
+      prevNeedsEgress !== nextNeedsEgress ||
       this.playwright.options.browserMode !== updated.browserMode ||
       (this.playwright.options.browserEngine ?? 'chrome') !== updated.browserEngine ||
       (this.playwright.options.cdpEndpoint ?? null) !== updated.cdpEndpoint ||

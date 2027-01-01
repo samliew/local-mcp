@@ -42,6 +42,13 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
         auditLog,
         screenshotGallery: null,
         telemetry: null,
+        getBlockedRequestStats: () => ({
+          totalBlocked: 5,
+          ssrfBlocked: 1,
+          domainBlocked: 0,
+          adTrackerBlocked: 3,
+          heavyResourceBlocked: 1,
+        }),
         isPaused: () => false,
       });
 
@@ -166,6 +173,13 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
         auditLog: new AuditLog(50),
         screenshotGallery: null,
         telemetry: null,
+        getBlockedRequestStats: () => ({
+          totalBlocked: 5,
+          ssrfBlocked: 1,
+          domainBlocked: 0,
+          adTrackerBlocked: 3,
+          heavyResourceBlocked: 1,
+        }),
         isPaused: () => false,
       });
 
@@ -459,6 +473,13 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
         auditLog: new AuditLog(50),
         screenshotGallery: gallery,
         telemetry: null,
+        getBlockedRequestStats: () => ({
+          totalBlocked: 5,
+          ssrfBlocked: 1,
+          domainBlocked: 0,
+          adTrackerBlocked: 3,
+          heavyResourceBlocked: 1,
+        }),
         isPaused: () => false,
       });
 
@@ -501,6 +522,24 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
       assert.equal(inspectRes.isError, false);
       assert.equal(inspectRes.content.length, 2);
       assert.equal(inspectRes.content[1].type, 'image');
+      assert.deepEqual(inspectRes.structuredContent?.blockedRequests, {
+        totalBlocked: 5,
+        ssrfBlocked: 1,
+        domainBlocked: 0,
+        adTrackerBlocked: 3,
+        heavyResourceBlocked: 1,
+      });
+      assert.equal(inspectRes.content[0].type, 'text');
+      assert.deepEqual(
+        JSON.parse(inspectRes.content[0].type === 'text' ? inspectRes.content[0].text : '{}').blockedRequests,
+        {
+          totalBlocked: 5,
+          ssrfBlocked: 1,
+          domainBlocked: 0,
+          adTrackerBlocked: 3,
+          heavyResourceBlocked: 1,
+        }
+      );
       assert.ok(calledTools.includes('browser_snapshot'));
       assert.ok(calledTools.includes('browser_console_messages'));
       assert.ok(calledTools.includes('browser_network_requests'));

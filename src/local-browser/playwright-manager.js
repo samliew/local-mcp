@@ -43,7 +43,9 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {boolean} [skipCdpPreflight]
  * @property {typeof preflightCdpEndpoint} [cdpPreflightFn]
  * @property {boolean} [blockInternalUrls]
- * @property {() => { blockedDomains?: string[], allowedDomains?: string[] } | null | undefined} [getPolicy]
+ * @property {boolean} [adBlockOnExtension]
+ * @property {string | null} [adBlockListPath]
+ * @property {() => import('./egress-proxy.js').EgressRequestPolicy | null | undefined} [getPolicy]
  * @property {'standard' | 'reduced-fingerprint'} [stealthPreset]
  * @property {string | null} [storageStatePath]
  * @property {string} profileDir
@@ -70,6 +72,30 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {() => string} [getActiveToken]
  * @property {() => Promise<boolean>} [detectExtensionFn]
  */
+
+/**
+ * Determines whether the managed loopback egress proxy should be attached for a browser mode.
+ * Bridge-attached personal Chrome tabs (`extension`) and external `cdp` endpoints remain
+ * untouched unless `options.adBlockOnExtension` is explicitly opted in for `extension` mode.
+ *
+ * @param {string} browserMode
+ * @param {Pick<PlaywrightManagerOptions, 'blockInternalUrls' | 'adBlockOnExtension'>} options
+ * @param {import('./egress-proxy.js').EgressRequestPolicy | null | undefined} [policy]
+ * @returns {boolean}
+ */
+export function shouldStartEgressProxy(browserMode, options, policy = null) {
+  if (browserMode === 'cdp') return false;
+  const wantsProxy = Boolean(
+    options.blockInternalUrls || policy?.blockAdsAndTrackers || policy?.blockHeavyResourcesInTextMode
+  );
+  if (!wantsProxy) return false;
+  if (browserMode === 'extension') {
+    return Boolean(
+      options.adBlockOnExtension && (policy?.blockAdsAndTrackers || policy?.blockHeavyResourcesInTextMode)
+    );
+  }
+  return true;
+}
 
 /**
  * Quotes a single Windows cmd.exe argument safely and rejects control characters.
@@ -851,7 +877,7 @@ export class PlaywrightManager extends EventEmitter {
     this._runningMode = options.browserMode;
     /** @type {import('../shared/config.js').BrowserMode} */
     this._requestedMode = options.browserMode;
-    /** @type {{ url: string, port: number, close: () => Promise<void> } | null} */
+    /** @type {{ url: string, port: number, getStats: () => import('./egress-proxy.js').EgressBlockedStats, resetStats: () => void, close: () => Promise<void> } | null} */
     this._egressProxy = null;
     /** @type {import('node:child_process').ChildProcess | null} */
     this._child = null;
@@ -1067,13 +1093,15 @@ export class PlaywrightManager extends EventEmitter {
       browserEngine: requestedEngine,
     });
 
-    if (this.options.blockInternalUrls && effectiveBrowserMode !== 'cdp' && effectiveBrowserMode !== 'extension') {
+    const currentPolicy = this.options.getPolicy?.() ?? null;
+    if (shouldStartEgressProxy(effectiveBrowserMode, this.options, currentPolicy)) {
       if (this._egressProxy) {
         await this._egressProxy.close().catch(() => {});
         this._egressProxy = null;
       }
       this._egressProxy = await startEgressProxy({
         getPolicy: this.options.getPolicy,
+        adBlockListPath: this.options.adBlockListPath,
       });
       pwArgs.push(`--proxy-server=${this._egressProxy.url}`);
     } else if (this._egressProxy) {
@@ -1505,6 +1533,23 @@ export class PlaywrightManager extends EventEmitter {
       }
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Returns egress-proxy blocked-request counts (zeros when the egress proxy is inactive).
+   *
+   * @returns {import('./egress-proxy.js').EgressBlockedStats}
+   */
+  getBlockedRequestStats() {
+    return (
+      this._egressProxy?.getStats() ?? {
+        totalBlocked: 0,
+        ssrfBlocked: 0,
+        domainBlocked: 0,
+        adTrackerBlocked: 0,
+        heavyResourceBlocked: 0,
+      }
+    );
   }
 
   /**

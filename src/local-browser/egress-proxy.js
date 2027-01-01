@@ -1,28 +1,196 @@
 // @ts-check
+import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { isPrivateIpAddress, matchesDomainPattern, resolveAndValidatePublicHost } from './policy-engine.js';
+import os from 'node:os';
+import path from 'node:path';
+import { validateOutboundUrl } from '../shared/ssrf-guard.js';
+import { matchesDomainPattern } from './policy-engine.js';
 
 /**
- * Checks whether a hostname is explicitly local/internal.
- * @param {string} rawHost
- * @returns {boolean}
+ * Compact built-in domain blocklist of common ad, analytics, and tracking hosts.
+ * Loaded once at module initialization for O(1) hostname suffix matching.
  */
-function isInternalHostname(rawHost) {
-  const host = rawHost
+export const BUILTIN_AD_TRACKER_DOMAINS = Object.freeze([
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'googletagmanager.com',
+  'google-analytics.com',
+  'analytics.google.com',
+  'adservice.google.com',
+  'connect.facebook.net',
+  'pixel.facebook.com',
+  'ads-twitter.com',
+  'analytics.tiktok.com',
+  'bat.bing.com',
+  'scorecardresearch.com',
+  'quantserve.com',
+  'taboola.com',
+  'outbrain.com',
+  'criteo.com',
+  'criteo.net',
+  'pubmatic.com',
+  'rubiconproject.com',
+  'adnxs.com',
+  'openx.net',
+  'casalemedia.com',
+  'moatads.com',
+  'hotjar.com',
+  'fullstory.com',
+  'clarity.ms',
+  'mixpanel.com',
+  'segment.io',
+  'segment.com',
+  'amplitude.com',
+  'bugsnag.com',
+  'sentry.io',
+  'newrelic.com',
+  'nr-data.net',
+  'amazon-adsystem.com',
+  'adsrvr.org',
+  'advertising.com',
+  'yieldmo.com',
+  'media.net',
+]);
+
+/**
+ * Resource types blocked when `blockHeavyResourcesInTextMode` is enabled during text-only runs.
+ */
+export const HEAVY_RESOURCE_TYPES = new Set(['image', 'media', 'font']);
+
+const HEAVY_EXTENSION_RE =
+  /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|webm|m4v|mov|avi|mp3|wav|ogg|flac|woff2?|ttf|otf|eot)(?:[?#]|$)/i;
+
+/**
+ * Normalizes a hostname for O(1) suffix-set lookups.
+ *
+ * @param {string} rawHost
+ * @returns {string}
+ */
+function normalizeHostname(rawHost) {
+  return String(rawHost || '')
     .trim()
     .toLowerCase()
     .replace(/^\[|\]$/g, '')
     .replace(/\.+$/, '');
-  return (
-    !host ||
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.ts.net')
-  );
+}
+
+/**
+ * Parses an EasyList/Adblock-style domain list into normalized hostnames.
+ * Supports `||domain.com^`, `||sub.domain.com^$third-party`, and bare `domain.com` lines.
+ * Ignores comments (`!`), headers (`[...]`), exception rules (`@@...`), and cosmetic rules (`##`).
+ *
+ * @param {string} content
+ * @returns {string[]}
+ */
+export function parseEasyListDomains(content) {
+  if (typeof content !== 'string' || !content) return [];
+  /** @type {string[]} */
+  const out = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('!') || line.startsWith('[') || line.startsWith('@@')) continue;
+    if (line.includes('##') || line.includes('#@#') || line.includes('#?#')) continue;
+    let candidate = line;
+    if (candidate.startsWith('||')) {
+      candidate = candidate.slice(2);
+    }
+    const sepIdx = candidate.search(/[\^/$:?#]/);
+    if (sepIdx !== -1) {
+      candidate = candidate.slice(0, sepIdx);
+    }
+    candidate = normalizeHostname(candidate).replace(/^\*\./, '');
+    if (!candidate || !candidate.includes('.') || /[\s*]/.test(candidate)) continue;
+    out.push(candidate);
+  }
+  return out;
+}
+
+/** @type {Set<string>} */
+const DEFAULT_AD_TRACKER_SET = new Set(BUILTIN_AD_TRACKER_DOMAINS);
+
+/**
+ * Builds the ad/tracker hostname `Set`, merging the built-in list with an optional
+ * user-supplied EasyList-style file under `~/.local-mcp/` (or `extraFilePath`).
+ *
+ * @param {string | null} [extraFilePath]
+ * @returns {Set<string>}
+ */
+export function loadAdTrackerBlocklist(extraFilePath = path.join(os.homedir(), '.local-mcp', 'adblock-domains.txt')) {
+  const combined = new Set(DEFAULT_AD_TRACKER_SET);
+  if (typeof extraFilePath === 'string' && extraFilePath.trim()) {
+    try {
+      if (existsSync(extraFilePath)) {
+        const content = readFileSync(extraFilePath, 'utf8');
+        for (const host of parseEasyListDomains(content)) {
+          combined.add(host);
+        }
+      }
+    } catch {
+      // Ignore unreadable optional user blocklist file.
+    }
+  }
+  return combined;
+}
+
+/**
+ * O(labels) / O(1)-per-label hostname suffix check against a `Set<string>` blocklist.
+ *
+ * @param {string} rawHost
+ * @param {Set<string>} domainSet
+ * @returns {boolean}
+ */
+export function isDomainInSet(rawHost, domainSet) {
+  let host = normalizeHostname(rawHost);
+  if (!host || domainSet.size === 0) return false;
+  while (host) {
+    if (domainSet.has(host)) return true;
+    const dot = host.indexOf('.');
+    if (dot === -1) break;
+    host = host.slice(dot + 1);
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when a request targets a heavy resource type (`image`, `media`, `font`)
+ * via `resourceType`, `Sec-Fetch-Dest`, or file extension.
+ *
+ * @param {string} rawUrl
+ * @param {http.IncomingHttpHeaders} [headers]
+ * @param {string | null} [resourceType]
+ * @returns {boolean}
+ */
+export function isHeavyResourceRequest(rawUrl, headers = {}, resourceType = null) {
+  const explicitType = typeof resourceType === 'string' ? resourceType.trim().toLowerCase() : '';
+  if (explicitType && HEAVY_RESOURCE_TYPES.has(explicitType)) return true;
+  const fetchDest = typeof headers['sec-fetch-dest'] === 'string' ? headers['sec-fetch-dest'].trim().toLowerCase() : '';
+  if (fetchDest === 'image' || fetchDest === 'font' || fetchDest === 'video' || fetchDest === 'audio') {
+    return true;
+  }
+  return HEAVY_EXTENSION_RE.test(String(rawUrl || ''));
+}
+
+/**
+ * Extracts the normalized hostname of an optional `Referer` / `Origin` header for bypass matching.
+ *
+ * @param {http.IncomingHttpHeaders} [headers]
+ * @returns {string | null}
+ */
+function extractInitiatorHost(headers) {
+  if (!headers) return null;
+  for (const raw of [headers.origin, headers.referer]) {
+    if (typeof raw !== 'string' || !raw.trim() || raw.trim() === 'null') continue;
+    try {
+      const u = new URL(raw.trim());
+      if (u.hostname) return normalizeHostname(u.hostname);
+    } catch {
+      // Ignore malformed Origin/Referer header.
+    }
+  }
+  return null;
 }
 
 /**
@@ -33,11 +201,7 @@ function isInternalHostname(rawHost) {
  */
 function checkHostDomainRules(rawHost, policy) {
   if (!policy) return null;
-  const host = rawHost
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
+  const host = normalizeHostname(rawHost);
   if (Array.isArray(policy.blockedDomains)) {
     for (const pat of policy.blockedDomains) {
       if (matchesDomainPattern(host, pat)) {
@@ -55,33 +219,101 @@ function checkHostDomainRules(rawHost, policy) {
 }
 
 /**
- * Resolves and validates a target host once, returning a pinned IP address to dial directly.
- * Prevents DNS-rebinding TOCTOU SSRF between validation and socket connect.
- *
- * @param {string} rawHost
- * @param {{ lookupFn?: import('./policy-engine.js').DnsLookupFn, policy?: { blockedDomains?: string[], allowedDomains?: string[] } }} opts
- * @returns {Promise<{ address: string, family: number }>}
+ * @typedef {Object} EgressRequestPolicy
+ * @property {string[]} [blockedDomains]
+ * @property {string[]} [allowedDomains]
+ * @property {boolean} [blockAdsAndTrackers]
+ * @property {boolean} [blockHeavyResourcesInTextMode]
+ * @property {string[]} [adBlockBypassDomains]
  */
-async function resolvePinnedTarget(rawHost, opts) {
-  const host = rawHost
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-  if (isInternalHostname(host)) {
-    throw new Error(`Blocked SSRF/internal target "${host || rawHost}".`);
+
+/**
+ * @typedef {Object} EgressBlockedStats
+ * @property {number} totalBlocked
+ * @property {number} ssrfBlocked
+ * @property {number} domainBlocked
+ * @property {number} adTrackerBlocked
+ * @property {number} heavyResourceBlocked
+ */
+
+/**
+ * Single-pass egress request policy evaluator:
+ * 1. Always runs `validateOutboundUrl()` FIRST (SSRF cannot be bypassed by `adBlockBypassDomains`).
+ * 2. Enforces explicit `blockedDomains` / `allowedDomains`.
+ * 3. Applies optional `blockAdsAndTrackers` using O(1)-per-label `Set` suffix matching (respecting `adBlockBypassDomains`).
+ * 4. Applies optional `blockHeavyResourcesInTextMode` (`image`, `media`, `font`).
+ *
+ * @param {{
+ *   url: string,
+ *   headers?: http.IncomingHttpHeaders,
+ *   resourceType?: string | null,
+ *   policy?: EgressRequestPolicy | null,
+ *   blocklist?: Set<string>,
+ *   textMode?: boolean,
+ *   lookupFn?: import('./policy-engine.js').DnsLookupFn,
+ * }} input
+ * @returns {Promise<
+ *   | { allowed: true, url: URL, resolvedIps: Array<{ address: string, family: number }> }
+ *   | { allowed: false, category: 'ssrf' | 'domain' | 'ad_tracker' | 'heavy_resource', reason: string }
+ * >}
+ */
+export async function evaluateEgressRequestPolicy(input) {
+  const { url, headers = {}, resourceType = null, policy = null, blocklist = DEFAULT_AD_TRACKER_SET } = input;
+  const ssrf = await validateOutboundUrl(url, {
+    allowPrivate: false,
+    ...(input.lookupFn
+      ? {
+          lookupFn: /** @type {NonNullable<Parameters<typeof validateOutboundUrl>[1]>['lookupFn']} */ (
+            (/** @type {string} */ host) => /** @type {Function} */ (input.lookupFn)(host)
+          ),
+        }
+      : {}),
+  });
+  if (!ssrf.ok) {
+    return { allowed: false, category: 'ssrf', reason: ssrf.reason };
   }
-  const domainBlock = checkHostDomainRules(host, opts.policy);
+
+  const host = normalizeHostname(ssrf.url.hostname);
+  const domainBlock = checkHostDomainRules(host, policy ?? undefined);
   if (domainBlock) {
-    throw new Error(domainBlock);
+    return { allowed: false, category: 'domain', reason: domainBlock };
   }
-  if (net.isIP(host) !== 0) {
-    if (isPrivateIpAddress(host)) {
-      throw new Error(`Blocked SSRF/private IP target "${host}".`);
-    }
-    return { address: host, family: net.isIP(host) };
+
+  const bypassDomains = Array.isArray(policy?.adBlockBypassDomains) ? policy.adBlockBypassDomains : [];
+  const initiatorHost = extractInitiatorHost(headers);
+  const matchesBypassRule = (/** @type {string} */ candidate, /** @type {string} */ pat) => {
+    const cleanPat = normalizeHostname(pat).replace(/^\*\./, '');
+    if (!cleanPat) return false;
+    return matchesDomainPattern(candidate, pat) || candidate === cleanPat || candidate.endsWith(`.${cleanPat}`);
+  };
+  const isBypassed =
+    bypassDomains.length > 0 &&
+    bypassDomains.some(
+      (pat) => matchesBypassRule(host, pat) || (initiatorHost ? matchesBypassRule(initiatorHost, pat) : false)
+    );
+
+  if (policy?.blockAdsAndTrackers && !isBypassed && isDomainInSet(host, blocklist)) {
+    return {
+      allowed: false,
+      category: 'ad_tracker',
+      reason: `Blocked ad/tracker domain "${host}".`,
+    };
   }
-  return resolveAndValidatePublicHost(host, opts.lookupFn);
+
+  const effectiveTextMode = Boolean(input.textMode || headers['x-lmcp-text-mode'] === '1');
+  if (
+    policy?.blockHeavyResourcesInTextMode &&
+    effectiveTextMode &&
+    isHeavyResourceRequest(url, headers, resourceType)
+  ) {
+    return {
+      allowed: false,
+      category: 'heavy_resource',
+      reason: `Blocked heavy resource in text mode: "${host}".`,
+    };
+  }
+
+  return { allowed: true, url: ssrf.url, resolvedIps: ssrf.resolvedIps };
 }
 
 /**
@@ -110,18 +342,39 @@ function parseConnectAuthority(authority) {
 }
 
 /**
- * Lightweight ephemeral loopback HTTP/CONNECT forward proxy for Chromium egress IP pinning.
+ * Lightweight ephemeral loopback HTTP/CONNECT forward proxy for Chromium egress IP pinning
+ * and opt-in network-layer ad/tracker & heavy-resource filtering.
  * Binds strictly to `127.0.0.1` and dials the validated IP directly.
  *
  * @param {{
  *   lookupFn?: import('./policy-engine.js').DnsLookupFn,
- *   getPolicy?: () => { blockedDomains?: string[], allowedDomains?: string[] } | null | undefined,
+ *   getPolicy?: () => EgressRequestPolicy | null | undefined,
  *   connectTimeoutMs?: number,
+ *   adBlockListPath?: string | null,
+ *   blocklist?: Set<string>,
+ *   isTextMode?: () => boolean,
  * }} [options]
- * @returns {Promise<{ url: string, port: number, close: () => Promise<void> }>}
+ * @returns {Promise<{ url: string, port: number, getStats: () => EgressBlockedStats, resetStats: () => void, close: () => Promise<void> }>}
  */
 export async function startEgressProxy(options = {}) {
   const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
+  const blocklist = options.blocklist ?? loadAdTrackerBlocklist(options.adBlockListPath);
+  /** @type {EgressBlockedStats} */
+  const stats = {
+    totalBlocked: 0,
+    ssrfBlocked: 0,
+    domainBlocked: 0,
+    adTrackerBlocked: 0,
+    heavyResourceBlocked: 0,
+  };
+  /** @param {'ssrf' | 'domain' | 'ad_tracker' | 'heavy_resource'} category */
+  const recordBlocked = (category) => {
+    stats.totalBlocked += 1;
+    if (category === 'ssrf') stats.ssrfBlocked += 1;
+    else if (category === 'domain') stats.domainBlocked += 1;
+    else if (category === 'ad_tracker') stats.adTrackerBlocked += 1;
+    else if (category === 'heavy_resource') stats.heavyResourceBlocked += 1;
+  };
   /** @type {Set<import('node:net').Socket>} */
   const sockets = new Set();
 
@@ -142,15 +395,25 @@ export async function startEgressProxy(options = {}) {
       return;
     }
     const targetPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
-    let pinned;
-    try {
-      pinned = await resolvePinnedTarget(parsed.hostname, {
-        lookupFn: options.lookupFn,
-        policy: options.getPolicy?.() ?? undefined,
-      });
-    } catch (err) {
+    const verdict = await evaluateEgressRequestPolicy({
+      url: reqUrl,
+      headers: req.headers,
+      policy: options.getPolicy?.() ?? undefined,
+      blocklist,
+      textMode: Boolean(options.isTextMode?.()),
+      lookupFn: options.lookupFn,
+    });
+    if (!verdict.allowed) {
+      recordBlocked(verdict.category);
       res.writeHead(403, { 'content-type': 'text/plain' });
-      res.end(err instanceof Error ? err.message : 'Forbidden');
+      res.end(verdict.reason);
+      return;
+    }
+    const pinned = verdict.resolvedIps[0];
+    if (!pinned) {
+      recordBlocked('ssrf');
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('Blocked SSRF: no resolved public IP.');
       return;
     }
 
@@ -213,15 +476,26 @@ export async function startEgressProxy(options = {}) {
       return;
     }
 
-    let pinned;
-    try {
-      pinned = await resolvePinnedTarget(authority.host, {
-        lookupFn: options.lookupFn,
-        policy: options.getPolicy?.() ?? undefined,
-      });
-    } catch (err) {
-      const msg = (err instanceof Error ? err.message : 'Forbidden').replace(/[\r\n]/g, ' ');
+    const formattedHost = net.isIPv6(authority.host) ? `[${authority.host}]` : authority.host;
+    const verdict = await evaluateEgressRequestPolicy({
+      url: `https://${formattedHost}:${authority.port}/`,
+      headers: req.headers,
+      policy: options.getPolicy?.() ?? undefined,
+      blocklist,
+      textMode: Boolean(options.isTextMode?.()),
+      lookupFn: options.lookupFn,
+    });
+    if (!verdict.allowed) {
+      recordBlocked(verdict.category);
+      const msg = verdict.reason.replace(/[\r\n]/g, ' ');
       netClient.write(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n${msg}`);
+      netClient.destroy();
+      return;
+    }
+    const pinned = verdict.resolvedIps[0];
+    if (!pinned) {
+      recordBlocked('ssrf');
+      netClient.write('HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nBlocked SSRF: no resolved public IP.');
       netClient.destroy();
       return;
     }
@@ -284,6 +558,16 @@ export async function startEgressProxy(options = {}) {
   return {
     url,
     port,
+    getStats() {
+      return { ...stats };
+    },
+    resetStats() {
+      stats.totalBlocked = 0;
+      stats.ssrfBlocked = 0;
+      stats.domainBlocked = 0;
+      stats.adTrackerBlocked = 0;
+      stats.heavyResourceBlocked = 0;
+    },
     async close() {
       if (closed) return;
       closed = true;

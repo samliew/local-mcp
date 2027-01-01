@@ -362,8 +362,11 @@
     $('set-autorestart').checked = Boolean(s.autoRestartPlaywright);
     $('set-session-rec').checked = Boolean(s.sessionRecovery);
     $('set-shot-opt').checked = Boolean(s.screenshotOptimize);
+    if ($('set-block-ads')) $('set-block-ads').checked = Boolean(s.blockAdsAndTrackers);
+    if ($('set-block-heavy')) $('set-block-heavy').checked = Boolean(s.blockHeavyResourcesInTextMode);
     setVal('set-blocked', (s.blockedDomains || []).join(', '));
     setVal('set-allowed', (s.allowedDomains || []).join(', '));
+    setVal('set-adblock-bypass', (s.adBlockBypassDomains || []).join(', '));
     setVal('set-shot-fmt', s.screenshotFormat || 'jpeg');
     setVal('set-shot-width', String(s.screenshotMaxWidth || 1280));
     setVal('set-shot-qual', String(s.screenshotQuality || 80));
@@ -420,6 +423,9 @@
       screenshotQuality: Number($('set-shot-qual').value || 80),
       blockedDomains: splitCsv($('set-blocked').value),
       allowedDomains: splitCsv($('set-allowed').value),
+      blockAdsAndTrackers: Boolean($('set-block-ads')?.checked),
+      blockHeavyResourcesInTextMode: Boolean($('set-block-heavy')?.checked),
+      adBlockBypassDomains: splitCsv($('set-adblock-bypass')?.value),
       approvalTools: splitCsv($('set-approval-tools').value),
       playwrightIgnoreRoots: $('set-pw-ignore-roots').checked,
       playwrightBlockServiceWorkers: $('set-pw-block-sw').checked,

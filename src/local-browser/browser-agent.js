@@ -976,6 +976,7 @@ export class BrowserTaskAgent {
    *   telemetry: import('../shared/telemetry.js').TelemetryTracker | null,
    *   recipeStore?: import('./recipe-store.js').RecipeStore | null,
    *   dnsLookupFn?: import('./policy-engine.js').DnsLookupFn,
+   *   getBlockedRequestStats?: () => import('./egress-proxy.js').EgressBlockedStats,
    *   isPaused: () => boolean,
    * }} options
    */
@@ -993,6 +994,15 @@ export class BrowserTaskAgent {
     this._telemetry = options.telemetry;
     this._recipeStore = options.recipeStore ?? null;
     this._dnsLookupFn = options.dnsLookupFn;
+    this._getBlockedRequestStats =
+      options.getBlockedRequestStats ??
+      (() => ({
+        totalBlocked: 0,
+        ssrfBlocked: 0,
+        domainBlocked: 0,
+        adTrackerBlocked: 0,
+        heavyResourceBlocked: 0,
+      }));
     this._isPaused = options.isPaused;
     this._nextRpcId = 9000;
     /** @type {{ expiresAt: number, tools: import('../shared/llm-providers.js').LlmToolSpec[] } | null} */
@@ -2406,6 +2416,7 @@ export class BrowserTaskAgent {
       (!includeNetwork || !networkRes?.ok);
     const status = allFailed ? 'error' : 'completed';
 
+    const blockedRequests = this._getBlockedRequestStats();
     const report = redactSecretsInValue(
       {
         status,
@@ -2413,6 +2424,7 @@ export class BrowserTaskAgent {
         ...(snapRes ? { snapshot: compactAriaSnapshot(snapRes.text, 12_000) } : {}),
         ...(consoleRes ? { console: consoleRes.text.slice(0, 6000) } : {}),
         ...(networkRes ? { network: networkRes.text.slice(0, 6000) } : {}),
+        blockedRequests,
       },
       {},
       ctx.activeToken
@@ -2430,6 +2442,7 @@ export class BrowserTaskAgent {
         status,
         url: url ?? undefined,
         hasScreenshot: Boolean(imgBlock),
+        blockedRequests,
       },
     };
   }

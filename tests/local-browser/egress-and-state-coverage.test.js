@@ -6,7 +6,16 @@ import path from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { createTempDir } from '../helpers/test-utils.js';
-import { startEgressProxy } from '../../src/local-browser/egress-proxy.js';
+import {
+  BUILTIN_AD_TRACKER_DOMAINS,
+  evaluateEgressRequestPolicy,
+  isDomainInSet,
+  isHeavyResourceRequest,
+  loadAdTrackerBlocklist,
+  parseEasyListDomains,
+  startEgressProxy,
+} from '../../src/local-browser/egress-proxy.js';
+import { shouldStartEgressProxy } from '../../src/local-browser/playwright-manager.js';
 import {
   BROWSER_STATE_RECIPE_TOOL_DEFS,
   BROWSER_STATE_RECIPE_TOOL_NAMES,
@@ -71,6 +80,9 @@ describe('local-browser egress-proxy coverage', () => {
         if (hostname === 'allowed.example.com') {
           return [{ address: '203.0.113.10', family: 4 }];
         }
+        if (hostname === 'blocked.example.com' || hostname === 'other.example.com') {
+          return [{ address: '93.184.216.34', family: 4 }];
+        }
         return [{ address: '127.0.0.1', family: 4 }];
       },
     });
@@ -96,7 +108,7 @@ describe('local-browser egress-proxy coverage', () => {
     for (const internalHost of ['localhost', 'sub.localhost', 'printer.local', 'db.internal', 'box.ts.net']) {
       const res = await proxyHttpGet(proxy.port, `http://${internalHost}:8080/`);
       assert.equal(res.statusCode, 403, `Expected 403 for ${internalHost}`);
-      assert.match(res.body, /Blocked SSRF\/internal/i);
+      assert.match(res.body, /Blocked (?:SSRF\/)?internal/i);
     }
 
     // Blocked domain rule
@@ -113,7 +125,7 @@ describe('local-browser egress-proxy coverage', () => {
     policy = null;
     const privIp = await proxyHttpGet(proxy.port, 'http://127.0.0.1:8080/');
     assert.equal(privIp.statusCode, 403);
-    assert.match(privIp.body, /private IP/i);
+    assert.match(privIp.body, /private(?:\/internal)? IP/i);
 
     const privIp10 = await proxyHttpGet(proxy.port, 'http://10.0.0.5/');
     assert.equal(privIp10.statusCode, 403);
@@ -132,6 +144,160 @@ describe('local-browser egress-proxy coverage', () => {
     policy = { allowedDomains: ['allowed.example.com'] };
     const pubHost = await proxyHttpGet(proxy.port, 'http://allowed.example.com/test?q=1');
     assert.ok(pubHost.statusCode === 403 || pubHost.statusCode === 502);
+  });
+
+  it('filters ad/tracker domains, supports EasyList files, bypasses listed domains without bypassing SSRF, and blocks heavy resources in text mode', async (t) => {
+    const tmpDir = await createTempDir('lmcp-adblock-', t);
+    const listFile = path.join(tmpDir, 'adblock-domains.txt');
+    await writeFile(
+      listFile,
+      [
+        '! Comment line',
+        '[Adblock Plus 2.0]',
+        '@@||allowed-exception.example^',
+        'example.com##.banner',
+        '||custom-tracker.example^$third-party',
+        'metrics.vendor.example',
+      ].join('\n'),
+      'utf8'
+    );
+
+    assert.deepEqual(parseEasyListDomains('||ads.example^$third-party\n! skip\n@@||ok.example^\ntracker.example'), [
+      'ads.example',
+      'tracker.example',
+    ]);
+    const blocklist = loadAdTrackerBlocklist(listFile);
+    assert.equal(blocklist.has(BUILTIN_AD_TRACKER_DOMAINS[0]), true);
+    assert.equal(isDomainInSet('sub.doubleclick.net', blocklist), true);
+    assert.equal(isDomainInSet('sub.custom-tracker.example', blocklist), true);
+    assert.equal(isDomainInSet('metrics.vendor.example', blocklist), true);
+    assert.equal(isDomainInSet('docs.example.org', blocklist), false);
+
+    const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+    const privateLookup = async () => [{ address: '127.0.0.1', family: 4 }];
+
+    // SSRF runs first and CANNOT be bypassed by adBlockBypassDomains
+    const ssrfLiteral = await evaluateEgressRequestPolicy({
+      url: 'http://127.0.0.1:8080/secret',
+      policy: { blockAdsAndTrackers: true, adBlockBypassDomains: ['127.0.0.1', 'localhost', '*.example.com'] },
+      blocklist,
+      lookupFn: publicLookup,
+    });
+    assert.equal(ssrfLiteral.allowed, false);
+    assert.equal(ssrfLiteral.category, 'ssrf');
+
+    const ssrfDns = await evaluateEgressRequestPolicy({
+      url: 'https://doubleclick.net/pixel',
+      policy: { blockAdsAndTrackers: true, adBlockBypassDomains: ['doubleclick.net'] },
+      blocklist,
+      lookupFn: privateLookup,
+    });
+    assert.equal(ssrfDns.allowed, false);
+    assert.equal(ssrfDns.category, 'ssrf');
+
+    // Ad/tracker blocked when enabled and not bypassed
+    const adBlocked = await evaluateEgressRequestPolicy({
+      url: 'https://stats.doubleclick.net/track.js',
+      policy: { blockAdsAndTrackers: true },
+      blocklist,
+      lookupFn: publicLookup,
+    });
+    assert.equal(adBlocked.allowed, false);
+    assert.equal(adBlocked.category, 'ad_tracker');
+
+    // Bypassed by target domain or initiator Referer host
+    const adBypassTarget = await evaluateEgressRequestPolicy({
+      url: 'https://stats.doubleclick.net/track.js',
+      policy: { blockAdsAndTrackers: true, adBlockBypassDomains: ['doubleclick.net'] },
+      blocklist,
+      lookupFn: publicLookup,
+    });
+    assert.equal(adBypassTarget.allowed, true);
+
+    const adBypassReferer = await evaluateEgressRequestPolicy({
+      url: 'https://stats.doubleclick.net/track.js',
+      headers: { referer: 'https://news.publisher.example/article' },
+      policy: { blockAdsAndTrackers: true, adBlockBypassDomains: ['*.publisher.example'] },
+      blocklist,
+      lookupFn: publicLookup,
+    });
+    assert.equal(adBypassReferer.allowed, true);
+
+    // Heavy resources blocked in text mode only
+    assert.equal(isHeavyResourceRequest('https://cdn.example.org/hero.webp'), true);
+    assert.equal(isHeavyResourceRequest('https://cdn.example.org/asset', { 'sec-fetch-dest': 'font' }), true);
+    assert.equal(isHeavyResourceRequest('https://cdn.example.org/app.js'), false);
+
+    const heavyBlocked = await evaluateEgressRequestPolicy({
+      url: 'https://cdn.example.org/hero.png',
+      policy: { blockHeavyResourcesInTextMode: true },
+      textMode: true,
+      blocklist,
+      lookupFn: publicLookup,
+    });
+    assert.equal(heavyBlocked.allowed, false);
+    assert.equal(heavyBlocked.category, 'heavy_resource');
+
+    const heavyAllowedNormal = await evaluateEgressRequestPolicy({
+      url: 'https://cdn.example.org/hero.png',
+      policy: { blockHeavyResourcesInTextMode: true },
+      textMode: false,
+      blocklist,
+      lookupFn: publicLookup,
+    });
+    assert.equal(heavyAllowedNormal.allowed, true);
+
+    // End-to-end proxy fails fast without issuing DNS lookup / outbound request? Wait: SSRF DNS runs first,
+    // verify zero outbound sockets & blocked-request stats incremented accurately.
+    const proxy = await startEgressProxy({
+      getPolicy: () => ({ blockAdsAndTrackers: true, blockHeavyResourcesInTextMode: true }),
+      blocklist,
+      isTextMode: () => true,
+      lookupFn: publicLookup,
+    });
+    t.after(() => proxy.close());
+
+    const rAd = await proxyHttpGet(proxy.port, 'http://ads.doubleclick.net/banner.js');
+    assert.equal(rAd.statusCode, 403);
+    const rImg = await proxyHttpGet(proxy.port, 'http://cdn.example.org/photo.jpg');
+    assert.equal(rImg.statusCode, 403);
+    const rSsrf = await proxyHttpGet(proxy.port, 'http://127.0.0.1:9999/');
+    assert.equal(rSsrf.statusCode, 403);
+    assert.deepEqual(proxy.getStats(), {
+      totalBlocked: 3,
+      ssrfBlocked: 1,
+      domainBlocked: 0,
+      adTrackerBlocked: 1,
+      heavyResourceBlocked: 1,
+    });
+    proxy.resetStats();
+    assert.equal(proxy.getStats().totalBlocked, 0);
+
+    // Bridge-attached extension profiles stay untouched unless explicitly opted in
+    assert.equal(
+      shouldStartEgressProxy('extension', { blockInternalUrls: true }, { blockAdsAndTrackers: true }),
+      false
+    );
+    assert.equal(
+      shouldStartEgressProxy(
+        'extension',
+        { blockInternalUrls: true, adBlockOnExtension: true },
+        { blockAdsAndTrackers: true }
+      ),
+      true
+    );
+    assert.equal(shouldStartEgressProxy('cdp', { blockInternalUrls: true }, { blockAdsAndTrackers: true }), false);
+    assert.equal(shouldStartEgressProxy('isolated', { blockInternalUrls: false }, { blockAdsAndTrackers: true }), true);
+    assert.equal(
+      shouldStartEgressProxy('isolated', { blockInternalUrls: false }, { blockAdsAndTrackers: false }),
+      false
+    );
+
+    // Dashboard renders Phase 1.3 ad-block controls
+    const dashHtml = renderBrowserDashboardView([], { settings: {} });
+    assert.match(dashHtml, /id="set-block-ads"/);
+    assert.match(dashHtml, /id="set-block-heavy"/);
+    assert.match(dashHtml, /id="set-adblock-bypass"/);
   });
 
   it('handles CONNECT malformed authorities, SSRF blocks, IPv6 brackets, and upstream errors', async (t) => {

@@ -498,6 +498,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} blockInternalUrls
  * @property {string[]} blockedDomains
  * @property {string[]} allowedDomains
+ * @property {boolean} blockAdsAndTrackers
+ * @property {boolean} blockHeavyResourcesInTextMode
+ * @property {string[]} adBlockBypassDomains
  * @property {boolean} approvalEnabled
  * @property {string[]} approvalTools
  * @property {number} approvalTimeoutMs
@@ -910,6 +913,9 @@ export const DEFAULT_USER_SETTINGS = {
   blockInternalUrls: true,
   blockedDomains: [],
   allowedDomains: [],
+  blockAdsAndTrackers: false,
+  blockHeavyResourcesInTextMode: false,
+  adBlockBypassDomains: [],
   approvalEnabled: false,
   approvalTools: ['browser_evaluate', 'browser_run_code', 'browser_file_upload', 'browser_fill_form'],
   approvalTimeoutMs: 60_000,
@@ -2486,6 +2492,7 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
     },
     blockedDomains: [...base.blockedDomains],
     allowedDomains: [...base.allowedDomains],
+    adBlockBypassDomains: [...base.adBlockBypassDomains],
     approvalTools: [...base.approvalTools],
     agentDisabledProviders: [...base.agentDisabledProviders],
     agentLocalModels: { ...base.agentLocalModels },
@@ -2813,6 +2820,13 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (patch.allowedDomains !== undefined) {
     next.allowedDomains = normalizeStringList(patch.allowedDomains, next.allowedDomains);
+  }
+  if (typeof patch.blockAdsAndTrackers === 'boolean') next.blockAdsAndTrackers = patch.blockAdsAndTrackers;
+  if (typeof patch.blockHeavyResourcesInTextMode === 'boolean') {
+    next.blockHeavyResourcesInTextMode = patch.blockHeavyResourcesInTextMode;
+  }
+  if (patch.adBlockBypassDomains !== undefined) {
+    next.adBlockBypassDomains = normalizeStringList(patch.adBlockBypassDomains, next.adBlockBypassDomains);
   }
   if (typeof patch.approvalEnabled === 'boolean') next.approvalEnabled = patch.approvalEnabled;
   if (patch.approvalTools !== undefined) {

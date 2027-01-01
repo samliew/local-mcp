@@ -15,6 +15,9 @@ export { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 };
  * @property {boolean} approvalEnabled
  * @property {string[]} approvalTools
  * @property {string[]} [disabledTools]
+ * @property {boolean} [blockAdsAndTrackers]
+ * @property {boolean} [blockHeavyResourcesInTextMode]
+ * @property {string[]} [adBlockBypassDomains]
  */
 
 /**

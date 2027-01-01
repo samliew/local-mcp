@@ -281,6 +281,20 @@ export function renderDashboardHtml(navItems, opts = {}) {
                       <button type="button" id="btn-copy-browser-openapi" class="btn btn-icon" data-copy-text="" title="Copy OpenAPI Schema URL" aria-label="Copy OpenAPI Schema URL">${COPY_ICON_SVG}</button>
                     </div>
                   </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-block-ads">
+                      <span class="toggle-title">Block Ads &amp; Trackers</span>
+                      <span class="switch"><input id="set-block-ads" type="checkbox" role="switch" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Filters common ad/analytics hosts in managed browser contexts (Bridge-attached tabs untouched).</div>
+                  </div>
+                  <div class="toggle-field">
+                    <label class="toggle-row" for="set-block-heavy">
+                      <span class="toggle-title">Block Heavy Resources in Text Mode</span>
+                      <span class="switch"><input id="set-block-heavy" type="checkbox" role="switch" /><span class="slider"></span></span>
+                    </label>
+                    <div class="field-desc">Drops images, media, and fonts during text-only extraction runs.</div>
+                  </div>
                 </div>
               </div>
               <div class="field">
@@ -288,6 +302,8 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <input id="set-blocked" type="text" placeholder="*.bank.com, 1password.com" />
                 <label for="set-allowed" class="mt-6">Allowed Domains Allowlist (blank = allow all non-blocked)</label>
                 <input id="set-allowed" type="text" placeholder="example.com, *.github.com" />
+                <label for="set-adblock-bypass" class="mt-6">Ad-Block Bypass Domains (comma-separated; never bypasses SSRF)</label>
+                <input id="set-adblock-bypass" type="text" placeholder="news.example.com, *.publisher.org" />
                 <label for="set-approval-tools" class="mt-6">High-Risk Tools Requiring Approval (comma-separated)</label>
                 <input id="set-approval-tools" type="text" placeholder="browser_evaluate, browser_file_upload" />
               </div>
