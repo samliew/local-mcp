@@ -12,6 +12,7 @@ Expose private local capabilities — **browser**, **files**, **terminal**, **de
 
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Tools](#tools)
 - [Configuring LLMs for Task Agents](#configuring-llms-for-task-agents)
@@ -26,6 +27,34 @@ Expose private local capabilities — **browser**, **files**, **terminal**, **de
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
 - [License](#license)
+
+## Screenshots
+
+`local-mcp` ships with a live loopback dashboard (`http://127.0.0.1:8933`) so you can inspect active services, toggle Read-Only Mode or the kill-switch, test tools interactively, and browse the full control API before connecting an AI client.
+
+### Unified Overview & Security Controls
+
+Monitor every service at a glance, toggle **Global Read-Only** or **Pause Access**, switch between local-only and **Tailscale Funnel** / **Cloudflare Tunnel**, and jump anywhere with the **Command Palette** (`Ctrl+K`).
+
+![Local MCP unified dashboard overview showing Security Posture, Access Gateway, Tailscale Funnel controls, and active services](docs/screenshots/dashboard-overview.png)
+
+### Service Controls & Live Telemetry
+
+Each service gets its own view (shown: **Local Folder**) with per-service Read-Only and Secret Guard status, lifecycle actions, Task Agent extras, and live request and latency telemetry.
+
+![Local Folder service dashboard showing Read-Only posture, Secret Guard status, Extra Tools, and live telemetry](docs/screenshots/dashboard-folder.png)
+
+### Interactive Tool Playground
+
+Test any enabled MCP tool directly from `/hub?tab=playground` using auto-generated parameter forms and inspect the raw JSON response before wiring up an external client.
+
+![Developer Hub Tool Playground executing the read_file tool with live JSON output](docs/screenshots/dashboard-playground.png)
+
+### Built-in Dashboard API Reference
+
+Browse, filter, and export all loopback control and telemetry endpoints from `/hub?tab=api`.
+
+![Developer Hub API Reference listing categorized loopback control and telemetry endpoints](docs/screenshots/dashboard-api.png)
 
 ## Features
 
