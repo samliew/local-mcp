@@ -856,5 +856,16 @@ describe('BrowserTaskAgent (batch & recipes)', () => {
     assert.equal(sc.format, 'markdown');
     assert.equal(typeof sc.truncated, 'boolean');
     assert.equal(typeof sc.totalChars, 'number');
+
+    // engine: 'cdp-headless' fails closed with remediation_hint when headlessCdpEndpoint is unset
+    const noHeadless = await agent.runExtract({
+      args: { engine: 'cdp-headless' },
+      clientIp: '127.0.0.1',
+      activeToken: 'TOK',
+      upstreamCall: async () => ({ jsonrpc: '2.0', id: 1, result: {} }),
+    });
+    assert.equal(noHeadless.isError, true);
+    assert.match(noHeadless.content[0].text, /Hint:/);
+    assert.equal(noHeadless.structuredContent?.code, 'HEADLESS_CDP_NOT_CONFIGURED');
   });
 });

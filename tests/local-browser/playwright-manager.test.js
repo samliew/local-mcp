@@ -12,6 +12,7 @@ import {
   preflightCdpEndpoint,
   quoteWindowsCmdArg,
   validateCdpEndpointAsync,
+  validateHeadlessCdpEndpoint,
 } from '../../src/local-browser/playwright-manager.js';
 import { createTempDir, getFreePort, waitFor } from '../helpers/test-utils.js';
 
@@ -293,5 +294,16 @@ server.listen(port, '127.0.0.1');
         }),
       /HTTP 500/
     );
+  });
+
+  it('validates opt-in headlessCdpEndpoint strictly as loopback-only or safe Unix socket', () => {
+    assert.equal(validateHeadlessCdpEndpoint('ws://127.0.0.1:9222'), 'ws://127.0.0.1:9222');
+    assert.equal(validateHeadlessCdpEndpoint('http://[::1]:9222/json'), 'http://[::1]:9222/json');
+    assert.equal(validateHeadlessCdpEndpoint('ws://localhost:9222'), 'ws://localhost:9222');
+    assert.equal(validateHeadlessCdpEndpoint('unix:///tmp/cdp.sock'), 'unix:///tmp/cdp.sock');
+    assert.throws(() => validateHeadlessCdpEndpoint('ws://evil.example.com:9222'), /blocked|loopback/i);
+    assert.throws(() => validateHeadlessCdpEndpoint('http://192.168.1.50:9222'), /blocked|loopback/i);
+    assert.throws(() => validateHeadlessCdpEndpoint('unix:///tmp/../etc/passwd'), /Unix socket/i);
+    assert.throws(() => validateHeadlessCdpEndpoint('ws://user:pass@127.0.0.1:9222'), /credentials/i);
   });
 });

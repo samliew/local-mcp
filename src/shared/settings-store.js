@@ -501,6 +501,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string | null} storageStateName
  * @property {string | null} cdpEndpoint
  * @property {boolean} allowRemoteCdp
+ * @property {string | null} [headlessCdpEndpoint]
  * @property {boolean} headless
  * @property {boolean} sharedBrowserContext
  * @property {boolean} readOnlyMode
@@ -924,6 +925,7 @@ export const DEFAULT_USER_SETTINGS = {
   storageStateName: null,
   cdpEndpoint: null,
   allowRemoteCdp: false,
+  headlessCdpEndpoint: null,
   headless: false,
   sharedBrowserContext: true,
   readOnlyMode: false,
@@ -2823,6 +2825,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
   }
   if (typeof patch.allowRemoteCdp === 'boolean') {
     next.allowRemoteCdp = patch.allowRemoteCdp;
+  }
+  if (patch.headlessCdpEndpoint === null) {
+    next.headlessCdpEndpoint = null;
+  } else if (typeof patch.headlessCdpEndpoint === 'string') {
+    const trimmed = patch.headlessCdpEndpoint.trim();
+    next.headlessCdpEndpoint = trimmed || null;
   }
   if (typeof patch.browserProfileName === 'string') {
     const pn = patch.browserProfileName.trim().toLowerCase();

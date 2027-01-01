@@ -193,6 +193,7 @@ const SYNTHETIC_COMBO_TOOLS = new Set([
  * @property {(recipe: import('./recipe-store.js').SemanticRecipe, params: Record<string, unknown>) => Promise<unknown>} [onRunRecipe]
  * @property {(recipe: import('./recipe-store.js').SemanticRecipe, error: Error, params: Record<string, unknown>) => Promise<Record<string, unknown>>} [onSelfHealRecipe]
  * @property {BrowserSessionRegistry | null} [sessionRegistry]
+ * @property {() => string | null} [getHeadlessCdpEndpoint]
  */
 
 /** @type {import('./policy-engine.js').ToolPolicyConfig} */
@@ -658,6 +659,7 @@ export class AuthProxyServer {
     this._snapshotBaselineCache = new SnapshotBaselineCache();
     /** @type {BrowserSessionRegistry} */
     this._sessionRegistry = options.sessionRegistry ?? new BrowserSessionRegistry();
+    this._getHeadlessCdpEndpoint = options.getHeadlessCdpEndpoint ?? (() => null);
     this._sessionRegistry.onEvict((sessionId) => this._cleanupSessionState(sessionId));
     /** @type {Map<string, Promise<string | null>>} */
     this._sessionRecoveryInFlight = new Map();
@@ -3813,11 +3815,21 @@ export class AuthProxyServer {
     }
 
     if (toolName === 'browser_session_new') {
+      const engine = toolArgs.engine === 'cdp-headless' ? 'cdp-headless' : 'default';
+      if (engine === 'cdp-headless' && !this._getHeadlessCdpEndpoint()) {
+        const hint = 'Configure a loopback-only headlessCdpEndpoint (e.g. ws://127.0.0.1:9222) in browser settings.';
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `External headless CDP tier is not configured. Hint: ${hint}` }],
+          structuredContent: { code: 'HEADLESS_CDP_NOT_CONFIGURED', remediation_hint: hint },
+        };
+      }
       try {
         const session = this._sessionRegistry.createSession({
           sessionId: typeof toolArgs.session_id === 'string' ? toolArgs.session_id : undefined,
           isolated: toolArgs.isolated !== false,
           attached: toolArgs.attached === true,
+          engine,
         });
         return {
           isError: false,

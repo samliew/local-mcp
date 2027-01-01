@@ -47,6 +47,29 @@ const DISCOVERY_RPC_METHODS = new Set([
   'prompts/list',
 ]);
 
+const BROWSER_READ_ONLY_SAFE_TOOLS = new Set([
+  'browser_snapshot',
+  'browser_take_screenshot',
+  'browser_console_messages',
+  'browser_network_requests',
+  'browser_network_request',
+  'browser_inspect_page',
+  'browser_extract',
+  'browser_read_article',
+  'browser_find',
+  'browser_pdf_save',
+  'browser_screenshot_diff',
+  'browser_profile_list',
+  'browser_state_list',
+  'browser_state_export',
+  'browser_recipe_list',
+  'browser_session_list',
+  'browser_open_monitor',
+  'browser_app_get_state',
+  'browser_app_get_screenshot',
+  'browser_tab_list',
+]);
+
 const CORE_MINIMAL_TOOLS = new Set([
   'browser_navigate',
   'browser_snapshot',
@@ -955,7 +978,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
     if (profile === 'custom') {
       return Array.isArray(allowList) && (allowList.includes(exposedName) || allowList.includes(originalName));
     }
-    if (profile === 'all') {
+    if (profile === 'all' || profile === 'full' || profile === 'auto') {
       if (Array.isArray(allowList) && allowList.length > 0) {
         return allowList.includes(exposedName) || allowList.includes(originalName);
       }
@@ -968,8 +991,38 @@ export class UnifiedMcpGateway extends McpServiceBase {
           : undefined;
       return Boolean(annotations?.readOnlyHint);
     }
-    if (profile === 'code') {
+    if (profile === 'browser-readonly') {
+      if (pluginId !== 'browser') return false;
+      const annotations =
+        tool && typeof tool === 'object'
+          ? /** @type {{ readOnlyHint?: boolean } | undefined} */ (tool.annotations)
+          : undefined;
+      if (annotations && typeof annotations.readOnlyHint === 'boolean') {
+        return annotations.readOnlyHint;
+      }
+      return BROWSER_READ_ONLY_SAFE_TOOLS.has(originalName);
+    }
+    if (profile === 'automation') {
+      return (
+        pluginId === 'automation' ||
+        originalName.startsWith('automation_') ||
+        originalName.startsWith('workflow_') ||
+        originalName.startsWith('macro_') ||
+        originalName.startsWith('browser_recipe_') ||
+        originalName === 'browser_batch_steps'
+      );
+    }
+    if (profile === 'code' || profile === 'minimal_coding') {
       return pluginId === 'folder' || pluginId === 'terminal';
+    }
+    if (profile === 'codex_compat') {
+      return (
+        pluginId === 'folder' ||
+        pluginId === 'terminal' ||
+        pluginId === 'browser' ||
+        CORE_MINIMAL_TOOLS.has(originalName) ||
+        CORE_MINIMAL_TOOLS.has(exposedName)
+      );
     }
     if (profile === 'web') {
       return pluginId === 'browser' || pluginId === 'download' || originalName === 'fetch_web_page';
@@ -1120,7 +1173,7 @@ export class UnifiedMcpGateway extends McpServiceBase {
    */
   _isUnrestrictedOperatorCaller(authContext) {
     if (!authContext.isLocalhost) return false;
-    if (authContext.toolProfile === 'readonly') return false;
+    if (authContext.toolProfile === 'readonly' || authContext.toolProfile === 'browser-readonly') return false;
     if (Array.isArray(authContext.allowedServices)) return false;
     if (Array.isArray(authContext.allowedTools)) return false;
     const scopes = Array.isArray(authContext.scopes) ? authContext.scopes : [];
@@ -1174,9 +1227,14 @@ export class UnifiedMcpGateway extends McpServiceBase {
     }
     const toolDef = CONTROL_CENTER_PANEL_TOOLS.find((t) => t.name === toolName);
     if (!this._isToolAllowedByProfile(toolName, toolName, 'gateway', authContext, toolDef)) {
+      const profile = authContext.toolProfile || 'all';
+      const hint = `Update the key's toolProfile (currently "${profile}") or allowedTools in the dashboard to permit "${toolName}".`;
       return {
         isError: true,
-        content: [{ type: 'text', text: `Tool "${toolName}" is not permitted by caller profile or allowlist.` }],
+        content: [
+          { type: 'text', text: `Tool "${toolName}" is not permitted by caller profile "${profile}". Hint: ${hint}` },
+        ],
+        structuredContent: { code: 'TOOL_PROFILE_DENIED', remediation_hint: hint },
       };
     }
     try {
@@ -1252,9 +1310,14 @@ export class UnifiedMcpGateway extends McpServiceBase {
     }
     const opToolDef = LOCALHOST_OPERATOR_TOOLS.find((t) => t.name === toolName);
     if (!this._isToolAllowedByProfile(toolName, toolName, 'gateway', authContext, opToolDef)) {
+      const profile = authContext.toolProfile || 'all';
+      const hint = `Update the key's toolProfile (currently "${profile}") or allowedTools in the dashboard to permit "${toolName}".`;
       return {
         isError: true,
-        content: [{ type: 'text', text: `Tool "${toolName}" is not permitted by caller profile or allowlist.` }],
+        content: [
+          { type: 'text', text: `Tool "${toolName}" is not permitted by caller profile "${profile}". Hint: ${hint}` },
+        ],
+        structuredContent: { code: 'TOOL_PROFILE_DENIED', remediation_hint: hint },
       };
     }
     if (toolName !== 'lmcp_operator_status' && !this._isUnrestrictedOperatorCaller(authContext)) {
@@ -1615,11 +1678,14 @@ export class UnifiedMcpGateway extends McpServiceBase {
           },
           redactTokens
         );
+        const profile = authContext.toolProfile || 'all';
+        const hint = `Update the key's toolProfile (currently "${profile}") or allowedTools in the dashboard to permit "${toolName}".`;
         return {
           jsonrpc: '2.0',
           id,
           result: {
-            content: [{ type: 'text', text: `Unknown or unauthorized tool: ${toolName}` }],
+            content: [{ type: 'text', text: `Unknown or unauthorized tool: ${toolName}. Hint: ${hint}` }],
+            structuredContent: { code: 'TOOL_PROFILE_DENIED', remediation_hint: hint },
             isError: true,
           },
         };

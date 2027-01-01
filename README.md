@@ -308,6 +308,8 @@ Runtime data lives in `~/.local-mcp/` (override with `--data-dir`).
 | `cache/folder-index/` | Optional Local Folder Orama BM25 JSON snapshots and binary `.vec` embedding sidecars (`0600`). |
 | `automation/workflows/` | Local Automation YAML/JSON workflow definitions (`0600`; run history stored in SQLite `workflow_runs`). |
 
+> **Optional headless CDP sidecar (`headlessCdpEndpoint`):** Lightweight text-only scraping (`engine: "cdp-headless"`) can opt into a user-installed headless CDP browser binary bound strictly to loopback (`127.0.0.1`, `::1`, or a local Unix socket). External engines are installed and managed separately by the user, preserving `local-mcp`'s MIT licence.
+
 Precedence: CLI flags > `LOCAL_MCP_*` / `LBM_*` environment variables > `config.json` > defaults.
 
 ## Security Model

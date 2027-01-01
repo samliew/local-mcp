@@ -11,9 +11,14 @@ const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
  */
 
 /**
+ * @typedef {'default' | 'cdp-headless'} BrowserSessionEngine
+ */
+
+/**
  * @typedef {Object} BrowserSessionEntry
  * @property {string} sessionId
  * @property {BrowserSessionMode} mode
+ * @property {BrowserSessionEngine} engine
  * @property {boolean} isolated
  * @property {boolean} attached
  * @property {number} tabCount
@@ -26,6 +31,7 @@ const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
  * @typedef {Object} BrowserSessionSnapshot
  * @property {string} sessionId
  * @property {BrowserSessionMode} mode
+ * @property {BrowserSessionEngine} engine
  * @property {boolean} isolated
  * @property {boolean} attached
  * @property {number} tabCount
@@ -111,6 +117,7 @@ export class BrowserSessionRegistry {
     return {
       sessionId: entry.sessionId,
       mode: entry.mode,
+      engine: entry.engine,
       isolated: entry.isolated,
       attached: entry.attached,
       tabCount: entry.tabCount,
@@ -146,6 +153,7 @@ export class BrowserSessionRegistry {
       def = {
         sessionId: DEFAULT_SESSION_ID,
         mode: 'default',
+        engine: 'default',
         isolated: false,
         attached: false,
         tabCount: 1,
@@ -161,7 +169,7 @@ export class BrowserSessionRegistry {
   /**
    * Creates a new named or UUID browser session handle.
    *
-   * @param {{ sessionId?: string, isolated?: boolean, attached?: boolean }} [opts]
+   * @param {{ sessionId?: string, isolated?: boolean, attached?: boolean, engine?: BrowserSessionEngine }} [opts]
    * @returns {BrowserSessionSnapshot}
    */
   createSession(opts = {}) {
@@ -185,12 +193,14 @@ export class BrowserSessionRegistry {
     }
     const attached = opts.attached === true;
     const isolated = attached ? false : opts.isolated !== false;
+    const engine = opts.engine === 'cdp-headless' ? 'cdp-headless' : 'default';
     const nowMs = this._now();
     const iso = new Date(nowMs).toISOString();
     /** @type {BrowserSessionEntry} */
     const entry = {
       sessionId,
       mode: attached ? 'attached' : isolated ? 'isolated' : 'shared',
+      engine,
       isolated,
       attached,
       tabCount: 0,
@@ -378,6 +388,12 @@ export const BROWSER_SESSION_NEW_TOOL = {
       attached: {
         type: 'boolean',
         description: 'Attach to the user Bridge extension context instead of an isolated context (default: false).',
+      },
+      engine: {
+        type: 'string',
+        enum: ['default', 'cdp-headless'],
+        description:
+          'Optional browser engine tier: "default" (primary Chrome/Edge + Bridge) or "cdp-headless" (opt-in loopback external CDP sidecar).',
       },
     },
     additionalProperties: false,

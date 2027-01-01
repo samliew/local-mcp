@@ -41,6 +41,7 @@ export const PLAYWRIGHT_EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
  * @property {import('../shared/config.js').BrowserEngine} [browserEngine]
  * @property {string | null} [cdpEndpoint]
  * @property {boolean} [allowRemoteCdp]
+ * @property {string | null} [headlessCdpEndpoint]
  * @property {boolean} [skipCdpPreflight]
  * @property {typeof preflightCdpEndpoint} [cdpPreflightFn]
  * @property {boolean} [blockInternalUrls]
@@ -362,6 +363,32 @@ export function validateCdpEndpoint(rawUrl, options = {}) {
     );
   }
   return trimmed;
+}
+
+/**
+ * Strictly validates an opt-in external headless CDP endpoint as loopback-only
+ * (`127.0.0.1`, `localhost`, `::1`, `[::1]`, or a local Unix domain socket `unix://` / `ws+unix://`).
+ * Never permits remote hosts regardless of `allowRemoteCdp`.
+ *
+ * @param {unknown} rawUrl
+ * @returns {string}
+ */
+export function validateHeadlessCdpEndpoint(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error('headlessCdpEndpoint must be a non-empty loopback URL or Unix socket path.');
+  }
+  const trimmed = rawUrl.trim();
+  if (/^((?:ws\+)?unix):\/\//i.test(trimmed)) {
+    if (/[\s\x00-\x1f\x7f&|<>^%!"'`]/.test(trimmed)) {
+      throw new Error('Invalid headlessCdpEndpoint: must not contain whitespace or shell metacharacters.');
+    }
+    const sockPath = trimmed.replace(/^(?:ws\+)?unix:\/\//i, '');
+    if (!sockPath.startsWith('/') || sockPath.includes('..')) {
+      throw new Error('Invalid headlessCdpEndpoint Unix socket path.');
+    }
+    return trimmed;
+  }
+  return validateCdpEndpoint(trimmed, { allowRemoteCdp: false });
 }
 
 /**
@@ -901,6 +928,18 @@ export class PlaywrightManager extends EventEmitter {
     /** @type {Promise<void>} */
     this._lifecycleLock = Promise.resolve();
     this.sessionRegistry = new BrowserSessionRegistry();
+    this._headlessCdpEndpoint = options.headlessCdpEndpoint
+      ? validateHeadlessCdpEndpoint(options.headlessCdpEndpoint)
+      : null;
+  }
+
+  /**
+   * Returns the validated loopback-only opt-in headless CDP endpoint, or `null` when unset.
+   *
+   * @returns {string | null}
+   */
+  getHeadlessCdpEndpoint() {
+    return this._headlessCdpEndpoint;
   }
 
   /**

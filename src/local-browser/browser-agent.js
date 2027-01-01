@@ -668,6 +668,12 @@ export const BROWSER_EXTRACT_TOOL = {
         maximum: 3,
         description: 'Max recursion depth for Shadow DOM and same-origin iframe traversal (default: 3).',
       },
+      engine: {
+        type: 'string',
+        enum: ['default', 'cdp-headless'],
+        description:
+          'Optional browser engine tier: "default" (primary browser) or "cdp-headless" (opt-in loopback external CDP sidecar for lightweight text scraping).',
+      },
     },
     additionalProperties: false,
   },
@@ -1217,6 +1223,7 @@ export class BrowserTaskAgent {
    *   recipeStore?: import('./recipe-store.js').RecipeStore | null,
    *   dnsLookupFn?: import('./policy-engine.js').DnsLookupFn,
    *   getBlockedRequestStats?: () => import('./egress-proxy.js').EgressBlockedStats,
+   *   getHeadlessCdpEndpoint?: () => string | null,
    *   isPaused: () => boolean,
    * }} options
    */
@@ -1244,6 +1251,7 @@ export class BrowserTaskAgent {
         heavyResourceBlocked: 0,
       }));
     this._isPaused = options.isPaused;
+    this._getHeadlessCdpEndpoint = options.getHeadlessCdpEndpoint ?? (() => null);
     this._nextRpcId = 9000;
     /** @type {{ expiresAt: number, tools: import('../shared/llm-providers.js').LlmToolSpec[] } | null} */
     this._toolsCache = null;
@@ -2801,6 +2809,15 @@ export class BrowserTaskAgent {
     const includeTables = Boolean(args.includeTables);
     const includeMeta = args.includeMeta !== false;
     const format = args.format === 'reader' || args.format === 'markdown' ? args.format : 'json';
+    const engine = args.engine === 'cdp-headless' ? 'cdp-headless' : 'default';
+    if (engine === 'cdp-headless' && !this._getHeadlessCdpEndpoint()) {
+      const hint = 'Configure a loopback-only headlessCdpEndpoint (e.g. ws://127.0.0.1:9222) in browser settings.';
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `External headless CDP tier is not configured. Hint: ${hint}` }],
+        structuredContent: { code: 'HEADLESS_CDP_NOT_CONFIGURED', remediation_hint: hint },
+      };
+    }
     const maxDepth =
       typeof args.maxDepth === 'number' && Number.isFinite(args.maxDepth)
         ? Math.min(3, Math.max(0, Math.round(args.maxDepth)))

@@ -244,6 +244,16 @@ describe('local-browser state-recipe-tools and visual-diff wiring', () => {
     assert.equal(created.isError, false);
     assert.equal(/** @type {any} */ (created.structuredContent).sessionId, 'worker-1');
 
+    // engine: 'cdp-headless' fails closed with Hint: & remediation_hint when unset
+    const noHeadlessSession = await proxy._executeLocalUtilityTool(
+      'browser_session_new',
+      { session_id: 'headless-1', engine: 'cdp-headless' },
+      { isLocalhost: true, forceReadOnly: false, clientIp: '127.0.0.1' }
+    );
+    assert.equal(noHeadlessSession.isError, true);
+    assert.match(String(noHeadlessSession.content[0].text), /Hint:/);
+    assert.equal(/** @type {any} */ (noHeadlessSession.structuredContent)?.code, 'HEADLESS_CDP_NOT_CONFIGURED');
+
     // Seed per-session state and confirm close cleans it up without touching another session
     proxy._getOrCreateRefRegistry('clientA::worker-1');
     proxy._getOrCreateRefRegistry('clientA::worker-2');

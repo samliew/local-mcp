@@ -314,6 +314,7 @@ export class LocalBrowserMcpOrchestrator {
       telemetry: this.telemetry,
       recipeStore: this.recipeStore,
       getBlockedRequestStats: () => this.playwright.getBlockedRequestStats(),
+      getHeadlessCdpEndpoint: () => this.playwright.getHeadlessCdpEndpoint(),
       isPaused: /** @returns {boolean} */ () => (this.proxy ? this.proxy.isPaused() : false),
     });
 
@@ -325,6 +326,7 @@ export class LocalBrowserMcpOrchestrator {
         browserEngine: this.config.browserEngine,
         cdpEndpoint: this.config.cdpEndpoint,
         allowRemoteCdp: this.config.allowRemoteCdp,
+        headlessCdpEndpoint: this.settingsStore.getReadOnly().headlessCdpEndpoint ?? null,
         blockInternalUrls: Boolean(this.settingsStore.getReadOnly().blockInternalUrls),
         getPolicy,
         stealthPreset: this.config.stealthPreset,
@@ -561,6 +563,7 @@ export class LocalBrowserMcpOrchestrator {
       getBrowserMode: () => this.settingsStore.getReadOnly().browserMode || 'extension',
       getRecipeStore: () => this.recipeStore,
       sessionRegistry: this.playwright.sessionRegistry,
+      getHeadlessCdpEndpoint: () => this.playwright.getHeadlessCdpEndpoint(),
       onApplyStorageState: async (name) => {
         await this.applySettings({ storageStateName: name });
         return true;

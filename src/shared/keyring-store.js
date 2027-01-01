@@ -67,6 +67,22 @@ export function redactToken(text, activeTokens) {
   return out;
 }
 
+export const TOOL_PROFILE_PRESETS = Object.freeze([
+  'all',
+  'full',
+  'readonly',
+  'code',
+  'web',
+  'ops',
+  'minimal',
+  'minimal_coding',
+  'codex_compat',
+  'auto',
+  'custom',
+  'browser-readonly',
+  'automation',
+]);
+
 /**
  * @typedef {Object} KeyringEntry
  * @property {string} id - Stable key identifier (e.g. 'key_abc12345').
@@ -76,7 +92,7 @@ export function redactToken(text, activeTokens) {
  * @property {string | null} lastUsedAt - ISO-8601 last verification timestamp.
  * @property {string[] | null} allowedServices - Optional service allowlist (null = all services).
  * @property {string[] | null} allowedScopes - Optional scope allowlist (null = all scopes).
- * @property {'all' | 'code' | 'web' | 'ops' | 'minimal' | 'custom'} [toolProfile]
+ * @property {'all' | 'full' | 'readonly' | 'code' | 'web' | 'ops' | 'minimal' | 'minimal_coding' | 'codex_compat' | 'auto' | 'custom' | 'browser-readonly' | 'automation'} [toolProfile]
  * @property {string[] | null} [allowedTools]
  * @property {boolean} [dynamicTools]
  * @property {string | null} [expiresAt]
@@ -95,7 +111,7 @@ export function redactToken(text, activeTokens) {
  * @property {string | null} lastUsedAt
  * @property {string[] | null} allowedServices
  * @property {string[] | null} allowedScopes
- * @property {'all' | 'code' | 'web' | 'ops' | 'minimal' | 'custom'} [toolProfile]
+ * @property {'all' | 'full' | 'readonly' | 'code' | 'web' | 'ops' | 'minimal' | 'minimal_coding' | 'codex_compat' | 'auto' | 'custom' | 'browser-readonly' | 'automation'} [toolProfile]
  * @property {string[] | null} [allowedTools]
  * @property {boolean} [dynamicTools]
  * @property {string | null} [expiresAt]

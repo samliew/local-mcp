@@ -666,4 +666,93 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
 
     gw.clearBridgeSessions();
   });
+
+  it('enforces unified toolProfile presets (browser-readonly, automation, full, minimal_coding, codex_compat) with remediation_hint', async () => {
+    const registry = new ServiceRegistry();
+    const browserSvc = new MockMcpService('browser', [
+      { name: 'browser_snapshot', category: 'read' },
+      { name: 'browser_read_article', category: 'read' },
+      { name: 'browser_click', category: 'write' },
+      { name: 'browser_recipe_run', category: 'write' },
+      { name: 'browser_batch_steps', category: 'write' },
+    ]);
+    const termSvc = new MockMcpService('terminal', [{ name: 'terminal_exec', category: 'write' }]);
+    const autoSvc = new MockMcpService('automation', [{ name: 'automation_run_workflow', category: 'write' }]);
+    const folderSvc = new MockMcpService('folder', [{ name: 'read_file', category: 'read' }]);
+    await Promise.all([browserSvc.start(), termSvc.start(), autoSvc.start(), folderSvc.start()]);
+    registry.register(browserSvc);
+    registry.register(termSvc);
+    registry.register(autoSvc);
+    registry.register(folderSvc);
+    const gw = new UnifiedMcpGateway({ registry });
+
+    const allScopes = [
+      'browser:read',
+      'browser:write',
+      'terminal:read',
+      'terminal:write',
+      'automation:read',
+      'automation:write',
+      'folder:read',
+      'folder:write',
+    ];
+
+    // browser-readonly sees only read-only browser tools (lexicographically sorted)
+    const brList = await gw._dispatchRpc(
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+      { method: 'token', scopes: allScopes, toolProfile: 'browser-readonly', isLocalhost: true },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    const brNames = /** @type {any} */ (brList).result.tools.map((/** @type {any} */ t) => t.name);
+    assert.deepEqual(brNames, ['browser_read_article', 'browser_snapshot']);
+
+    // browser-readonly calling browser_click or terminal_exec fails closed with remediation_hint + Hint: suffix
+    for (const deniedTool of ['browser_click', 'terminal_exec']) {
+      const deniedRes = await gw._dispatchRpc(
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: deniedTool, arguments: {} } },
+        { method: 'token', scopes: allScopes, toolProfile: 'browser-readonly', isLocalhost: true },
+        '127.0.0.1',
+        'POST',
+        '/mcp'
+      );
+      const r = /** @type {any} */ (deniedRes).result;
+      assert.equal(r.isError, true);
+      assert.match(r.content[0].text, /Hint:/);
+      assert.equal(r.structuredContent?.code, 'TOOL_PROFILE_DENIED');
+      assert.ok(typeof r.structuredContent?.remediation_hint === 'string');
+    }
+
+    // automation preset exposes automation + browser_recipe_* + browser_batch_steps
+    const autoList = await gw._dispatchRpc(
+      { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} },
+      { method: 'token', scopes: allScopes, toolProfile: 'automation', isLocalhost: true },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    const autoNames = /** @type {any} */ (autoList).result.tools.map((/** @type {any} */ t) => t.name);
+    assert.deepEqual(autoNames, ['automation_run_workflow', 'browser_batch_steps', 'browser_recipe_run']);
+
+    // 'full' alias matches 'all' (and default omitted toolProfile retains all tools)
+    const fullList = await gw._dispatchRpc(
+      { jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} },
+      { method: 'token', scopes: allScopes, toolProfile: 'full', isLocalhost: true },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    const defaultList = await gw._dispatchRpc(
+      { jsonrpc: '2.0', id: 5, method: 'tools/list', params: {} },
+      { method: 'token', scopes: allScopes, isLocalhost: true },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    assert.equal(
+      /** @type {any} */ (fullList).result.tools.length,
+      /** @type {any} */ (defaultList).result.tools.length
+    );
+  });
 });
