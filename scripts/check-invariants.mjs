@@ -1063,6 +1063,20 @@ export async function checkInvariants() {
   }
   issues.push(...checkUntrustedContentWiring(untrustedFiles));
 
+  const desktopWiringFiles = [];
+  for (const rel of [
+    'src/local-desktop/service.js',
+    'src/local-desktop/tools.js',
+    'src/local-desktop/input-tools.js',
+  ]) {
+    try {
+      desktopWiringFiles.push({ file: rel, content: await readFile(path.join(ROOT, rel), 'utf8') });
+    } catch {
+      // Ignore missing file during isolated test fixtures
+    }
+  }
+  issues.push(...checkDesktopWiringInvariants(desktopWiringFiles));
+
   // Enforce shared SSR UI/a11y helpers and client button-lock conventions
   for (const rel of srcJsFiles) {
     if (rel.startsWith('src/shared/dist/')) continue;
@@ -1274,6 +1288,65 @@ export function checkUntrustedContentWiring(files) {
       });
     }
   }
+  return issues;
+}
+
+/**
+ * Verifies critical Local Desktop co-driving, Wayland, and password-approval wiring
+ * so audit-remediated hooks cannot silently drift out of production files.
+ *
+ * @param {Array<{ file: string, content: string }>} files
+ * @returns {Array<{ file: string, line: number, rule: string, message: string, fix: string }>}
+ */
+export function checkDesktopWiringInvariants(files) {
+  const byFile = new Map(files.map((f) => [f.file, f.content]));
+  /** @type {Array<{ file: string, line: number, rule: string, message: string, fix: string }>} */
+  const issues = [];
+
+  const serviceSrc = byFile.get('src/local-desktop/service.js');
+  if (typeof serviceSrc === 'string') {
+    if (!/\bsetPasteHelpers\s*\(/.test(serviceSrc)) {
+      issues.push({
+        file: 'src/local-desktop/service.js',
+        line: 1,
+        rule: 'desktop-wiring-required',
+        message: 'LocalDesktopService must wire inputAdapter.setPasteHelpers(...) for clipboard-paste input.',
+        fix: 'Pass { clipboard, getActiveWindow } into this.inputAdapter.setPasteHelpers(...) in LocalDesktopService.',
+      });
+    }
+    if (!/\bpreferWaylandInput\b/.test(serviceSrc)) {
+      issues.push({
+        file: 'src/local-desktop/service.js',
+        line: 1,
+        rule: 'desktop-wiring-required',
+        message: 'LocalDesktopService must wire preferWaylandInput from settings into DesktopInputAdapter.',
+        fix: 'Forward preferWaylandInput from desktop settings into the input adapter configuration.',
+      });
+    }
+  }
+
+  const toolsSrc = byFile.get('src/local-desktop/tools.js');
+  if (typeof toolsSrc === 'string' && !/\bcaptureWaylandScreenshot\s*\(/.test(toolsSrc)) {
+    issues.push({
+      file: 'src/local-desktop/tools.js',
+      line: 1,
+      rule: 'desktop-wiring-required',
+      message: 'src/local-desktop/tools.js must wire captureWaylandScreenshot(...) for Wayland capture fallback.',
+      fix: 'Call captureWaylandScreenshot() in _initScreenshotDesktop() for Wayland sessions and Linux fallbacks.',
+    });
+  }
+
+  const inputToolsSrc = byFile.get('src/local-desktop/input-tools.js');
+  if (typeof inputToolsSrc === 'string' && !/\bPASSWORD_ELEMENT_BLOCKED\b/.test(inputToolsSrc)) {
+    issues.push({
+      file: 'src/local-desktop/input-tools.js',
+      line: 1,
+      rule: 'desktop-wiring-required',
+      message: 'src/local-desktop/input-tools.js must fail closed with PASSWORD_ELEMENT_BLOCKED on password elements.',
+      fix: 'Enforce mandatory non-grantable approval on isPassword elements and throw PASSWORD_ELEMENT_BLOCKED if unavailable.',
+    });
+  }
+
   return issues;
 }
 

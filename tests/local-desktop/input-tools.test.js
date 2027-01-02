@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DesktopInputAdapter } from '../../src/local-desktop/input-adapter.js';
 import { createDesktopInputTools } from '../../src/local-desktop/input-tools.js';
+import { SERVICE_OUTPUT_SCHEMAS } from '../../src/shared/output-schemas.js';
 import { invalidateUiTreeCache, sanitizeUiTree } from '../../src/local-desktop/ui-tree.js';
 import { LocalDesktopService } from '../../src/local-desktop/service.js';
 import { ApprovalQueue } from '../../src/shared/approval-queue.js';
@@ -830,5 +831,21 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.equal(actRes.ok, true);
     assert.equal(approvalCalled, true);
     assert.equal(approvalGrantable, false);
+  });
+
+  it('keeps inline desktop tool outputSchemas 1-to-1 with SERVICE_OUTPUT_SCHEMAS', () => {
+    const mock = createMockBackend();
+    const adapter = new DesktopInputAdapter({ platform: 'win32', backend: mock.backend });
+    const tools = createDesktopInputTools({ getAdapter: () => adapter });
+    const sharedNames = ['desktop_hud', 'desktop_act_element', 'desktop_wait'];
+    for (const name of sharedNames) {
+      const tool = tools.find((t) => t.name === name);
+      assert.ok(tool, `expected tool ${name}`);
+      const shared = SERVICE_OUTPUT_SCHEMAS[name];
+      assert.ok(shared, `expected SERVICE_OUTPUT_SCHEMAS.${name}`);
+      const inlineKeys = Object.keys(tool.outputSchema?.properties || {}).sort();
+      const sharedKeys = Object.keys(shared.properties || {}).sort();
+      assert.deepEqual(inlineKeys, sharedKeys, `${name} outputSchema keys drifted from SERVICE_OUTPUT_SCHEMAS`);
+    }
   });
 });

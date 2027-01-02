@@ -7,6 +7,7 @@ import {
   checkActivePlans,
   checkOptionalApprovalGuards,
   checkUntrustedContentWiring,
+  checkDesktopWiringInvariants,
   findInaccessibleTableWraps,
   findManualPrevDisabled,
   findNestedLabels,
@@ -148,6 +149,32 @@ describe('check-invariants', () => {
     ]);
     assert.equal(badIssues.length, 2);
     assert.ok(badIssues.every((i) => i.rule === 'untrusted-content-wrapping-required'));
+  });
+
+  it('checkDesktopWiringInvariants flags missing desktop paste, Wayland, or password-approval wiring', () => {
+    const okIssues = checkDesktopWiringInvariants([
+      {
+        file: 'src/local-desktop/service.js',
+        content: 'this.inputAdapter.setPasteHelpers({ clipboard }); const w = preferWaylandInput;',
+      },
+      {
+        file: 'src/local-desktop/tools.js',
+        content: 'return captureWaylandScreenshot();',
+      },
+      {
+        file: 'src/local-desktop/input-tools.js',
+        content: "throw new Error('PASSWORD_ELEMENT_BLOCKED');",
+      },
+    ]);
+    assert.equal(okIssues.length, 0);
+
+    const badIssues = checkDesktopWiringInvariants([
+      { file: 'src/local-desktop/service.js', content: 'export class LocalDesktopService {}' },
+      { file: 'src/local-desktop/tools.js', content: 'export function init() {}' },
+      { file: 'src/local-desktop/input-tools.js', content: 'export function createDesktopInputTools() {}' },
+    ]);
+    assert.equal(badIssues.length, 4);
+    assert.ok(badIssues.every((i) => i.rule === 'desktop-wiring-required'));
   });
 
   it('detects raw SSR switch markup, inaccessible table-wraps, nested labels, manual prevDisabled, and unlabeled hide-sm buttons', () => {

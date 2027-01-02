@@ -26,14 +26,15 @@ GH_TOKEN="<pat>" python3 .agents/skills/github-ci-triage/scripts/gh-api-push.py 
 
 - Always pass `User-Agent: Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)` on custom API calls.
 - Exclude gitignored build artefacts (e.g. `src/shared/css/dist/common.css`). Include git-tracked rebuilt `src/*/mcp-app/*.html` bundles when `mcp-app/` changes.
-- **Replaying multiple local commits:** Iterate `git rev-list --reverse <base>..HEAD`, inspect each commit's `git diff-tree --no-commit-id --name-status -r <sha>` (handling `R`/`C` as delete old + add new and `D` as `sha: None`), read file bytes via `git show <sha>:<path>`, chain `base_sha`/`base_tree` per commit, then `PATCH git/refs/heads/<branch>` once at the end.
+- **Replaying commits onto diverged remote `HEAD`:** Use `git diff-tree --no-commit-id --name-status -r --no-renames HEAD^ HEAD` (single commit) or iterate `git rev-list --reverse <base>..HEAD` with `--no-renames` so renames emit clean `D` + `A` pairs (`sha: None` for `D`), read bytes via `git show <sha>:<path>`, chain `base_sha`/`base_tree`, then `PATCH git/refs/heads/<branch>` once.
 
 ## CI Triage Steps
 
 1. **Poll status:** `GH_TOKEN="<pat>" python3 .agents/skills/github-ci-triage/scripts/ci-status.py --repo samliew/local-mcp --sha <sha>` (or query `GET /actions/runs?head_sha=<sha>` + `/actions/runs/<run_id>/jobs`).
-2. **Download failed job logs via signed URL + `curl`:** Large logs (~800 KB+) can raise `IncompleteRead` in Python `urllib`. Capture the `302` `Location` header with a `NoRedirect` handler, save to `/tmp/ci_url.txt`, fetch without `Authorization` via `curl -sS -o /tmp/ci_fail.log "$(cat /tmp/ci_url.txt)" && rm -f /tmp/ci_url.txt`, and remove `/tmp/ci_fail.log` immediately after inspecting.
-3. **Extract root cause:** Search for `eslint`/`✖`, `prettier --check`, `error TS`, `not ok `, `AssertionError`, `cancelledByParent`, `failing tests:`, and coverage thresholds.
-4. **Fix, pre-check, and re-verify:** Run `node .agents/skills/local-mcp-dev/scripts/ship-check.mjs --full-ci`, push via `gh-api-push.py`, and poll until all 4 matrix jobs pass.
+2. **Download failed job logs via signed URL + `curl -sS` (default):** Large logs (especially sharded Windows logs) regularly raise `IncompleteRead` in Python `urllib`. Capture the `302` `Location` header with a `NoRedirect` handler, fetch without `Authorization` via `curl -sS -A "<UA>" "<loc>"`, and remove any temp log file immediately after inspecting.
+3. **Check for unrelated timing flakes before patching:** If failures occur solely in untouched files and pass on sibling OS/Node legs, call `POST /repos/<owner>/<repo>/actions/runs/<run_id>/rerun-failed-jobs` and poll once before concluding a real regression exists.
+4. **Extract root cause:** Search for `eslint`/`✖`, `prettier --check`, `error TS`, `not ok `, `AssertionError`, `cancelledByParent`, `failing tests:`, and coverage thresholds.
+5. **Fix, pre-check, and re-verify:** Run `node .agents/skills/local-mcp-dev/scripts/ship-check.mjs --full-ci`, push via `gh-api-push.py`, and poll until all matrix jobs pass.
 
 ## Gotchas
 
