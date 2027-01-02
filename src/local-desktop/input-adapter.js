@@ -287,6 +287,7 @@ export function resolveInputCoordinates(opts) {
  * @property {(text: string, delayMs?: number, signal?: AbortSignal) => Promise<void>} keyboardType
  * @property {() => Promise<Record<string, unknown>>} [checkPermissions]
  * @property {() => Promise<boolean>} [isEscapeKeyDown]
+ * @property {(enabled: boolean) => void} [setAllowWaylandInput]
  */
 
 /**
@@ -396,6 +397,7 @@ export class DesktopInputAdapter {
    *   coDriveResumeIdleSecs: number,
    *   coDriveMaxPauseSecs: number,
    *   coDrivePollIntervalMs: number,
+   *   allowWaylandInput: boolean,
    * }>} patch
    */
   setSafetyConfig(patch) {
@@ -417,6 +419,10 @@ export class DesktopInputAdapter {
     }
     if (typeof patch.coDrivePauseOnHuman === 'boolean') {
       this._safety.coDrivePauseOnHuman = patch.coDrivePauseOnHuman;
+    }
+    if (typeof patch.allowWaylandInput === 'boolean') {
+      const waylandBackend = /** @type {{ setAllowWaylandInput?: (enabled: boolean) => void }} */ (this._backend);
+      waylandBackend.setAllowWaylandInput?.(patch.allowWaylandInput);
     }
     if (typeof patch.coDriveResumeIdleSecs === 'number' && Number.isFinite(patch.coDriveResumeIdleSecs)) {
       this._safety.coDriveResumeIdleSecs = Math.max(0.02, Math.min(60, patch.coDriveResumeIdleSecs));
@@ -877,10 +883,16 @@ export class DesktopInputAdapter {
         this._heldButtons.add(button);
         let expectedX = start.x;
         let expectedY = start.y;
+        let resumedAfterUserPause = false;
+        let totalPausedMs = 0;
         for (let i = 1; i <= steps; i += 1) {
           if (localAc.signal.aborted) throw new Error('Drag aborted.');
           await this.checkEscapeKillSwitch();
-          await this._checkTakeover(expectedX, expectedY, localAc.signal);
+          const takeover = await this._checkTakeover(expectedX, expectedY, localAc.signal);
+          if (takeover.resumedAfterUserPause) {
+            resumedAfterUserPause = true;
+            totalPausedMs += takeover.pausedMs;
+          }
           const t = i / steps;
           expectedX = Math.round(start.x + (end.x - start.x) * t);
           expectedY = Math.round(start.y + (end.y - start.y) * t);
@@ -891,7 +903,15 @@ export class DesktopInputAdapter {
         }
         await this._dispatchMouseButton(button, 'up');
         this._heldButtons.delete(button);
-        return { ok: true, action: 'drag', from: start, to: end, steps, elevated: this.isElevated };
+        return {
+          ok: true,
+          action: 'drag',
+          from: start,
+          to: end,
+          steps,
+          elevated: this.isElevated,
+          ...(resumedAfterUserPause ? { resumedAfterUserPause: true, pausedMs: totalPausedMs } : {}),
+        };
       }
 
       /** @type {{ x: number, y: number } | null} */

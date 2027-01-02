@@ -1,4 +1,5 @@
 // @ts-check
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import net from 'node:net';
@@ -92,6 +93,7 @@ function hasBinaryOnPath(bin, env = process.env, platform = process.platform) {
  *   env?: NodeJS.ProcessEnv,
  *   whichFn?: (bin: string) => boolean,
  *   readOsReleaseFn?: () => Promise<string | null>,
+ *   checkPyatspi?: () => boolean | Promise<boolean>,
  * }} [deps]
  * @returns {Promise<DoctorEnvironment>}
  */
@@ -237,6 +239,13 @@ function buildDoctorRecommendations(checks, envInfo) {
         summary: 'Install ydotool and grim (or spectacle on KDE) to enable opt-in Wayland desktop input & capture.',
         command: pkgInstall('ydotool grim'),
       });
+    } else if (c.name === 'Linux AT-SPI Accessibility') {
+      recs.push({
+        severity: 'info',
+        checkId: 'linux-atspi',
+        summary: 'Install optional Linux AT-SPI bindings for semantic desktop_ui_tree / desktop_act_element.',
+        command: pkgInstall(envInfo.packageManager === 'pacman' ? 'python-atspi' : 'python3-pyatspi'),
+      });
     } else if (c.name === 'Automation Workflows (snake_case)') {
       recs.push({
         severity: 'recommended',
@@ -322,6 +331,7 @@ function isPortOpen(port) {
  *   env?: NodeJS.ProcessEnv,
  *   whichFn?: (bin: string) => boolean,
  *   readOsReleaseFn?: () => Promise<string | null>,
+ *   checkPyatspi?: () => boolean | Promise<boolean>,
  * }} [deps]
  * @returns {Promise<{
  *   ok: boolean,
@@ -759,6 +769,29 @@ export async function runDoctor(config, deps = {}) {
         inputReady && captureReady
           ? `input=${hasYdotool ? 'ydotool' : 'wtype'}, capture=${hasGrim ? 'grim' : 'spectacle'}`
           : `Missing optional Wayland helpers (input=${hasYdotool ? 'ydotool' : hasWtype ? 'wtype' : 'none'}, capture=${hasGrim ? 'grim' : hasSpectacle ? 'spectacle' : 'none'})`,
+    });
+  }
+
+  // 12. Linux AT-SPI accessibility bindings (optional, only on Linux GUI sessions when Desktop is enabled)
+  if (environment.platform === 'linux' && environment.displayServer !== 'headless' && desktopEnabled) {
+    let hasPyatspi = false;
+    const customCheck = /** @type {{ checkPyatspi?: () => boolean | Promise<boolean> }} */ (deps).checkPyatspi;
+    if (typeof customCheck === 'function') {
+      hasPyatspi = Boolean(await customCheck());
+    } else if (which('python3')) {
+      try {
+        const res = spawnSync('python3', ['-c', 'import pyatspi'], { timeout: 2_000, stdio: 'ignore' });
+        hasPyatspi = res.status === 0;
+      } catch {
+        hasPyatspi = false;
+      }
+    }
+    checks.push({
+      name: 'Linux AT-SPI Accessibility',
+      status: hasPyatspi ? 'pass' : 'warn',
+      detail: hasPyatspi
+        ? 'python3-pyatspi available for desktop_ui_tree and desktop_act_element'
+        : 'Optional python3-pyatspi not found (semantic UI tree/actions will fall back to vision mode)',
     });
   }
 

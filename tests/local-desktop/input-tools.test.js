@@ -708,5 +708,127 @@ describe('LocalDesktopService input tools, visibility, redaction, and TOCTOU', (
     assert.equal(escRes.ok, false);
     assert.equal(escRes.interrupted, true);
     assert.match(String(escRes.reason), /USER_ESCAPED/);
+
+    // Co-driving paused state interrupts desktop_wait cleanly
+    escDown = false;
+    const pausedTools = createDesktopInputTools({
+      getAdapter: () => adapter,
+      getHudController: () =>
+        /** @type {any} */ ({
+          getStatus: () => ({
+            state: 'paused',
+            supported: true,
+            enabled: true,
+            active: true,
+            pausedSecondsRemaining: 10,
+            escaped: false,
+          }),
+        }),
+    });
+    const pausedWait = pausedTools.find((t) => t.name === 'desktop_wait');
+    assert.ok(pausedWait);
+    const pausedRes = /** @type {Record<string, any>} */ (
+      await pausedWait.handler({ seconds: 0.5, return_screenshot: false }, {})
+    );
+    assert.equal(pausedRes.ok, false);
+    assert.equal(pausedRes.interrupted, true);
+    assert.equal(pausedRes.reason, 'USER_PAUSED');
+  });
+
+  it('desktop_hud includes platform, desktop_input_batch preserves compound keyboard fields, and password elements enforce approval', async () => {
+    const mock = createMockBackend();
+    const adapter = new DesktopInputAdapter({ platform: 'win32', backend: mock.backend });
+    const tools = createDesktopInputTools({ getAdapter: () => adapter });
+
+    // desktop_hud platform field
+    const hudTool = tools.find((t) => t.name === 'desktop_hud');
+    assert.ok(hudTool);
+    const hudRes = /** @type {Record<string, any>} */ (await hudTool.handler({ action: 'status' }, {}));
+    assert.equal(hudRes.platform, process.platform);
+
+    // desktop_input_batch schema preserves compound keyboard options
+    const batchTool = tools.find((t) => t.name === 'desktop_input_batch');
+    assert.ok(batchTool?.zodSchema);
+    const parsed = /** @type {any} */ (
+      batchTool.zodSchema.parse({
+        steps: [
+          {
+            kind: 'keyboard',
+            action: 'type',
+            text: 'hello',
+            x: 100,
+            y: 200,
+            coordinate_space: 'screen',
+            clear_first: true,
+            submit: true,
+            input_method: 'paste',
+            preserve_clipboard: true,
+          },
+        ],
+      })
+    );
+    assert.equal(parsed.steps[0].clear_first, true);
+    assert.equal(parsed.steps[0].submit, true);
+    assert.equal(parsed.steps[0].input_method, 'paste');
+    assert.equal(parsed.steps[0].preserve_clipboard, true);
+    assert.equal(parsed.steps[0].x, 100);
+
+    // desktop_act_element refuses isPassword when approvalRequired:false and no requestApproval
+    const snap = sanitizeUiTree([{ name: 'Password', role: 'PasswordEdit', automationId: 'pwd', isPassword: true }], {
+      backend: 'win32-uia',
+    });
+    const actTool = tools.find((t) => t.name === 'desktop_act_element');
+    assert.ok(actTool);
+    await assert.rejects(
+      () =>
+        actTool.handler(
+          { snapshot_id: snap.snapshot_id, element_id: snap.nodes[0].element_id, action: 'set_value', value: 'secret' },
+          {
+            approvalRequired: false,
+            getDesktopSecurity: () => ({ readOnly: false, allowDesktopInput: true, allowElevated: false }),
+          }
+        ),
+      /PASSWORD_ELEMENT_BLOCKED/
+    );
+
+    // When requestApproval is provided, password actions force non-grantable approval even if approvalRequired:false
+    let approvalCalled = false;
+    let approvalGrantable = true;
+    const actToolsMocked = createDesktopInputTools({
+      getAdapter: () => adapter,
+      actOnElement: async (opts) => ({
+        ok: true,
+        backend: 'win32-uia',
+        action: opts.action,
+        elementId: opts.elementId,
+        elementName: 'Password',
+        role: 'PasswordEdit',
+        isPassword: true,
+        valueLength: opts.value?.length ?? 0,
+      }),
+    });
+    const actToolMocked = actToolsMocked.find((t) => t.name === 'desktop_act_element');
+    assert.ok(actToolMocked);
+    const actRes = /** @type {Record<string, any>} */ (
+      await actToolMocked.handler(
+        { snapshot_id: snap.snapshot_id, element_id: snap.nodes[0].element_id, action: 'set_value', value: 'secret' },
+        {
+          approvalRequired: false,
+          getDesktopSecurity: () => ({ readOnly: false, allowDesktopInput: true, allowElevated: false }),
+          requestApproval: async (
+            /** @type {string} */ _tool,
+            /** @type {Record<string, unknown>} */ _args,
+            /** @type {{ grantable?: boolean } | undefined} */ opts
+          ) => {
+            approvalCalled = true;
+            approvalGrantable = Boolean(opts?.grantable);
+            return { approved: true };
+          },
+        }
+      )
+    );
+    assert.equal(actRes.ok, true);
+    assert.equal(approvalCalled, true);
+    assert.equal(approvalGrantable, false);
   });
 });

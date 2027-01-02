@@ -110,6 +110,19 @@ const batchStepSchema = z.discriminatedUnion('kind', [
       .array(z.enum(['ctrl', 'control', 'alt', 'shift', 'meta', 'win', 'super', 'cmd']))
       .max(4)
       .optional(),
+    x: z.number().finite().optional(),
+    y: z.number().finite().optional(),
+    coordinate_space: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
+    coordinateSpace: z.enum(['screen', 'display', 'normalized', 'normalized_1000', 'image']).optional(),
+    display_bounds: displayBoundsSchema.optional(),
+    displayBounds: displayBoundsSchema.optional(),
+    clear_first: z.boolean().optional(),
+    clearFirst: z.boolean().optional(),
+    submit: z.boolean().optional(),
+    input_method: z.enum(['auto', 'keystrokes', 'paste']).optional(),
+    inputMethod: z.enum(['auto', 'keystrokes', 'paste']).optional(),
+    preserve_clipboard: z.boolean().optional(),
+    preserveClipboard: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal('wait'),
@@ -276,16 +289,37 @@ async function enforceDesktopInputGate(toolName, args, ctx, isElevated, adapter 
     throw new Error('Desktop input is disabled in Local Desktop settings (allowDesktopInput is OFF).');
   }
 
-  if (ctx.approvalRequired !== false) {
+  const requiresExplicitPasswordApproval =
+    toolName === 'desktop_act_element' &&
+    args.isPassword === true &&
+    (args.action === 'set_value' || args.action === 'invoke');
+
+  if (ctx.approvalRequired !== false || requiresExplicitPasswordApproval) {
     if (typeof ctx.requestApproval !== 'function') {
+      if (requiresExplicitPasswordApproval) {
+        const err = /** @type {Error & { code?: string }} */ (
+          new Error(
+            'PASSWORD_ELEMENT_BLOCKED: Refusing action on password/secure field without explicit operator approval.'
+          )
+        );
+        err.code = 'PASSWORD_ELEMENT_BLOCKED';
+        throw err;
+      }
       throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
     }
     const actionClass = resolveDesktopActionClass(toolName, args);
     const approvalArgs = buildDesktopApprovalArgs(toolName, args, actionClass);
+    const badge = requiresExplicitPasswordApproval
+      ? isElevated
+        ? 'ADMINISTRATOR · PASSWORD'
+        : 'PASSWORD'
+      : isElevated
+        ? 'ADMINISTRATOR'
+        : undefined;
     const decision = await ctx.requestApproval(toolName, approvalArgs, {
       elevated: isElevated,
-      badge: isElevated ? 'ADMINISTRATOR' : undefined,
-      grantable: !isElevated,
+      badge,
+      grantable: !isElevated && !requiresExplicitPasswordApproval,
       scopeKey: `desktop:${toolName}:${actionClass}`,
       maxGrantTtlMs: DESKTOP_INPUT_MAX_GRANT_TTL_MS,
     });
@@ -369,21 +403,36 @@ export function createDesktopInputTools(options) {
         const approvedElevated = adapter.isElevated;
         await enforceDesktopInputGate('desktop_mouse', args, ctx, approvedElevated, adapter);
         invalidateUiTreeCache();
-        return adapter.mouse({
-          allowElevated: approvedElevated,
-          action: /** @type {any} */ (args.action),
-          x: typeof args.x === 'number' ? args.x : undefined,
-          y: typeof args.y === 'number' ? args.y : undefined,
-          toX: typeof args.to_x === 'number' ? args.to_x : undefined,
-          toY: typeof args.to_y === 'number' ? args.to_y : undefined,
-          button: /** @type {any} */ (args.button),
-          coordinateSpace: /** @type {any} */ (args.coordinate_space),
-          displayBounds: /** @type {any} */ (args.display_bounds),
-          expectedBounds: /** @type {any} */ (args.expected_bounds),
-          steps: typeof args.steps === 'number' ? args.steps : undefined,
-          deltaY: typeof args.delta_y === 'number' ? args.delta_y : undefined,
-          signal: ctx?.signal,
-        });
+        const res = /** @type {Record<string, any>} */ (
+          await adapter.mouse({
+            allowElevated: approvedElevated,
+            action: /** @type {any} */ (args.action),
+            x: typeof args.x === 'number' ? args.x : undefined,
+            y: typeof args.y === 'number' ? args.y : undefined,
+            toX: typeof args.to_x === 'number' ? args.to_x : undefined,
+            toY: typeof args.to_y === 'number' ? args.to_y : undefined,
+            button: /** @type {any} */ (args.button),
+            coordinateSpace: /** @type {any} */ (args.coordinate_space),
+            displayBounds: /** @type {any} */ (args.display_bounds),
+            expectedBounds: /** @type {any} */ (args.expected_bounds),
+            steps: typeof args.steps === 'number' ? args.steps : undefined,
+            deltaY: typeof args.delta_y === 'number' ? args.delta_y : undefined,
+            signal: ctx?.signal,
+          })
+        );
+        if (res?.resumedAfterUserPause && typeof captureScreen === 'function') {
+          try {
+            const shot = await captureScreen({}, ctx);
+            if (shot && typeof shot === 'object') {
+              if (shot.__imageBlock) res.__imageBlock = shot.__imageBlock;
+              const { __imageBlock: _omit, ...meta } = shot;
+              res.postScreenshot = meta;
+            }
+          } catch (err) {
+            res.postScreenshotError = err instanceof Error ? err.message : String(err);
+          }
+        }
+        return res;
       },
     },
     {
@@ -506,8 +555,13 @@ export function createDesktopInputTools(options) {
                   const res = await batchApi.mouse({ ...step, signal: ctx?.signal });
                   if (typeof res.x === 'number' && typeof res.y === 'number') {
                     lastExpectedPos = { x: res.x, y: res.y };
-                  } else if (res.to && typeof res.to.x === 'number' && typeof res.to.y === 'number') {
-                    lastExpectedPos = { x: res.to.x, y: res.to.y };
+                  } else {
+                    const dragTo = /** @type {{ x?: number, y?: number } | undefined} */ (
+                      /** @type {Record<string, unknown>} */ (res)?.to
+                    );
+                    if (dragTo && typeof dragTo.x === 'number' && typeof dragTo.y === 'number') {
+                      lastExpectedPos = { x: dragTo.x, y: dragTo.y };
+                    }
                   }
                   results.push({ index: i, kind: 'mouse', ok: true, result: res });
                 } else if (step.kind === 'keyboard') {
@@ -593,12 +647,13 @@ export function createDesktopInputTools(options) {
         properties: {
           state: { type: 'string' },
           supported: { type: 'boolean' },
+          platform: { type: 'string' },
           enabled: { type: 'boolean' },
           visible: { type: 'boolean' },
           pausedSecondsRemaining: { type: ['integer', 'null'] },
           escaped: { type: 'boolean' },
         },
-        required: ['state', 'supported', 'enabled', 'visible', 'escaped'],
+        required: ['state', 'supported', 'platform', 'enabled', 'visible', 'escaped'],
       },
       handler: async (args) => {
         const hud = getHudController();
@@ -606,6 +661,7 @@ export function createDesktopInputTools(options) {
           return {
             state: 'idle',
             supported: false,
+            platform: process.platform,
             enabled: false,
             visible: false,
             pausedSecondsRemaining: null,
@@ -625,6 +681,7 @@ export function createDesktopInputTools(options) {
         return {
           state: st.state,
           supported: st.supported,
+          platform: process.platform,
           enabled: st.enabled,
           visible: st.active,
           pausedSecondsRemaining: st.pausedSecondsRemaining,
@@ -749,6 +806,12 @@ export function createDesktopInputTools(options) {
           } catch (err) {
             interrupted = true;
             reason = err instanceof Error ? err.message : String(err);
+            break;
+          }
+          const hudStatus = getHudController()?.getStatus?.();
+          if (hudStatus?.state === 'paused') {
+            interrupted = true;
+            reason = 'USER_PAUSED';
             break;
           }
           const remaining = totalMs - (Date.now() - startedAt);

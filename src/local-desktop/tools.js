@@ -186,6 +186,26 @@ function withDisplayCache(rawListDisplays) {
 let _screenshotProviderPromise = null;
 
 async function _initScreenshotDesktop() {
+  const isPureWayland = process.platform === 'linux' && Boolean(process.env.WAYLAND_DISPLAY) && !process.env.DISPLAY;
+  if (isPureWayland) {
+    return {
+      capture: async () => {
+        const res = await captureWaylandScreenshot();
+        return res.buffer;
+      },
+      listDisplays: withDisplayCache(async () => [
+        {
+          id: 'wayland-0',
+          name: process.env.WAYLAND_DISPLAY || 'Wayland Display',
+          left: 0,
+          top: 0,
+          width: 1920,
+          height: 1080,
+          isPrimary: true,
+        },
+      ]),
+    };
+  }
   try {
     const nodeScreenshotsPkg = 'node-screenshots';
     const ns = /** @type {any} */ (await import(nodeScreenshotsPkg));
@@ -252,6 +272,10 @@ async function _initScreenshotDesktop() {
         return await withTimeout(fn(opts), CAPTURE_TIMEOUT_MS, 'Screen capture');
       } catch (err) {
         cachedList.invalidate();
+        if (process.platform === 'linux' && Boolean(process.env.WAYLAND_DISPLAY)) {
+          const res = await captureWaylandScreenshot();
+          return res.buffer;
+        }
         throw err;
       }
     },

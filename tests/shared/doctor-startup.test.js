@@ -941,7 +941,7 @@ describe('Phase 5: tiered doctor --json (environment, readyTier, recommendations
       )
     );
 
-    // 2. Degraded tier (Linux Wayland missing ydotool/grim)
+    // 2. Degraded tier (Linux Wayland missing ydotool/grim + pyatspi)
     const degraded = await runDoctor(baseConfig, {
       tailscaleManager: okTailscale,
       llmRouter: okRouter,
@@ -950,6 +950,7 @@ describe('Phase 5: tiered doctor --json (environment, readyTier, recommendations
       nodeVersion: '22.24.0',
       env: { WAYLAND_DISPLAY: 'wayland-0' },
       whichFn: (b) => b === 'dnf',
+      checkPyatspi: () => false,
       readOsReleaseFn: async () => 'PRETTY_NAME="Fedora 41"\n',
     });
     assert.equal(degraded.ok, true);
@@ -958,8 +959,11 @@ describe('Phase 5: tiered doctor --json (environment, readyTier, recommendations
     assert.ok(
       degraded.recommendations.some((r) => r.checkId === 'wayland-helpers' && r.command.includes('dnf install'))
     );
+    assert.ok(
+      degraded.recommendations.some((r) => r.checkId === 'linux-atspi' && r.command.includes('python3-pyatspi'))
+    );
 
-    // 3. Full tier (all checks pass on Wayland with helpers present)
+    // 3. Full tier (all checks pass on Wayland with helpers and AT-SPI present)
     const full = await runDoctor(baseConfig, {
       tailscaleManager: okTailscale,
       llmRouter: okRouter,
@@ -968,6 +972,7 @@ describe('Phase 5: tiered doctor --json (environment, readyTier, recommendations
       nodeVersion: '22.24.0',
       env: { WAYLAND_DISPLAY: 'wayland-0' },
       whichFn: (b) => b === 'apt-get' || b === 'ydotool' || b === 'grim',
+      checkPyatspi: () => true,
       readOsReleaseFn: async () => 'ID=ubuntu\n',
     });
     assert.equal(full.ok, true);

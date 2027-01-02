@@ -90,7 +90,7 @@ export function findYdotooldSocket(env, existsFn = fs.existsSync) {
  * @returns {import('./input-adapter.js').DesktopInputBackend}
  */
 export function createWaylandInputBackend(options = {}) {
-  const allowWaylandInput = options.allowWaylandInput === true;
+  let allowWaylandInput = options.allowWaylandInput === true;
   const env = options.env ?? process.env;
   const existsFn = options.existsFn ?? fs.existsSync;
   const isReadableFn =
@@ -239,6 +239,14 @@ export function createWaylandInputBackend(options = {}) {
 
     async isEscapeKeyDown() {
       return false;
+    },
+
+    /** @param {boolean} enabled */
+    setAllowWaylandInput(enabled) {
+      allowWaylandInput = enabled === true;
+      if (!allowWaylandInput) {
+        resolvedTool = null;
+      }
     },
   };
 }

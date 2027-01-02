@@ -8,7 +8,8 @@ import { DesktopInputAdapter } from './input-adapter.js';
 import { createDesktopInputTools } from './input-tools.js';
 import { createRemoteDesktopTools } from './remote-desktop-tools.js';
 import { createDesktopTaskAgentTools } from './task-agent.js';
-import { createDesktopTools, terminateOcrWorkers } from './tools.js';
+import clipboard from 'clipboardy';
+import { createDesktopTools, queryActiveWindow, terminateOcrWorkers } from './tools.js';
 import { DEFAULT_MESHCENTRAL_SETTINGS, DEFAULT_TASK_AGENT_SETTINGS } from '../shared/settings-store.js';
 
 export const MCP_APP_DESKTOP_PANEL_URI = 'ui://local-desktop/panel.html';
@@ -42,6 +43,7 @@ export class LocalDesktopService extends McpServiceBase {
    *   coDriveResumeIdleSecs?: number,
    *   coDriveMaxPauseSecs?: number,
    *   allowWaylandInput?: boolean,
+   *   preferWaylandInput?: boolean,
    *   hudController?: DesktopHudController | null,
    *   elevatedHelper?: import('../shared/elevated-helper.js').ElevatedHelper | null,
    *   inputAdapter?: DesktopInputAdapter | null,
@@ -108,13 +110,29 @@ export class LocalDesktopService extends McpServiceBase {
     this.coDriveResumeIdleSecs = options.coDriveResumeIdleSecs ?? 15;
     this.coDriveMaxPauseSecs = options.coDriveMaxPauseSecs ?? 60;
     this.allowWaylandInput = options.allowWaylandInput ?? false;
+    this.preferWaylandInput = options.preferWaylandInput ?? false;
     this._elevatedHelper = options.elevatedHelper ?? null;
     this.inputAdapter =
       options.inputAdapter ??
       new DesktopInputAdapter({
         elevatedHelper: this._elevatedHelper,
         allowWaylandInput: this.allowWaylandInput,
+        preferWaylandInput: this.preferWaylandInput,
       });
+    this.inputAdapter.setPasteHelpers({
+      clipboard: {
+        readText: () =>
+          typeof options.providers?.clipboard?.read === 'function'
+            ? options.providers.clipboard.read()
+            : clipboard.read(),
+        writeText: (text) =>
+          typeof options.providers?.clipboard?.write === 'function'
+            ? options.providers.clipboard.write(text)
+            : clipboard.write(text),
+      },
+      getActiveWindow: () =>
+        typeof options.providers?.activeWindow === 'function' ? options.providers.activeWindow() : queryActiveWindow(),
+    });
     this.hudController =
       options.hudController ??
       new DesktopHudController({
@@ -354,6 +372,7 @@ export class LocalDesktopService extends McpServiceBase {
       coDrivePauseOnHuman: this.coDrivePauseOnHuman,
       coDriveResumeIdleSecs: this.coDriveResumeIdleSecs,
       coDriveMaxPauseSecs: this.coDriveMaxPauseSecs,
+      allowWaylandInput: this.allowWaylandInput,
     });
     this.hudController.setEnabled(this.allowDesktopInput && this.hudOverlayEnabled);
   }
@@ -517,7 +536,6 @@ export class LocalDesktopService extends McpServiceBase {
       (tool.name === 'desktop_mouse' ||
         tool.name === 'desktop_keyboard' ||
         tool.name === 'desktop_input_batch' ||
-        tool.name === 'desktop_act_element' ||
         tool.name === 'desktop_click_text' ||
         tool.name === 'desktop_act_element') &&
       !this.allowDesktopInput
