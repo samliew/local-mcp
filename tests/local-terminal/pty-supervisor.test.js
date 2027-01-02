@@ -178,90 +178,93 @@ describe('Phase 6 — Detached Local PTY Supervisor', () => {
       supervisor: client1,
       isPersistEnabled: () => true,
     });
-    t.after(async () => {
+    /** @type {PtySupervisorClient | null} */
+    let client2 = null;
+    /** @type {PtyManager | null} */
+    let pty2 = null;
+
+    try {
+      // T-03: Create 2 sessions and verify adoptSupervisorSessions uses includeBuffer: false + chunked read.
+      // Emit ANSI-rich output into both sessions (ESC expands to 6 bytes \u001b in JSON, blowing past 1 MiB if listed together).
+      const s1 = await pty1.createSession({
+        shell: process.execPath,
+        args: [
+          '-e',
+          'const pad="A".repeat(40); let out=""; for(let i=0;i<4500;i++) out+=String.fromCharCode(27)+"[32m"+i+" "+pad+"\\n"; process.stdout.write(out); setInterval(()=>{},1000);',
+        ],
+        cwd: tmpDir,
+      });
+      const s2 = await pty1.createSession({
+        shell: process.execPath,
+        args: [
+          '-e',
+          'const pad="B".repeat(40); let out=""; for(let i=0;i<4500;i++) out+=String.fromCharCode(27)+"[34m"+i+" "+pad+"\\n"; process.stdout.write(out); setInterval(()=>{},1000);',
+        ],
+        cwd: tmpDir,
+      });
+      await waitFor(
+        () =>
+          pty1.readSession(s1.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
+          150_000,
+        { timeoutMs: 8_000 }
+      );
+      await waitFor(
+        () =>
+          pty1.readSession(s2.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
+          150_000,
+        { timeoutMs: 8_000 }
+      );
+
+      // T-04: Create a short-lived pipe-friendly session, let it exit, and write repeatedly without crashing supervisor.
+      const dying = await client1.createSession({
+        id: 'epipe-test',
+        shell: process.execPath,
+        args: ['-e', 'setTimeout(() => process.exit(0), 30)'],
+        cwd: tmpDir,
+      });
+      assert.equal(dying.id, 'epipe-test');
+      await new Promise((r) => setTimeout(r, 120));
+      await client1.writeSession('epipe-test', 'after-exit-data\n').catch(() => {});
+      const ping = await client1.request('ping', {});
+      assert.equal(ping.ok, true);
+
+      await pty1.stopAll({ keepPersistent: true });
+
+      client2 = new PtySupervisorClient({ dataDir: tmpDir });
+      /** @type {Array<{ includeBuffer?: boolean }>} */
+      const listCalls = [];
+      const origList = client2.listSessions.bind(client2);
+      client2.listSessions = async (opts = {}) => {
+        listCalls.push(opts);
+        return origList(opts);
+      };
+      pty2 = new PtyManager({
+        supervisor: client2,
+        isPersistEnabled: () => true,
+      });
+
+      const adopted = await pty2.adoptSupervisorSessions();
+      assert.ok(adopted >= 2);
+      assert.equal(listCalls[0]?.includeBuffer, false);
+      assert.ok(
+        pty2.readSession(s1.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
+          150_000
+      );
+      assert.ok(
+        pty2.readSession(s2.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
+          150_000
+      );
+
+      // Direct chunked read RPC check
+      const chunk = await client2.readSession(s1.id, { offset: 0, maxChars: 100 });
+      assert.equal(chunk.data.length, 100);
+      assert.equal(chunk.hasMore, true);
+      assert.equal(chunk.chunkEndOffset, chunk.baseOffset + 100);
+    } finally {
+      await pty2?.stopAllPersistentSessions().catch(() => {});
       await pty1.stopAllPersistentSessions().catch(() => {});
+      client2?.disconnect();
       client1.disconnect();
-    });
-
-    // T-03: Create 2 sessions and verify adoptSupervisorSessions uses includeBuffer: false + chunked read.
-    // Emit ANSI-rich output into both sessions (ESC expands to 6 bytes \u001b in JSON, blowing past 1 MiB if listed together).
-    const s1 = await pty1.createSession({
-      shell: process.execPath,
-      args: [
-        '-e',
-        'const pad="A".repeat(40); let out=""; for(let i=0;i<4500;i++) out+=String.fromCharCode(27)+"[32m"+i+" "+pad+"\\n"; process.stdout.write(out); setInterval(()=>{},1000);',
-      ],
-      cwd: tmpDir,
-    });
-    const s2 = await pty1.createSession({
-      shell: process.execPath,
-      args: [
-        '-e',
-        'const pad="B".repeat(40); let out=""; for(let i=0;i<4500;i++) out+=String.fromCharCode(27)+"[34m"+i+" "+pad+"\\n"; process.stdout.write(out); setInterval(()=>{},1000);',
-      ],
-      cwd: tmpDir,
-    });
-    await waitFor(
-      () =>
-        pty1.readSession(s1.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
-        150_000,
-      { timeoutMs: 8_000 }
-    );
-    await waitFor(
-      () =>
-        pty1.readSession(s2.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
-        150_000,
-      { timeoutMs: 8_000 }
-    );
-
-    // T-04: Create a short-lived pipe-friendly session, let it exit, and write repeatedly without crashing supervisor.
-    const dying = await client1.createSession({
-      id: 'epipe-test',
-      shell: process.execPath,
-      args: ['-e', 'setTimeout(() => process.exit(0), 30)'],
-      cwd: tmpDir,
-    });
-    assert.equal(dying.id, 'epipe-test');
-    await new Promise((r) => setTimeout(r, 120));
-    await client1.writeSession('epipe-test', 'after-exit-data\n').catch(() => {});
-    const ping = await client1.request('ping', {});
-    assert.equal(ping.ok, true);
-
-    await pty1.stopAll({ keepPersistent: true });
-
-    const client2 = new PtySupervisorClient({ dataDir: tmpDir });
-    /** @type {Array<{ includeBuffer?: boolean }>} */
-    const listCalls = [];
-    const origList = client2.listSessions.bind(client2);
-    client2.listSessions = async (opts = {}) => {
-      listCalls.push(opts);
-      return origList(opts);
-    };
-    const pty2 = new PtyManager({
-      supervisor: client2,
-      isPersistEnabled: () => true,
-    });
-    t.after(async () => {
-      await pty2.stopAllPersistentSessions().catch(() => {});
-      client2.disconnect();
-    });
-
-    const adopted = await pty2.adoptSupervisorSessions();
-    assert.ok(adopted >= 2);
-    assert.equal(listCalls[0]?.includeBuffer, false);
-    assert.ok(
-      pty2.readSession(s1.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
-        150_000
-    );
-    assert.ok(
-      pty2.readSession(s2.id, { offset: 0, maxChars: 250_000, strip: false, allowLargeRead: true }).output.length >
-        150_000
-    );
-
-    // Direct chunked read RPC check
-    const chunk = await client2.readSession(s1.id, { offset: 0, maxChars: 100 });
-    assert.equal(chunk.data.length, 100);
-    assert.equal(chunk.hasMore, true);
-    assert.equal(chunk.chunkEndOffset, chunk.baseOffset + 100);
+    }
   });
 });
