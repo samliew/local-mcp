@@ -679,6 +679,8 @@ export class AuthProxyServer {
     this._sessionRecoveryInFlight = new Map();
     /** @type {Map<string, http.ServerResponse>} */
     this._legacySseSessions = new Map();
+    /** @type {Map<string, { toolName: string | null, sessionId: string | null, reqBodyBuf: Buffer | null, requestSessionId: string }>} */
+    this._legacySsePendingCalls = new Map();
   }
 
   /**
@@ -815,6 +817,7 @@ export class AuthProxyServer {
     }
     this._sockets.clear();
     this._legacySseSessions.clear();
+    this._legacySsePendingCalls.clear();
 
     await new Promise((resolve) => {
       server.close(() => resolve(undefined));
@@ -1115,7 +1118,14 @@ export class AuthProxyServer {
       } else if (tabAct === 'close') {
         const idx = reqObj?.params?.arguments?.index;
         if (typeof idx === 'number' && Number.isInteger(idx)) {
-          ownedTabs.delete(idx);
+          /** @type {number[]} */
+          const next = [];
+          for (const existing of ownedTabs) {
+            if (existing === idx) continue;
+            next.push(existing > idx ? existing - 1 : existing);
+          }
+          ownedTabs.clear();
+          for (const n of next) ownedTabs.add(n);
         }
       }
     } catch {
@@ -1637,19 +1647,7 @@ export class AuthProxyServer {
       // Tab-ownership isolation in Bridge/attached (`extension`) mode when `allTabs` is false
       if (this._getBrowserMode() === 'extension' && !policy.capabilities?.allTabs) {
         const ownedTabs = this._getOrCreateOwnedTabs(policySessionKey);
-        const TAB_INTERACT_OR_READ_TOOLS = new Set([
-          'browser_click',
-          'browser_type',
-          'browser_fill_form',
-          'browser_select_option',
-          'browser_hover',
-          'browser_press_key',
-          'browser_snapshot',
-          'browser_extract',
-          'browser_read_article',
-          'browser_take_screenshot',
-          'browser_scroll_capture',
-        ]);
+        const TAB_OWNERSHIP_EXEMPT_TOOLS = new Set([...BROWSER_SESSION_TOOL_NAMES]);
         for (const item of batchCallItems) {
           if (item.toolName === 'browser_tabs') {
             const act = String(item.tabAction || '')
@@ -1694,7 +1692,9 @@ export class AuthProxyServer {
             }
             continue;
           }
-          if (ownedTabs.size === 0 && TAB_INTERACT_OR_READ_TOOLS.has(item.toolName)) {
+          const isExemptTool =
+            TAB_OWNERSHIP_EXEMPT_TOOLS.has(item.toolName) || item.toolName.startsWith('browser_session_');
+          if (ownedTabs.size === 0 && !isExemptTool) {
             const remediationHint =
               'Open an agent-owned tab via browser_tabs({ action: "new" }) first, or enable permission "allTabs" in /browser dashboard settings.';
             const msg = `${POLICY_SCOPE_REQUIRED}: permission "allTabs" is not enabled in Local Browser settings and this agent session owns no tabs yet. Hint: ${remediationHint}`;
@@ -2184,16 +2184,55 @@ export class AuthProxyServer {
       parsed.endpoint === 'mcp' &&
       httpMethod === 'POST'
     ) {
-      const isolatedUpstream = await this._reinitializeUpstreamSession(
-        clientSessionId,
-        undefined,
-        this._deriveInitCacheKey(req, clientIp)
-      );
+      const reinitAc = new AbortController();
+      const onClientClose = () => {
+        if (!res.writableEnded) reinitAc.abort(new Error('Client disconnected during isolated session init.'));
+      };
+      res.once('close', onClientClose);
+      /** @type {string | null} */
+      let isolatedUpstream;
+      try {
+        isolatedUpstream = await this._reinitializeUpstreamSession(
+          clientSessionId,
+          reinitAc.signal,
+          this._deriveInitCacheKey(req, clientIp)
+        );
+      } finally {
+        res.off('close', onClientClose);
+      }
       if (isolatedUpstream) {
         this._setSessionMapping(sessionRouteKey, isolatedUpstream);
         mappedSessionId = isolatedUpstream;
       } else {
-        mappedSessionId = clientSessionId ? (this._sessionMap.get(clientSessionId) ?? clientSessionId) : null;
+        if (!res.writableEnded && !res.destroyed) {
+          this._telemetry?.recordOutcome('error');
+          sendJson(res, 503, {
+            jsonrpc: '2.0',
+            id: rpcInfo.rpcId,
+            error: {
+              code: -32000,
+              message: `Failed to initialize isolated upstream session for "${requestSessionId}". Refusing to fall back to the default session.`,
+            },
+          });
+        }
+        this._auditLog.record(
+          {
+            clientIp,
+            httpMethod,
+            transport: parsed.endpoint,
+            path: rawUrl,
+            rpcMethod: rpcInfo.rpcMethod,
+            toolName: rpcInfo.toolName,
+            argsSummary: rpcInfo.argsSummary,
+            argsPayload: rpcInfo.argsPayload,
+            statusCode: 503,
+            durationMs: Date.now() - startedAt,
+            outcome: 'error',
+            note: `Isolated session init failed for "${requestSessionId}" (fail closed)`,
+          },
+          activeToken
+        );
+        return;
       }
     }
 
@@ -2428,6 +2467,26 @@ export class AuthProxyServer {
       return;
     }
 
+    if (
+      parsed.endpoint === 'messages' &&
+      httpMethod === 'POST' &&
+      legacySseSessionId &&
+      rpcInfo.rpcMethod === 'tools/call' &&
+      rpcInfo.rpcId !== null &&
+      rpcInfo.rpcId !== undefined
+    ) {
+      if (this._legacySsePendingCalls.size >= 500) {
+        const oldestKey = this._legacySsePendingCalls.keys().next().value;
+        if (oldestKey !== undefined) this._legacySsePendingCalls.delete(oldestKey);
+      }
+      this._legacySsePendingCalls.set(`${legacySseSessionId}::${String(rpcInfo.rpcId)}`, {
+        toolName: rpcInfo.toolName,
+        sessionId: legacySseSessionId,
+        reqBodyBuf: bodyBuf,
+        requestSessionId,
+      });
+    }
+
     const upstreamHeaders = buildUpstreamHeaders(
       req.headers,
       this.upstreamPort,
@@ -2654,11 +2713,40 @@ export class AuthProxyServer {
               .join('\n')
               .trim();
             if (!jsonStr.startsWith('{') && !jsonStr.startsWith('[')) return frame;
+            /** @type {unknown} */
+            let parsedObj;
             try {
-              const parsedObj = JSON.parse(jsonStr);
-              const isObj = Boolean(parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj));
-              const isToolsList = isObj && Array.isArray(parsedObj.result?.tools);
-              const isInitialize = isObj && Boolean(parsedObj.result?.serverInfo || parsedObj.result?.capabilities);
+              parsedObj = JSON.parse(jsonStr);
+            } catch {
+              // Non-JSON or malformed event payload; pass through unchanged.
+              return frame;
+            }
+            const isObj = Boolean(parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj));
+            const obj = isObj ? /** @type {Record<string, unknown>} */ (parsedObj) : null;
+            const resultObj =
+              obj?.result && typeof obj.result === 'object' && !Array.isArray(obj.result)
+                ? /** @type {Record<string, unknown>} */ (obj.result)
+                : null;
+            const isToolsList = Boolean(resultObj && Array.isArray(resultObj.tools));
+            const isInitialize = Boolean(resultObj && (resultObj.serverInfo || resultObj.capabilities));
+            const rpcId = obj && obj.id !== null && obj.id !== undefined ? obj.id : null;
+            const pendingKey =
+              registeredLegacySessionId && rpcId !== null ? `${registeredLegacySessionId}::${String(rpcId)}` : null;
+            const correlated = pendingKey ? (this._legacySsePendingCalls.get(pendingKey) ?? null) : null;
+            if (pendingKey && correlated) {
+              this._legacySsePendingCalls.delete(pendingKey);
+            }
+            try {
+              if (correlated?.toolName === 'browser_tabs' && correlated.reqBodyBuf) {
+                this._recordOwnedTabUpdate(
+                  this._scopeSessionKey(
+                    correlated.sessionId || registeredLegacySessionId || 'default',
+                    correlated.requestSessionId
+                  ),
+                  correlated.reqBodyBuf,
+                  jsonStr
+                );
+              }
               const basePolicy = this._getPolicy();
               const forceReadOnly = trustedInternal && req.headers['x-lmcp-read-only'] === '1';
               const txOpts = await this._buildTransformOptions(
@@ -2666,9 +2754,11 @@ export class AuthProxyServer {
                 { readOnlyMode: basePolicy.readOnlyMode || forceReadOnly, disabledTools: basePolicy.disabledTools },
                 {
                   rpcMethod: isToolsList ? 'tools/list' : isInitialize ? 'initialize' : 'tools/call',
-                  toolName: null,
+                  toolName: correlated?.toolName ?? null,
                   isBatch: Array.isArray(parsedObj),
                   includeExtraTools: isToolsList,
+                  ...(registeredLegacySessionId ? { sessionNonceKey: registeredLegacySessionId } : {}),
+                  ...(correlated?.requestSessionId ? { sessionId: correlated.requestSessionId } : {}),
                 }
               );
               const transformed = await transformMcpResponsePayload(jsonStr, 'application/json', txOpts);
@@ -2679,10 +2769,20 @@ export class AuthProxyServer {
                 }
                 return lines.join('\n');
               }
+              return frame;
             } catch {
-              // Pass through unchanged on parse/transform failure.
+              // Fail closed: never forward raw untransformed RPC payloads on transform failure.
+              const errFrame = {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32004, message: 'Response transformation failed (fail closed).' },
+              };
+              lines[dataIndices[0]] = `data: ${JSON.stringify(errFrame)}`;
+              for (let k = dataIndices.length - 1; k >= 1; k--) {
+                lines.splice(dataIndices[k], 1);
+              }
+              return lines.join('\n');
             }
-            return frame;
           };
           activeTransforms.push(rewriter, msgTransformer);
           rewriter.on('error', handleStreamError);
@@ -2730,6 +2830,10 @@ export class AuthProxyServer {
         res.once('close', () => {
           if (registeredLegacySessionId && this._legacySseSessions.get(registeredLegacySessionId) === res) {
             this._legacySseSessions.delete(registeredLegacySessionId);
+            const prefix = `${registeredLegacySessionId}::`;
+            for (const key of [...this._legacySsePendingCalls.keys()]) {
+              if (key.startsWith(prefix)) this._legacySsePendingCalls.delete(key);
+            }
           }
           if (!res.writableEnded) {
             upstreamRes.destroy();
@@ -2951,7 +3055,30 @@ export class AuthProxyServer {
                           }
                         }
                       } catch {
-                        // Fall back to forwarding the untransformed frame on parse/transform failure.
+                        // Fail closed: never forward untransformed RPC payloads on transform failure.
+                        /** @type {string | number | null} */
+                        let rpcId = null;
+                        try {
+                          const parsedErr = JSON.parse(jsonStr);
+                          if (
+                            parsedErr &&
+                            typeof parsedErr === 'object' &&
+                            !Array.isArray(parsedErr) &&
+                            parsedErr.id !== undefined
+                          ) {
+                            rpcId = parsedErr.id;
+                          }
+                        } catch {
+                          // Leave id as null if JSON cannot be parsed.
+                        }
+                        lines[dataIndices[0]] = `data: ${JSON.stringify({
+                          jsonrpc: '2.0',
+                          id: rpcId,
+                          error: { code: -32004, message: 'Response transformation failed (fail closed).' },
+                        })}`;
+                        for (let k = dataIndices.length - 1; k >= 1; k--) {
+                          lines.splice(dataIndices[k], 1);
+                        }
                       }
                     }
                   }
@@ -3881,7 +4008,7 @@ export class AuthProxyServer {
    *
    * @param {string} toolName
    * @param {Record<string, unknown>} toolArgs
-   * @param {{ isLocalhost: boolean, forceReadOnly: boolean, clientIp: string }} meta
+   * @param {{ isLocalhost: boolean, forceReadOnly: boolean, clientIp: string, signal?: AbortSignal }} meta
    * @returns {Promise<{ isError: boolean, content: Array<{ type: 'text', text: string }>, structuredContent?: Record<string, unknown> }>}
    */
   async _executeLocalUtilityTool(toolName, toolArgs, meta) {
@@ -4030,10 +4157,13 @@ export class AuthProxyServer {
         dataDir: this._dataDir,
         engine: this._getBrowserEngine(),
         readOnly,
+        getReadOnly: () => Boolean(this._getPolicy().readOnlyMode || meta.forceReadOnly || this._isGlobalReadOnly()),
         isRemoteClient: !meta.isLocalhost,
+        getIsRemoteClient: () => !meta.isLocalhost,
+        signal: meta.signal,
         recipeStore: this._getRecipeStore(),
         requestApproval: this._approvalQueue
-          ? async (tName, summary) => {
+          ? async (tName, summary, opts) => {
               const queue = this._approvalQueue;
               if (!queue) return { approved: false, reason: 'Approval queue unavailable.' };
               const decision = await queue.requestApproval({
@@ -4041,6 +4171,7 @@ export class AuthProxyServer {
                 argsSummary: summary,
                 clientIp: meta.clientIp,
                 timeoutMs: this._getApprovalTimeoutMs(),
+                signal: opts?.signal ?? meta.signal,
                 scopeKey: `browser:${tName}`,
                 grantable: false,
               });
@@ -4136,22 +4267,35 @@ export class AuthProxyServer {
         : {};
 
     if (isInspectorTool || isUtilityTool) {
-      const result = isInspectorTool
-        ? await this._executeInspectorTool(
-            /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only'} */ (
-              syntheticToolName
-            ),
-            toolArgs,
-            activeToken,
-            this._isLocalhostRequest(req),
-            this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'
-          )
-        : await this._executeLocalUtilityTool(syntheticToolName, toolArgs, {
+      let result;
+      if (isInspectorTool) {
+        result = await this._executeInspectorTool(
+          /** @type {'browser_open_monitor' | 'browser_app_get_state' | 'browser_app_get_screenshot' | 'browser_app_decide_approval' | 'browser_app_set_read_only'} */ (
+            syntheticToolName
+          ),
+          toolArgs,
+          activeToken,
+          this._isLocalhostRequest(req),
+          this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'
+        );
+      } else {
+        const utilAc = new AbortController();
+        const onUtilClose = () => {
+          if (!res.writableEnded) utilAc.abort(new Error('Client disconnected during utility tool call.'));
+        };
+        res.once('close', onUtilClose);
+        try {
+          result = await this._executeLocalUtilityTool(syntheticToolName, toolArgs, {
             isLocalhost: this._isLocalhostRequest(req),
             forceReadOnly:
               forceReadOnly || (this._hasTrustedInternalHeaders(req) && req.headers['x-lmcp-read-only'] === '1'),
             clientIp,
+            signal: utilAc.signal,
           });
+        } finally {
+          res.off('close', onUtilClose);
+        }
+      }
       const rpcResponse = {
         jsonrpc: '2.0',
         id: rpcReq.id ?? null,

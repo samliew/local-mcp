@@ -1,5 +1,6 @@
 // @ts-check
 import dns from 'node:dns/promises';
+import { realpathSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { isPrivateIpAddress, isPrivateIpv4, isPrivateIpv6 } from '../shared/ssrf-guard.js';
@@ -49,7 +50,7 @@ export const POLICY_UPLOAD_PATH_DENIED = 'POLICY_UPLOAD_PATH_DENIED';
 export const SELECTOR_ORACLE_REMEDIATION_HINT =
   'Remove attribute value matchers ([value=], [value^=], [value$=], [value*=]) targeting sensitive fields (password, OTP, token, PIN, secret). Use accessibility refs or non-value selectors instead.';
 
-const DEFAULT_CAPABILITY_SCOPES = Object.freeze({
+export const DEFAULT_CAPABILITY_SCOPES = Object.freeze({
   inspect: true,
   interact: true,
   eval: false,
@@ -57,6 +58,8 @@ const DEFAULT_CAPABILITY_SCOPES = Object.freeze({
   upload: false,
   allTabs: false,
 });
+
+const MAX_BATCH_POLICY_DEPTH = 8;
 
 const EVAL_SCOPE_TOOLS = new Set(['browser_evaluate', 'browser_run_code', 'browser_run_code_unsafe']);
 const UPLOAD_SCOPE_TOOLS = new Set(['browser_file_upload', 'browser_drop']);
@@ -150,19 +153,38 @@ export function getRequiredBrowserScope(toolName, tabAction) {
  * @param {Record<string, unknown> | null | undefined} args
  * @param {ToolPolicyConfig} policy
  * @param {string | null | undefined} [tabAction]
+ * @param {number} [depth]
  * @returns {{ code: string, scope: string, reason: string, remediation_hint: string } | null}
  */
-export function checkCapabilityScopePolicy(toolName, args, policy, tabAction) {
+export function checkCapabilityScopePolicy(toolName, args, policy, tabAction, depth = 0) {
+  if (depth > MAX_BATCH_POLICY_DEPTH) {
+    return {
+      code: POLICY_SCOPE_REQUIRED,
+      scope: 'interact',
+      reason: `${POLICY_SCOPE_REQUIRED}: batch step nesting exceeds maximum allowed depth (${MAX_BATCH_POLICY_DEPTH}).`,
+      remediation_hint: `Flatten nested browser_batch_steps to at most ${MAX_BATCH_POLICY_DEPTH} levels.`,
+    };
+  }
   const caps = { ...DEFAULT_CAPABILITY_SCOPES, ...(policy.capabilities ?? {}) };
-  const lower = String(toolName || '')
+  const rawLower = String(toolName || '')
     .trim()
     .toLowerCase();
+  const lower =
+    rawLower && !rawLower.startsWith('browser_') && getRequiredBrowserScope(`browser_${rawLower}`, tabAction)
+      ? `browser_${rawLower}`
+      : rawLower === 'batch_steps'
+        ? 'browser_batch_steps'
+        : rawLower;
 
   if (lower === 'browser_batch_steps' && args && Array.isArray(args.steps)) {
     for (const rawStep of args.steps) {
       if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
       const step = /** @type {Record<string, unknown>} */ (rawStep);
-      const stepTool = typeof step.tool === 'string' ? step.tool : typeof step.action === 'string' ? step.action : '';
+      const rawStepTool =
+        typeof step.tool === 'string' ? step.tool : typeof step.action === 'string' ? step.action : '';
+      const stepToolLower = rawStepTool.trim().toLowerCase();
+      const stepTool =
+        stepToolLower && !stepToolLower.startsWith('browser_') ? `browser_${stepToolLower}` : rawStepTool;
       const stepArgs =
         step.args && typeof step.args === 'object' && !Array.isArray(step.args)
           ? /** @type {Record<string, unknown>} */ (step.args)
@@ -170,21 +192,33 @@ export function checkCapabilityScopePolicy(toolName, args, policy, tabAction) {
             ? /** @type {Record<string, unknown>} */ (step.arguments)
             : step;
       const stepAction = typeof stepArgs.action === 'string' ? stepArgs.action : undefined;
-      const hit = checkCapabilityScopePolicy(stepTool, stepArgs, policy, stepAction);
+      const hit = checkCapabilityScopePolicy(stepTool, stepArgs, policy, stepAction, depth + 1);
       if (hit) return hit;
       if (Array.isArray(step.steps)) {
-        const nested = checkCapabilityScopePolicy('browser_batch_steps', { steps: step.steps }, policy);
+        const nested = checkCapabilityScopePolicy(
+          'browser_batch_steps',
+          { steps: step.steps },
+          policy,
+          undefined,
+          depth + 1
+        );
         if (nested) return nested;
       }
       if (Array.isArray(step.parallel)) {
-        const par = checkCapabilityScopePolicy('browser_batch_steps', { steps: step.parallel }, policy);
+        const par = checkCapabilityScopePolicy(
+          'browser_batch_steps',
+          { steps: step.parallel },
+          policy,
+          undefined,
+          depth + 1
+        );
         if (par) return par;
       }
     }
     return null;
   }
 
-  const required = getRequiredBrowserScope(toolName, tabAction);
+  const required = getRequiredBrowserScope(lower, tabAction);
   if (required && !caps[required]) {
     const remediation_hint = `Enable permission "${required}" in /browser dashboard settings to allow "${toolName}".`;
     return {
@@ -214,29 +248,46 @@ export function checkCapabilityScopePolicy(toolName, args, policy, tabAction) {
       const val = args[key];
       if (typeof val === 'string' && val.trim()) uploadPaths.push(val.trim());
     }
-    const resolvedDirs = policy.uploadAllowlistDirs
-      .filter((d) => typeof d === 'string' && d.trim())
-      .map((d) => path.resolve(d.trim()));
-    if (resolvedDirs.length > 0) {
-      const norm = (/** @type {string} */ p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-      for (const candidate of uploadPaths) {
-        const resolved = path.resolve(candidate);
-        const normTarget = norm(resolved);
-        const allowed = resolvedDirs.some((dir) => {
-          const normDir = norm(dir);
-          const sep = normDir.endsWith(path.sep) ? '' : path.sep;
-          return normTarget === normDir || normTarget.startsWith(`${normDir}${sep}`);
-        });
-        if (!allowed) {
-          const remediation_hint =
-            'Configure uploadAllowlistDirs in Local Browser settings to include the target directory.';
-          return {
-            code: POLICY_UPLOAD_PATH_DENIED,
-            scope: 'upload',
-            reason: `${POLICY_UPLOAD_PATH_DENIED}: upload path "${candidate}" is outside configured uploadAllowlistDirs.`,
-            remediation_hint,
-          };
-        }
+    /** @type {string[]} */
+    const resolvedDirs = [];
+    for (const rawDir of policy.uploadAllowlistDirs) {
+      if (typeof rawDir !== 'string' || !rawDir.trim()) continue;
+      try {
+        resolvedDirs.push(realpathSync.native(path.resolve(rawDir.trim())));
+      } catch {
+        // Fail closed: skip unresolvable allowlist directory entries.
+      }
+    }
+    const norm = (/** @type {string} */ p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    for (const candidate of uploadPaths) {
+      let resolved;
+      try {
+        resolved = realpathSync.native(path.resolve(candidate));
+      } catch {
+        const remediation_hint =
+          'Ensure the upload file exists and resides inside an existing directory in uploadAllowlistDirs.';
+        return {
+          code: POLICY_UPLOAD_PATH_DENIED,
+          scope: 'upload',
+          reason: `${POLICY_UPLOAD_PATH_DENIED}: upload path "${candidate}" could not be canonically resolved.`,
+          remediation_hint,
+        };
+      }
+      const normTarget = norm(resolved);
+      const allowed = resolvedDirs.some((dir) => {
+        const normDir = norm(dir);
+        const sep = normDir.endsWith(path.sep) ? '' : path.sep;
+        return normTarget === normDir || normTarget.startsWith(`${normDir}${sep}`);
+      });
+      if (!allowed) {
+        const remediation_hint =
+          'Configure uploadAllowlistDirs in Local Browser settings to include the target directory.';
+        return {
+          code: POLICY_UPLOAD_PATH_DENIED,
+          scope: 'upload',
+          reason: `${POLICY_UPLOAD_PATH_DENIED}: upload path "${candidate}" is outside configured uploadAllowlistDirs.`,
+          remediation_hint,
+        };
       }
     }
   }
@@ -347,13 +398,25 @@ function collectSelectorCandidates(toolLower, node, key, depth, out) {
  *
  * @param {string} toolName
  * @param {Record<string, unknown> | null | undefined} args
+ * @param {number} [depth]
  * @returns {{ code: string, reason: string, remediation_hint: string } | null}
  */
-export function checkSelectorOraclePolicy(toolName, args) {
+export function checkSelectorOraclePolicy(toolName, args, depth = 0) {
+  if (depth > MAX_BATCH_POLICY_DEPTH) {
+    return {
+      code: POLICY_BLOCKED_SELECTOR_ORACLE,
+      reason: `Batch step nesting exceeds maximum allowed depth (${MAX_BATCH_POLICY_DEPTH}) in "${toolName}".`,
+      remediation_hint: SELECTOR_ORACLE_REMEDIATION_HINT,
+    };
+  }
   if (!args || typeof args !== 'object') return null;
-  const toolLower = String(toolName || '')
+  const rawToolLower = String(toolName || '')
     .trim()
     .toLowerCase();
+  const toolLower =
+    rawToolLower && !rawToolLower.startsWith('browser_') && SELECTOR_GUARDED_TOOLS.has(`browser_${rawToolLower}`)
+      ? `browser_${rawToolLower}`
+      : rawToolLower;
   if (!SELECTOR_GUARDED_TOOLS.has(toolLower)) return null;
 
   if (toolLower === 'browser_batch_steps' && Array.isArray(args.steps)) {
@@ -374,14 +437,14 @@ export function checkSelectorOraclePolicy(toolName, args) {
           : step.arguments && typeof step.arguments === 'object' && !Array.isArray(step.arguments)
             ? /** @type {Record<string, unknown>} */ (step.arguments)
             : step;
-      const hit = checkSelectorOraclePolicy(stepTool, stepArgs);
+      const hit = checkSelectorOraclePolicy(stepTool, stepArgs, depth + 1);
       if (hit) return hit;
       if (Array.isArray(step.steps)) {
-        const nestedHit = checkSelectorOraclePolicy('browser_batch_steps', { steps: step.steps });
+        const nestedHit = checkSelectorOraclePolicy('browser_batch_steps', { steps: step.steps }, depth + 1);
         if (nestedHit) return nestedHit;
       }
       if (Array.isArray(step.parallel)) {
-        const nestedPar = checkSelectorOraclePolicy('browser_batch_steps', { steps: step.parallel });
+        const nestedPar = checkSelectorOraclePolicy('browser_batch_steps', { steps: step.parallel }, depth + 1);
         if (nestedPar) return nestedPar;
       }
     }
@@ -414,7 +477,25 @@ export function checkSelectorOraclePolicy(toolName, args) {
 export const NON_GRANTABLE_BROWSER_TOOLS = new Set([
   'browser_evaluate',
   'browser_run_code',
+  'browser_run_code_unsafe',
   'browser_file_upload',
+  'browser_drop',
+  'browser_state_export',
+  'browser_state_load',
+  'browser_state_save',
+  'browser_cookie_set',
+  'browser_cookie_delete',
+  'browser_cookie_clear',
+  'browser_storage_set',
+  'browser_storage_delete',
+  'browser_storage_clear',
+  'browser_localstorage_set',
+  'browser_localstorage_delete',
+  'browser_localstorage_clear',
+  'browser_sessionstorage_set',
+  'browser_sessionstorage_delete',
+  'browser_sessionstorage_clear',
+  'browser_recipe_delete',
   'browser_install',
   'browser_close',
 ]);
@@ -887,6 +968,13 @@ export function evaluateToolCallPolicy(bodyText, policy) {
           action: 'block',
           rpcErrorCode: -32001,
           reason: `Tool "browser_tabs" action "${item.tabAction ?? 'missing'}" blocked: Read-Only Mode only permits "list" and "select".`,
+        };
+      }
+      if (item.toolName === 'browser_state_export' && item.args?.include_secrets === true) {
+        return {
+          action: 'block',
+          rpcErrorCode: -32001,
+          reason: 'Tool "browser_state_export" with include_secrets=true is blocked: Read-Only Mode is active.',
         };
       }
     }

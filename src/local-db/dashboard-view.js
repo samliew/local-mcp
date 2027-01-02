@@ -956,9 +956,9 @@ export function renderDbDashboardView(data) {
             btn.setAttribute('data-tooltip', nextEnabled ? 'Disable connection' : 'Enable connection');
             btn.classList.toggle('btn-danger-hover', nextEnabled);
             const row = btn.closest('tr');
-            const statusPill = row ? row.querySelector('.pill') : null;
+            const statusPill = row ? row.querySelector('[data-conn-status]') : null;
             if (statusPill) {
-              statusPill.className = 'pill ' + (nextEnabled ? 'ok' : 'disabled');
+              statusPill.className = 'pill ' + (nextEnabled ? 'ok' : '');
               statusPill.textContent = nextEnabled ? 'Enabled' : 'Disabled';
             }
             window.showToast((nextEnabled ? 'Enabled ' : 'Disabled ') + name, { type: 'success' });

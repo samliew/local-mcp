@@ -101,7 +101,10 @@ export function renderSharedDashboardView(state) {
   const webhookTargetsHtml =
     webhookTargets.length === 0
       ? '<p class="muted mt-6 mb-0">No webhook targets configured yet.</p>'
-      : `<div class="table-wrap mt-8" tabindex="0" role="region" aria-label="Remote connections"><table aria-label="Remote connections">
+      : renderTableWrapHtml({
+          label: 'Webhook targets',
+          className: 'mt-8',
+          tableHtml: `<table aria-label="Webhook targets">
           <thead><tr><th scope="col">Type</th><th scope="col">Endpoint / Chat</th><th scope="col">Secret</th><th scope="col" class="text-right nowrap">Actions</th></tr></thead>
           <tbody>
             ${webhookTargets
@@ -118,7 +121,8 @@ export function renderSharedDashboardView(state) {
               )
               .join('\n')}
           </tbody>
-        </table></div>`;
+        </table>`,
+        });
   const startupEnabled = Boolean(state.startup?.enabled);
   const startupSupported = Boolean(state.startup?.supported);
   const isWindows = state.isWindows !== undefined ? Boolean(state.isWindows) : process.platform === 'win32';
@@ -920,7 +924,6 @@ export function renderSharedDashboardView(state) {
   const canRunMaintenance = state.canRunMaintenance !== undefined ? Boolean(state.canRunMaintenance) : isSameMachine;
 
   return renderDashboardShell({
-    extraStylesheets: [getVersionedAssetUrl('/assets/uplot.css')],
     title: 'Shared Settings',
     activeId: 'shared',
     canRunMaintenance,
@@ -928,7 +931,7 @@ export function renderSharedDashboardView(state) {
     navItems,
     topbarActionsHtml,
     bodyHtml,
-    scriptHtml: `<script src="${getVersionedAssetUrl('/assets/uplot.bundle.js')}"></script>\n` + scriptHtml,
+    scriptHtml,
     paused: isPaused,
   });
 }

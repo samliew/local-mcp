@@ -181,20 +181,32 @@ export class AutomationEventTriggerManager {
       /** @type {string[]} */
       const errors = [];
       let ranAny = false;
+      let skippedDueToConcurrency = false;
+      let allCompleted = true;
       for (let i = 0; i < settled.length; i += 1) {
         const entry = settled[i];
         if (entry.status === 'rejected') {
           ranAny = true;
+          allCompleted = false;
           errors.push(entry.reason instanceof Error ? entry.reason.message : String(entry.reason));
           continue;
         }
         const res = entry.value;
-        if (res.skipped) continue;
+        if (res.skippedDueToConcurrency) {
+          skippedDueToConcurrency = true;
+          allCompleted = false;
+          errors.push(`Workflow "${matched[i].wf.id}" skipped due to concurrency limit.`);
+          continue;
+        }
         ranAny = true;
-        if (!res.ok) errors.push(res.error || `Workflow "${matched[i].wf.id}" failed.`);
+        if (!res.ok) {
+          allCompleted = false;
+          errors.push(res.error || `Workflow "${matched[i].wf.id}" failed.`);
+        }
       }
-      if (!eventId || !ranAny) return;
-      if (errors.length === 0) {
+      if (!eventId) return;
+      if (!ranAny && skippedDueToConcurrency) return;
+      if (allCompleted && ranAny && errors.length === 0) {
         this._eventBus.publish('connector_webhook_result', {
           eventId,
           connectionId: connId,
@@ -205,7 +217,7 @@ export class AutomationEventTriggerManager {
           eventId,
           connectionId: connId,
           ok: false,
-          error: errors.join('; ').slice(0, 1000),
+          error: errors.join('; ').slice(0, 1000) || 'One or more workflows did not complete.',
           maxRetries: this._maxWebhookRetries,
         });
       }
@@ -227,11 +239,11 @@ export class AutomationEventTriggerManager {
    * @param {'file_watch' | 'download_complete' | 'connector_webhook'} trigger
    * @param {Record<string, unknown>} inputs
    * @param {boolean} allowUnattendedWrite
-   * @returns {Promise<{ ok: boolean, skipped?: boolean, error?: string }>}
+   * @returns {Promise<{ ok: boolean, skippedDueToConcurrency?: boolean, error?: string }>}
    */
   async _dispatchWithOutcome(wf, trigger, inputs, allowUnattendedWrite) {
     const cur = this._inFlightCounts.get(wf.id) ?? 0;
-    if (cur >= this._maxConcurrent) return { ok: true, skipped: true };
+    if (cur >= this._maxConcurrent) return { ok: false, skippedDueToConcurrency: true };
     this._inFlightCounts.set(wf.id, cur + 1);
     try {
       const res = /** @type {any} */ (
@@ -241,8 +253,11 @@ export class AutomationEventTriggerManager {
           allowUnattendedWrite: allowUnattendedWrite === true,
         })
       );
-      if (res && typeof res === 'object' && res.status === 'failed') {
-        return { ok: false, error: String(res.error || 'Workflow failed.') };
+      if (res && typeof res === 'object' && 'status' in res && res.status !== 'completed') {
+        return {
+          ok: false,
+          error: String(res.error || `Workflow ended with status "${String(res.status)}".`),
+        };
       }
       return { ok: true };
     } catch (err) {

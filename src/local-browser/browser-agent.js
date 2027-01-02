@@ -23,8 +23,10 @@ import {
 import { createSessionNonce, wrapUntrustedContent } from '../shared/untrusted-content.js';
 import {
   buildBrowserScopeKey,
+  DEFAULT_CAPABILITY_SCOPES,
   evaluateToolCallPolicyAsync,
   NON_GRANTABLE_BROWSER_TOOLS,
+  POLICY_SCOPE_REQUIRED,
   READ_ONLY_ALLOWED_TOOLS,
 } from './policy-engine.js';
 import { formatAuditArgs } from '../shared/audit-log.js';
@@ -2863,6 +2865,122 @@ export class BrowserTaskAgent {
   }
 
   /**
+   * Authorizes internal `browser_evaluate` calls made by composite read/extract/scroll tools.
+   * Enforces pause state, `disabledTools`, `capabilities.eval`, operator approval (`grantable: false`),
+   * and post-approval TOCTOU re-checks (`disabledTools`, `capabilities.eval`, Read-Only Mode flip).
+   *
+   * @param {AgentRunContext} ctx
+   * @param {{ toolLabel: string, argsSummary: string, extraDisabledNames?: string[] }} meta
+   * @returns {Promise<{ ok: true } | { ok: false, result: { isError: true, content: Array<{ type: 'text', text: string }> } }>}
+   */
+  async _authorizeInternalEval(ctx, meta) {
+    const evalStartedAt = Date.now();
+    const { toolLabel, argsSummary, extraDisabledNames = [] } = meta;
+    const disabledSet = new Set(['browser_evaluate', ...extraDisabledNames.map((n) => String(n).toLowerCase())]);
+    const isDisabled = (/** @type {import('./policy-engine.js').ToolPolicyConfig} */ p) =>
+      Array.isArray(p.disabledTools) && p.disabledTools.some((t) => disabledSet.has(String(t).toLowerCase()));
+    const hasEvalCap = (/** @type {import('./policy-engine.js').ToolPolicyConfig} */ p) => {
+      const caps = { ...DEFAULT_CAPABILITY_SCOPES, ...(p.capabilities ?? {}) };
+      return Boolean(caps.eval);
+    };
+    const recordBlocked = (
+      /** @type {import('../shared/audit-log.js').AuditOutcome} */ outcome,
+      /** @type {string} */ note
+    ) => {
+      this._auditLog.record(
+        {
+          clientIp: ctx.clientIp,
+          httpMethod: 'POST',
+          transport: 'synthetic',
+          path: '/mcp',
+          rpcMethod: 'tools/call',
+          toolName: 'browser_evaluate',
+          argsSummary,
+          statusCode: 403,
+          durationMs: Date.now() - evalStartedAt,
+          outcome,
+          note,
+        },
+        ctx.activeToken
+      );
+    };
+
+    if (ctx.signal?.aborted) {
+      return { ok: false, result: { isError: true, content: [{ type: 'text', text: `${toolLabel} aborted.` }] } };
+    }
+    if (this._isPaused()) {
+      return { ok: false, result: { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] } };
+    }
+
+    const policy = this._getEffectivePolicy();
+    const preReadOnly = Boolean(policy.readOnlyMode);
+    if (isDisabled(policy)) {
+      const note = 'Tool "browser_evaluate" is disabled in Local Browser settings.';
+      recordBlocked('policy_blocked', note);
+      return { ok: false, result: { isError: true, content: [{ type: 'text', text: note }] } };
+    }
+    if (!hasEvalCap(policy)) {
+      const note = `${POLICY_SCOPE_REQUIRED}: permission "eval" is not enabled in Local Browser settings (required by ${toolLabel}).`;
+      recordBlocked('policy_blocked', note);
+      return { ok: false, result: { isError: true, content: [{ type: 'text', text: note }] } };
+    }
+
+    if (
+      policy.approvalEnabled &&
+      Array.isArray(policy.approvalTools) &&
+      policy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
+    ) {
+      if (!this._approvalQueue) {
+        recordBlocked('approval_denied', 'Approval queue unavailable (fail closed)');
+        return {
+          ok: false,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: `${toolLabel} requires approval, but approval queue is unavailable.` }],
+          },
+        };
+      }
+      const approvalRes = await this._approvalQueue.requestApproval({
+        toolName: 'browser_evaluate',
+        argsSummary,
+        clientIp: ctx.clientIp,
+        timeoutMs: this._getApprovalTimeoutMs(),
+        signal: ctx.signal,
+        grantable: false,
+        scopeKey: `browser:${toolLabel}`,
+      });
+      if (!approvalRes.approved) {
+        const note = approvalRes.reason || `${toolLabel} denied by operator.`;
+        recordBlocked('approval_denied', note);
+        return { ok: false, result: { isError: true, content: [{ type: 'text', text: note }] } };
+      }
+      if (ctx.signal?.aborted) {
+        return { ok: false, result: { isError: true, content: [{ type: 'text', text: `${toolLabel} aborted.` }] } };
+      }
+      if (this._isPaused()) {
+        return { ok: false, result: { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] } };
+      }
+      const postPolicy = this._getEffectivePolicy();
+      if (isDisabled(postPolicy)) {
+        const note = `${toolLabel} is disabled by policy.`;
+        recordBlocked('policy_blocked', note);
+        return { ok: false, result: { isError: true, content: [{ type: 'text', text: note }] } };
+      }
+      if (!hasEvalCap(postPolicy)) {
+        const note = `${POLICY_SCOPE_REQUIRED}: permission "eval" was revoked while awaiting approval for ${toolLabel}.`;
+        recordBlocked('policy_blocked', note);
+        return { ok: false, result: { isError: true, content: [{ type: 'text', text: note }] } };
+      }
+      if (!preReadOnly && postPolicy.readOnlyMode) {
+        const note = `Read-Only Mode was enabled while awaiting approval for ${toolLabel}.`;
+        recordBlocked('policy_blocked', note);
+        return { ok: false, result: { isError: true, content: [{ type: 'text', text: note }] } };
+      }
+    }
+    return { ok: true };
+  }
+
+  /**
    * Internal `browser_extract` body executed inside `withTextMode`.
    *
    * @param {AgentRunContext} ctx
@@ -3104,105 +3222,13 @@ export class BrowserTaskAgent {
     }`;
 
     const evalStartedAt = Date.now();
-    const policy = this._getEffectivePolicy();
-    if (
-      Array.isArray(policy.disabledTools) &&
-      policy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
-    ) {
-      this._auditLog.record(
-        {
-          clientIp: ctx.clientIp,
-          httpMethod: 'POST',
-          transport: 'synthetic',
-          path: '/mcp',
-          rpcMethod: 'tools/call',
-          toolName: 'browser_evaluate',
-          argsSummary: 'browser_extract DOM extractor',
-          statusCode: 403,
-          durationMs: Date.now() - evalStartedAt,
-          outcome: 'policy_blocked',
-          note: 'Tool "browser_evaluate" is disabled in Local Browser settings.',
-        },
-        ctx.activeToken
-      );
-      return {
-        isError: true,
-        content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
-      };
-    }
-    if (
-      policy.approvalEnabled &&
-      Array.isArray(policy.approvalTools) &&
-      policy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
-    ) {
-      if (!this._approvalQueue) {
-        this._auditLog.record(
-          {
-            clientIp: ctx.clientIp,
-            httpMethod: 'POST',
-            transport: 'synthetic',
-            path: '/mcp',
-            rpcMethod: 'tools/call',
-            toolName: 'browser_evaluate',
-            argsSummary: 'browser_extract DOM extractor',
-            statusCode: 403,
-            durationMs: Date.now() - evalStartedAt,
-            outcome: 'approval_denied',
-            note: 'Approval queue unavailable (fail closed)',
-          },
-          ctx.activeToken
-        );
-        return {
-          isError: true,
-          content: [{ type: 'text', text: 'browser_extract requires approval, but approval queue is unavailable.' }],
-        };
-      }
-      const approvalRes = await this._approvalQueue.requestApproval({
-        toolName: 'browser_evaluate',
-        argsSummary: 'browser_extract DOM extractor',
-        clientIp: ctx.clientIp,
-        timeoutMs: this._getApprovalTimeoutMs(),
-        signal: ctx.signal,
-        grantable: false,
-        scopeKey: 'browser:browser_extract',
-      });
-      if (!approvalRes.approved) {
-        this._auditLog.record(
-          {
-            clientIp: ctx.clientIp,
-            httpMethod: 'POST',
-            transport: 'synthetic',
-            path: '/mcp',
-            rpcMethod: 'tools/call',
-            toolName: 'browser_evaluate',
-            argsSummary: 'browser_extract DOM extractor',
-            statusCode: 403,
-            durationMs: Date.now() - evalStartedAt,
-            outcome: 'approval_denied',
-            note: approvalRes.reason || 'browser_extract denied by operator.',
-          },
-          ctx.activeToken
-        );
-        return {
-          isError: true,
-          content: [{ type: 'text', text: approvalRes.reason || 'browser_extract denied by operator.' }],
-        };
-      }
-      if (ctx.signal?.aborted) {
-        return { isError: true, content: [{ type: 'text', text: 'browser_extract aborted.' }] };
-      }
-      if (this._isPaused()) {
-        return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
-      }
-      const postPolicy = this._getEffectivePolicy();
-      if (
-        (Array.isArray(postPolicy.disabledTools) &&
-          postPolicy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')) ||
-        (Array.isArray(postPolicy.disabledTools) &&
-          postPolicy.disabledTools.some((t) => String(t).toLowerCase() === 'browser_extract'))
-      ) {
-        return { isError: true, content: [{ type: 'text', text: 'browser_extract is disabled by policy.' }] };
-      }
+    const evalAuth = await this._authorizeInternalEval(ctx, {
+      toolLabel: 'browser_extract',
+      argsSummary: 'browser_extract DOM extractor',
+      extraDisabledNames: ['browser_extract'],
+    });
+    if (!evalAuth.ok) {
+      return evalAuth.result;
     }
     /** @type {Record<string, unknown>} */
     let up;
@@ -3391,15 +3417,13 @@ export class BrowserTaskAgent {
       };
     }
 
-    const policy = this._getEffectivePolicy();
-    if (
-      Array.isArray(policy.disabledTools) &&
-      policy.disabledTools.some((t) => {
-        const lower = String(t).toLowerCase();
-        return lower === 'browser_read_article' || lower === 'browser_evaluate';
-      })
-    ) {
-      return { isError: true, content: [{ type: 'text', text: 'browser_read_article is disabled by policy.' }] };
+    const evalAuth = await this._authorizeInternalEval(ctx, {
+      toolLabel: 'browser_read_article',
+      argsSummary: 'browser_read_article HTML capture',
+      extraDisabledNames: ['browser_read_article'],
+    });
+    if (!evalAuth.ok) {
+      return evalAuth.result;
     }
 
     const evalStartedAt = Date.now();
@@ -3567,102 +3591,13 @@ export class BrowserTaskAgent {
       return { scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight };
     }`;
     const scrollStartedAt = Date.now();
-    const scrollPolicy = this._getEffectivePolicy();
-    if (scrollPolicy.disabledTools?.some((t) => String(t).toLowerCase() === 'browser_evaluate')) {
-      this._auditLog.record(
-        {
-          clientIp: ctx.clientIp,
-          httpMethod: 'POST',
-          transport: 'synthetic',
-          path: '/mcp',
-          rpcMethod: 'tools/call',
-          toolName: 'browser_evaluate',
-          argsSummary: `browser_scroll_capture (${steps} steps)`,
-          statusCode: 403,
-          durationMs: Date.now() - scrollStartedAt,
-          outcome: 'policy_blocked',
-          note: 'Tool "browser_evaluate" is disabled in Local Browser settings.',
-        },
-        ctx.activeToken
-      );
-      return {
-        isError: true,
-        content: [{ type: 'text', text: 'Tool "browser_evaluate" is disabled in Local Browser settings.' }],
-      };
-    }
-    if (
-      scrollPolicy.approvalEnabled &&
-      scrollPolicy.approvalTools.some((t) => String(t).toLowerCase() === 'browser_evaluate')
-    ) {
-      if (!this._approvalQueue) {
-        this._auditLog.record(
-          {
-            clientIp: ctx.clientIp,
-            httpMethod: 'POST',
-            transport: 'synthetic',
-            path: '/mcp',
-            rpcMethod: 'tools/call',
-            toolName: 'browser_evaluate',
-            argsSummary: `browser_scroll_capture (${steps} steps)`,
-            statusCode: 403,
-            durationMs: Date.now() - scrollStartedAt,
-            outcome: 'approval_denied',
-            note: 'Approval queue unavailable (fail closed)',
-          },
-          ctx.activeToken
-        );
-        return {
-          isError: true,
-          content: [
-            { type: 'text', text: 'browser_scroll_capture requires approval, but approval queue is unavailable.' },
-          ],
-        };
-      }
-      const approvalRes = await this._approvalQueue.requestApproval({
-        toolName: 'browser_evaluate',
-        argsSummary: `browser_scroll_capture (${steps} steps)`,
-        clientIp: ctx.clientIp,
-        timeoutMs: this._getApprovalTimeoutMs(),
-        signal: ctx.signal,
-        scopeKey: 'browser:browser_scroll_capture',
-      });
-      if (!approvalRes.approved) {
-        this._auditLog.record(
-          {
-            clientIp: ctx.clientIp,
-            httpMethod: 'POST',
-            transport: 'synthetic',
-            path: '/mcp',
-            rpcMethod: 'tools/call',
-            toolName: 'browser_evaluate',
-            argsSummary: `browser_scroll_capture (${steps} steps)`,
-            statusCode: 403,
-            durationMs: Date.now() - scrollStartedAt,
-            outcome: 'approval_denied',
-            note: approvalRes.reason || 'browser_scroll_capture denied by operator.',
-          },
-          ctx.activeToken
-        );
-        return {
-          isError: true,
-          content: [{ type: 'text', text: approvalRes.reason || 'browser_scroll_capture denied by operator.' }],
-        };
-      }
-      if (ctx.signal?.aborted) {
-        return { isError: true, content: [{ type: 'text', text: 'browser_scroll_capture aborted.' }] };
-      }
-      if (this._isPaused()) {
-        return { isError: true, content: [{ type: 'text', text: 'Proxy paused by operator.' }] };
-      }
-      const postPolicy = this._getEffectivePolicy();
-      if (
-        postPolicy.disabledTools?.some((t) => {
-          const lower = String(t).toLowerCase();
-          return lower === 'browser_evaluate' || lower === 'browser_scroll_capture';
-        })
-      ) {
-        return { isError: true, content: [{ type: 'text', text: 'browser_scroll_capture is disabled by policy.' }] };
-      }
+    const evalAuth = await this._authorizeInternalEval(ctx, {
+      toolLabel: 'browser_scroll_capture',
+      argsSummary: `browser_scroll_capture (${steps} steps)`,
+      extraDisabledNames: ['browser_scroll_capture'],
+    });
+    if (!evalAuth.ok) {
+      return evalAuth.result;
     }
     /** @type {Record<string, unknown>} */
     let scrollResp;

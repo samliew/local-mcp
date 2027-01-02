@@ -109,26 +109,63 @@ export class LocalSshService extends McpServiceBase {
     this._tunnelManager =
       options.tunnelManager ??
       new SshTunnelManager({
-        forwardFactory: async ({ hostId, remoteHost, remotePort }) => {
+        forwardFactory: async ({ hostId, remoteHost, remotePort, clientSocket }) => {
           const host = this._hostStore.resolveHost(hostId);
           if (!host) throw new Error(`SSH host "${hostId}" not found.`);
+          const forwardTimeoutMs = 15_000;
           return this._sshClient.withConnection(
             host,
             (conn) =>
               new Promise((resolve, reject) => {
-                conn.forwardOut(
-                  '127.0.0.1',
-                  0,
-                  remoteHost,
-                  remotePort,
-                  (/** @type {Error | null | undefined} */ err, /** @type {any} */ stream) => {
-                    if (err) {
-                      reject(err);
-                      return;
+                let settled = false;
+                /** @param {Error | null} err @param {any} [stream] */
+                const finish = (err, stream) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  if (err) reject(err);
+                  else resolve(stream);
+                };
+                const timer = setTimeout(() => {
+                  finish(
+                    new Error(`SSH forwardOut to ${remoteHost}:${remotePort} timed out after ${forwardTimeoutMs}ms`)
+                  );
+                }, forwardTimeoutMs);
+                try {
+                  conn.forwardOut(
+                    '127.0.0.1',
+                    0,
+                    remoteHost,
+                    remotePort,
+                    (/** @type {Error | null | undefined} */ err, /** @type {any} */ stream) => {
+                      if (settled) {
+                        try {
+                          stream?.destroy?.();
+                        } catch {
+                          // Ignore late forwarded stream destroy errors.
+                        }
+                        return;
+                      }
+                      if (err) {
+                        finish(err);
+                        return;
+                      }
+                      if (clientSocket?.destroyed) {
+                        try {
+                          stream?.destroy?.();
+                        } catch {
+                          // Ignore destroy errors.
+                        }
+                        finish(new Error('SSH tunnel client socket closed before forwardOut completed.'));
+                        return;
+                      }
+                      this._sshClient.trackTunnelStream?.(host.id, conn, stream);
+                      finish(null, stream);
                     }
-                    resolve(stream);
-                  }
-                );
+                  );
+                } catch (fwdErr) {
+                  finish(fwdErr instanceof Error ? fwdErr : new Error(String(fwdErr)));
+                }
               })
           );
         },

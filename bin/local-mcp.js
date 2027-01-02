@@ -651,7 +651,9 @@ async function main() {
 
     const ts = new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
-      proxyPort: config.proxyPort,
+      proxyPort: state?.proxyPort ?? config.proxyPort,
+      httpsPort: state?.funnelHttpsPort,
+      funnelPath: state?.funnelPath,
     });
     const tsSnap = await ts.getStatus();
     console.log('Local MCP: STOPPED');
@@ -781,6 +783,8 @@ async function main() {
           const ts = new TailscaleManager({
             tailscaleBin: config.tailscaleBin,
             proxyPort: state?.proxyPort ?? config.proxyPort,
+            httpsPort: state?.funnelHttpsPort,
+            funnelPath: state?.funnelPath,
           });
           const tsSnap = await ts.getStatus();
           if (tsSnap.available && tsSnap.active) {
@@ -838,6 +842,8 @@ async function main() {
     const ts = new TailscaleManager({
       tailscaleBin: config.tailscaleBin,
       proxyPort: state?.proxyPort ?? config.proxyPort,
+      httpsPort: state?.funnelHttpsPort,
+      funnelPath: state?.funnelPath,
     });
     const tsSnap = await ts.getStatus();
     if (!tsSnap.available) {

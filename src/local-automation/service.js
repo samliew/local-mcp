@@ -191,6 +191,8 @@ export class LocalAutomationService extends McpServiceBase {
 
     /** @type {Set<string>} */
     this._projectedMacroNames = new Set();
+    /** @type {Map<string, string>} */
+    this._macroWorkflowIds = new Map();
 
     const buildPanelState = () => {
       const cfg = this._getAutomationSettings();
@@ -305,6 +307,7 @@ export class LocalAutomationService extends McpServiceBase {
       this._tools.delete(prev);
     }
     this._projectedMacroNames.clear();
+    this._macroWorkflowIds.clear();
 
     const macros = buildMacroTools({
       getStore: () => this._workflowStore,
@@ -317,6 +320,9 @@ export class LocalAutomationService extends McpServiceBase {
         /** @type {import('../shared/mcp-service-base.js').McpToolEntry} */ (/** @type {unknown} */ (tool))
       );
       this._projectedMacroNames.add(tool.name);
+      if (typeof tool.workflowId === 'string') {
+        this._macroWorkflowIds.set(tool.name, tool.workflowId);
+      }
     }
     this._lastSyncedWorkflowVersion = this._workflowStore.version;
   }
@@ -336,8 +342,9 @@ export class LocalAutomationService extends McpServiceBase {
    * @param {Record<string, unknown> | undefined} authContext
    */
   _isToolVisibleForCaller(tool, authContext) {
-    if (!tool.name.startsWith('macro_')) return true;
-    const wfId = tool.name.slice('macro_'.length);
+    if (!tool.name.startsWith('macro_') && !this._macroWorkflowIds.has(tool.name)) return true;
+    const wfId = this._macroWorkflowIds.get(tool.name);
+    if (!wfId) return false;
     const wf = this._workflowStore.get(wfId);
     if (!wf) return false;
     return isTargetAllowedForCaller(wf, authContext, {

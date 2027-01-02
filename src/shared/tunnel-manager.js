@@ -52,6 +52,15 @@ export class TunnelManager extends EventEmitter {
     this._opChain = Promise.resolve();
     /** @type {TunnelHealthMonitor | null} */
     this._healthMonitor = null;
+    if (typeof this.cloudflare?.setOnExit === 'function') {
+      this.cloudflare.setOnExit(() => {
+        if (this.provider === 'cloudflare-quick' || this.provider === 'cloudflare-named') {
+          this._active = false;
+          this._publicBaseUrl = null;
+          setTrustCloudflareHeaders(false);
+        }
+      });
+    }
   }
 
   /**
@@ -90,6 +99,9 @@ export class TunnelManager extends EventEmitter {
     if (this.provider === 'cloudflare-quick' || this.provider === 'cloudflare-named') {
       this._active = cfStatus.active;
       this._publicBaseUrl = cfStatus.active ? cfStatus.publicUrl : null;
+      if (!cfStatus.active) {
+        setTrustCloudflareHeaders(false);
+      }
     }
     return {
       provider: this.provider,

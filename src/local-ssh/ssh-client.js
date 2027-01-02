@@ -103,11 +103,34 @@ export class ManagedSshClient {
      *   parentHostId: string | null,
      *   lastUsedAt: number,
      *   inFlight: number,
+     *   activeTunnels: number,
      *   closed: boolean,
      *   idleTimer: ReturnType<typeof setTimeout> | null,
      * }>}
      */
     this._pool = new Map();
+    /**
+     * @type {Map<string, {
+     *   promise: Promise<{
+     *     conn: any,
+     *     credFingerprint: string,
+     *     hostKeyFingerprint: string | null,
+     *     parentHostId: string | null,
+     *     lastUsedAt: number,
+     *     inFlight: number,
+     *     activeTunnels: number,
+     *     closed: boolean,
+     *     idleTimer: ReturnType<typeof setTimeout> | null,
+     *   }>,
+     *   credFingerprint: string,
+     *   hostKeyFingerprint: string | null,
+     *   parentHostId: string | null,
+     *   waiters: number,
+     *   cancelled: boolean,
+     *   abort: () => void,
+     * }>}
+     */
+    this._pendingConnects = new Map();
     /** @type {WeakMap<object, Promise<any>>} */
     this._sftpCache = new WeakMap();
   }
@@ -140,6 +163,12 @@ export class ManagedSshClient {
    * @param {string} hostId
    */
   evictHost(hostId) {
+    const pending = this._pendingConnects.get(hostId);
+    if (pending) {
+      pending.cancelled = true;
+      this._pendingConnects.delete(hostId);
+      pending.abort();
+    }
     const entry = this._pool.get(hostId);
     if (!entry) return;
     this._pool.delete(hostId);
@@ -158,10 +187,43 @@ export class ManagedSshClient {
   }
 
   /**
+   * Tracks an active forwarded tunnel stream on a pooled SSH connection so idle
+   * eviction does not close the parent connection while the tunnel is open.
+   *
+   * @param {string} hostId
+   * @param {any} conn
+   * @param {any} stream
+   */
+  trackTunnelStream(hostId, conn, stream) {
+    const entry = this._pool.get(hostId);
+    if (!entry || entry.closed || entry.conn !== conn || !stream) return;
+    entry.activeTunnels += 1;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      entry.activeTunnels = Math.max(0, entry.activeTunnels - 1);
+      entry.lastUsedAt = Date.now();
+      this._armPoolIdleTimer(hostId, entry);
+    };
+    if (typeof stream.once === 'function') {
+      stream.once('close', release);
+      stream.once('error', release);
+    } else {
+      release();
+    }
+    if (stream.destroyed) release();
+  }
+
+  /**
    * Closes and evicts all pooled SSH connections cleanly (called on service shutdown).
    */
   closeAll() {
-    for (const hostId of [...this._pool.keys()]) {
+    for (const hostId of new Set([...this._pool.keys(), ...this._pendingConnects.keys()])) {
       this.evictHost(hostId);
     }
   }
@@ -202,20 +264,20 @@ export class ManagedSshClient {
   }
 
   /**
-   * Arms the idle eviction timer for a pooled SSH entry when no operations are in flight.
+   * Arms the idle eviction timer for a pooled SSH entry when no operations or tunnels are active.
    *
    * @param {string} hostId
-   * @param {{ inFlight: number, closed: boolean, idleTimer: ReturnType<typeof setTimeout> | null }} entry
+   * @param {{ inFlight: number, activeTunnels: number, closed: boolean, idleTimer: ReturnType<typeof setTimeout> | null }} entry
    */
   _armPoolIdleTimer(hostId, entry) {
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
     }
-    if (entry.closed || entry.inFlight > 0) return;
+    if (entry.closed || entry.inFlight > 0 || entry.activeTunnels > 0) return;
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = null;
-      if (entry.inFlight === 0 && this._pool.get(hostId) === entry) {
+      if (entry.inFlight === 0 && entry.activeTunnels === 0 && this._pool.get(hostId) === entry) {
         this.evictHost(hostId);
       }
     }, this._poolIdleMs);
@@ -319,7 +381,7 @@ export class ManagedSshClient {
    * @template T
    * @param {import('./host-store.js').SshHostProfile} host
    * @param {(conn: any) => Promise<T>} fn
-   * @param {{ allowTofuPin?: boolean, pinOnConnect?: boolean, timeoutMs?: number, bypassPool?: boolean, _depth?: number }} [opts]
+   * @param {{ allowTofuPin?: boolean, pinOnConnect?: boolean, timeoutMs?: number, bypassPool?: boolean, signal?: AbortSignal, _depth?: number }} [opts]
    * @returns {Promise<T>}
    */
   async withConnection(host, fn, opts = {}) {
@@ -352,7 +414,16 @@ export class ManagedSshClient {
           cached.hostKeyFingerprint === pinnedFp &&
           cached.parentHostId === jumpHost.id
         ) {
-          return this._withPooledConnection(host, config, credFingerprint, verifierState, fn, jumpHost.id);
+          return this._withPooledConnection(
+            host,
+            config,
+            credFingerprint,
+            verifierState,
+            fn,
+            jumpHost.id,
+            null,
+            opts.signal
+          );
         }
       }
       const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(opts.timeoutMs) || 15_000));
@@ -414,10 +485,12 @@ export class ManagedSshClient {
                 jumpHost.id,
                 () => {
                   reachedReady = true;
-                }
+                },
+                opts.signal
               );
             }
             return await this._connectAndRun(host, { ...config, sock }, credFingerprint, verifierState, fn, {
+              signal: opts.signal,
               onReady: () => {
                 reachedReady = true;
               },
@@ -437,14 +510,15 @@ export class ManagedSshClient {
     }
 
     if (usePool) {
-      return this._withPooledConnection(host, config, credFingerprint, verifierState, fn);
+      return this._withPooledConnection(host, config, credFingerprint, verifierState, fn, null, null, opts.signal);
     }
-    return this._connectAndRun(host, config, credFingerprint, verifierState, fn);
+    return this._connectAndRun(host, config, credFingerprint, verifierState, fn, { signal: opts.signal });
   }
 
   /**
    * Acquires or opens a pooled per-host SSH connection validated against `credFingerprint`
-   * and the currently pinned host key, runs `fn(conn)`, and arms the idle eviction timer.
+   * and the currently pinned host key, coalescing concurrent handshakes per `host.id`,
+   * runs `fn(conn)`, and arms the idle eviction timer.
    *
    * @template T
    * @param {import('./host-store.js').SshHostProfile} host
@@ -454,9 +528,22 @@ export class ManagedSshClient {
    * @param {(conn: any) => Promise<T>} fn
    * @param {string | null} [parentHostId]
    * @param {(() => void) | null} [onReady]
+   * @param {AbortSignal} [signal]
    * @returns {Promise<T>}
    */
-  async _withPooledConnection(host, config, credFingerprint, verifierState, fn, parentHostId = null, onReady = null) {
+  async _withPooledConnection(
+    host,
+    config,
+    credFingerprint,
+    verifierState,
+    fn,
+    parentHostId = null,
+    onReady = null,
+    signal = undefined
+  ) {
+    if (signal?.aborted) {
+      throw new Error('SSH connection aborted.');
+    }
     const pinnedFp = this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null;
     let entry = this._pool.get(host.id);
     if (entry && (entry.closed || entry.credFingerprint !== credFingerprint || entry.hostKeyFingerprint !== pinnedFp)) {
@@ -464,76 +551,215 @@ export class ManagedSshClient {
       entry = undefined;
     }
 
+    let isOwner = false;
     if (!entry) {
-      const conn = await this._clientFactory();
+      let pending = this._pendingConnects.get(host.id);
+      if (
+        pending &&
+        (pending.cancelled ||
+          pending.credFingerprint !== credFingerprint ||
+          pending.hostKeyFingerprint !== pinnedFp ||
+          pending.parentHostId !== parentHostId)
+      ) {
+        pending.cancelled = true;
+        this._pendingConnects.delete(host.id);
+        pending.abort();
+        pending = undefined;
+      }
+
+      if (!pending) {
+        isOwner = true;
+        /** @type {any} */
+        let activeConn = null;
+        /** @type {(() => void) | null} */
+        let cancelConnect = null;
+        const inflight = {
+          /** @type {Promise<any>} */
+          promise: Promise.resolve(null),
+          credFingerprint,
+          hostKeyFingerprint: pinnedFp,
+          parentHostId,
+          waiters: 0,
+          cancelled: false,
+          abort: () => {
+            inflight.cancelled = true;
+            cancelConnect?.();
+            try {
+              activeConn?.end?.();
+            } catch {
+              // Ignore close errors.
+            }
+          },
+        };
+
+        inflight.promise = (async () => {
+          try {
+            const conn = await this._clientFactory();
+            activeConn = conn;
+            if (inflight.cancelled) {
+              try {
+                conn.end?.();
+              } catch {
+                // Ignore close errors.
+              }
+              throw new Error('SSH connection aborted.');
+            }
+            try {
+              await new Promise((resolve, reject) => {
+                let settled = false;
+                const done = (/** @type {Error | null} */ err) => {
+                  if (settled) return;
+                  settled = true;
+                  cancelConnect = null;
+                  if (err) reject(err);
+                  else resolve(undefined);
+                };
+                cancelConnect = () => {
+                  try {
+                    conn.end?.();
+                  } catch {
+                    // Ignore close errors.
+                  }
+                  done(new Error('SSH connection aborted.'));
+                };
+                if (inflight.cancelled) {
+                  cancelConnect();
+                  return;
+                }
+                conn.once('ready', () => done(null));
+                conn.once('error', (/** @type {Error} */ err) => done(verifierState.error || err));
+                conn.once('close', () => {
+                  if (!settled) done(verifierState.error || new Error('SSH connection closed before ready.'));
+                });
+                conn.connect(config);
+              });
+            } catch (err) {
+              try {
+                conn.end?.();
+              } catch {
+                // Ignore close errors.
+              }
+              if (this._authCooldown && isSshAuthFailureError(err)) {
+                this._authCooldown.recordAuthFailure(
+                  'ssh',
+                  host.id,
+                  credFingerprint,
+                  err instanceof Error ? err.message : String(err)
+                );
+              }
+              throw err;
+            }
+
+            if (inflight.cancelled || this._pendingConnects.get(host.id) !== inflight) {
+              try {
+                conn.end?.();
+              } catch {
+                // Ignore close errors.
+              }
+              throw new Error('SSH connection was superseded or evicted while connecting.');
+            }
+
+            if (this._authCooldown) {
+              this._authCooldown.clearTarget('ssh', host.id);
+            }
+
+            const existing = this._pool.get(host.id);
+            if (existing && !existing.closed) {
+              this.evictHost(host.id);
+            }
+
+            const pooledEntry = {
+              conn,
+              credFingerprint,
+              hostKeyFingerprint: this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null,
+              parentHostId,
+              lastUsedAt: Date.now(),
+              inFlight: 0,
+              activeTunnels: 0,
+              closed: false,
+              idleTimer: null,
+            };
+            this._pool.set(host.id, pooledEntry);
+            const onDrop = () => {
+              pooledEntry.closed = true;
+              if (pooledEntry.idleTimer) {
+                clearTimeout(pooledEntry.idleTimer);
+                pooledEntry.idleTimer = null;
+              }
+              this._sftpCache.delete(conn);
+              if (this._pool.get(host.id) === pooledEntry) {
+                this._pool.delete(host.id);
+              }
+              this._evictDependentChildren(host.id);
+            };
+            if (typeof conn.on === 'function') {
+              conn.on('error', onDrop);
+              conn.on('close', onDrop);
+            }
+            return pooledEntry;
+          } finally {
+            if (this._pendingConnects.get(host.id) === inflight) {
+              this._pendingConnects.delete(host.id);
+            }
+          }
+        })();
+
+        // Prevent unhandled rejection when all waiters abort before settlement.
+        inflight.promise.catch(() => {});
+        this._pendingConnects.set(host.id, inflight);
+        pending = inflight;
+      }
+
+      pending.waiters += 1;
       try {
-        await new Promise((resolve, reject) => {
+        entry = await new Promise((resolve, reject) => {
           let settled = false;
-          const done = (/** @type {Error | null} */ err) => {
+          const onAbort = () => {
             if (settled) return;
             settled = true;
-            if (err) reject(err);
-            else resolve(undefined);
+            if (pending && pending.waiters <= 1) {
+              pending.cancelled = true;
+              if (this._pendingConnects.get(host.id) === pending) {
+                this._pendingConnects.delete(host.id);
+              }
+              pending.abort();
+            }
+            reject(new Error('SSH connection aborted.'));
           };
-          conn.once('ready', () => done(null));
-          conn.once('error', (/** @type {Error} */ err) => done(verifierState.error || err));
-          conn.once('close', () => {
-            if (!settled) done(verifierState.error || new Error('SSH connection closed before ready.'));
-          });
-          conn.connect(config);
-        });
-      } catch (err) {
-        try {
-          conn.end?.();
-        } catch {
-          // Ignore close errors.
-        }
-        if (this._authCooldown && isSshAuthFailureError(err)) {
-          this._authCooldown.recordAuthFailure(
-            'ssh',
-            host.id,
-            credFingerprint,
-            err instanceof Error ? err.message : String(err)
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onAbort, { once: true });
+          pending.promise.then(
+            (val) => {
+              signal?.removeEventListener('abort', onAbort);
+              if (!settled) {
+                settled = true;
+                resolve(val);
+              }
+            },
+            (err) => {
+              signal?.removeEventListener('abort', onAbort);
+              if (!settled) {
+                settled = true;
+                reject(err);
+              }
+            }
           );
-        }
-        throw err;
+        });
+      } finally {
+        pending.waiters = Math.max(0, pending.waiters - 1);
       }
 
-      if (this._authCooldown) {
-        this._authCooldown.clearTarget('ssh', host.id);
+      if (!entry || entry.closed) {
+        throw new Error('SSH connection closed before becoming ready.');
       }
-
-      entry = {
-        conn,
-        credFingerprint,
-        hostKeyFingerprint: this._hostStore.getKnownHostKey(host.hostname, host.port)?.fingerprint ?? null,
-        parentHostId,
-        lastUsedAt: Date.now(),
-        inFlight: 0,
-        closed: false,
-        idleTimer: null,
-      };
-      this._pool.set(host.id, entry);
-      const pooledEntry = entry;
-      const onDrop = () => {
-        pooledEntry.closed = true;
-        if (pooledEntry.idleTimer) {
-          clearTimeout(pooledEntry.idleTimer);
-          pooledEntry.idleTimer = null;
-        }
-        this._sftpCache.delete(conn);
-        if (this._pool.get(host.id) === pooledEntry) {
-          this._pool.delete(host.id);
-        }
-        this._evictDependentChildren(host.id);
-      };
-      if (typeof conn.on === 'function') {
-        conn.on('error', onDrop);
-        conn.on('close', onDrop);
-      }
+      if (isOwner) onReady?.();
+    } else {
+      onReady?.();
     }
 
-    onReady?.();
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
@@ -827,12 +1053,24 @@ export class ManagedSshClient {
               if (settled) return;
               sftp.readdir(remotePath, (/** @type {Error | null} */ rErr, /** @type {any[]} */ list) => {
                 if (rErr) return finish(rErr);
-                const entries = (list || []).slice(0, 500).map((item) => ({
-                  filename: String(item.filename || ''),
-                  size: Number(item.attrs?.size || 0),
-                  mtime: item.attrs?.mtime ? new Date(Number(item.attrs.mtime) * 1000).toISOString() : null,
-                  isDirectory: Boolean(item.longname && String(item.longname).startsWith('d')),
-                }));
+                const entries = (list || []).slice(0, 500).map((item) => {
+                  const longname = item.longname ? String(item.longname) : '';
+                  const mode = typeof item.attrs?.mode === 'number' ? item.attrs.mode : null;
+                  const isSymlink = longname
+                    ? longname.startsWith('l')
+                    : mode !== null && (mode & 0o170000) === 0o120000;
+                  const isDirectory = longname
+                    ? longname.startsWith('d')
+                    : mode !== null && (mode & 0o170000) === 0o040000;
+                  return {
+                    filename: String(item.filename || ''),
+                    size: Number(item.attrs?.size || 0),
+                    mtime: item.attrs?.mtime ? new Date(Number(item.attrs.mtime) * 1000).toISOString() : null,
+                    isDirectory,
+                    isSymlink,
+                    type: isSymlink ? 'symlink' : isDirectory ? 'dir' : 'file',
+                  };
+                });
                 finish(null, { path: remotePath, entries, truncated: (list || []).length > 500 });
               });
             },

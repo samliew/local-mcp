@@ -280,7 +280,13 @@ export function createArchiveTools() {
           throw new Error(`Mount "${outResolved.mount.name}" is read-only. archive_create is blocked.`);
         }
         await assertOutputNotSymlink(path.resolve(rootResolved.absPath, rawOutput));
-        if (sgEnabled && checkSecretGuard(outResolved.relPath).blocked) {
+        if (
+          checkSecretGuard(outResolved.relPath, {
+            isWrite: true,
+            shellEnabled: Boolean(sec.shellEnabled),
+            enabled: sgEnabled,
+          }).blocked
+        ) {
           throw new Error('Secret Guard blocked archive_create outputPath.');
         }
 
@@ -310,7 +316,13 @@ export function createArchiveTools() {
             }
             await assertOutputNotSymlink(path.resolve(rootResolved.absPath, rawOutput));
             const liveSec = ctx.getSecurity();
-            if (liveSec.secretGuardEnabled !== false && checkSecretGuard(outResolved.relPath).blocked) {
+            if (
+              checkSecretGuard(outResolved.relPath, {
+                isWrite: true,
+                shellEnabled: Boolean(liveSec.shellEnabled),
+                enabled: liveSec.secretGuardEnabled !== false,
+              }).blocked
+            ) {
               throw new Error('Secret Guard blocked archive_create outputPath after approval.');
             }
           },
@@ -376,18 +388,24 @@ export function createArchiveTools() {
         const sec = ctx.getSecurity();
         if (sec.readOnly) throw new Error('Read-Only Mode is active. archive_extract is blocked.');
         const sgEnabled = sec.secretGuardEnabled !== false;
+        const shellEnabled = Boolean(sec.shellEnabled);
         const mountName = String(args.mount || '').trim();
-        const archiveResolved = await ctx.mounts.resolvePath({
+        const rawArchivePath = String(args.archive_path || '').trim();
+        const rawOutputDir = String(args.output_dir || '').trim();
+        let archiveResolved = await ctx.mounts.resolvePath({
           mount: mountName,
-          path: String(args.archive_path || '').trim(),
+          path: rawArchivePath,
         });
-        const outResolved = await ctx.mounts.resolvePath({
+        let outResolved = await ctx.mounts.resolvePath({
           mount: mountName,
-          path: String(args.output_dir || '').trim(),
+          path: rawOutputDir,
         });
+        if (outResolved.mount.readOnly) {
+          throw new Error(`Mount "${outResolved.mount.name}" is read-only. archive_extract is blocked.`);
+        }
         if (
-          sgEnabled &&
-          (checkSecretGuard(archiveResolved.relPath).blocked || checkSecretGuard(outResolved.relPath).blocked)
+          checkSecretGuard(archiveResolved.relPath, { enabled: sgEnabled }).blocked ||
+          checkSecretGuard(outResolved.relPath, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked
         ) {
           throw new Error('Secret Guard blocked archive_extract path.');
         }
@@ -398,11 +416,26 @@ export function createArchiveTools() {
           summary: `${mountName}:${archiveResolved.relPath} -> ${outResolved.relPath}`,
           opts: { scopeKey: `archive_extract:${mountName}` },
           getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
-          revalidate: () => {
+          revalidate: async () => {
+            archiveResolved = await ctx.mounts.resolvePath({
+              mount: mountName,
+              path: rawArchivePath,
+            });
+            outResolved = await ctx.mounts.resolvePath({
+              mount: mountName,
+              path: rawOutputDir,
+            });
+            if (outResolved.mount.readOnly) {
+              throw new Error(
+                `Mount "${outResolved.mount.name}" is read-only. archive_extract aborted after approval.`
+              );
+            }
             const liveSec = ctx.getSecurity();
+            const liveSg = liveSec.secretGuardEnabled !== false;
+            const liveShell = Boolean(liveSec.shellEnabled);
             if (
-              liveSec.secretGuardEnabled !== false &&
-              (checkSecretGuard(archiveResolved.relPath).blocked || checkSecretGuard(outResolved.relPath).blocked)
+              checkSecretGuard(archiveResolved.relPath, { enabled: liveSg }).blocked ||
+              checkSecretGuard(outResolved.relPath, { isWrite: true, shellEnabled: liveShell, enabled: liveSg }).blocked
             ) {
               throw new Error('Secret Guard blocked archive_extract path after approval.');
             }

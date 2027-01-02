@@ -485,11 +485,12 @@ export class CircuitBreaker {
    *
    * @param {string} connectionId
    * @param {{ enabled?: boolean, failureThreshold?: number, openDurationMs?: number } | undefined} [cfg]
+   * @returns {boolean} True if this call acquired a `half_open` probe slot that must be settled or released.
    */
   assertAllowed(connectionId, cfg) {
-    if (cfg?.enabled === false) return;
+    if (cfg?.enabled === false) return false;
     const entry = this._states.get(connectionId);
-    if (!entry || entry.state === 'closed') return;
+    if (!entry || entry.state === 'closed') return false;
     const now = this._now();
     if (entry.state === 'open') {
       if (now < entry.nextAttemptAt) {
@@ -504,7 +505,7 @@ export class CircuitBreaker {
       }
       entry.state = 'half_open';
       entry.halfOpenInFlight = 1;
-      return;
+      return true;
     }
     // half_open: allow at most 1 concurrent probe
     if (entry.halfOpenInFlight >= 1) {
@@ -515,6 +516,18 @@ export class CircuitBreaker {
       throw err;
     }
     entry.halfOpenInFlight += 1;
+    return true;
+  }
+
+  /**
+   * Releases an unsettled `half_open` probe slot (e.g. on abort or before an OAuth 401 retry).
+   *
+   * @param {string} connectionId
+   */
+  releaseProbe(connectionId) {
+    const entry = this._states.get(connectionId);
+    if (!entry || entry.state !== 'half_open') return;
+    entry.halfOpenInFlight = Math.max(0, entry.halfOpenInFlight - 1);
   }
 
   /**
@@ -919,7 +932,9 @@ export class ConnectorHttpClient {
       }
 
       // Fail-fast circuit breaker check before hitting upstream
-      this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
+      let acquiredHalfOpenProbe = this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
+      const allowPrivate = conn.allowPrivate === true;
+      const baseOrigin = conn.baseUrl ? new URL(conn.baseUrl).origin : targetUrl.origin;
 
       /** @type {string | Buffer | undefined} */
       let outboundBody;
@@ -952,52 +967,127 @@ export class ConnectorHttpClient {
       const canRetry =
         RETRYABLE_METHODS.has(method) ||
         ((method === 'POST' || method === 'PATCH') && Boolean(effectiveIdempotencyKey));
-      for (let attempt = 0; ; attempt++) {
-        const remainingMs = Math.max(100, deadline - Date.now());
-        try {
-          res = await this._fetchFn(targetUrl.toString(), {
-            method,
-            headers: mergedHeaders,
-            ...(outboundBody !== undefined ? { body: outboundBody } : {}),
-            maxBytes,
-            timeoutMs: remainingMs,
-            signal: req.signal,
-            ...(hasQueryApiKey ? { maxRedirects: 0 } : {}),
-            allowPrivate: true,
-            blockedLocalPorts: this._getBlockedLocalPorts,
-            blockMetadataIps: true,
-            stripAuthHeaders: Array.from(
-              new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
-            ),
-          });
-        } catch (fetchErr) {
-          if (canRetry && attempt < MAX_RETRIES && !req.signal?.aborted) {
-            const budgetLeft = deadline - Date.now() - 100;
-            const delayMs = computeRetryDelayMs(undefined, attempt);
-            if (budgetLeft > 0 && delayMs <= budgetLeft) {
-              await this._sleepFn(delayMs, req.signal);
+      const stripHeadersSet = new Set([
+        'authorization',
+        'cookie',
+        'proxy-authorization',
+        'x-api-key',
+        'x-auth-token',
+        'api-key',
+        'private-token',
+        ...injectedAuthHeaders.map((h) => h.toLowerCase()),
+      ]);
+      const MAX_REDIRECTS = 3;
+      let currentUrl = targetUrl;
+      let currentMethod = method;
+      const currentHeaders = { ...mergedHeaders };
+      let currentBody = outboundBody;
+      let redirectHop = 0;
+      try {
+        for (let attempt = 0; ; attempt++) {
+          const remainingMs = Math.max(100, deadline - Date.now());
+          try {
+            res = await this._fetchFn(currentUrl.toString(), {
+              method: currentMethod,
+              headers: currentHeaders,
+              ...(currentBody !== undefined ? { body: currentBody } : {}),
+              maxBytes,
+              timeoutMs: remainingMs,
+              signal: req.signal,
+              maxRedirects: 0,
+              allowPrivate,
+              blockedLocalPorts: this._getBlockedLocalPorts,
+              blockMetadataIps: true,
+              stripAuthHeaders: Array.from(
+                new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
+              ),
+            });
+          } catch (fetchErr) {
+            if (canRetry && attempt < MAX_RETRIES && !req.signal?.aborted) {
+              const budgetLeft = deadline - Date.now() - 100;
+              const delayMs = computeRetryDelayMs(undefined, attempt);
+              if (budgetLeft > 0 && delayMs <= budgetLeft) {
+                await this._sleepFn(delayMs, req.signal);
+                continue;
+              }
+            }
+            throw fetchErr;
+          }
+
+          // Explicitly validate redirect targets against isOriginAllowed() before following
+          if (
+            !hasQueryApiKey &&
+            (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
+          ) {
+            const loc = res.headers?.location || res.headers?.Location;
+            if (loc) {
+              if (redirectHop >= MAX_REDIRECTS) {
+                throw new Error(`Too many redirects (>${MAX_REDIRECTS})`);
+              }
+              const nextUrl = new URL(String(loc), currentUrl);
+              if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+                throw new Error(`Blocked redirect to disallowed protocol "${nextUrl.protocol}".`);
+              }
+              if (nextUrl.username || nextUrl.password) {
+                throw new Error('Blocked redirect containing embedded credentials.');
+              }
+              if (!isOriginAllowed(nextUrl.origin, baseOrigin, conn.allowedOrigins)) {
+                throw new Error(`Blocked cross-origin redirect to disallowed origin "${nextUrl.origin}".`);
+              }
+              const crossOrigin = nextUrl.origin !== currentUrl.origin;
+              if (
+                crossOrigin &&
+                (res.status === 307 || res.status === 308) &&
+                currentMethod !== 'GET' &&
+                currentMethod !== 'HEAD'
+              ) {
+                throw new Error('Blocked cross-origin 307/308 redirect for non-GET/HEAD request.');
+              }
+              if (crossOrigin) {
+                for (const hk of Object.keys(currentHeaders)) {
+                  if (stripHeadersSet.has(hk.toLowerCase())) delete currentHeaders[hk];
+                }
+              }
+              if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
+                currentMethod = 'GET';
+                currentBody = undefined;
+                for (const hk of Object.keys(currentHeaders)) {
+                  const lower = hk.toLowerCase();
+                  if (lower === 'content-type' || lower === 'content-length') delete currentHeaders[hk];
+                }
+              }
+              currentUrl = nextUrl;
+              redirectHop += 1;
+              attempt = -1;
               continue;
             }
           }
-          throw fetchErr;
+
+          if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < MAX_RETRIES) {
+            const budgetLeft = deadline - Date.now() - 100;
+            const delayMs = computeRetryDelayMs(res.headers?.['retry-after'], attempt);
+            if (budgetLeft <= 0 || delayMs > budgetLeft) break;
+            await this._sleepFn(delayMs, req.signal);
+            continue;
+          }
+          break;
         }
 
-        if (canRetry && RETRYABLE_STATUSES.has(res.status) && attempt < MAX_RETRIES) {
-          const budgetLeft = deadline - Date.now() - 100;
-          const delayMs = computeRetryDelayMs(res.headers?.['retry-after'], attempt);
-          if (budgetLeft <= 0 || delayMs > budgetLeft) break;
-          await this._sleepFn(delayMs, req.signal);
-          continue;
+        // 401 -> single OAuth refresh & retry
+        if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
+          if (acquiredHalfOpenProbe) {
+            this._circuitBreaker.releaseProbe(conn.id);
+            acquiredHalfOpenProbe = false;
+          }
+          await this._oauth.forceRefresh(conn);
+          const refreshed = this._store.get(conn.id) ?? conn;
+          const remainingForRetry = Math.max(500, deadline - Date.now());
+          return await this.executeRequest({ ...req, conn: refreshed, timeoutMs: remainingForRetry, _retried: true });
         }
-        break;
-      }
-
-      // 401 -> single OAuth refresh & retry
-      if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
-        await this._oauth.forceRefresh(conn);
-        const refreshed = this._store.get(conn.id) ?? conn;
-        const remainingForRetry = Math.max(500, deadline - Date.now());
-        return this.executeRequest({ ...req, conn: refreshed, timeoutMs: remainingForRetry, _retried: true });
+      } finally {
+        if (acquiredHalfOpenProbe) {
+          this._circuitBreaker.releaseProbe(conn.id);
+        }
       }
       if (res.status === 401 && this._authCooldown && authFp) {
         this._authCooldown.recordAuthFailure('connector', conn.id, authFp, 'HTTP 401 Unauthorized');
@@ -1135,9 +1225,10 @@ export class ConnectorHttpClient {
     }
 
     try {
+      const allowPrivate = conn.allowPrivate === true;
       // Explicit pre-send guard check on webhook URL
       const preCheck = await validateOutboundUrl(webhookUrl, {
-        allowPrivate: true,
+        allowPrivate,
         blockedLocalPorts: this._getBlockedLocalPorts,
         blockMetadataIps: true,
         ...(this._lookupFn ? { lookupFn: this._lookupFn } : {}),
@@ -1184,7 +1275,7 @@ export class ConnectorHttpClient {
         timeoutMs: settings.timeoutMs ?? 30_000,
         maxRedirects: 0,
         signal: req.signal,
-        allowPrivate: true,
+        allowPrivate,
         blockedLocalPorts: this._getBlockedLocalPorts,
         blockMetadataIps: true,
         ...(this._lookupFn ? { lookupFn: this._lookupFn } : {}),
@@ -1280,72 +1371,85 @@ export class ConnectorHttpClient {
         ...callerHeaders,
       };
       const injectedAuthHeaders = await this._injectAuth(conn, targetUrl, mergedHeaders, scrubList);
-      this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
+      let acquiredHalfOpenProbe = this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
+      const allowPrivate = conn.allowPrivate === true;
 
-      const fileContentType = (req.contentType || 'application/octet-stream').replace(/[\r\n]/g, '');
-      const uploadFd = uploadFh.fd;
-      /** @type {import('node:stream').Readable} */
-      let bodyStream;
-      if (mode === 'binary') {
-        if (!Object.keys(mergedHeaders).some((k) => k.toLowerCase() === 'content-type')) {
-          mergedHeaders['content-type'] = fileContentType;
-        }
-        mergedHeaders['content-length'] = String(stat.size);
-        bodyStream = fs.createReadStream('', { fd: uploadFd, autoClose: false });
-      } else {
-        const boundary = `----LocalMcpBoundary${crypto.randomBytes(12).toString('hex')}`;
-        const safeFilename = (req.filename || path.basename(req.canonicalPath)).replace(/["\r\n]/g, '_');
-        const safeField = (req.fieldName || 'file').replace(/["\r\n]/g, '_');
-        let prefixStr = '';
-        if (req.extraFields && typeof req.extraFields === 'object') {
-          for (const [fk, fv] of Object.entries(req.extraFields)) {
-            const cleanKey = String(fk).replace(/["\r\n]/g, '_');
-            prefixStr += `--${boundary}\r\nContent-Disposition: form-data; name="${cleanKey}"\r\n\r\n${String(fv)}\r\n`;
+      /** @type {Awaited<ReturnType<typeof this._fetchStreamFn>>} */
+      let res;
+      try {
+        const fileContentType = (req.contentType || 'application/octet-stream').replace(/[\r\n]/g, '');
+        const uploadFd = uploadFh.fd;
+        /** @type {import('node:stream').Readable} */
+        let bodyStream;
+        if (mode === 'binary') {
+          if (!Object.keys(mergedHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+            mergedHeaders['content-type'] = fileContentType;
           }
-        }
-        prefixStr += `--${boundary}\r\nContent-Disposition: form-data; name="${safeField}"; filename="${safeFilename}"\r\nContent-Type: ${fileContentType}\r\n\r\n`;
-        const prefixBuf = Buffer.from(prefixStr, 'utf8');
-        const suffixBuf = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
-        const totalLength = prefixBuf.length + stat.size + suffixBuf.length;
-        for (const existing of Object.keys(mergedHeaders)) {
-          const lower = existing.toLowerCase();
-          if (lower === 'content-type' || lower === 'content-length') delete mergedHeaders[existing];
-        }
-        mergedHeaders['content-type'] = `multipart/form-data; boundary=${boundary}`;
-        mergedHeaders['content-length'] = String(totalLength);
-        bodyStream = Readable.from(
-          (async function* () {
-            yield prefixBuf;
-            for await (const chunk of fs.createReadStream('', { fd: uploadFd, autoClose: false })) {
-              yield chunk;
+          mergedHeaders['content-length'] = String(stat.size);
+          bodyStream = fs.createReadStream('', { fd: uploadFd, autoClose: false });
+        } else {
+          const boundary = `----LocalMcpBoundary${crypto.randomBytes(12).toString('hex')}`;
+          const safeFilename = (req.filename || path.basename(req.canonicalPath)).replace(/["\r\n]/g, '_');
+          const safeField = (req.fieldName || 'file').replace(/["\r\n]/g, '_');
+          let prefixStr = '';
+          if (req.extraFields && typeof req.extraFields === 'object') {
+            for (const [fk, fv] of Object.entries(req.extraFields)) {
+              const cleanKey = String(fk).replace(/["\r\n]/g, '_');
+              prefixStr += `--${boundary}\r\nContent-Disposition: form-data; name="${cleanKey}"\r\n\r\n${String(fv)}\r\n`;
             }
-            yield suffixBuf;
-          })()
-        );
-      }
+          }
+          prefixStr += `--${boundary}\r\nContent-Disposition: form-data; name="${safeField}"; filename="${safeFilename}"\r\nContent-Type: ${fileContentType}\r\n\r\n`;
+          const prefixBuf = Buffer.from(prefixStr, 'utf8');
+          const suffixBuf = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+          const totalLength = prefixBuf.length + stat.size + suffixBuf.length;
+          for (const existing of Object.keys(mergedHeaders)) {
+            const lower = existing.toLowerCase();
+            if (lower === 'content-type' || lower === 'content-length') delete mergedHeaders[existing];
+          }
+          mergedHeaders['content-type'] = `multipart/form-data; boundary=${boundary}`;
+          mergedHeaders['content-length'] = String(totalLength);
+          bodyStream = Readable.from(
+            (async function* () {
+              yield prefixBuf;
+              for await (const chunk of fs.createReadStream('', { fd: uploadFd, autoClose: false })) {
+                yield chunk;
+              }
+              yield suffixBuf;
+            })()
+          );
+        }
 
-      const res = await this._fetchStreamFn(targetUrl.toString(), {
-        method,
-        headers: mergedHeaders,
-        body: bodyStream,
-        maxBytes: settings.maxResponseBytes ?? 1_048_576,
-        timeoutMs,
-        maxRedirects: 0,
-        signal: req.signal,
-        allowPrivate: true,
-        blockedLocalPorts: this._getBlockedLocalPorts,
-        blockMetadataIps: true,
-        stripAuthHeaders: Array.from(
-          new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
-        ),
-      });
+        res = await this._fetchStreamFn(targetUrl.toString(), {
+          method,
+          headers: mergedHeaders,
+          body: bodyStream,
+          maxBytes: settings.maxResponseBytes ?? 1_048_576,
+          timeoutMs,
+          maxRedirects: 0,
+          signal: req.signal,
+          allowPrivate,
+          blockedLocalPorts: this._getBlockedLocalPorts,
+          blockMetadataIps: true,
+          stripAuthHeaders: Array.from(
+            new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
+          ),
+        });
 
-      if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
-        await uploadFh.close().catch(() => {});
-        uploadFh = null;
-        await this._oauth.forceRefresh(conn);
-        const refreshed = this._store.get(conn.id) ?? conn;
-        return this.executeUploadStream({ ...req, conn: refreshed, _retried: true });
+        if (res.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
+          if (acquiredHalfOpenProbe) {
+            this._circuitBreaker.releaseProbe(conn.id);
+            acquiredHalfOpenProbe = false;
+          }
+          await uploadFh.close().catch(() => {});
+          uploadFh = null;
+          await this._oauth.forceRefresh(conn);
+          const refreshed = this._store.get(conn.id) ?? conn;
+          return await this.executeUploadStream({ ...req, conn: refreshed, _retried: true });
+        }
+      } finally {
+        if (acquiredHalfOpenProbe) {
+          this._circuitBreaker.releaseProbe(conn.id);
+        }
       }
       if (res.status === 401 && this._authCooldown && authFp) {
         this._authCooldown.recordAuthFailure('connector', conn.id, authFp, 'HTTP 401 Unauthorized');
@@ -1480,77 +1584,154 @@ export class ConnectorHttpClient {
       };
       const injectedAuthHeaders = await this._injectAuth(conn, targetUrl, mergedHeaders, scrubList);
       const hasQueryApiKey = conn.auth.type === 'apiKey' && (conn.auth.apiKey?.in ?? 'header') === 'query';
-      this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
+      let acquiredHalfOpenProbe = this._circuitBreaker.assertAllowed(conn.id, conn.circuitBreaker);
+      const allowPrivate = conn.allowPrivate === true;
+      const baseOrigin = conn.baseUrl ? new URL(conn.baseUrl).origin : targetUrl.origin;
+      const stripHeadersSet = new Set([
+        'authorization',
+        'cookie',
+        'proxy-authorization',
+        'x-api-key',
+        'x-auth-token',
+        'api-key',
+        'private-token',
+        ...injectedAuthHeaders.map((h) => h.toLowerCase()),
+      ]);
+      const MAX_REDIRECTS = 3;
+      const deadline = startedAt + timeoutMs;
 
       await fsp.mkdir(destDir, { recursive: true });
 
-      const res = await this._fetchStreamFn(targetUrl.toString(), {
-        method,
-        headers: mergedHeaders,
-        maxBytes: maxDownloadBytes,
-        timeoutMs,
-        ...(hasQueryApiKey ? { maxRedirects: 0 } : {}),
-        signal: req.signal,
-        allowPrivate: true,
-        blockedLocalPorts: this._getBlockedLocalPorts,
-        blockMetadataIps: true,
-        stripAuthHeaders: Array.from(
-          new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
-        ),
-        onResponseStream: async (meta, readable) => {
-          if (meta.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
-            return { retry401: true, ok: false, bytes: 0, sha256: '' };
-          }
-          if (meta.status < 200 || meta.status >= 300) {
-            /** @type {Buffer[]} */
-            const previewChunks = [];
-            let previewLen = 0;
-            for await (const chunk of readable) {
-              if (previewLen < 4096) {
-                const slice = chunk.subarray(0, 4096 - previewLen);
-                previewChunks.push(slice);
-                previewLen += slice.length;
+      /** @type {Awaited<ReturnType<typeof this._fetchStreamFn>>} */
+      let res;
+      /** @type {{ retry401: boolean, ok: boolean, bytes: number, sha256: string, errorPreview?: string, redirectLocation?: string }} */
+      let outcome;
+      let currentUrl = targetUrl;
+      const currentHeaders = { ...mergedHeaders };
+      try {
+        for (let hop = 0; ; hop++) {
+          const remainingMs = Math.max(100, deadline - Date.now());
+          res = await this._fetchStreamFn(currentUrl.toString(), {
+            method,
+            headers: currentHeaders,
+            maxBytes: maxDownloadBytes,
+            timeoutMs: remainingMs,
+            maxRedirects: 0,
+            signal: req.signal,
+            allowPrivate,
+            blockedLocalPorts: this._getBlockedLocalPorts,
+            blockMetadataIps: true,
+            stripAuthHeaders: Array.from(
+              new Set(['x-api-key', 'x-auth-token', 'api-key', 'private-token', ...injectedAuthHeaders])
+            ),
+            onResponseStream: async (meta, readable) => {
+              if (
+                !hasQueryApiKey &&
+                (meta.status === 301 ||
+                  meta.status === 302 ||
+                  meta.status === 303 ||
+                  meta.status === 307 ||
+                  meta.status === 308)
+              ) {
+                const loc = meta.headers?.location || meta.headers?.Location;
+                if (loc) {
+                  for await (const _chunk of readable) {
+                    // Drain redirect body boundedly
+                    break;
+                  }
+                  return { retry401: false, ok: false, bytes: 0, sha256: '', redirectLocation: String(loc) };
+                }
               }
-            }
-            const errPreview = scrubSecrets(Buffer.concat(previewChunks).toString('utf8'), scrubList);
-            return { retry401: false, ok: false, bytes: 0, sha256: '', errorPreview: errPreview };
-          }
+              if (meta.status === 401 && conn.auth.type === 'oauth2' && !req._retried) {
+                return { retry401: true, ok: false, bytes: 0, sha256: '' };
+              }
+              if (meta.status < 200 || meta.status >= 300) {
+                /** @type {Buffer[]} */
+                const previewChunks = [];
+                let previewLen = 0;
+                for await (const chunk of readable) {
+                  if (previewLen < 4096) {
+                    const slice = chunk.subarray(0, 4096 - previewLen);
+                    previewChunks.push(slice);
+                    previewLen += slice.length;
+                  }
+                }
+                const errPreview = scrubSecrets(Buffer.concat(previewChunks).toString('utf8'), scrubList);
+                return { retry401: false, ok: false, bytes: 0, sha256: '', errorPreview: errPreview };
+              }
 
-          partCreated = true;
-          const ws = fs.createWriteStream(partPath, { flags: 'wx' });
-          const hash = crypto.createHash('sha256');
-          let written = 0;
-          try {
-            for await (const chunk of readable) {
-              hash.update(chunk);
-              written += chunk.length;
-              if (!ws.write(chunk)) {
+              partCreated = true;
+              const ws = fs.createWriteStream(partPath, { flags: 'wx' });
+              const hash = crypto.createHash('sha256');
+              let written = 0;
+              try {
+                for await (const chunk of readable) {
+                  hash.update(chunk);
+                  written += chunk.length;
+                  if (!ws.write(chunk)) {
+                    await new Promise((resolve, reject) => {
+                      ws.once('drain', () => resolve(undefined));
+                      ws.once('error', reject);
+                    });
+                  }
+                }
                 await new Promise((resolve, reject) => {
-                  ws.once('drain', () => resolve(undefined));
-                  ws.once('error', reject);
+                  ws.end((/** @type {Error | null | undefined} */ err) => (err ? reject(err) : resolve(undefined)));
                 });
+              } catch (streamErr) {
+                ws.destroy();
+                throw streamErr;
+              }
+              return { retry401: false, ok: true, bytes: written, sha256: hash.digest('hex') };
+            },
+          });
+
+          outcome =
+            /** @type {{ retry401: boolean, ok: boolean, bytes: number, sha256: string, errorPreview?: string, redirectLocation?: string }} */ (
+              res.result ?? { retry401: false, ok: false, bytes: 0, sha256: '' }
+            );
+          if (outcome.redirectLocation) {
+            if (hop >= MAX_REDIRECTS) {
+              throw new Error(`Too many redirects (>${MAX_REDIRECTS})`);
+            }
+            const nextUrl = new URL(outcome.redirectLocation, currentUrl);
+            if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+              throw new Error(`Blocked redirect to disallowed protocol "${nextUrl.protocol}".`);
+            }
+            if (nextUrl.username || nextUrl.password) {
+              throw new Error('Blocked redirect containing embedded credentials.');
+            }
+            if (!isOriginAllowed(nextUrl.origin, baseOrigin, conn.allowedOrigins)) {
+              throw new Error(`Blocked cross-origin redirect to disallowed origin "${nextUrl.origin}".`);
+            }
+            if (nextUrl.origin !== currentUrl.origin) {
+              if ((res.status === 307 || res.status === 308) && method !== 'GET') {
+                throw new Error('Blocked cross-origin 307/308 redirect for non-GET/HEAD request.');
+              }
+              for (const hk of Object.keys(currentHeaders)) {
+                if (stripHeadersSet.has(hk.toLowerCase())) delete currentHeaders[hk];
               }
             }
-            await new Promise((resolve, reject) => {
-              ws.end((/** @type {Error | null | undefined} */ err) => (err ? reject(err) : resolve(undefined)));
-            });
-          } catch (streamErr) {
-            ws.destroy();
-            throw streamErr;
+            currentUrl = nextUrl;
+            continue;
           }
-          return { retry401: false, ok: true, bytes: written, sha256: hash.digest('hex') };
-        },
-      });
+          break;
+        }
 
-      const outcome =
-        /** @type {{ retry401: boolean, ok: boolean, bytes: number, sha256: string, errorPreview?: string }} */ (
-          res.result ?? { retry401: false, ok: false, bytes: 0, sha256: '' }
-        );
-      if (outcome.retry401) {
-        await cleanupPart();
-        await this._oauth.forceRefresh(conn);
-        const refreshed = this._store.get(conn.id) ?? conn;
-        return this.executeDownloadStream({ ...req, conn: refreshed, _retried: true });
+        if (outcome.retry401) {
+          if (acquiredHalfOpenProbe) {
+            this._circuitBreaker.releaseProbe(conn.id);
+            acquiredHalfOpenProbe = false;
+          }
+          await cleanupPart();
+          await this._oauth.forceRefresh(conn);
+          const refreshed = this._store.get(conn.id) ?? conn;
+          return await this.executeDownloadStream({ ...req, conn: refreshed, _retried: true });
+        }
+      } finally {
+        if (acquiredHalfOpenProbe) {
+          this._circuitBreaker.releaseProbe(conn.id);
+        }
       }
       if (res.status === 401 && this._authCooldown && authFp) {
         this._authCooldown.recordAuthFailure('connector', conn.id, authFp, 'HTTP 401 Unauthorized');

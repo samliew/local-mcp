@@ -207,9 +207,26 @@ export function createMcpFederationTools(deps) {
         type: 'object',
         properties: {},
       },
-      handler: async () => {
+      /**
+       * @param {Record<string, unknown>} _args
+       * @param {any} ctx
+       */
+      handler: async (_args, ctx) => {
+        const store = getStore();
+        const enforceOptIn = isEnforceRemoteTargetOptIn ? isEnforceRemoteTargetOptIn() : true;
         const servers = getFederation()
           .getStatus()
+          .filter((s) => {
+            const conn = store.get(s.connectionId);
+            return Boolean(
+              conn &&
+              (conn.kind === 'mcp-stdio' || conn.kind === 'mcp-http') &&
+              isTargetAllowedForCaller(conn, ctx, {
+                enforceRemoteTargetOptIn: enforceOptIn,
+                defaultAllow: false,
+              })
+            );
+          })
           .map(({ tools: _tools, stderrTail: _stderr, ...summary }) => summary);
         const payload = { servers, count: servers.length };
         return {
@@ -244,16 +261,31 @@ export function createMcpFederationTools(deps) {
         },
         required: ['connection_id'],
       },
-      /** @param {Record<string, unknown>} args */
-      handler: async (args) => {
+      /**
+       * @param {Record<string, unknown>} args
+       * @param {any} ctx
+       */
+      handler: async (args, ctx) => {
         const id = String(args.connection_id || '').trim();
+        const conn = getStore().get(id);
+        const enforceOptIn = isEnforceRemoteTargetOptIn ? isEnforceRemoteTargetOptIn() : true;
+        if (
+          !conn ||
+          (conn.kind !== 'mcp-stdio' && conn.kind !== 'mcp-http') ||
+          !isTargetAllowedForCaller(conn, ctx, {
+            enforceRemoteTargetOptIn: enforceOptIn,
+            defaultAllow: false,
+          })
+        ) {
+          throw new Error(`Federated MCP connection "${id}" not found or not available to remote clients.`);
+        }
         const federation = getFederation();
         if (args.refresh === true) {
           await federation.refreshTools(id);
         }
         const snap = federation.getStatus().find((s) => s.connectionId === id);
         if (!snap) {
-          throw new Error(`Federated MCP connection "${id}" not found.`);
+          throw new Error(`Federated MCP connection "${id}" not found or not available to remote clients.`);
         }
         return {
           structuredContent: snap,
@@ -285,9 +317,24 @@ export function createMcpFederationTools(deps) {
         },
         required: ['connection_id'],
       },
-      /** @param {Record<string, unknown>} args */
-      handler: async (args) => {
+      /**
+       * @param {Record<string, unknown>} args
+       * @param {any} ctx
+       */
+      handler: async (args, ctx) => {
         const id = String(args.connection_id || '').trim();
+        const conn = getStore().get(id);
+        const enforceOptIn = isEnforceRemoteTargetOptIn ? isEnforceRemoteTargetOptIn() : true;
+        if (
+          !conn ||
+          (conn.kind !== 'mcp-stdio' && conn.kind !== 'mcp-http') ||
+          !isTargetAllowedForCaller(conn, ctx, {
+            enforceRemoteTargetOptIn: enforceOptIn,
+            defaultAllow: false,
+          })
+        ) {
+          throw new Error(`Federated MCP connection "${id}" not found or not available to remote clients.`);
+        }
         const tools = await getFederation().refreshTools(id);
         const payload = {
           connectionId: id,

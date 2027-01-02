@@ -450,7 +450,7 @@ export function renderAutomationDashboardView(data) {
       id: 'automation-run-duration',
       title: 'Workflow Duration',
       unit: ' ms',
-      values: (Array.isArray(data.runs) ? data.runs : [])
+      values: recentRuns
         .map((r) => Number(/** @type {any} */ (r)?.durationMs))
         .filter((n) => Number.isFinite(n) && n >= 0)
         .slice(-30),

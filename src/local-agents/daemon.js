@@ -33,7 +33,7 @@ import { runStreamingSubprocess } from '../shared/subprocess-runner.js';
  * @property {string} label
  * @property {readonly string[]} extraEnvAllowlist
  * @property {() => Promise<{ available: boolean, bin: string | null, reason?: string }>} detect
- * @property {(opts: { profile: import('./profiles.js').AgentProfile, prompt: string, cwd: string, readOnly: boolean }) => { bin: string, args: string[], cwd: string }} buildCommand
+ * @property {(opts: { profile: import('./profiles.js').AgentProfile, prompt: string, cwd: string, readOnly: boolean }) => { bin: string, args: string[], cwd: string, stdin?: string, cleanup?: () => void }} buildCommand
  * @property {(stdout: string, stderr: string, exitCode: number) => { summary: string, output: string, ok: boolean }} parseOutput
  */
 
@@ -201,49 +201,66 @@ export class AgentDaemon {
     const activeEntry = { abort, promise: Promise.resolve(record) };
     this._active.set(runId, activeEntry);
 
-    const runPromise = runStreamingSubprocess(cmdSpec.bin, cmdSpec.args, {
-      cwd: cmdSpec.cwd,
-      env,
-      timeoutMs,
-      maxOutputBytes: this._maxOutputBytes,
-      signal: abort.signal,
-    })
-      .then((res) => {
-        const wasCancelled = abort.signal.aborted;
-        const stdout = res.stdoutTail ?? '';
-        const stderr = res.stderrTail ?? '';
-        const parsed = adapter.parseOutput(stdout, stderr, res.exitCode ?? 1);
-        record.stdout = stdout;
-        record.stderr = stderr;
-        record.exit_code = res.exitCode ?? null;
-        record.finished_at = new Date().toISOString();
-        if (wasCancelled) {
-          record.status = 'cancelled';
-          record.summary = 'Run cancelled.';
-          record.error = 'Cancelled by operator or Kill Switch.';
-        } else if (parsed.ok) {
-          record.status = 'completed';
-          record.summary = parsed.summary;
-        } else {
-          record.status = 'failed';
-          record.summary = parsed.summary;
-          record.error = `Exited with code ${res.exitCode}.`;
-        }
-        this._persist(record);
-        return { ...record };
+    let runPromise;
+    try {
+      runPromise = runStreamingSubprocess(cmdSpec.bin, cmdSpec.args, {
+        cwd: cmdSpec.cwd,
+        env,
+        ...(cmdSpec.stdin !== undefined ? { stdin: cmdSpec.stdin } : {}),
+        timeoutMs,
+        maxOutputBytes: this._maxOutputBytes,
+        signal: abort.signal,
       })
-      .catch((err) => {
-        const wasCancelled = abort.signal.aborted;
-        record.finished_at = new Date().toISOString();
-        record.status = wasCancelled ? 'cancelled' : 'failed';
-        record.error = err instanceof Error ? err.message : String(err);
-        record.summary = wasCancelled ? 'Run cancelled.' : record.error.slice(0, 400);
-        this._persist(record);
-        return { ...record };
-      })
-      .finally(() => {
-        this._active.delete(runId);
-      });
+        .then((res) => {
+          const wasCancelled = abort.signal.aborted;
+          const stdout = res.stdoutTail ?? '';
+          const stderr = res.stderrTail ?? '';
+          const parsed = adapter.parseOutput(stdout, stderr, res.exitCode ?? 1);
+          record.stdout = stdout;
+          record.stderr = stderr;
+          record.exit_code = res.exitCode ?? null;
+          record.finished_at = new Date().toISOString();
+          if (wasCancelled) {
+            record.status = 'cancelled';
+            record.summary = 'Run cancelled.';
+            record.error = 'Cancelled by operator or Kill Switch.';
+          } else if (parsed.ok) {
+            record.status = 'completed';
+            record.summary = parsed.summary;
+          } else {
+            record.status = 'failed';
+            record.summary = parsed.summary;
+            record.error = `Exited with code ${res.exitCode}.`;
+          }
+          this._persist(record);
+          return { ...record };
+        })
+        .catch((err) => {
+          const wasCancelled = abort.signal.aborted;
+          record.finished_at = new Date().toISOString();
+          record.status = wasCancelled ? 'cancelled' : 'failed';
+          record.error = err instanceof Error ? err.message : String(err);
+          record.summary = wasCancelled ? 'Run cancelled.' : record.error.slice(0, 400);
+          this._persist(record);
+          return { ...record };
+        })
+        .finally(() => {
+          this._active.delete(runId);
+          try {
+            cmdSpec.cleanup?.();
+          } catch {
+            // Ignore temp cleanup errors.
+          }
+        });
+    } catch (err) {
+      this._active.delete(runId);
+      try {
+        cmdSpec.cleanup?.();
+      } catch {
+        // Ignore temp cleanup errors.
+      }
+      throw err;
+    }
 
     activeEntry.promise = runPromise;
     return { ...record };

@@ -179,7 +179,7 @@ export function renderDashboardHtml(navItems, opts = {}) {
                 <button type="button" id="btn-pw-launch-cdp" class="btn" aria-label="Launch Chrome (CDP)" data-tooltip="Launch local Chrome/Edge detached with --remote-debugging-port=9222 and a dedicated Chrome 136+ profile.">${ICONS.play}<span class="btn-label-hide-sm">Launch Chrome (CDP)</span></button>
               </div>
             </div>
-            <div class="card overview-card">
+            <div class="card overview-card" data-advanced-only="true">
               <h2>Extra Tools</h2>
               <div id="synthetic-tools-list" class="synthetic-tools-list"></div>
             </div>

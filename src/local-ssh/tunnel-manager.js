@@ -105,6 +105,14 @@ export class SshTunnelManager {
         clientSocket,
       })
         .then((remoteStream) => {
+          if (clientSocket.destroyed) {
+            try {
+              remoteStream?.destroy?.();
+            } catch {
+              // Ignore destroy errors.
+            }
+            return;
+          }
           clientSocket.on('data', (chunk) => {
             if (record) {
               record.bytesOut += chunk.length;

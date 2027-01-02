@@ -913,9 +913,7 @@ export function renderDesktopDashboardView(state) {
               <div class="field-desc">Rolling 60-second safety rate limit for desktop input (10–1000).</div>
             </div>
           </div>
-          ${
-            state.advancedMode
-              ? `<div class="grid-2col mt-10" data-advanced-subpanel="desktop-codrive">
+          <div class="grid-2col mt-10" data-advanced-subpanel="desktop-codrive" data-advanced-only="true">
             <div class="field">
               <div class="toggle-list">
                 <div class="toggle-field">
@@ -948,9 +946,7 @@ export function renderDesktopDashboardView(state) {
                 </div>
               </div>
             </div>
-          </div>`
-              : ''
-          }
+          </div>
           ${renderOpenApiToggleHtml({
             serviceId: 'desktop',
             enableOpenApi: Boolean(state.enableOpenApi),
@@ -1212,6 +1208,7 @@ export function renderDesktopDashboardView(state) {
                     { key: 'write', label: 'Write' },
                   ],
                   {
+                    idPrefix: 'desktop-remote-',
                     globalReadOnly: Boolean(state.globalReadOnly),
                     blockedReasons: remoteBlockedReasons,
                     descriptions: TOOL_LAYMAN_DESCRIPTIONS,

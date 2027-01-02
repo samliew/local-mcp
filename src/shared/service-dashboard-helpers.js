@@ -517,7 +517,7 @@ export function renderOpenApiToggleHtml(opts) {
  * @param {boolean} readOnly
  * @param {string[]} [blockedTools]
  * @param {Array<{ key: string, label: string }>} [groups]
- * @param {{ globalReadOnly?: boolean, blockedReasons?: Record<string, string>, descriptions?: Record<string, string>, advancedOnly?: boolean }} [options]
+ * @param {{ globalReadOnly?: boolean, blockedReasons?: Record<string, string>, descriptions?: Record<string, string>, advancedOnly?: boolean, idPrefix?: string }} [options]
  * @returns {string}
  */
 export function renderToolTogglesHtml(
@@ -536,6 +536,7 @@ export function renderToolTogglesHtml(
   const opts = options && typeof options === 'object' ? options : {};
   const descs = opts.descriptions && typeof opts.descriptions === 'object' ? opts.descriptions : null;
   const blockedReasons = opts.blockedReasons && typeof opts.blockedReasons === 'object' ? opts.blockedReasons : null;
+  const idPrefix = typeof opts.idPrefix === 'string' ? opts.idPrefix.replace(/[^a-zA-Z0-9_-]/g, '-') : '';
   const groupsHtml = groups
     .map((g) => {
       const items = registeredTools
@@ -569,7 +570,7 @@ export function renderToolTogglesHtml(
           const tooltipAttr = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
           const roAllowedAttr = g.key === 'read' || t.readOnlyAllowed ? ' data-ro-allowed="true"' : '';
           const toolSlug = String(t.name || '').replace(/[^a-zA-Z0-9_-]/g, '-');
-          const toolInputId = `tool-toggle-${escapeHtml(toolSlug)}`;
+          const toolInputId = `${idPrefix}tool-toggle-${escapeHtml(toolSlug)}`;
           return `<label for="${toolInputId}" class="pill tool-toggle-item${!enabled ? ' disabled' : ''}${blocked ? '' : ' cursor-pointer'}"${tooltipAttr}>
             ${renderSwitchHtml({
               id: toolInputId,
@@ -593,7 +594,7 @@ export function renderToolTogglesHtml(
           ? 'Disable all unlocked tools in ' + g.label + '.'
           : 'Enable all unlocked tools in ' + g.label + '.';
       const groupSlug = String(g.key || '').replace(/[^a-zA-Z0-9_-]/g, '-');
-      const groupInputId = `tool-group-toggle-${escapeHtml(groupSlug)}`;
+      const groupInputId = `${idPrefix}tool-group-toggle-${escapeHtml(groupSlug)}`;
       return `<div class="subpanel" data-tool-group="${escapeHtml(g.key)}">
         <div class="subpanel-title subpanel-title-toggle">
           <span>${escapeHtml(g.label)} (${items.length})</span>
@@ -1682,6 +1683,7 @@ export function renderToolsetProfileControlHtml(opts) {
  *   title: string,
  *   unit?: string,
  *   values?: number[],
+ *   advancedOnly?: boolean,
  * }} opts
  * @returns {string}
  */
@@ -1694,8 +1696,9 @@ export function renderTelemetrySparklineHtml(opts) {
   const dataJson = escapeHtml(JSON.stringify(nums.slice(-60)));
   const canvasA11y = nums.length > 0 ? ` role="img" aria-label="${safeTitle} sparkline (${latest})"` : '';
   const emptyFallback = nums.length > 0 ? '' : '<span class="meta">No data yet</span>';
+  const advAttr = opts.advancedOnly === false ? '' : ' data-advanced-only="true"';
   return [
-    `<div class="telemetry-sparkline-card" data-sparkline-id="${safeId}" data-sparkline-values="${dataJson}" data-sparkline-unit="${safeUnit}">`,
+    `<div class="telemetry-sparkline-card"${advAttr} data-sparkline-id="${safeId}" data-sparkline-values="${dataJson}" data-sparkline-unit="${safeUnit}">`,
     '  <div class="telemetry-sparkline-head">',
     `    <span class="telemetry-sparkline-title">${safeTitle}</span>`,
     `    <strong class="telemetry-sparkline-latest">${latest}</strong>`,

@@ -304,6 +304,90 @@ export function createConnectorTools(deps) {
   }
 
   /**
+   * Resolves a connection's WebSocket headers, enforcing enabled, kind, readOnly (for send),
+   * origin allowlist, case-insensitive header dedup, OAuth token refresh, and secret extraction.
+   *
+   * @param {string} connectionId
+   * @param {string} rawUrl
+   * @param {'send' | 'listen'} mode
+   * @param {any} ctx
+   * @returns {Promise<{ conn: import('../shared/settings-store.js').ConnectorConnection, headers: Record<string, string> | undefined, scrubSecrets: string[], needsApproval: boolean }>}
+   */
+  async function resolveWsConnHeaders(connectionId, rawUrl, mode, ctx) {
+    const rawConn = getVisibleConn(connectionId, ctx);
+    if (!rawConn.enabled) {
+      throw new Error(`Connection "${rawConn.id}" is disabled.`);
+    }
+    if (rawConn.kind === 'webhook' || rawConn.kind === 'mcp-stdio' || rawConn.kind === 'mcp-http') {
+      throw new Error(`Connection "${rawConn.id}" (kind "${rawConn.kind}") does not support WebSocket tools.`);
+    }
+    if (mode === 'send' && (deps.getReadOnly() || rawConn.readOnly)) {
+      throw new Error(`Connection "${rawConn.id}" is in Read-Only mode. connection_ws_send is blocked.`);
+    }
+    const store = deps.getStore();
+    const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
+    const wsUrl = new URL(rawUrl);
+    if (wsUrl.protocol !== 'ws:' && wsUrl.protocol !== 'wss:') {
+      throw new Error('WebSocket URL must use ws:// or wss://.');
+    }
+    if (wsUrl.username || wsUrl.password) {
+      throw new Error('WebSocket URL must not contain embedded credentials.');
+    }
+    const httpEqOrigin = `${wsUrl.protocol === 'wss:' ? 'https:' : 'http:'}//${wsUrl.host}`;
+    const baseOrigin = new URL(conn.baseUrl).origin;
+    if (!isOriginAllowed(httpEqOrigin, baseOrigin, conn.allowedOrigins)) {
+      throw new Error(`WebSocket origin "${wsUrl.origin}" does not match connection "${conn.id}" origin.`);
+    }
+
+    /** @type {Record<string, string>} */
+    const hdrs = { ...(conn.defaultHeaders ?? {}) };
+    const deleteHeaderCI = (/** @type {string} */ target) => {
+      const lower = target.toLowerCase();
+      for (const k of Object.keys(hdrs)) {
+        if (k.toLowerCase() === lower) delete hdrs[k];
+      }
+    };
+    /** @type {string[]} */
+    const scrubSecrets = [];
+    if (conn.secrets) {
+      for (const v of Object.values(conn.secrets)) {
+        if (typeof v === 'string' && v.length >= 4) scrubSecrets.push(v);
+      }
+    }
+
+    if (conn.auth.type === 'bearer' && (conn.secrets?.apiKey || conn.secrets?.accessToken)) {
+      deleteHeaderCI('authorization');
+      hdrs.authorization = `Bearer ${conn.secrets.apiKey || conn.secrets.accessToken}`;
+    } else if (conn.auth.type === 'oauth2') {
+      const oauth = deps.getOAuthManager?.();
+      const token = oauth ? await oauth.getAccessToken(conn) : (conn.secrets?.accessToken ?? '');
+      if (token) {
+        if (token.length >= 4) scrubSecrets.push(token);
+        deleteHeaderCI('authorization');
+        hdrs.authorization = `Bearer ${token}`;
+      }
+    } else if (conn.auth.type === 'basic' && conn.secrets?.username) {
+      const creds = Buffer.from(`${conn.secrets.username}:${conn.secrets.password ?? ''}`).toString('base64');
+      if (creds.length >= 4) scrubSecrets.push(creds);
+      deleteHeaderCI('authorization');
+      hdrs.authorization = `Basic ${creds}`;
+    } else if (conn.auth.type === 'apiKey' && (conn.auth.apiKey?.in ?? 'header') === 'header' && conn.secrets?.apiKey) {
+      const name = conn.auth.apiKey?.name || 'x-api-key';
+      const prefix = conn.auth.apiKey?.prefix || '';
+      deleteHeaderCI(name);
+      hdrs[name.toLowerCase()] = `${prefix}${conn.secrets.apiKey}`;
+    }
+
+    const needsApproval = mode === 'send' ? conn.requireApproval !== 'off' : conn.requireApproval === 'always';
+    return {
+      conn,
+      headers: Object.keys(hdrs).length > 0 ? hdrs : undefined,
+      scrubSecrets,
+      needsApproval,
+    };
+  }
+
+  /**
    * Requests a non-grantable approval for config-mutating tools.
    *
    * @param {any} ctx
@@ -855,7 +939,7 @@ export function createConnectorTools(deps) {
         const contentType =
           headersObj && Object.entries(headersObj).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
 
-        await enforcePolicyAndApproval({
+        const { liveConn } = await enforcePolicyAndApproval({
           conn,
           toolName: 'connection_call_api',
           method,
@@ -868,7 +952,7 @@ export function createConnectorTools(deps) {
         deps.onMetric?.('apiCall');
         const isRawBody = typeof args.body === 'string' || Buffer.isBuffer(args.body);
         return deps.getHttpClient().executeRequest({
-          conn,
+          conn: liveConn,
           method: /** @type {any} */ (method),
           path: reqPath,
           query: /** @type {Record<string, string | number | boolean> | undefined} */ (args.query),
@@ -931,7 +1015,7 @@ export function createConnectorTools(deps) {
           ...(args.operation_name ? { operationName: String(args.operation_name) } : {}),
         };
 
-        await enforcePolicyAndApproval({
+        const { liveConn } = await enforcePolicyAndApproval({
           conn,
           toolName: 'connection_graphql',
           method: 'POST',
@@ -945,7 +1029,7 @@ export function createConnectorTools(deps) {
 
         deps.onMetric?.('apiCall');
         return deps.getHttpClient().executeRequest({
-          conn,
+          conn: liveConn,
           method: 'POST',
           path: gqlPath,
           headers: /** @type {Record<string, string> | undefined} */ (args.headers),
@@ -1000,7 +1084,7 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        const conn = getVisibleConn(String(args.connection_id), ctx);
+        let conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') throw new Error(`Connection "${conn.id}" is not an API connection.`);
 
         const settings = deps.getSettings();
@@ -1011,7 +1095,8 @@ export function createConnectorTools(deps) {
             ? args.max_total_bytes
             : Math.max(settings.maxResponseBytes, 512 * 1024)
         );
-        const baseOrigin = new URL(conn.baseUrl).origin;
+        /** @type {string} */
+        let baseOrigin;
         const mode = String(args.next_mode || 'link_header');
         const pageSize =
           typeof args.page_size === 'number' && Number.isFinite(args.page_size) ? Math.floor(args.page_size) : 50;
@@ -1065,19 +1150,21 @@ export function createConnectorTools(deps) {
             currentQuery = { ...(currentQuery ?? {}), [pParam]: currentPageNum, [psParam]: pageSize };
           }
 
-          await enforcePolicyAndApproval({
+          const { liveConn } = await enforcePolicyAndApproval({
             conn,
             toolName: 'connection_paginate',
             method: 'GET',
             path: currentPath,
             ctx,
           });
+          conn = liveConn;
+          baseOrigin = new URL(conn.baseUrl).origin;
 
           deps.onMetric?.('apiCall');
           let res;
           try {
             res = await deps.getHttpClient().executeRequest({
-              conn,
+              conn: liveConn,
               method: 'GET',
               path: currentPath,
               query: currentQuery,
@@ -1328,7 +1415,7 @@ export function createConnectorTools(deps) {
                 const contentType =
                   headersObj && Object.entries(headersObj).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
 
-                await enforcePolicyAndApproval({
+                const { liveConn } = await enforcePolicyAndApproval({
                   conn,
                   toolName: 'connection_batch_call',
                   method,
@@ -1341,7 +1428,7 @@ export function createConnectorTools(deps) {
                 deps.onMetric?.('apiCall');
                 const isRawBody = typeof item.body === 'string' || Buffer.isBuffer(item.body);
                 const res = await deps.getHttpClient().executeRequest({
-                  conn,
+                  conn: liveConn,
                   method: /** @type {any} */ (method),
                   path: reqPath,
                   query: /** @type {Record<string, string | number | boolean> | undefined} */ (item.query),
@@ -1429,7 +1516,7 @@ export function createConnectorTools(deps) {
           throw new Error(`Connection "${conn.id}" is not a webhook connection.`);
         }
 
-        await enforcePolicyAndApproval({
+        const { liveConn } = await enforcePolicyAndApproval({
           conn,
           toolName: 'connection_webhook_send',
           method: 'POST',
@@ -1443,7 +1530,7 @@ export function createConnectorTools(deps) {
 
         deps.onMetric?.('apiCall');
         return deps.getHttpClient().executeWebhookSend({
-          conn,
+          conn: liveConn,
           template: args.mode === 'template',
           payload: args.payload,
           title: typeof args.title === 'string' ? args.title : undefined,
@@ -1590,7 +1677,7 @@ export function createConnectorTools(deps) {
         };
         const contentType = Object.entries(mergedHeaders).find(([k]) => k.toLowerCase() === 'content-type')?.[1];
 
-        await enforcePolicyAndApproval({
+        const { liveConn } = await enforcePolicyAndApproval({
           conn,
           toolName: 'connection_action_run',
           method: action.method,
@@ -1605,7 +1692,7 @@ export function createConnectorTools(deps) {
         deps.onMetric?.('apiCall');
         const isRawBody = typeof args.body === 'string' || Buffer.isBuffer(args.body);
         return deps.getHttpClient().executeRequest({
-          conn,
+          conn: liveConn,
           method: /** @type {any} */ (action.method),
           path: renderedPath,
           query: Object.keys(mergedQuery).length > 0 ? mergedQuery : undefined,
@@ -1790,57 +1877,41 @@ export function createConnectorTools(deps) {
         .strict(),
       handler: async (args, ctx) => {
         if (deps.getReadOnly()) throw new Error('Read-Only Mode is active. connection_ws_send is blocked.');
-        /** @type {Record<string, string> | undefined} */
-        let wsHeaders;
-        const resolveWsHeaders = () => {
-          if (typeof args.connection_id !== 'string' || !args.connection_id) return undefined;
-          const rawConn = getVisibleConn(args.connection_id, ctx);
-          const store = deps.getStore();
-          const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
-          const wsUrl = new URL(String(args.url));
-          const httpEqOrigin = `${wsUrl.protocol === 'wss:' ? 'https:' : 'http:'}//${wsUrl.host}`;
-          const baseOrigin = new URL(conn.baseUrl).origin;
-          if (!isOriginAllowed(httpEqOrigin, baseOrigin, conn.allowedOrigins)) {
-            throw new Error(`WebSocket origin "${wsUrl.origin}" does not match connection "${conn.id}" origin.`);
-          }
-          /** @type {Record<string, string>} */
-          const hdrs = { ...(conn.defaultHeaders ?? {}) };
-          if (conn.auth.type === 'bearer' && (conn.secrets?.apiKey || conn.secrets?.accessToken)) {
-            hdrs.authorization = `Bearer ${conn.secrets.apiKey || conn.secrets.accessToken}`;
-          } else if (conn.auth.type === 'oauth2' && conn.secrets?.accessToken) {
-            hdrs.authorization = `Bearer ${conn.secrets.accessToken}`;
-          } else if (conn.auth.type === 'basic' && conn.secrets?.username) {
-            const creds = Buffer.from(`${conn.secrets.username}:${conn.secrets.password ?? ''}`).toString('base64');
-            hdrs.authorization = `Basic ${creds}`;
-          } else if (
-            conn.auth.type === 'apiKey' &&
-            (conn.auth.apiKey?.in ?? 'header') === 'header' &&
-            conn.secrets?.apiKey
-          ) {
-            const name = conn.auth.apiKey?.name || 'x-api-key';
-            const prefix = conn.auth.apiKey?.prefix || '';
-            hdrs[name.toLowerCase()] = `${prefix}${conn.secrets.apiKey}`;
-          }
-          return Object.keys(hdrs).length > 0 ? hdrs : undefined;
-        };
-        wsHeaders = resolveWsHeaders();
+        const rawUrl = String(args.url);
+        const connId = typeof args.connection_id === 'string' && args.connection_id ? args.connection_id : null;
+        /** @type {Awaited<ReturnType<typeof resolveWsConnHeaders>> | null} */
+        let wsCtx = connId ? await resolveWsConnHeaders(connId, rawUrl, 'send', ctx) : null;
         await requireApprovalAndRevalidate({
           ctx,
           toolName: 'connection_ws_send',
-          summary: String(args.url),
+          summary: rawUrl,
           opts: { grantable: false },
           getReadOnly: () => deps.getReadOnly() || Boolean(deps.getSettings().readOnly),
-          revalidate: () => {
-            wsHeaders = resolveWsHeaders();
+          revalidate: async () => {
+            if (connId) {
+              wsCtx = await resolveWsConnHeaders(connId, rawUrl, 'send', ctx);
+            }
           },
         });
+        if (wsCtx) {
+          const rateCheck = deps
+            .getRateLimiter()
+            .consume(wsCtx.conn.id, wsCtx.conn.rateLimitPerMin ?? deps.getSettings().defaultRateLimitPerMin);
+          if (!rateCheck.allowed) {
+            const waitSec = Math.ceil((rateCheck.retryAfterMs ?? 1000) / 1000);
+            throw new Error(`Rate limit exceeded for connection "${wsCtx.conn.id}". Retry after ${waitSec}s.`);
+          }
+        }
         return runBoundedWebSocket({
-          url: String(args.url),
+          url: rawUrl,
           message: String(args.message),
-          ...(wsHeaders ? { headers: wsHeaders } : {}),
+          ...(wsCtx?.headers ? { headers: wsCtx.headers } : {}),
+          ...(wsCtx?.scrubSecrets?.length ? { scrubSecrets: wsCtx.scrubSecrets } : {}),
+          ...(wsCtx ? { allowPrivate: wsCtx.conn.allowPrivate === true } : {}),
           blockedLocalPorts: deps.getBlockedLocalPorts(),
           maxMessages: args.max_messages !== undefined ? Number(args.max_messages) : 1,
           timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : 5_000,
+          signal: ctx?.signal,
         });
       },
     },
@@ -1863,44 +1934,41 @@ export function createConnectorTools(deps) {
         })
         .strict(),
       handler: async (args, ctx) => {
-        /** @type {Record<string, string> | undefined} */
-        let wsHeaders;
-        if (typeof args.connection_id === 'string' && args.connection_id) {
-          const rawConn = getVisibleConn(args.connection_id, ctx);
-          const store = deps.getStore();
-          const conn = typeof store.resolveEffective === 'function' ? store.resolveEffective(rawConn) : rawConn;
-          const wsUrl = new URL(String(args.url));
-          const httpEqOrigin = `${wsUrl.protocol === 'wss:' ? 'https:' : 'http:'}//${wsUrl.host}`;
-          const baseOrigin = new URL(conn.baseUrl).origin;
-          if (!isOriginAllowed(httpEqOrigin, baseOrigin, conn.allowedOrigins)) {
-            throw new Error(`WebSocket origin "${wsUrl.origin}" does not match connection "${conn.id}" origin.`);
+        const rawUrl = String(args.url);
+        const connId = typeof args.connection_id === 'string' && args.connection_id ? args.connection_id : null;
+        /** @type {Awaited<ReturnType<typeof resolveWsConnHeaders>> | null} */
+        let wsCtx = connId ? await resolveWsConnHeaders(connId, rawUrl, 'listen', ctx) : null;
+        if (wsCtx?.needsApproval) {
+          await requireApprovalAndRevalidate({
+            ctx,
+            toolName: 'connection_ws_listen',
+            summary: rawUrl,
+            opts: { grantable: false },
+            revalidate: async () => {
+              if (connId) {
+                wsCtx = await resolveWsConnHeaders(connId, rawUrl, 'listen', ctx);
+              }
+            },
+          });
+        }
+        if (wsCtx) {
+          const rateCheck = deps
+            .getRateLimiter()
+            .consume(wsCtx.conn.id, wsCtx.conn.rateLimitPerMin ?? deps.getSettings().defaultRateLimitPerMin);
+          if (!rateCheck.allowed) {
+            const waitSec = Math.ceil((rateCheck.retryAfterMs ?? 1000) / 1000);
+            throw new Error(`Rate limit exceeded for connection "${wsCtx.conn.id}". Retry after ${waitSec}s.`);
           }
-          /** @type {Record<string, string>} */
-          const hdrs = { ...(conn.defaultHeaders ?? {}) };
-          if (conn.auth.type === 'bearer' && (conn.secrets?.apiKey || conn.secrets?.accessToken)) {
-            hdrs.authorization = `Bearer ${conn.secrets.apiKey || conn.secrets.accessToken}`;
-          } else if (conn.auth.type === 'oauth2' && conn.secrets?.accessToken) {
-            hdrs.authorization = `Bearer ${conn.secrets.accessToken}`;
-          } else if (conn.auth.type === 'basic' && conn.secrets?.username) {
-            const creds = Buffer.from(`${conn.secrets.username}:${conn.secrets.password ?? ''}`).toString('base64');
-            hdrs.authorization = `Basic ${creds}`;
-          } else if (
-            conn.auth.type === 'apiKey' &&
-            (conn.auth.apiKey?.in ?? 'header') === 'header' &&
-            conn.secrets?.apiKey
-          ) {
-            const name = conn.auth.apiKey?.name || 'x-api-key';
-            const prefix = conn.auth.apiKey?.prefix || '';
-            hdrs[name.toLowerCase()] = `${prefix}${conn.secrets.apiKey}`;
-          }
-          if (Object.keys(hdrs).length > 0) wsHeaders = hdrs;
         }
         return runBoundedWebSocket({
-          url: String(args.url),
-          ...(wsHeaders ? { headers: wsHeaders } : {}),
+          url: rawUrl,
+          ...(wsCtx?.headers ? { headers: wsCtx.headers } : {}),
+          ...(wsCtx?.scrubSecrets?.length ? { scrubSecrets: wsCtx.scrubSecrets } : {}),
+          ...(wsCtx ? { allowPrivate: wsCtx.conn.allowPrivate === true } : {}),
           blockedLocalPorts: deps.getBlockedLocalPorts(),
           maxMessages: args.max_messages !== undefined ? Number(args.max_messages) : 10,
           timeoutMs: args.timeout_ms !== undefined ? Number(args.timeout_ms) : 5_000,
+          signal: ctx?.signal,
         });
       },
     },
@@ -2223,7 +2291,9 @@ export function createConnectorTools(deps) {
           if (liveConn.secrets && Object.keys(liveConn.secrets).length > 0) {
             await cs.setSecrets(profile.id, liveConn.secrets);
           }
-          const updatedConn = await store.upsert({ ...liveConn, credentialId: profile.id }, { allowSecrets: false });
+          const merged = /** @type {Record<string, unknown>} */ ({ ...liveConn, credentialId: profile.id });
+          delete merged.secrets;
+          const updatedConn = await store.upsert(merged, { allowSecrets: false });
           deps.onConnectionsChanged?.();
           return {
             credentialProfile: cs.listPublic().find((p) => p.id === profile.id) ?? profile,
@@ -2280,21 +2350,26 @@ export function createConnectorTools(deps) {
           throw new Error(`Connection "${conn.id}" is a webhook connection and does not support file uploads.`);
         }
 
-        const resolved = await resolver.resolvePath({
-          mount: typeof args.mount === 'string' ? args.mount : undefined,
-          path: String(args.file_path),
-          mustExist: true,
-        });
-        if (!isRemoteAllowed(resolved.mount, ctx)) {
-          throw new Error(`Mount "${resolved.mount.name}" is not available to remote clients.`);
-        }
-        const secretCheck = checkSecretGuard(resolved.relPath, {
-          isWrite: false,
-          enabled: resolver.isSecretGuardEnabled ? resolver.isSecretGuardEnabled() : true,
-        });
-        if (secretCheck.blocked) {
-          throw new Error(secretCheck.reason || `Secret Guard blocked reading "${resolved.relPath}".`);
-        }
+        const validateUploadTarget = async () => {
+          const fresh = await resolver.resolvePath({
+            mount: typeof args.mount === 'string' ? args.mount : undefined,
+            path: String(args.file_path),
+            mustExist: true,
+          });
+          if (!isRemoteAllowed(fresh.mount, ctx)) {
+            throw new Error(`Mount "${fresh.mount.name}" is not available to remote clients.`);
+          }
+          const secretCheck = checkSecretGuard(fresh.relPath, {
+            isWrite: false,
+            enabled: resolver.isSecretGuardEnabled ? resolver.isSecretGuardEnabled() : true,
+          });
+          if (secretCheck.blocked) {
+            throw new Error(secretCheck.reason || `Secret Guard blocked reading "${fresh.relPath}".`);
+          }
+          return fresh;
+        };
+
+        const resolved = await validateUploadTarget();
 
         const method = String(args.method || 'POST').toUpperCase();
         const reqPath = String(args.path);
@@ -2311,6 +2386,8 @@ export function createConnectorTools(deps) {
           },
         });
 
+        const postResolved = await validateUploadTarget();
+
         deps.onMetric?.('apiCall');
         return deps.getHttpClient().executeUploadStream({
           conn: liveConn,
@@ -2318,7 +2395,7 @@ export function createConnectorTools(deps) {
           path: reqPath,
           query: /** @type {Record<string, string | number | boolean> | undefined} */ (args.query),
           headers: /** @type {Record<string, string> | undefined} */ (args.headers),
-          canonicalPath: resolved.absPath,
+          canonicalPath: postResolved.absPath,
           filename: typeof args.filename === 'string' ? args.filename : undefined,
           mode: args.mode === 'binary' ? 'binary' : 'multipart',
           fieldName: typeof args.field_name === 'string' ? args.field_name : undefined,
@@ -2369,32 +2446,40 @@ export function createConnectorTools(deps) {
         if (!resolver) {
           throw new Error('Local Folder mount bridge is not available.');
         }
-        if (resolver.isFolderReadOnly?.()) {
-          throw new Error('Local Folder Read-Only Mode is active. connection_download_file is blocked.');
-        }
         const conn = getVisibleConn(String(args.connection_id), ctx);
         if (conn.kind === 'webhook') {
           throw new Error(`Connection "${conn.id}" is a webhook connection and does not support file downloads.`);
         }
 
-        const resolved = await resolver.resolvePath({
-          mount: typeof args.mount === 'string' ? args.mount : undefined,
-          path: String(args.file_path),
-          mustExist: false,
-        });
-        if (!isRemoteAllowed(resolved.mount, ctx)) {
-          throw new Error(`Mount "${resolved.mount.name}" is not available to remote clients.`);
-        }
-        if (resolved.mount.readOnly) {
-          throw new Error(`Mount "${resolved.mount.name}" is read-only. connection_download_file is blocked.`);
-        }
-        const secretCheck = checkSecretGuard(resolved.relPath, {
-          isWrite: true,
-          enabled: resolver.isSecretGuardEnabled ? resolver.isSecretGuardEnabled() : true,
-        });
-        if (secretCheck.blocked) {
-          throw new Error(secretCheck.reason || `Secret Guard blocked writing "${resolved.relPath}".`);
-        }
+        const validateDownloadTarget = async () => {
+          if (deps.getReadOnly()) {
+            throw new Error('Read-Only Mode is active. connection_download_file is blocked.');
+          }
+          if (resolver.isFolderReadOnly?.()) {
+            throw new Error('Local Folder Read-Only Mode is active. connection_download_file is blocked.');
+          }
+          const fresh = await resolver.resolvePath({
+            mount: typeof args.mount === 'string' ? args.mount : undefined,
+            path: String(args.file_path),
+            mustExist: false,
+          });
+          if (!isRemoteAllowed(fresh.mount, ctx)) {
+            throw new Error(`Mount "${fresh.mount.name}" is not available to remote clients.`);
+          }
+          if (fresh.mount.readOnly) {
+            throw new Error(`Mount "${fresh.mount.name}" is read-only. connection_download_file is blocked.`);
+          }
+          const secretCheck = checkSecretGuard(fresh.relPath, {
+            isWrite: true,
+            enabled: resolver.isSecretGuardEnabled ? resolver.isSecretGuardEnabled() : true,
+          });
+          if (secretCheck.blocked) {
+            throw new Error(secretCheck.reason || `Secret Guard blocked writing "${fresh.relPath}".`);
+          }
+          return fresh;
+        };
+
+        const resolved = await validateDownloadTarget();
 
         const method = String(args.method || 'GET').toUpperCase();
         const reqPath = String(args.path);
@@ -2411,6 +2496,8 @@ export function createConnectorTools(deps) {
           },
         });
 
+        const postResolved = await validateDownloadTarget();
+
         deps.onMetric?.('apiCall');
         return deps.getHttpClient().executeDownloadStream({
           conn: liveConn,
@@ -2418,7 +2505,7 @@ export function createConnectorTools(deps) {
           path: reqPath,
           query: /** @type {Record<string, string | number | boolean> | undefined} */ (args.query),
           headers: /** @type {Record<string, string> | undefined} */ (args.headers),
-          destPath: resolved.absPath,
+          destPath: postResolved.absPath,
           overwrite: Boolean(args.overwrite),
           maxDownloadBytes: typeof args.max_download_bytes === 'number' ? args.max_download_bytes : undefined,
           timeoutMs: typeof args.timeout_ms === 'number' ? args.timeout_ms : undefined,

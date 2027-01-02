@@ -50,9 +50,11 @@ async function lookupFtpHost(hostname, lookupFn = lookup) {
       reject(new Error(`DNS lookup timed out after ${DNS_LOOKUP_TIMEOUT_MS}ms for "${hostname}".`));
     }, DNS_LOOKUP_TIMEOUT_MS);
   });
+  const lookupPromise = lookupFn(hostname, { all: true, verbatim: true });
+  lookupPromise.catch(() => {});
   try {
     return await /** @type {Promise<Array<{ address: string, family: number }>>} */ (
-      Promise.race([lookupFn(hostname, { all: true, verbatim: true }), timeoutPromise])
+      Promise.race([lookupPromise, timeoutPromise])
     );
   } finally {
     if (timer !== undefined) clearTimeout(timer);

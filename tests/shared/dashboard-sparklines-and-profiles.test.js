@@ -218,3 +218,44 @@ test('window.lmcpInitSparklines renders SVG polyline fallback without uPlot and 
   assert.ok(emptyCanvas.innerHTML.includes('No data yet'), 'empty sparkline should render fallback text');
   assert.equal(emptyCanvas.getAttribute('aria-hidden'), null);
 });
+
+test('UI-C2 & UI-H11: renderToolTogglesHtml supports idPrefix, sparklines default to advanced-only, and shell loads uPlot once', async () => {
+  const { renderToolTogglesHtml } = await import('../../src/shared/service-dashboard-helpers.js');
+  const html = renderToolTogglesHtml(
+    [{ name: 'desktop_click', category: 'write', description: 'Click' }],
+    [],
+    false,
+    [],
+    [{ key: 'write', label: 'Write' }],
+    { idPrefix: 'desktop-remote-' }
+  );
+  assert.ok(html.includes('id="desktop-remote-tool-group-toggle-write"'));
+  assert.ok(html.includes('for="desktop-remote-tool-group-toggle-write"'));
+  assert.ok(html.includes('id="desktop-remote-tool-toggle-desktop_click"'));
+  assert.ok(html.includes('for="desktop-remote-tool-toggle-desktop_click"'));
+
+  const advSpark = renderTelemetrySparklineHtml({ id: 'adv', title: 'Latency', values: [1, 2] });
+  assert.ok(advSpark.includes('data-advanced-only="true"'));
+  const alwaysSpark = renderTelemetrySparklineHtml({
+    id: 'all',
+    title: 'Latency',
+    values: [1, 2],
+    advancedOnly: false,
+  });
+  assert.ok(!alwaysSpark.includes('data-advanced-only="true"'));
+
+  const shellHtml = renderDashboardShell({
+    title: 'Test',
+    activeId: 'folder',
+    navItems: [],
+    bodyHtml: '<main></main>',
+  });
+  assert.ok(shellHtml.includes('/assets/uplot.css'));
+  assert.ok(shellHtml.includes('/assets/uplot.bundle.js'));
+  assert.ok(
+    shellHtml.indexOf('/assets/uplot.bundle.js') < shellHtml.indexOf('/assets/service-dashboard.bundle.js'),
+    'uplot.bundle.js must load before service-dashboard.bundle.js'
+  );
+  const sharedViewSrc = await fs.readFile(path.join(ROOT, 'src/shared/shared-dashboard-view.js'), 'utf8');
+  assert.ok(!sharedViewSrc.includes('/assets/uplot.bundle.js'), 'shared view should not double-load uplot.bundle.js');
+});

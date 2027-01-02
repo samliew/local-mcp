@@ -1,7 +1,7 @@
 // @ts-check
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { access, mkdir, readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import dns from 'node:dns/promises';
@@ -15,6 +15,7 @@ import { redactInlineCredentials } from '../shared/audit-log.js';
 import { BrowserSessionRegistry } from './session-registry.js';
 import { redactToken } from '../shared/keyring-store.js';
 import { processRegistry } from '../shared/process-registry.js';
+import { validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
 import { startEgressProxy } from './egress-proxy.js';
 
@@ -376,79 +377,22 @@ export function validateCdpEndpoint(rawUrl, options = {}) {
  * @returns {string}
  */
 /**
- * Resolves the nearest existing ancestor of `targetPath` via `realpathSync`
- * so symlink escapes are caught even before a socket file is created.
- *
- * @param {string} targetPath
- * @returns {string}
- */
-function resolveRealPathOrAncestor(targetPath) {
-  const abs = path.resolve(targetPath);
-  const parts = [];
-  let cur = abs;
-  while (true) {
-    try {
-      const real = realpathSync(cur);
-      return parts.length > 0 ? path.join(real, ...parts.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return abs;
-      parts.push(path.basename(cur));
-      cur = parent;
-    }
-  }
-}
-
-/**
  * Strictly validates an opt-in external headless CDP endpoint as loopback-only
- * (`127.0.0.1`, `localhost`, `::1`, `[::1]`, or a local Unix domain socket inside an allowed temp/CDP directory).
+ * (`127.0.0.1`, `localhost`, `::1`, or `[::1]`). Unix socket endpoints (`unix://`, `ws+unix://`) are rejected.
  *
  * @param {unknown} rawUrl
- * @param {{ allowedUnixDirs?: string[] }} [options]
+ * @param {{ allowedUnixDirs?: string[] }} [_options]
  * @returns {string}
  */
-export function validateHeadlessCdpEndpoint(rawUrl, options = {}) {
+export function validateHeadlessCdpEndpoint(rawUrl, _options = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    throw new Error('headlessCdpEndpoint must be a non-empty loopback URL or Unix socket path.');
+    throw new Error('headlessCdpEndpoint must be a non-empty loopback URL.');
   }
   const trimmed = rawUrl.trim();
   if (/^((?:ws\+)?unix):\/\//i.test(trimmed)) {
-    if (/[\s\x00-\x1f\x7f&|<>^%!"'`]/.test(trimmed)) {
-      throw new Error('Invalid headlessCdpEndpoint: must not contain whitespace or shell metacharacters.');
-    }
-    const sockPath = trimmed.replace(/^(?:ws\+)?unix:\/\//i, '');
-    if (!sockPath.startsWith('/') || sockPath.includes('..')) {
-      throw new Error('Invalid headlessCdpEndpoint Unix socket path.');
-    }
-    const allowedBases = [
-      resolveRealPathOrAncestor(os.tmpdir()),
-      resolveRealPathOrAncestor('/tmp'),
-      ...(Array.isArray(options.allowedUnixDirs)
-        ? options.allowedUnixDirs.map((d) => resolveRealPathOrAncestor(d))
-        : []),
-    ];
-    const resolvedSock = resolveRealPathOrAncestor(sockPath);
-    const withinAllowed = allowedBases.some(
-      (base) => resolvedSock === base || resolvedSock.startsWith(base + path.sep)
+    throw new Error(
+      'Invalid headlessCdpEndpoint: Unix socket endpoints (unix://, ws+unix://) are not supported. Use a loopback http:// or ws:// URL.'
     );
-    if (!withinAllowed) {
-      throw new Error(
-        `Invalid headlessCdpEndpoint Unix socket path "${sockPath}": must reside within an allowed temp/CDP directory.`
-      );
-    }
-    try {
-      const st = lstatSync(resolvedSock);
-      if (!st.isSocket()) {
-        throw new Error(
-          `Invalid headlessCdpEndpoint Unix socket path "${sockPath}": target exists and is not a socket.`
-        );
-      }
-    } catch (err) {
-      if (/** @type {NodeJS.ErrnoException} */ (err)?.code !== 'ENOENT') {
-        throw err;
-      }
-    }
-    return trimmed;
   }
   return validateCdpEndpoint(trimmed, { allowRemoteCdp: false });
 }
@@ -1038,6 +982,10 @@ export class PlaywrightManager extends EventEmitter {
     }
     const timeoutMs =
       typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) ? Math.max(1000, opts.timeoutMs) : 15_000;
+    const deadline = Date.now() + timeoutMs;
+    const remainingMs = () => Math.max(250, deadline - Date.now());
+    const blockInternal = this.options.blockInternalUrls !== false;
+
     const httpBase = endpoint
       .replace(/^ws(s?):\/\//i, 'http$1://')
       .replace(/\/devtools\/.*$/i, '')
@@ -1045,6 +993,8 @@ export class PlaywrightManager extends EventEmitter {
     let wsUrl = /^wss?:\/\//i.test(endpoint) ? endpoint : null;
     /** @type {string | null} */
     let createdTargetId = null;
+    /** @type {WebSocket | null} */
+    let ws = null;
 
     if (opts.url) {
       let parsedTarget;
@@ -1058,89 +1008,158 @@ export class PlaywrightManager extends EventEmitter {
           `Headless CDP target URL scheme "${parsedTarget.protocol}" is blocked. Only http: and https: are allowed.`
         );
       }
-    }
-
-    if (!wsUrl || !wsUrl.includes('/devtools/page/')) {
-      const targetUrl = opts.url ? encodeURIComponent(opts.url) : 'about:blank';
-      const newRes = await fetch(`${httpBase}/json/new?${targetUrl}`, {
-        method: 'PUT',
-        signal: AbortSignal.timeout(timeoutMs),
-      }).catch(() => fetch(`${httpBase}/json/new?${targetUrl}`, { signal: AbortSignal.timeout(timeoutMs) }));
-      if (!newRes.ok) {
-        throw new Error(`Headless CDP /json/new failed with HTTP ${newRes.status}.`);
-      }
-      const targetInfo = /** @type {{ id?: string, webSocketDebuggerUrl?: string }} */ (await newRes.json());
-      if (targetInfo.id) createdTargetId = targetInfo.id;
-      if (targetInfo.webSocketDebuggerUrl) {
-        wsUrl = validateHeadlessCdpEndpoint(targetInfo.webSocketDebuggerUrl);
-      }
-    }
-    if (!wsUrl) {
-      throw new Error('Headless CDP endpoint did not return a valid WebSocket debugger URL.');
-    }
-
-    const ws = new WebSocket(wsUrl);
-    let nextId = 1;
-    /** @type {Map<number, { resolve: (v: Record<string, unknown>) => void, reject: (e: Error) => void }>} */
-    const pending = new Map();
-    /** @param {Error} err */
-    const failAllPending = (err) => {
-      for (const [id, waiter] of pending.entries()) {
-        pending.delete(id);
-        waiter.reject(err);
-      }
-    };
-    const sendCmd = (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params = {}) =>
-      new Promise((resolve, reject) => {
-        if (ws.readyState !== WebSocket.OPEN) {
-          reject(new Error(`Headless CDP WebSocket is not open (state=${ws.readyState}) while sending ${method}.`));
-          return;
-        }
-        const id = nextId++;
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`Headless CDP ${method} timed out after ${timeoutMs}ms.`));
-        }, timeoutMs);
-        pending.set(id, {
-          resolve: (val) => {
-            clearTimeout(timer);
-            resolve(val);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
-        });
-        try {
-          ws.send(JSON.stringify({ id, method, params }));
-        } catch (err) {
-          const waiter = pending.get(id);
-          pending.delete(id);
-          waiter?.reject(err instanceof Error ? err : new Error(String(err)));
-        }
+      const check = await validateOutboundUrl(opts.url, {
+        allowPrivate: !blockInternal,
+        blockMetadataIps: true,
       });
+      if (!check.ok) {
+        throw new Error(`Headless CDP target URL blocked by SSRF guard: ${check.reason}`);
+      }
+    }
+
+    const closeCreatedTab = async () => {
+      if (!createdTargetId) return;
+      const targetToClose = createdTargetId;
+      createdTargetId = null;
+      await fetch(`${httpBase}/json/close/${encodeURIComponent(targetToClose)}`, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => {});
+    };
 
     try {
+      if (!wsUrl || !wsUrl.includes('/devtools/page/')) {
+        // When SSRF blocking is active, open about:blank first so CDP Fetch interception
+        // is enabled before navigating to the target URL (prevents 3xx redirect pivots).
+        const createUrl = opts.url && !blockInternal ? encodeURIComponent(opts.url) : 'about:blank';
+        let newRes = await fetch(`${httpBase}/json/new?${createUrl}`, {
+          method: 'PUT',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(remainingMs()),
+        });
+        if (newRes.status === 405 && Date.now() < deadline) {
+          newRes = await fetch(`${httpBase}/json/new?${createUrl}`, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: AbortSignal.timeout(remainingMs()),
+          });
+        }
+        if (newRes.status >= 300 && newRes.status < 400) {
+          throw new Error(`Headless CDP /json/new returned unexpected redirect HTTP ${newRes.status}.`);
+        }
+        if (!newRes.ok) {
+          throw new Error(`Headless CDP /json/new failed with HTTP ${newRes.status}.`);
+        }
+        const rawBody = await newRes.text();
+        /** @type {{ id?: string, webSocketDebuggerUrl?: string }} */
+        let targetInfo;
+        try {
+          targetInfo = /** @type {{ id?: string, webSocketDebuggerUrl?: string }} */ (JSON.parse(rawBody));
+        } catch (err) {
+          const idMatch = /"id"\s*:\s*"([^"]+)"/.exec(rawBody);
+          if (idMatch?.[1]) createdTargetId = idMatch[1];
+          throw new Error(
+            `Headless CDP /json/new returned invalid JSON: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+        if (targetInfo.id) createdTargetId = targetInfo.id;
+        if (targetInfo.webSocketDebuggerUrl) {
+          wsUrl = validateHeadlessCdpEndpoint(targetInfo.webSocketDebuggerUrl);
+        }
+      }
+      if (!wsUrl) {
+        throw new Error('Headless CDP endpoint did not return a valid WebSocket debugger URL.');
+      }
+
+      const activeWs = new WebSocket(wsUrl);
+      ws = activeWs;
+      let nextId = 1;
+      /** @type {Map<number, { resolve: (v: Record<string, unknown>) => void, reject: (e: Error) => void }>} */
+      const pending = new Map();
+      /** @param {Error} err */
+      const failAllPending = (err) => {
+        for (const [id, waiter] of pending.entries()) {
+          pending.delete(id);
+          waiter.reject(err);
+        }
+      };
+      const sendCmd = (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params = {}) =>
+        new Promise((resolve, reject) => {
+          if (activeWs.readyState !== WebSocket.OPEN) {
+            reject(
+              new Error(`Headless CDP WebSocket is not open (state=${activeWs.readyState}) while sending ${method}.`)
+            );
+            return;
+          }
+          const id = nextId++;
+          const waitMs = remainingMs();
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            reject(new Error(`Headless CDP ${method} timed out after ${waitMs}ms.`));
+          }, waitMs);
+          pending.set(id, {
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          try {
+            activeWs.send(JSON.stringify({ id, method, params }));
+          } catch (err) {
+            const waiter = pending.get(id);
+            pending.delete(id);
+            waiter?.reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+
       await new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('Headless CDP WebSocket connect timed out.')), timeoutMs);
-        ws.addEventListener('open', () => {
+        const t = setTimeout(() => reject(new Error('Headless CDP WebSocket connect timed out.')), remainingMs());
+        activeWs.addEventListener('open', () => {
           clearTimeout(t);
           resolve(undefined);
         });
-        ws.addEventListener('error', () => {
+        activeWs.addEventListener('error', () => {
           clearTimeout(t);
           reject(new Error('Headless CDP WebSocket connection failed.'));
         });
       });
-      ws.addEventListener('close', () => {
+      activeWs.addEventListener('close', () => {
         failAllPending(new Error('Headless CDP WebSocket closed before command completed.'));
       });
-      ws.addEventListener('error', () => {
+      activeWs.addEventListener('error', () => {
         failAllPending(new Error('Headless CDP WebSocket errored before command completed.'));
       });
-      ws.addEventListener('message', (ev) => {
+      activeWs.addEventListener('message', (ev) => {
         try {
           const msg = JSON.parse(String(ev.data));
+          if (blockInternal && msg.method === 'Fetch.requestPaused' && msg.params?.requestId) {
+            const reqId = String(msg.params.requestId);
+            const reqUrl = String(msg.params.request?.url || '');
+            void (async () => {
+              try {
+                if (reqUrl === 'about:blank') {
+                  await sendCmd('Fetch.continueRequest', { requestId: reqId });
+                  return;
+                }
+                const allowed = await validateOutboundUrl(reqUrl, {
+                  allowPrivate: false,
+                  blockMetadataIps: true,
+                });
+                if (allowed.ok) {
+                  await sendCmd('Fetch.continueRequest', { requestId: reqId });
+                } else {
+                  await sendCmd('Fetch.failRequest', { requestId: reqId, errorReason: 'BlockedByClient' });
+                }
+              } catch {
+                await sendCmd('Fetch.failRequest', { requestId: reqId, errorReason: 'Failed' }).catch(() => {});
+              }
+            })();
+            return;
+          }
           if (typeof msg.id === 'number' && pending.has(msg.id)) {
             const waiter = pending.get(msg.id);
             pending.delete(msg.id);
@@ -1155,7 +1174,10 @@ export class PlaywrightManager extends EventEmitter {
         }
       });
 
-      if (opts.url && !createdTargetId) {
+      if (blockInternal && opts.url) {
+        await sendCmd('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+      }
+      if (opts.url && (blockInternal || !createdTargetId)) {
         await sendCmd('Page.enable');
         await sendCmd('Page.navigate', { url: opts.url });
       }
@@ -1172,16 +1194,35 @@ export class PlaywrightManager extends EventEmitter {
       const raw = val.result?.value;
       return typeof raw === 'string' ? raw : JSON.stringify(raw ?? {});
     } finally {
-      try {
-        ws.close();
-      } catch {
-        // Ignore close errors.
+      if (ws) {
+        const activeWs = ws;
+        try {
+          if (activeWs.readyState !== WebSocket.CLOSED) {
+            /** @type {ReturnType<typeof setTimeout> | null} */
+            let closeTimer = null;
+            try {
+              await Promise.race([
+                new Promise((resolve) => {
+                  activeWs.addEventListener('close', () => resolve(undefined), { once: true });
+                  try {
+                    activeWs.close();
+                  } catch {
+                    resolve(undefined);
+                  }
+                }),
+                new Promise((resolve) => {
+                  closeTimer = setTimeout(resolve, 1500);
+                }),
+              ]);
+            } finally {
+              if (closeTimer) clearTimeout(closeTimer);
+            }
+          }
+        } catch {
+          // Ignore close errors.
+        }
       }
-      if (createdTargetId) {
-        await fetch(`${httpBase}/json/close/${encodeURIComponent(createdTargetId)}`, {
-          signal: AbortSignal.timeout(3000),
-        }).catch(() => {});
-      }
+      await closeCreatedTab();
     }
   }
 

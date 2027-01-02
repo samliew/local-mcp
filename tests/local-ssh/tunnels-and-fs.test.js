@@ -131,3 +131,37 @@ test('Phase 7: ssh_remote_fs root-rm guard, ssh_read_batch byte cap & ssh_sync_d
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('S-04: SshTunnelManager destroys remoteStream if clientSocket closed before forwardFactory resolves', async () => {
+  const { EventEmitter } = await import('node:events');
+  const net = await import('node:net');
+  /** @type {{ fn: ((stream: any) => void) | null }} */
+  const resolveRef = { fn: null };
+  let remoteDestroyed = false;
+
+  const tm = new SshTunnelManager({
+    forwardFactory: () =>
+      new Promise((resolve) => {
+        resolveRef.fn = resolve;
+      }),
+  });
+  const tunnel = await tm.openTunnel({ hostId: 'h1', hostName: 'prod', remotePort: 5432 });
+  try {
+    const client = net.createConnection({ host: '127.0.0.1', port: tunnel.localPort });
+    await new Promise((resolve) => client.once('connect', () => resolve(undefined)));
+    client.destroy();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const fakeRemote = new EventEmitter();
+    /** @type {any} */ (fakeRemote).destroy = () => {
+      remoteDestroyed = true;
+    };
+    /** @type {any} */ (fakeRemote).pipe = () => {};
+    assert.ok(resolveRef.fn);
+    resolveRef.fn(fakeRemote);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(remoteDestroyed, true, 'late remoteStream must be destroyed when clientSocket is already closed');
+  } finally {
+    await tm.closeAll();
+  }
+});

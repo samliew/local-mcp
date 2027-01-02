@@ -8,7 +8,7 @@ import { codexAdapter } from '../../src/local-agents/adapters/codex.js';
 import { createTempDir } from '../helpers/test-utils.js';
 
 describe('Local Agents CLI adapters', () => {
-  it('claudeCodeAdapter builds safe argv with -- separator and --append-system-prompt=...', async (t) => {
+  it('claudeCodeAdapter passes prompt via stdin and instructions via temp file (--append-system-prompt-file)', async (t) => {
     const dir = await createTempDir('lmcp-adapter-cc-', t);
     const binName = process.platform === 'win32' ? 'claude.exe' : 'claude';
     const fakeBin = path.join(dir, binName);
@@ -29,6 +29,7 @@ describe('Local Agents CLI adapters', () => {
     assert.equal(det.available, true);
     assert.equal(det.bin, fakeBin);
 
+    const largePrompt = 'x'.repeat(40_000);
     const cmd = claudeCodeAdapter.buildCommand({
       profile: {
         name: 'reviewer',
@@ -40,20 +41,26 @@ describe('Local Agents CLI adapters', () => {
         source: 'data_dir',
         filePath: path.join(dir, 'reviewer.md'),
       },
-      prompt: '--dangerously-skip-permissions inject',
+      prompt: largePrompt,
       cwd: dir,
       readOnly: true,
     });
+    t.after(() => cmd.cleanup?.());
     assert.equal(cmd.bin, fakeBin);
     assert.equal(cmd.cwd, dir);
+    assert.equal(cmd.stdin, largePrompt);
     assert.ok(cmd.args.includes('--permission-mode'));
     assert.ok(cmd.args.includes('plan'));
     assert.ok(cmd.args.includes('--allowedTools'));
     assert.ok(cmd.args.includes('Read,Grep'));
-    assert.ok(cmd.args.includes('--append-system-prompt=Be concise.'));
-    const sepIdx = cmd.args.indexOf('--');
-    assert.ok(sepIdx > 0, 'expected -- option terminator');
-    assert.equal(cmd.args[sepIdx + 1], '--dangerously-skip-permissions inject');
+    const sysIdx = cmd.args.indexOf('--append-system-prompt-file');
+    assert.ok(sysIdx > 0, 'expected --append-system-prompt-file flag');
+    const promptFile = cmd.args[sysIdx + 1];
+    assert.equal(fs.readFileSync(promptFile, 'utf8'), 'Be concise.');
+    assert.ok(!cmd.args.includes(largePrompt), 'prompt must not be placed on argv');
+    assert.ok(typeof cmd.cleanup === 'function');
+    cmd.cleanup();
+    assert.equal(fs.existsSync(promptFile), false);
 
     const okOut = claudeCodeAdapter.parseOutput('line1\nline2\n', '', 0);
     assert.equal(okOut.ok, true);
@@ -68,7 +75,7 @@ describe('Local Agents CLI adapters', () => {
     assert.match(emptyErr.summary, /Exited with code 3/);
   });
 
-  it('codexAdapter builds safe argv with -- separator and sandbox modes', async (t) => {
+  it('codexAdapter passes instructions and prompt via stdin using - and preserves sandbox modes', async (t) => {
     const dir = await createTempDir('lmcp-adapter-cx-', t);
     const binName = process.platform === 'win32' ? 'codex.exe' : 'codex';
     const fakeBin = path.join(dir, binName);
@@ -89,6 +96,7 @@ describe('Local Agents CLI adapters', () => {
     assert.equal(det.available, true);
     assert.equal(det.bin, fakeBin);
 
+    const largeInstructions = 'R'.repeat(40_000);
     const cmd = codexAdapter.buildCommand({
       profile: {
         name: 'coder',
@@ -96,7 +104,7 @@ describe('Local Agents CLI adapters', () => {
         read_only: false,
         max_duration_sec: 120,
         allowed_tools: [],
-        instructions: 'Follow rules.',
+        instructions: largeInstructions,
         source: 'data_dir',
         filePath: path.join(dir, 'coder.md'),
       },
@@ -106,9 +114,9 @@ describe('Local Agents CLI adapters', () => {
     });
     assert.equal(cmd.bin, fakeBin);
     assert.ok(cmd.args.includes('workspace-write'));
-    const sepIdx = cmd.args.indexOf('--');
-    assert.ok(sepIdx > 0, 'expected -- option terminator');
-    assert.match(cmd.args[sepIdx + 1], /Follow rules\.\n\nTask:\n--full-auto override/);
+    assert.equal(cmd.args.at(-1), '-', 'expected stdin sentinel "-"');
+    assert.equal(cmd.stdin, `${largeInstructions}\n\nTask:\n--full-auto override`);
+    assert.ok(cmd.args.join(' ').length < 1024, 'argv must stay small regardless of prompt/instructions size');
 
     const roCmd = codexAdapter.buildCommand({
       profile: {
@@ -126,7 +134,8 @@ describe('Local Agents CLI adapters', () => {
       readOnly: true,
     });
     assert.ok(roCmd.args.includes('read-only'));
-    assert.equal(roCmd.args[roCmd.args.indexOf('--') + 1], '-c evil');
+    assert.equal(roCmd.args.at(-1), '-');
+    assert.equal(roCmd.stdin, '-c evil');
 
     const parsed = codexAdapter.parseOutput('done', '', 0);
     assert.equal(parsed.ok, true);

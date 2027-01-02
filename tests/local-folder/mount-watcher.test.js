@@ -220,7 +220,9 @@ test('MountWatcherManager real @parcel/watcher: atomic save rename triggers reso
 
   const svc = new LocalFolderService({
     enabled: true,
-    initialMounts: [{ name: mountName, rootPath: dir, readOnly: false, addedAt: new Date().toISOString() }],
+    initialMounts: [
+      { name: mountName, rootPath: dir, readOnly: false, allowRemoteMcp: true, addedAt: new Date().toISOString() },
+    ],
   });
   /** @type {Array<{ method?: string, params?: Record<string, unknown> }>} */
   const broadcasts = [];

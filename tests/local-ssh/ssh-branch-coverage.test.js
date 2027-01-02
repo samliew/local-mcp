@@ -231,16 +231,20 @@ describe('local-ssh tools.js branch coverage', () => {
           return {
             path: p,
             entries: [
-              { name: 'ok.txt', type: 'file', size: 9 },
-              { name: '.env', type: 'file', size: 12 },
-              { name: 'link', type: 'symlink', size: 0 },
-              { name: 'node_modules', type: 'dir', size: 0 },
-              { name: 'sub', type: 'dir', size: 0 },
+              { filename: 'ok.txt', isDirectory: false, isSymlink: false, type: 'file', size: 9 },
+              { filename: '.env', isDirectory: false, isSymlink: false, type: 'file', size: 12 },
+              { filename: 'link', isDirectory: false, isSymlink: true, type: 'symlink', size: 0 },
+              { filename: 'node_modules', isDirectory: true, isSymlink: false, type: 'dir', size: 0 },
+              { filename: 'sub', isDirectory: true, isSymlink: false, type: 'dir', size: 0 },
             ],
             truncated: false,
           };
         }
-        return { path: p, entries: [{ name: 'a.txt', type: 'file', size: 5 }], truncated: false };
+        return {
+          path: p,
+          entries: [{ filename: 'a.txt', isDirectory: false, isSymlink: false, type: 'file', size: 5 }],
+          truncated: false,
+        };
       },
     });
 

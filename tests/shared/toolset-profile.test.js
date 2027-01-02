@@ -1,5 +1,6 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_COMPACT_HIDDEN_PREFIXES,
@@ -96,5 +97,66 @@ describe('McpServiceBase toolsetProfile', () => {
       // @ts-expect-error testing invalid runtime value
       service.setToolsetProfile('minimal');
     }, /Invalid toolsetProfile/);
+  });
+
+  it('UI-C1: SettingsStore persists toolsetProfile for all 10 services and persists agents settings', async (t) => {
+    const { SettingsStore, normalizeToolsetProfile } = await import('../../src/shared/settings-store.js');
+    const { createTempDir } = await import('../helpers/test-utils.js');
+    const { rm } = await import('node:fs/promises');
+    assert.equal(normalizeToolsetProfile('compact'), 'compact');
+    assert.equal(normalizeToolsetProfile('full'), 'full');
+    assert.equal(normalizeToolsetProfile('bogus', 'compact'), 'compact');
+    assert.equal(normalizeToolsetProfile('bogus'), 'full');
+
+    const tmpDir = await createTempDir('lmcp-toolset-profile-', t);
+    try {
+      const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+      await store.load();
+      const svcIds = [
+        'browser',
+        'folder',
+        'terminal',
+        'desktop',
+        'download',
+        'connector',
+        'db',
+        'automation',
+        'ssh',
+        'agents',
+      ];
+      /** @type {Record<string, Record<string, unknown>>} */
+      const servicesPatch = {};
+      for (const id of svcIds) {
+        servicesPatch[id] = { toolsetProfile: 'compact' };
+      }
+      servicesPatch.agents = {
+        ...servicesPatch.agents,
+        enabled: true,
+        readOnly: true,
+        enableOpenApi: true,
+        allowRepoProfiles: true,
+        maxConcurrentRuns: 4,
+        disabledTools: ['agent_cancel'],
+      };
+
+      await store.update(/** @type {any} */ ({ services: servicesPatch }));
+      const reloadedStore = new SettingsStore(path.join(tmpDir, 'config.json'));
+      const reloaded = await reloadedStore.load();
+      for (const id of svcIds) {
+        assert.equal(
+          /** @type {any} */ (reloaded.services)[id].toolsetProfile,
+          'compact',
+          `expected services.${id}.toolsetProfile to persist as compact`
+        );
+      }
+      assert.equal(reloaded.services.agents?.enabled, true);
+      assert.equal(reloaded.services.agents?.readOnly, true);
+      assert.equal(reloaded.services.agents?.enableOpenApi, true);
+      assert.equal(reloaded.services.agents?.allowRepoProfiles, true);
+      assert.equal(reloaded.services.agents?.maxConcurrentRuns, 4);
+      assert.deepEqual(reloaded.services.agents?.disabledTools, ['agent_cancel']);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

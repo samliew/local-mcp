@@ -254,4 +254,33 @@ test('CloudflareManager.startNamedTunnel rejects invalid publicHostname values',
     () => mgr.startNamedTunnel('eyJ_valid_token_1234567890', 'bad host/path?x=1'),
     /Invalid Cloudflare public hostname/i
   );
+  assert.equal(mgr.getStatus().mode, null);
+  assert.equal(mgr.getStatus().publicUrl, null);
+});
+
+test('H12: CloudflareManager.stop() during ensureBinary() prevents spawning an orphaned tunnel', async () => {
+  let spawned = false;
+  /** @type {(v: string) => void} */
+  let resolveBin = () => {};
+  const mgr = new CloudflareManager({
+    proxyPort: 8932,
+    spawnFn: () => {
+      spawned = true;
+      return createMockChild();
+    },
+  });
+  mgr.ensureBinary = () =>
+    new Promise((resolve) => {
+      resolveBin = resolve;
+    });
+
+  const startPromise = mgr.startQuickTunnel();
+  await new Promise((r) => setImmediate(r));
+  await mgr.stop();
+  resolveBin('/usr/bin/cloudflared');
+
+  await assert.rejects(() => startPromise, /cancelled/i);
+  assert.equal(spawned, false);
+  assert.equal(mgr.getStatus().active, false);
+  assert.equal(mgr.getStatus().mode, null);
 });

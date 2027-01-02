@@ -819,13 +819,16 @@ export class DesktopInputAdapter {
 
   /**
    * @param {Parameters<DesktopInputAdapter['mouse']>[0]} params
+   * @param {{ nested?: boolean }} [internal]
    */
-  async _mouseUnlocked(params) {
+  async _mouseUnlocked(params, internal = { nested: false }) {
     const button = params.button ?? 'left';
     await this.checkEscapeKillSwitch();
     const cur = await this._backend.getCursorPosition();
     this._checkCornerFailsafe(cur, cur.virtualBounds);
-    this._checkAndRecordRateLimit();
+    if (!internal.nested) {
+      this._checkAndRecordRateLimit();
+    }
     const isClickAction = params.action === 'click' || params.action === 'double_click';
     this._hudController?.notifyActivity?.({ kind: 'mouse', action: params.action, ripple: isClickAction });
     const resolvePt = (/** @type {number} */ px, /** @type {number} */ py) =>
@@ -839,8 +842,11 @@ export class DesktopInputAdapter {
         expectedBounds: params.expectedBounds,
       });
 
+    const prevActiveAbort = this._activeAbort;
     const localAc = new AbortController();
-    this._activeAbort = localAc;
+    if (!internal.nested) {
+      this._activeAbort = localAc;
+    }
     const onOuterAbort = () => localAc.abort();
     if (params.signal?.aborted) {
       localAc.abort();
@@ -951,8 +957,11 @@ export class DesktopInputAdapter {
       throw err;
     } finally {
       params.signal?.removeEventListener('abort', onOuterAbort);
-      if (this._activeAbort === localAc) this._activeAbort = null;
-      if (stepError || localAc.signal.aborted || (this._inBatch === 0 && params.action !== 'down')) {
+      if (!internal.nested && this._activeAbort === localAc) this._activeAbort = prevActiveAbort;
+      if (
+        !internal.nested &&
+        (stepError || localAc.signal.aborted || (this._inBatch === 0 && params.action !== 'down'))
+      ) {
         await this.releaseAllHeld();
       }
     }
@@ -1019,15 +1028,18 @@ export class DesktopInputAdapter {
         }
         // Optional click-before-type targeting
         if (typeof params.x === 'number' && typeof params.y === 'number') {
-          await this._mouseUnlocked({
-            action: 'click',
-            x: params.x,
-            y: params.y,
-            button: 'left',
-            coordinateSpace: params.coordinateSpace ?? 'screen',
-            displayBounds: params.displayBounds,
-            signal: localAc.signal,
-          });
+          await this._mouseUnlocked(
+            {
+              action: 'click',
+              x: params.x,
+              y: params.y,
+              button: 'left',
+              coordinateSpace: params.coordinateSpace ?? 'screen',
+              displayBounds: params.displayBounds,
+              signal: localAc.signal,
+            },
+            { nested: true }
+          );
         }
         // Optional select-all + backspace clear
         if (params.clearFirst) {
@@ -1130,7 +1142,8 @@ export class DesktopInputAdapter {
         const modifiers = Array.isArray(params.modifiers) ? params.modifiers.map(String) : [];
         const key = String(params.key ?? '').trim();
         if (!key) throw new Error('hotkey requires a key.');
-        if (isBlockedHotkey(modifiers, key, { blockAltF4: this._safety.blockAltF4 })) {
+        const combinedModifiers = Array.from(new Set([...this._heldKeys, ...modifiers]));
+        if (isBlockedHotkey(combinedModifiers, key, { blockAltF4: this._safety.blockAltF4 })) {
           throw new Error('BLOCKED_HOTKEY: Session-breaking hotkey combinations (Win+L, Ctrl+Alt+Del) are blocked.');
         }
         for (const mod of modifiers) {

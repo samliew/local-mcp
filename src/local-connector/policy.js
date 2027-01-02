@@ -37,7 +37,7 @@ export function normalizeRequestPath(rawPath) {
   } catch {
     throw new Error('Request path contains malformed percent-encoding.');
   }
-  if (/[\r\n\0\\]/.test(decoded)) {
+  if (/[\r\n\0\\?#]/.test(decoded)) {
     throw new Error('Decoded request path contains forbidden characters.');
   }
 
@@ -330,14 +330,16 @@ function compilePathGlob(glob) {
  * @param {string[] | undefined} patterns
  * @param {string} method
  * @param {string} normalizedPath
+ * @param {string} [rawQuery]
  * @returns {boolean}
  */
-export function matchAllowlist(patterns, method, normalizedPath) {
+export function matchAllowlist(patterns, method, normalizedPath, rawQuery = undefined) {
   if (!Array.isArray(patterns) || patterns.length === 0) return false;
   const upperMethod = String(method || 'GET')
     .trim()
     .toUpperCase();
-  const pathNoQuery = normalizedPath.split('?')[0];
+  const pathNoQuery = rawQuery !== undefined ? normalizedPath : normalizedPath.split('?')[0];
+  const fullPath = rawQuery !== undefined ? `${normalizedPath}${rawQuery}` : normalizedPath;
 
   for (const raw of patterns) {
     const trimmed = String(raw || '').trim();
@@ -354,7 +356,7 @@ export function matchAllowlist(patterns, method, normalizedPath) {
     }
     if (targetMethod !== '*' && targetMethod !== upperMethod) continue;
     if (!patternPath.startsWith('/')) patternPath = `/${patternPath}`;
-    const candidate = patternPath.includes('?') ? normalizedPath : pathNoQuery;
+    const candidate = patternPath.includes('?') ? fullPath : pathNoQuery;
     if (compilePathGlob(patternPath).test(candidate)) {
       return true;
     }
@@ -495,15 +497,36 @@ export function decide(input) {
     };
   }
 
-  // 3. Determine isWrite (method OR GraphQL mutation/subscription/unknown)
+  // Extract raw query string before GraphQL classification and allowlist matching
+  const rawInput = String(path ?? '').trim();
+  const qIdx = rawInput.indexOf('?');
+  const hIdx = rawInput.indexOf('#');
+  let rawQuery = '';
+  if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
+    rawQuery = hIdx === -1 ? rawInput.slice(qIdx) : rawInput.slice(qIdx, hIdx);
+  }
+
+  // 3. Determine isWrite (method OR GraphQL mutation/subscription/unknown, including URL ?query=)
   const isGraphqlConn = Boolean(forceGraphql || conn.kind === 'graphql');
   const ctLower = String(contentType || '').toLowerCase();
   const canUseGraphqlReadOnly =
     (isGraphqlConn || ctLower.includes('application/graphql')) && (upperMethod === 'POST' || upperMethod === 'GET');
-  const gqlOp = canUseGraphqlReadOnly ? detectGraphqlOperationType(body, contentType, isGraphqlConn) : null;
   let isWrite;
-  if (gqlOp !== null) {
-    isWrite = gqlOp !== 'query';
+  if (canUseGraphqlReadOnly) {
+    const urlParams = rawQuery ? new URLSearchParams(rawQuery.slice(1)) : null;
+    const urlQueries = urlParams ? urlParams.getAll('query') : [];
+    const hasBody = body !== undefined && body !== null && (typeof body !== 'string' || body.trim() !== '');
+    if (urlQueries.length > 0) {
+      if (urlQueries.length > 1 || hasBody) {
+        isWrite = true; // Ambiguous multiple query params or both ?query= and body -> fail closed
+      } else {
+        const urlOp = classifyGraphqlDocument(urlQueries[0]);
+        isWrite = urlOp !== 'query';
+      }
+    } else {
+      const gqlOp = detectGraphqlOperationType(body, contentType, isGraphqlConn);
+      isWrite = gqlOp !== null ? gqlOp !== 'query' : isWriteMethod(upperMethod);
+    }
   } else {
     isWrite = isWriteMethod(upperMethod);
   }
@@ -523,16 +546,8 @@ export function decide(input) {
     };
   }
 
-  // 5. Path allowlist check (preserve raw query string so query-bearing patterns remain active)
-  const rawInput = String(path ?? '').trim();
-  const qIdx = rawInput.indexOf('?');
-  const hIdx = rawInput.indexOf('#');
-  let rawQuery = '';
-  if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
-    rawQuery = hIdx === -1 ? rawInput.slice(qIdx) : rawInput.slice(qIdx, hIdx);
-  }
-  const pathForAllowlist = rawQuery ? `${normalizedPath}${rawQuery}` : normalizedPath;
-  const allowlisted = matchAllowlist(conn.pathAllowlist, upperMethod, pathForAllowlist);
+  // 5. Path allowlist check (pass pathname & rawQuery separately so pathname chars cannot truncate matching)
+  const allowlisted = matchAllowlist(conn.pathAllowlist, upperMethod, normalizedPath, rawQuery);
 
   // 6. Effective connection readOnly & requireApproval (action override ?? connection setting)
   const effectiveReadOnly = action?.readOnly !== undefined ? action.readOnly : conn.readOnly;

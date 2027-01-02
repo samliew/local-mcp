@@ -352,6 +352,25 @@ export class PtySupervisorClient extends EventEmitter {
   }
 
   /**
+   * Reads scrollback output from a supervised session starting at `offset` (optionally chunked via `maxChars`).
+   *
+   * @param {string} id
+   * @param {{ offset?: number, maxChars?: number }} [opts]
+   * @returns {Promise<{ data: string, nextOffset: number, chunkEndOffset?: number, baseOffset: number, alive: boolean, exitCode: number | null, truncated: boolean, hasMore?: boolean }>}
+   */
+  async readSession(id, opts = {}) {
+    /** @type {Record<string, unknown>} */
+    const params = { id };
+    if (typeof opts.offset === 'number' && Number.isFinite(opts.offset)) {
+      params.offset = Math.max(0, Math.floor(opts.offset));
+    }
+    if (typeof opts.maxChars === 'number' && Number.isFinite(opts.maxChars) && opts.maxChars > 0) {
+      params.maxChars = Math.floor(opts.maxChars);
+    }
+    return this.request('read', params);
+  }
+
+  /**
    * Spawns a new session inside the supervisor.
    *
    * @param {{ id?: string, shell?: string, args?: string[], cwd?: string, cols?: number, rows?: number, env?: Record<string, string>, elevated?: boolean }} params

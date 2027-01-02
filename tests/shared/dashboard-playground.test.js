@@ -214,4 +214,23 @@ describe('Wave 3: Tool Playground & Live Terminal Dashboard', () => {
       termSvc.pty.writeSession = origWrite;
     }
   });
+
+  it('UI-H7: renders #pg-form with novalidate and validates required fields in JS when !rawDirty', async () => {
+    const { renderPlaygroundParts } = await import('../../src/shared/dashboard-playground.js');
+    const parts = renderPlaygroundParts([
+      {
+        service: 'folder',
+        name: 'read_file',
+        description: 'Reads a file',
+        inputSchema: {
+          type: 'object',
+          required: ['path'],
+          properties: { path: { type: 'string', description: 'File path' } },
+        },
+      },
+    ]);
+    assert.match(parts.bodyHtml, /<form id="pg-form"[^>]*\bnovalidate\b/);
+    assert.match(parts.scriptHtml, /if \(!rawDirty\) \{\s*const formErr = validateFormArgs\(\);/);
+    assert.match(parts.scriptHtml, /el\.required \|\| el\.getAttribute\('aria-required'\) === 'true'/);
+  });
 });

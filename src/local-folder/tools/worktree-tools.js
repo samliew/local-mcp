@@ -118,10 +118,13 @@ export function createWorktreeTools(options) {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       zodSchema: listWorktreesSchema,
       inputSchema: zodToToolInputSchema(listWorktreesSchema),
-      handler: async (args) => {
-        const worktrees = manager.listWorktrees({
-          mount: typeof args.mount === 'string' ? args.mount : undefined,
-        });
+      handler: async (args, ctx) => {
+        const allowedMounts = new Set(ctx.mounts.listMounts().map((m) => m.name));
+        const filterMount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        if (filterMount && !ctx.mounts.getMount(filterMount)) {
+          throw new Error(`Unknown mount "${filterMount}".`);
+        }
+        const worktrees = manager.listWorktrees({ mount: filterMount }).filter((wt) => allowedMounts.has(wt.mount));
         return { worktrees };
       },
     },
@@ -135,8 +138,16 @@ export function createWorktreeTools(options) {
       zodSchema: diffWorktreeSchema,
       inputSchema: zodToToolInputSchema(diffWorktreeSchema),
       handler: async (args, ctx) => {
+        const worktreeId = String(args.worktree_id || '').trim();
+        const wt = manager.getWorktree(worktreeId);
+        if (!wt) {
+          throw new Error(`Unknown worktree "${worktreeId}".`);
+        }
+        if (!ctx.mounts.getMount(wt.mount)) {
+          throw new Error(`Mount "${wt.mount}" is not available.`);
+        }
         return manager.diffWorktree({
-          worktree_id: String(args.worktree_id || '').trim(),
+          worktree_id: worktreeId,
           base_ref: typeof args.base_ref === 'string' ? args.base_ref : undefined,
           signal: ctx.signal,
         });
@@ -161,9 +172,10 @@ export function createWorktreeTools(options) {
           throw new Error(`Unknown worktree "${worktreeId}".`);
         }
         const parentMount = ctx.mounts.getMount(wt.mount);
-        if (parentMount) {
-          assertMountWritable(parentMount, 'git_worktree_remove');
+        if (!parentMount) {
+          throw new Error(`Mount "${wt.mount}" is not available.`);
         }
+        assertMountWritable(parentMount, 'git_worktree_remove');
         await requireApprovalAndRevalidate({
           ctx,
           toolName: 'git_worktree_remove',
@@ -173,6 +185,11 @@ export function createWorktreeTools(options) {
             if (!manager.getWorktree(worktreeId)) {
               throw new Error(`Worktree "${worktreeId}" was removed while awaiting approval.`);
             }
+            const liveMount = ctx.mounts.getMount(wt.mount);
+            if (!liveMount) {
+              throw new Error(`Mount "${wt.mount}" is no longer available.`);
+            }
+            assertMountWritable(liveMount, 'git_worktree_remove');
           },
         });
         return manager.removeWorktree({

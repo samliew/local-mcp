@@ -820,7 +820,7 @@ export function createSshTools(options) {
             const listed = await client.sftpListDir(host, curRemote);
             const entries = Array.isArray(listed?.entries) ? listed.entries : [];
             for (const entry of entries) {
-              const name = String(entry?.name || '');
+              const name = String(entry?.filename || '');
               if (!name || name === '.' || name === '..' || name === '.git' || name === 'node_modules') continue;
               const fullRemote = `${curRemote.replace(/\/+$/, '')}/${name}`;
               const rel = path.posix.relative(remoteDir.replace(/\/+$/, '') || '/', fullRemote);
@@ -829,10 +829,10 @@ export function createSshTools(options) {
                 skippedSecrets.push(rel);
                 continue;
               }
-              if (entry.type === 'symlink') continue;
-              if (entry.type === 'dir') {
+              if (entry.isSymlink || entry.type === 'symlink') continue;
+              if (entry.isDirectory || entry.type === 'dir') {
                 await walkRemote(fullRemote, depth + 1);
-              } else if (entry.type === 'file') {
+              } else {
                 const size = Math.max(0, Number(entry.size) || 0);
                 if (planned.length >= maxFiles || totalBytes + size > maxTotalBytes) continue;
                 totalBytes += size;

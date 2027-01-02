@@ -218,9 +218,12 @@ export const BROWSER_STATE_RECIPE_TOOL_NAMES = new Set(BROWSER_STATE_RECIPE_TOOL
  *   dataDir: string,
  *   engine?: string,
  *   readOnly?: boolean,
+ *   getReadOnly?: () => boolean,
  *   isRemoteClient?: boolean,
+ *   getIsRemoteClient?: () => boolean,
+ *   signal?: AbortSignal,
  *   recipeStore?: import('./recipe-store.js').RecipeStore | null,
- *   requestApproval?: (toolName: string, summary: string) => Promise<{ approved: boolean, reason?: string }>,
+ *   requestApproval?: (toolName: string, summary: string, opts?: { signal?: AbortSignal }) => Promise<{ approved: boolean, reason?: string }>,
  *   onApplyStorageState?: (name: string, state: { cookies: unknown[], origins: unknown[] }) => Promise<boolean>,
  *   onCaptureStorageState?: () => Promise<{ cookies: unknown[], origins: unknown[] }>,
  *   onRunRecipe?: (recipe: import('./recipe-store.js').SemanticRecipe, params: Record<string, unknown>) => Promise<unknown>,
@@ -229,7 +232,11 @@ export const BROWSER_STATE_RECIPE_TOOL_NAMES = new Set(BROWSER_STATE_RECIPE_TOOL
  * @returns {Promise<Record<string, unknown>>}
  */
 export async function executeBrowserStateRecipeTool(toolName, args, deps) {
-  const readOnly = Boolean(deps.readOnly);
+  const getReadOnly = () =>
+    typeof deps.getReadOnly === 'function' ? Boolean(deps.getReadOnly()) : Boolean(deps.readOnly);
+  const getIsRemoteClient = () =>
+    typeof deps.getIsRemoteClient === 'function' ? Boolean(deps.getIsRemoteClient()) : Boolean(deps.isRemoteClient);
+  const approvalOpts = deps.signal ? { signal: deps.signal } : undefined;
   const engine = String(args.engine || deps.engine || 'chrome')
     .trim()
     .toLowerCase();
@@ -268,10 +275,8 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
     return { count: states.length, states };
   }
 
-  const getReadOnly = () => Boolean(deps.readOnly);
-
   if (toolName === 'browser_state_save') {
-    if (readOnly) throw new Error('Read-Only Mode is active. browser_state_save is blocked.');
+    if (getReadOnly()) throw new Error('Read-Only Mode is active. browser_state_save is blocked.');
     const name = String(args.name || '').trim();
     if (!isValidProfileName(name)) {
       throw new Error(
@@ -282,6 +287,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       ctx: { requestApproval: deps.requestApproval },
       toolName: 'browser_state_save',
       summary: `Save storage state "${name}"`,
+      opts: approvalOpts,
       getReadOnly,
     });
     let stateObj = /** @type {{ cookies?: unknown[], origins?: unknown[] } | null} */ (
@@ -307,7 +313,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
   }
 
   if (toolName === 'browser_state_load') {
-    if (readOnly) throw new Error('Read-Only Mode is active. browser_state_load is blocked.');
+    if (getReadOnly()) throw new Error('Read-Only Mode is active. browser_state_load is blocked.');
     const name = String(args.name || '').trim();
     if (!isValidProfileName(name)) {
       throw new Error(`Invalid storage state name "${name}".`);
@@ -316,6 +322,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       ctx: { requestApproval: deps.requestApproval },
       toolName: 'browser_state_load',
       summary: `Load storage state "${name}"`,
+      opts: approvalOpts,
       getReadOnly,
     });
     const parsed = await readStorageState(deps.dataDir, engine, name);
@@ -337,8 +344,25 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       throw new Error(`Invalid storage state name "${name}".`);
     }
     const includeSecrets = args.include_secrets === true;
-    if (includeSecrets && deps.isRemoteClient) {
+    if (includeSecrets && getReadOnly()) {
+      throw new Error('Read-Only Mode is active. Raw storage-state secret export is blocked.');
+    }
+    if (includeSecrets && getIsRemoteClient()) {
       throw new Error('Raw storage-state secret export is blocked for remote AI clients.');
+    }
+    if (includeSecrets) {
+      await requireApprovalAndRevalidate({
+        ctx: { requestApproval: deps.requestApproval },
+        toolName: 'browser_state_export',
+        summary: `Export raw cookies & localStorage for "${name}"`,
+        opts: approvalOpts,
+        getReadOnly,
+        revalidate: () => {
+          if (getIsRemoteClient()) {
+            throw new Error('Raw storage-state secret export is blocked for remote AI clients.');
+          }
+        },
+      });
     }
     const parsed = await readStorageState(deps.dataDir, engine, name);
     const cookies = Array.isArray(parsed.cookies) ? parsed.cookies : [];
@@ -369,16 +393,6 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       };
     }
 
-    await requireApprovalAndRevalidate({
-      ctx: { requestApproval: deps.requestApproval },
-      toolName: 'browser_state_export',
-      summary: `Export raw cookies & localStorage for "${name}"`,
-      revalidate: () => {
-        if (deps.isRemoteClient) {
-          throw new Error('Raw storage-state secret export is blocked for remote AI clients.');
-        }
-      },
-    });
     return {
       name,
       cookieCount: cookies.length,
@@ -410,7 +424,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
   }
 
   if (toolName === 'browser_recipe_run') {
-    if (readOnly) throw new Error('Read-Only Mode is active. browser_recipe_run is blocked.');
+    if (getReadOnly()) throw new Error('Read-Only Mode is active. browser_recipe_run is blocked.');
     const key = String(args.key || '').trim();
     if (!key) throw new Error('Recipe key is required.');
     const store = deps.recipeStore;
@@ -420,6 +434,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
       ctx: { requestApproval: deps.requestApproval },
       toolName: 'browser_recipe_run',
       summary: `Run browser recipe "${key}"`,
+      opts: approvalOpts,
       getReadOnly,
     });
     const params =
@@ -441,6 +456,7 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
         ctx: { requestApproval: deps.requestApproval },
         toolName: 'browser_recipe_run',
         summary: `Self-heal failed locator in recipe "${key}"`,
+        opts: approvalOpts,
         getReadOnly,
       });
       const healErr = err instanceof Error ? err : new Error(String(err));
@@ -450,13 +466,14 @@ export async function executeBrowserStateRecipeTool(toolName, args, deps) {
   }
 
   if (toolName === 'browser_recipe_delete') {
-    if (readOnly) throw new Error('Read-Only Mode is active. browser_recipe_delete is blocked.');
+    if (getReadOnly()) throw new Error('Read-Only Mode is active. browser_recipe_delete is blocked.');
     const key = String(args.key || '').trim();
     if (!key) throw new Error('Recipe key is required.');
     await requireApprovalAndRevalidate({
       ctx: { requestApproval: deps.requestApproval },
       toolName: 'browser_recipe_delete',
       summary: `Delete browser recipe "${key}"`,
+      opts: approvalOpts,
       getReadOnly,
     });
     const deleted = deps.recipeStore ? await deps.recipeStore.deleteRecipe(key) : false;

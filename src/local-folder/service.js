@@ -110,7 +110,7 @@ export class LocalFolderService extends McpServiceBase {
       getMounts: () => this.mounts.listPersistentMounts(),
       getSecretGuardEnabled: () => this.secretGuardEnabled,
       onResourceUpdated: (uri) => {
-        this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } });
+        this._broadcastResourceUpdated(uri);
       },
       onResourcesListChanged: () => {
         this.notifyResourcesListChanged();
@@ -176,7 +176,7 @@ export class LocalFolderService extends McpServiceBase {
     /** @type {import('./tools/preset-shell-tools.js').CommandPreset[]} */
     this.presets = options.presets ? [...options.presets] : [];
     this.disabledTools = new Set(options.disabledTools ?? []);
-    /** @type {Map<string, { close: () => void }>} */
+    /** @type {Map<string, { close: () => void, localSessions?: Set<string> }>} */
     this._subscriptions = new Map();
 
     const {
@@ -551,12 +551,18 @@ export class LocalFolderService extends McpServiceBase {
       handler: async (args, ctx) => {
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
+        const allowedMounts = new Set(ctx.mounts.listMounts().map((/** @type {{ name: string }} */ m) => m.name));
         const mount = typeof args?.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        if (mount && !allowedMounts.has(mount)) {
+          throw new Error(`Mount "${mount}" is not available.`);
+        }
         const status =
           args?.status === 'pending' || args?.status === 'accepted' || args?.status === 'reverted'
             ? args.status
             : undefined;
-        const rawList = this.snapshots.listCheckpoints({ mount, status, limit: 50 });
+        const rawList = this.snapshots
+          .listCheckpoints({ mount, status, limit: 50 })
+          .filter((ckpt) => allowedMounts.has(ckpt.mount));
         const checkpoints = rawList.map((ckpt) => {
           const files = ckpt.files
             .filter((f) => !sgEnabled || !checkSecretGuard(f.path).blocked)
@@ -609,8 +615,14 @@ export class LocalFolderService extends McpServiceBase {
         required: ['checkpoint_id'],
         additionalProperties: false,
       },
-      handler: async (args) => {
-        const accepted = this.snapshots.acceptCheckpoint(String(args.checkpoint_id || '').trim());
+      handler: async (args, ctx) => {
+        const checkpointId = String(args.checkpoint_id || '').trim();
+        const ckpt = this.snapshots.getCheckpoint(checkpointId);
+        if (!ckpt) throw new Error(`Checkpoint "${checkpointId}" not found.`);
+        if (!ctx.mounts.getMount(ckpt.mount)) {
+          throw new Error(`Mount "${ckpt.mount}" is not available.`);
+        }
+        const accepted = this.snapshots.acceptCheckpoint(checkpointId);
         return { ok: true, checkpoint: accepted };
       },
     });
@@ -721,6 +733,8 @@ export class LocalFolderService extends McpServiceBase {
 
   /** @returns {Promise<void>} */
   async start() {
+    this.snapshots.open();
+    this.semanticIndex.start();
     await super.start();
     await this.worktrees.pruneOrphanedWorktrees().catch(() => {});
     if (this._enableWatcher && this.enabled) {
@@ -732,7 +746,7 @@ export class LocalFolderService extends McpServiceBase {
   async stop() {
     for (const sub of this._subscriptions.values()) sub.close();
     this._subscriptions.clear();
-    this.semanticIndex.stop();
+    await this.semanticIndex.stop();
     await this.mountWatcher.stopAll();
     await this._stopAllJobs();
     await super.stop();
@@ -748,8 +762,8 @@ export class LocalFolderService extends McpServiceBase {
 
   /** @returns {Promise<void>} */
   async fullRestart() {
-    await this.stop();
     this.snapshots.clear({ preservePinned: true });
+    await this.stop();
     await this.start();
     this.notifyToolsListChanged();
   }
@@ -991,9 +1005,10 @@ export class LocalFolderService extends McpServiceBase {
    * @param {string} method
    * @param {Record<string, unknown>} params
    * @param {{ scopes: string[], isRemoteClient?: boolean, isLocalhost?: boolean }} authContext
+   * @param {{ sessionKey?: string }} [rpcCtx]
    * @returns {Promise<Record<string, unknown> | undefined>}
    */
-  async _handleExtendedRpc(id, method, params, authContext) {
+  async _handleExtendedRpc(id, method, params, authContext, rpcCtx) {
     if (method === 'prompts/list') {
       if (!authContext.scopes.includes('folder:read')) {
         return {
@@ -1030,7 +1045,7 @@ export class LocalFolderService extends McpServiceBase {
     }
 
     if (method === 'resources/subscribe' || method === 'resources/unsubscribe') {
-      return this._dispatchResourceSubscription(id, method, params, authContext);
+      return this._dispatchResourceSubscription(id, method, params, authContext, rpcCtx);
     }
 
     if (method === 'completion/complete') {
@@ -1101,13 +1116,52 @@ export class LocalFolderService extends McpServiceBase {
   }
 
   /**
+   * Broadcasts `notifications/resources/updated` safely: when `enforceRemoteTargetOptIn`
+   * is active and the target mount is not opted into remote MCP, delivers only to
+   * tracked local subscriber sessions instead of broadcasting to remote clients.
+   *
+   * @param {string} uri
+   */
+  _broadcastResourceUpdated(uri) {
+    /** @type {import('./mount-manager.js').FolderMount | null} */
+    let mount;
+    try {
+      const parsed = parseResourceUri(uri);
+      mount = this.mounts.getMount(parsed.mount);
+    } catch {
+      return;
+    }
+    if (!mount) return;
+    const msg = { jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } };
+    if (this._isEnforceRemoteTargetOptIn() && !mount.allowRemoteMcp) {
+      const localSessions = this._subscriptions.get(uri)?.localSessions;
+      if (!localSessions || localSessions.size === 0) return;
+      const payload = `event: message\ndata: ${JSON.stringify(msg)}\n\n`;
+      for (const sessionKey of localSessions) {
+        if (this._sseManager.has(sessionKey)) {
+          this._sseManager.sendFrame(sessionKey, payload);
+          continue;
+        }
+        for (const [id] of this._sseManager.entries()) {
+          const owner = this._sseManager.getOwner(id);
+          if (!owner || (owner !== sessionKey && !sessionKey.startsWith(`${owner}:`))) continue;
+          this._sseManager.sendFrame(id, payload);
+        }
+      }
+      return;
+    }
+    this._broadcast(msg);
+  }
+
+  /**
    * @param {unknown} id
    * @param {string} method
    * @param {Record<string, unknown>} params
    * @param {{ scopes: string[], isRemoteClient?: boolean, isLocalhost?: boolean }} authContext
+   * @param {{ sessionKey?: string }} [rpcCtx]
    * @returns {Promise<Record<string, unknown>>}
    */
-  async _dispatchResourceSubscription(id, method, params, authContext) {
+  async _dispatchResourceSubscription(id, method, params, authContext, rpcCtx) {
     if (!authContext.scopes.includes('folder:read')) {
       return {
         jsonrpc: '2.0',
@@ -1117,13 +1171,21 @@ export class LocalFolderService extends McpServiceBase {
     }
     const uri = String(params.uri ?? '');
     if (method === 'resources/unsubscribe') {
+      try {
+        const parsed = parseResourceUri(uri);
+        const scopedMounts = this._getScopedMounts(authContext);
+        if (!scopedMounts.getMount(parsed.mount)) {
+          return { jsonrpc: '2.0', id, result: {} };
+        }
+      } catch {
+        return { jsonrpc: '2.0', id, result: {} };
+      }
       this._subscriptions.get(uri)?.close();
       this._subscriptions.delete(uri);
       this.mountWatcher.unsubscribeUri(uri);
       return { jsonrpc: '2.0', id, result: {} };
     }
     try {
-      if (this._subscriptions.has(uri)) return { jsonrpc: '2.0', id, result: {} };
       const parsed = parseResourceUri(uri);
       const scopedMounts = this._getScopedMounts(authContext);
       const { absPath, relPath } = await scopedMounts.resolvePath({
@@ -1135,9 +1197,21 @@ export class LocalFolderService extends McpServiceBase {
       if (sg.blocked) {
         throw new Error(sg.reason || 'Access denied by Secret Guard.');
       }
+      const isRemote = Boolean(authContext.isRemoteClient ?? authContext.isLocalhost === false);
+      const localSessionKey = !isRemote && rpcCtx?.sessionKey ? rpcCtx.sessionKey : null;
+      const existingSub = this._subscriptions.get(uri);
+      if (existingSub) {
+        if (localSessionKey) {
+          existingSub.localSessions ??= new Set();
+          existingSub.localSessions.add(localSessionKey);
+        }
+        return { jsonrpc: '2.0', id, result: {} };
+      }
+      const localSessions = localSessionKey ? new Set([localSessionKey]) : undefined;
       if (this.mountWatcher.isWatchingMount(parsed.mount)) {
         this.mountWatcher.subscribeUri(uri, parsed.mount, relPath);
         this._subscriptions.set(uri, {
+          localSessions,
           close: () => {
             this.mountWatcher.unsubscribeUri(uri);
           },
@@ -1151,21 +1225,28 @@ export class LocalFolderService extends McpServiceBase {
         if (timer) return;
         timer = setTimeout(() => {
           timer = null;
-          this._broadcast({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } });
+          this._broadcastResourceUpdated(uri);
         }, 100);
         timer.unref?.();
       });
-      watcher.on('error', () => {
-        const sub = this._subscriptions.get(uri);
-        this._subscriptions.delete(uri);
-        sub?.close();
-      });
-      this._subscriptions.set(uri, {
+      /** @type {{ close: () => void, localSessions?: Set<string> }} */
+      const entry = {
+        localSessions,
         close: () => {
-          if (timer) clearTimeout(timer);
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
           watcher.close();
         },
+      };
+      watcher.on('error', () => {
+        entry.close();
+        if (this._subscriptions.get(uri) === entry) {
+          this._subscriptions.delete(uri);
+        }
       });
+      this._subscriptions.set(uri, entry);
       return { jsonrpc: '2.0', id, result: {} };
     } catch (err) {
       return { jsonrpc: '2.0', id, error: { code: -32602, message: err instanceof Error ? err.message : String(err) } };

@@ -350,6 +350,9 @@ async function createSupervisedSession(params) {
       });
       session.backend = 'pipe';
       session.pid = typeof child.pid === 'number' ? child.pid : null;
+      child.stdin?.on('error', () => {
+        // Ignore EPIPE when child exits before stdin closes.
+      });
       const outDec = new StringDecoder('utf8');
       const errDec = new StringDecoder('utf8');
       child.stdout?.on('data', (buf) => appendOutput(outDec.write(buf)));
@@ -371,9 +374,16 @@ async function createSupervisedSession(params) {
       });
       child.on('error', () => markExited(1));
       session.write = (data) => {
-        if (!session.alive || !child.stdin?.writable) return;
+        if (!session.alive || !child.stdin?.writable || child.stdin.destroyed) return;
         session.lastActivityMs = Date.now();
-        child.stdin.write(data);
+        try {
+          child.stdin.write(data);
+        } catch (err) {
+          const code = /** @type {NodeJS.ErrnoException} */ (err)?.code;
+          if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'EIO') {
+            markExited(null);
+          }
+        }
       };
       session.resize = (c, r) => {
         session.cols = c;
@@ -443,14 +453,31 @@ async function handleRpc(socket, method, params) {
       s.flushPendingData();
       const reqOffset = Number.isFinite(Number(params.offset)) ? Math.max(0, Number(params.offset)) : s.baseOffset;
       const truncated = reqOffset < s.baseOffset;
-      const rel = Math.max(0, reqOffset - s.baseOffset);
+      const startOffset = Math.max(reqOffset, s.baseOffset);
+      const rel = Math.max(0, startOffset - s.baseOffset);
+      const fullSlice = s.ringBuffer.sliceFrom(rel);
+      const rawMaxChars = Number(params.maxChars);
+      const maxChars = Number.isFinite(rawMaxChars) && rawMaxChars > 0 ? Math.floor(rawMaxChars) : 0;
+      let data = fullSlice;
+      if (maxChars > 0 && fullSlice.length > maxChars) {
+        let cut = maxChars;
+        const lastCode = fullSlice.charCodeAt(cut - 1);
+        if (cut > 1 && lastCode >= 0xd800 && lastCode <= 0xdbff) {
+          cut -= 1;
+        }
+        data = fullSlice.slice(0, cut);
+      }
+      const chunkEndOffset = startOffset + data.length;
+      const hasMore = chunkEndOffset < s.nextOffset;
       return {
-        data: s.ringBuffer.sliceFrom(rel),
+        data,
         nextOffset: s.nextOffset,
+        chunkEndOffset,
         baseOffset: s.baseOffset,
         alive: s.alive,
         exitCode: s.exitCode,
         truncated,
+        hasMore,
       };
     }
     case 'kill': {

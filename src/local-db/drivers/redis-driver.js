@@ -118,8 +118,22 @@ const MAX_REDIS_OUTPUT_BYTES = 64 * 1024;
 
 /** @type {Map<string, { client: any, signature: string }>} */
 const redisPools = new Map();
-/** @type {Map<string, { signature: string, promise: Promise<any> }>} */
+/** @type {Map<string, { signature: string, gen: number, promise: Promise<any> }>} */
 const inflightRedisConnects = new Map();
+/** @type {Map<string, number>} */
+const redisPoolGeneration = new Map();
+
+/**
+ * Increments and returns the monotonic pool generation counter for a Redis connection ID.
+ *
+ * @param {string} id
+ * @returns {number}
+ */
+function nextRedisGeneration(id) {
+  const next = (redisPoolGeneration.get(id) ?? 0) + 1;
+  redisPoolGeneration.set(id, next);
+  return next;
+}
 
 /** @type {((options: Record<string, unknown>) => any) | null} */
 let customRedisClientFactory = null;
@@ -318,9 +332,9 @@ async function acquireRedisClient(conn) {
     await closeRedisPool(conn.id);
   }
 
-  /** @type {Promise<any> | null} */
-  let connectPromise = null;
-  connectPromise = (async () => {
+  const gen = nextRedisGeneration(conn.id);
+  /** @type {Promise<any>} */
+  const connectPromise = (async () => {
     let client;
     if (customRedisClientFactory) {
       client = customRedisClientFactory(opts);
@@ -343,16 +357,13 @@ async function acquireRedisClient(conn) {
     if (typeof client.connect === 'function' && client.status === 'wait') {
       await client.connect();
     }
-    const activeInflight = inflightRedisConnects.get(conn.id);
-    if (activeInflight && activeInflight.promise !== connectPromise) {
+    if (redisPoolGeneration.get(conn.id) !== gen) {
       if (typeof client.quit === 'function') {
         void client.quit().catch(() => client.disconnect?.());
       } else if (typeof client.disconnect === 'function') {
         client.disconnect();
       }
-      const newer = redisPools.get(conn.id);
-      if (newer) return newer.client;
-      throw new Error('Redis connection configuration changed during connect.');
+      throw new Error('Redis connection configuration changed or was closed during connect.');
     }
     const prev = redisPools.get(conn.id);
     if (prev && prev.client !== client) {
@@ -366,7 +377,7 @@ async function acquireRedisClient(conn) {
     return client;
   })();
 
-  inflightRedisConnects.set(conn.id, { signature: sig, promise: connectPromise });
+  inflightRedisConnects.set(conn.id, { signature: sig, gen, promise: connectPromise });
   try {
     return await connectPromise;
   } finally {
@@ -377,39 +388,87 @@ async function acquireRedisClient(conn) {
 }
 
 /**
- * Closes a pooled Redis client for a single connection ID.
+ * Closes a pooled Redis client for a single connection ID and invalidates any in-flight connect.
  *
  * @param {string} id
  */
 export async function closeRedisPool(id) {
+  nextRedisGeneration(id);
+  const inflight = inflightRedisConnects.get(id);
+  if (inflight) inflightRedisConnects.delete(id);
   const entry = redisPools.get(id);
-  if (!entry) return;
-  redisPools.delete(id);
-  try {
-    if (typeof entry.client?.quit === 'function') {
-      await entry.client.quit();
-    } else if (typeof entry.client?.disconnect === 'function') {
-      entry.client.disconnect();
-    }
-  } catch {
-    try {
-      if (typeof entry.client?.disconnect === 'function') entry.client.disconnect();
-    } catch {
-      // ignore
-    }
-  }
+  if (entry) redisPools.delete(id);
+  await Promise.all([
+    (async () => {
+      if (!entry) return;
+      try {
+        if (typeof entry.client?.quit === 'function') {
+          await entry.client.quit();
+        } else if (typeof entry.client?.disconnect === 'function') {
+          entry.client.disconnect();
+        }
+      } catch {
+        try {
+          if (typeof entry.client?.disconnect === 'function') entry.client.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+    })(),
+    inflight ? inflight.promise.catch(() => {}) : Promise.resolve(),
+  ]);
 }
 
 /**
- * Closes all pooled Redis clients.
+ * Closes all pooled and in-flight Redis clients.
  */
 export async function closeRedisPools() {
-  const ids = [...redisPools.keys()];
-  await Promise.all(ids.map((id) => closeRedisPool(id)));
+  const ids = new Set([...redisPools.keys(), ...inflightRedisConnects.keys()]);
+  await Promise.all([...ids].map((id) => closeRedisPool(id)));
+}
+
+const REDIS_TRUNCATION_SUFFIX = '... [truncated]';
+
+/**
+ * Truncates a string to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points.
+ *
+ * @param {string} str
+ * @param {number} maxBytes
+ * @returns {string}
+ */
+function truncateUtf8Bytes(str, maxBytes) {
+  if (maxBytes <= 0) return '';
+  const buf = Buffer.from(str, 'utf8');
+  if (buf.length <= maxBytes) return str;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString('utf8');
 }
 
 /**
- * Caps a serialised Redis result at `MAX_REDIS_OUTPUT_BYTES` (64 KiB).
+ * Caps a string with `REDIS_TRUNCATION_SUFFIX` so its JSON-encoded UTF-8 byte length never exceeds `MAX_REDIS_OUTPUT_BYTES`.
+ *
+ * @param {string} raw
+ * @param {number} startBudget
+ * @returns {string}
+ */
+function capTruncatedString(raw, startBudget) {
+  let budget = Math.max(0, startBudget);
+  while (budget >= 0) {
+    const candidate = `${truncateUtf8Bytes(raw, budget)}${REDIS_TRUNCATION_SUFFIX}`;
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= MAX_REDIS_OUTPUT_BYTES) {
+      return candidate;
+    }
+    if (budget === 0) break;
+    budget = Math.floor(budget / 2);
+  }
+  return REDIS_TRUNCATION_SUFFIX;
+}
+
+/**
+ * Caps a serialised Redis result at `MAX_REDIS_OUTPUT_BYTES` (64 KiB) using UTF-8 byte-safe truncation.
  *
  * @param {unknown} value
  * @returns {{ value: unknown, truncated: boolean }}
@@ -419,11 +478,11 @@ function capRedisOutput(value) {
   if (serialised === undefined || Buffer.byteLength(serialised, 'utf8') <= MAX_REDIS_OUTPUT_BYTES) {
     return { value, truncated: false };
   }
+  const suffixBytes = Buffer.byteLength(REDIS_TRUNCATION_SUFFIX, 'utf8');
+  const budget = Math.max(0, MAX_REDIS_OUTPUT_BYTES - 256 - suffixBytes);
   if (typeof value === 'string') {
-    const buf = Buffer.from(value, 'utf8');
-    const sliced = buf.subarray(0, Math.max(0, MAX_REDIS_OUTPUT_BYTES - 256)).toString('utf8');
     return {
-      value: `${sliced}... [truncated]`,
+      value: capTruncatedString(value, budget),
       truncated: true,
     };
   }
@@ -435,8 +494,7 @@ function capRedisOutput(value) {
       const itemBytes = Buffer.byteLength(itemJson ?? 'null', 'utf8') + 1;
       if (bytes + itemBytes > MAX_REDIS_OUTPUT_BYTES) {
         if (out.length === 0) {
-          const budget = Math.max(0, MAX_REDIS_OUTPUT_BYTES - 256);
-          out.push(`${String(itemJson ?? '').slice(0, budget)}... [truncated]`);
+          out.push(capTruncatedString(String(itemJson ?? ''), budget));
         }
         break;
       }
@@ -446,7 +504,7 @@ function capRedisOutput(value) {
     return { value: out, truncated: true };
   }
   return {
-    value: `${serialised.slice(0, MAX_REDIS_OUTPUT_BYTES - 256)}... [truncated]`,
+    value: capTruncatedString(serialised, budget),
     truncated: true,
   };
 }

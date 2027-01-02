@@ -981,10 +981,6 @@ export function createDbTools(deps) {
       },
       handler: async (args, ctx) => {
         const dryRun = Boolean(args.dry_run);
-        if (!dryRun && getReadOnly()) {
-          onMetric('writeBlocked');
-          throw new Error('Read-Only Mode is active. db_transaction is blocked.');
-        }
         const store = getStore();
         const conn = requireEnabledConnection(
           store,
@@ -995,27 +991,53 @@ export function createDbTools(deps) {
         if (conn.driver === 'redis') {
           throw new Error('Transactions are not supported for Redis connections; use db_redis_command.');
         }
-        if (!dryRun && !conn.allowWrites) {
-          onMetric('writeBlocked');
-          throw new Error(`Writes are disabled on database connection "${conn.id}".`);
-        }
         const statements = Array.isArray(args.statements)
           ? /** @type {Array<{ sql: string, params?: unknown[] }>} */ (args.statements)
           : [];
         let hasDestructive = false;
+        let allReadOnly = true;
         for (const st of statements) {
-          const stCls = classifySql(String(st?.sql ?? ''), { dialect: conn.driver });
+          const sqlStr = String(st?.sql ?? '');
+          const stCls = classifySql(sqlStr, { dialect: conn.driver });
+          if (stCls.multiStatement) {
+            throw new Error('Multi-statement SQL batches are not permitted inside db_transaction.');
+          }
           if (
             stCls.grantable === false ||
             stCls.kind === 'ddl' ||
-            ['DROP', 'TRUNCATE', 'ALTER'].includes(String(stCls.firstKeyword || '').toUpperCase())
+            ['DROP', 'TRUNCATE', 'ALTER', 'RENAME'].includes(String(stCls.firstKeyword || '').toUpperCase())
           ) {
             hasDestructive = true;
-            break;
+          }
+          const roCheck = validateReadOnlySql(sqlStr, {
+            allowExplain: true,
+            allowMountedFiles: false,
+            dialect: conn.driver,
+          });
+          if (!roCheck.ok) {
+            allReadOnly = false;
           }
         }
+        const requiresWriteApproval = !dryRun || !allReadOnly;
+        if (requiresWriteApproval && getReadOnly()) {
+          onMetric('writeBlocked');
+          throw new Error(
+            dryRun
+              ? 'Read-Only Mode is active. db_transaction dry_run with non-read-only statements is blocked.'
+              : 'Read-Only Mode is active. db_transaction is blocked.'
+          );
+        }
+        if (requiresWriteApproval && !conn.allowWrites) {
+          onMetric('writeBlocked');
+          throw new Error(`Writes are disabled on database connection "${conn.id}".`);
+        }
+        if (dryRun && hasDestructive) {
+          throw new Error(
+            'DDL, non-grantable, or implicit-commit statements are not permitted in db_transaction dry_run mode.'
+          );
+        }
         let execConn = conn;
-        if (!dryRun) {
+        if (requiresWriteApproval) {
           const PREVIEW_CAP = 4000;
           const formattedStatements = statements.map((s, i) => `-- [${i + 1}] ${String(s?.sql ?? '').trim()}`);
           const fullPreviewSql = formattedStatements.join('\n');
@@ -1038,19 +1060,20 @@ export function createDbTools(deps) {
           await requireApprovalAndRevalidate({
             ctx,
             toolName: 'db_transaction',
-            summary: `${conn.id}: ${statements.length} statement(s)`,
+            summary: `${conn.id}: ${statements.length} statement(s)${dryRun ? ' (dry_run)' : ''}`,
             opts: {
               scopeKey: hasDestructive || isTruncated ? undefined : `db:${conn.id}:write`,
               grantable: !hasDestructive && !isTruncated,
               preview: {
                 kind: 'sql',
-                title: `SQL Transaction on ${conn.name} (${conn.id})`,
+                title: `SQL Transaction${dryRun ? ' (Dry Run)' : ''} on ${conn.name} (${conn.id})`,
                 language: 'sql',
                 sql: previewSql,
                 fields: {
                   Connection: `${conn.name} (${conn.id})`,
                   Driver: conn.driver,
                   Statements: String(statements.length),
+                  DryRun: dryRun ? 'Yes (executes then ROLLBACK)' : 'No',
                   DestructiveDDL: hasDestructive ? 'Yes (always requires explicit approval)' : 'No',
                   ...(isTruncated
                     ? {

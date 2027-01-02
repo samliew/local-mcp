@@ -1595,10 +1595,10 @@ export function renderConnectorDashboardView(state) {
                           const st = String(ev.status || 'pending');
                           const stCls =
                             st === 'dispatched' || st === 'acked'
-                              ? 'badge-ok'
+                              ? 'ok'
                               : st === 'failed' || st === 'dead_letter'
-                                ? 'badge-err'
-                                : 'badge-warn';
+                                ? 'err'
+                                : 'warn';
                           const ts = ev.receivedAt ? new Date(Number(ev.receivedAt)).toLocaleTimeString() : '—';
                           const evId = escapeHtml(String(ev.id || ''));
                           const evType = escapeHtml(String(ev.eventType || 'generic'));
@@ -1608,7 +1608,7 @@ export function renderConnectorDashboardView(state) {
                             <td class="nowrap mono">${escapeHtml(ts)}</td>
                             <td class="nowrap mono">${evConn}</td>
                             <td class="nowrap">${evType}</td>
-                            <td class="nowrap"><span class="badge ${stCls}">${escapeHtml(st)}</span>${attempts > 0 ? ` <span class="muted">(${attempts})</span>` : ''}</td>
+                            <td class="nowrap"><span class="pill ${stCls}">${escapeHtml(st)}</span>${attempts > 0 ? ` <span class="muted">(${attempts})</span>` : ''}</td>
                             <td class="text-right nowrap">
                               ${st !== 'acked' ? `<button type="button" class="btn btn-sm" data-action="conn-webhook-ack" data-event-id="${evId}">Ack</button>` : ''}
                               <button type="button" class="btn btn-sm" data-action="conn-webhook-replay" data-event-id="${evId}">Replay</button>

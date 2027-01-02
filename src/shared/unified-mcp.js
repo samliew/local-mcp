@@ -931,8 +931,17 @@ export class UnifiedMcpGateway extends McpServiceBase {
     const bridgeTimeoutMs = DISCOVERY_RPC_METHODS.has(String(rpc.method || '')) ? DISCOVERY_BRIDGE_TIMEOUT_MS : 0;
     let sid = await ensureSession();
     let resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs, clientIp);
-    const errMsg = String(/** @type {Record<string, unknown> | undefined} */ (resp.body?.error)?.message ?? '');
-    if (resp.statusCode === 404 || /session|not initialized/i.test(errMsg)) {
+    const errObj = /** @type {Record<string, unknown> | undefined} */ (resp.body?.error);
+    const errCode = typeof errObj?.code === 'number' ? errObj.code : null;
+    const errMsg = String(errObj?.message ?? '').trim();
+    const isSessionMissingHttp = resp.statusCode === 404 && Boolean(sid);
+    const isTransportNotInitialized =
+      rpc.method !== 'tools/call' &&
+      (errCode === -32000 || errCode === -32001 || errCode === -32600) &&
+      /^(?:session not found|unknown session|invalid or expired session|mcp session (?:not found|expired)|server not initialized)\b/i.test(
+        errMsg
+      );
+    if (isSessionMissingHttp || isTransportNotInitialized) {
       this._bridgeSessions.delete(sessionCacheKey);
       sid = await ensureSession();
       resp = await callPluginViaHttpBridge(plugin, rpc, svcAuthContext, sid, bridgeTimeoutMs, clientIp);

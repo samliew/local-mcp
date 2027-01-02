@@ -153,7 +153,13 @@ export function createAgentsTools(deps) {
         if (readOnly && !profile.read_only) {
           throw new Error(`Read-Only Mode is active. Write-capable agent profile "${profile.name}" is blocked.`);
         }
+        if (mount.readOnly && !profile.read_only) {
+          throw new Error(
+            `Mount "${targetAlias}" is read-only. Write-capable agent profile "${profile.name}" is blocked.`
+          );
+        }
 
+        const effectiveReadOnly = readOnly || Boolean(mount.readOnly) || profile.read_only;
         const redactedPrompt = redactAgentOutput(String(args.prompt || ''), deps.getActiveTokens());
         const promptPreview = redactedPrompt.slice(0, 2000);
         await requireApprovalAndRevalidate({
@@ -185,19 +191,56 @@ export function createAgentsTools(deps) {
           summary: {
             profile: profile.name,
             adapter: profile.adapter,
-            read_only: profile.read_only,
+            read_only: effectiveReadOnly,
+            mount: targetAlias,
             cwd,
             prompt_preview: promptPreview,
           },
           opts: { grantable: false, preview: redactedPrompt.slice(0, 16_384) },
-          getReadOnly: () => deps.isReadOnly() && !profile.read_only,
+          getReadOnly: () =>
+            (deps.isReadOnly() || Boolean(mountManager.getMount(targetAlias)?.readOnly)) && !profile.read_only,
         });
 
+        // Re-resolve mount, allowMountProfiles, profile, and readOnly state after approval to prevent TOCTOU drift.
+        const freshMount = mountManager.getMount(targetAlias);
+        if (!freshMount) {
+          throw new Error(`Mount/worktree "${targetAlias}" is no longer available after approval.`);
+        }
+        const freshReadOnly = deps.isReadOnly();
+        const freshAllowMountProfiles = deps.getAllowMountProfiles();
+        const freshProfiles = loadAgentProfiles({
+          dataDir: deps.getDataDir(),
+          mountRoot: freshMount.rootPath,
+          allowMountProfiles: freshAllowMountProfiles,
+        });
+        const freshProfile = freshProfiles.find((p) => p.name === profileName);
+        if (!freshProfile) {
+          throw new Error(`Agent profile "${profileName}" is no longer available after approval.`);
+        }
+        if (
+          freshProfile.source !== profile.source ||
+          freshProfile.adapter !== profile.adapter ||
+          freshProfile.read_only !== profile.read_only ||
+          freshProfile.instructions !== profile.instructions ||
+          freshProfile.max_duration_sec !== profile.max_duration_sec ||
+          JSON.stringify(freshProfile.allowed_tools) !== JSON.stringify(profile.allowed_tools)
+        ) {
+          throw new Error(`Agent profile "${profileName}" changed while awaiting approval. Please retry.`);
+        }
+        if (freshReadOnly && !freshProfile.read_only) {
+          throw new Error(`Read-Only Mode is active. Write-capable agent profile "${freshProfile.name}" is blocked.`);
+        }
+        if (freshMount.readOnly && !freshProfile.read_only) {
+          throw new Error(
+            `Mount "${targetAlias}" is read-only. Write-capable agent profile "${freshProfile.name}" is blocked.`
+          );
+        }
+
         const record = deps.daemon.startRun({
-          profile,
+          profile: freshProfile,
           prompt: String(args.prompt || ''),
-          cwd,
-          readOnly: readOnly || profile.read_only,
+          cwd: freshMount.rootPath,
+          readOnly: freshReadOnly || Boolean(freshMount.readOnly) || freshProfile.read_only,
         });
         return {
           run_id: record.run_id,

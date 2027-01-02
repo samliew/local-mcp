@@ -416,6 +416,7 @@ export function createDesktopInputTools(options) {
             displayBounds: /** @type {any} */ (args.display_bounds),
             expectedBounds: /** @type {any} */ (args.expected_bounds),
             steps: typeof args.steps === 'number' ? args.steps : undefined,
+            deltaX: typeof args.delta_x === 'number' ? args.delta_x : undefined,
             deltaY: typeof args.delta_y === 'number' ? args.delta_y : undefined,
             signal: ctx?.signal,
           })

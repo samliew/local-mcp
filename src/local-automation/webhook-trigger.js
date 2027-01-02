@@ -185,15 +185,57 @@ export class WebhookSecretStore {
   }
 
   /**
+   * Read-only replay check without recording the key.
+   *
+   * @param {string} key
+   * @param {number} [now]
+   * @returns {boolean}
+   */
+  _hasReplay(key, now = Date.now()) {
+    const auditStore = this._resolveAuditStore();
+    if (auditStore) {
+      auditStore.pruneWebhookReplays(now);
+      return auditStore.hasWebhookReplay(key, now);
+    }
+    const existingExp = this._seenDeliveries.get(key);
+    if (existingExp !== undefined) {
+      if (existingExp > now) return true;
+      this._seenDeliveries.delete(key);
+    }
+    return false;
+  }
+
+  /**
+   * Atomically checks and records a batch of replay keys. Returns `false` if any key is already active.
+   *
+   * @param {string[]} keys
+   * @param {number} [now]
+   * @param {number} [ttlMs]
+   * @returns {boolean}
+   */
+  recordReplayKeys(keys, now = Date.now(), ttlMs = DEFAULT_REPLAY_CACHE_TTL_MS) {
+    const list = (Array.isArray(keys) ? keys : []).filter(Boolean);
+    if (list.length === 0) return true;
+    for (const key of list) {
+      if (this._hasReplay(key, now)) return false;
+    }
+    for (const key of list) {
+      if (this._isReplay(key, now, ttlMs)) return false;
+    }
+    return true;
+  }
+
+  /**
    * Verifies an inbound HMAC-SHA256 webhook signature (`X-LMCP-Signature` or `X-Hub-Signature-256`)
    * over the exact raw request body bytes, with optional/required timestamp skew and replay protection.
+   * Pass `recordReplay: false` to defer recording until after admission checks (`413`/`403`/`429`).
    *
    * @param {string} workflowId
    * @param {Buffer} rawBodyBuf
    * @param {string | undefined | null} signatureHeader
    * @param {string | undefined | null} timestampHeader
-   * @param {{ maxSkewSeconds?: number, requireTimestamp?: boolean, deliveryId?: string | null, nowMs?: number }} [opts]
-   * @returns {{ ok: boolean, reason?: string }}
+   * @param {{ maxSkewSeconds?: number, requireTimestamp?: boolean, deliveryId?: string | null, nowMs?: number, recordReplay?: boolean }} [opts]
+   * @returns {{ ok: boolean, reason?: string, replayKeys?: string[], replayTtlMs?: number, nowMs?: number }}
    */
   verifySignature(workflowId, rawBodyBuf, signatureHeader, timestampHeader, opts = {}) {
     const secret = this._secrets.get(workflowId);
@@ -239,15 +281,23 @@ export class WebhookSecretStore {
     }
 
     const signedReplayKey = tsRaw ? `${workflowId}:ts:${tsRaw}:${providedHex}` : `${workflowId}:sig:${providedHex}`;
-    if (this._isReplay(signedReplayKey, nowMs, replayTtlMs)) {
-      return { ok: false, reason: 'replay_detected' };
-    }
     const deliveryId = typeof opts.deliveryId === 'string' ? opts.deliveryId.trim() : '';
-    if (deliveryId && this._isReplay(`${workflowId}:delivery:${deliveryId}`, nowMs, replayTtlMs)) {
-      return { ok: false, reason: 'replay_detected' };
+    const replayKeys = deliveryId ? [signedReplayKey, `${workflowId}:delivery:${deliveryId}`] : [signedReplayKey];
+
+    const shouldRecord = opts.recordReplay !== false;
+    if (shouldRecord) {
+      if (!this.recordReplayKeys(replayKeys, nowMs, replayTtlMs)) {
+        return { ok: false, reason: 'replay_detected' };
+      }
+    } else {
+      for (const key of replayKeys) {
+        if (this._hasReplay(key, nowMs)) {
+          return { ok: false, reason: 'replay_detected' };
+        }
+      }
     }
 
-    return { ok: true };
+    return { ok: true, replayKeys, replayTtlMs, nowMs };
   }
 }
 
@@ -340,6 +390,7 @@ export async function handleInboundWebhook(req, res, workflowId, deps) {
     maxSkewSeconds: webhookCfg.maxSkewSeconds,
     requireTimestamp,
     deliveryId,
+    recordReplay: false,
   });
   if (!verify.ok) {
     deps.rateLimiter.recordFailure(clientIp);
@@ -438,6 +489,26 @@ export async function handleInboundWebhook(req, res, workflowId, deps) {
     return;
   }
 
+  // Record replay keys only after all admission checks (413, 403, 429) pass
+  if (!deps.secretStore.recordReplayKeys(verify.replayKeys ?? [], verify.nowMs, verify.replayTtlMs)) {
+    deps.rateLimiter.recordFailure(clientIp);
+    deps.auditLog?.record({
+      clientIp,
+      httpMethod: req.method || 'POST',
+      transport: 'webhook',
+      path: `/automation/hook/${wf.id}`,
+      rpcMethod: 'webhook',
+      toolName: wf.id,
+      argsSummary: 'reason=replay_detected',
+      statusCode: 401,
+      durationMs: Date.now() - t0,
+      outcome: 'denied',
+      note: 'Inbound webhook rejected (replay_detected).',
+    });
+    sendJson(res, 401, { ok: false, error: 'Unauthorized webhook request.' });
+    return;
+  }
+
   const notifyCompletion = async (
     /** @type {{ runId?: string, status: string, durationMs?: number, error?: string | null }} */ runRecord
   ) => {
@@ -466,21 +537,43 @@ export async function handleInboundWebhook(req, res, workflowId, deps) {
     const syncAc = new AbortController();
     const timeoutMs = Math.max(50, deps.syncTimeoutMs ?? SYNC_WEBHOOK_TIMEOUT_MS);
     const timer = setTimeout(() => syncAc.abort(new Error('Synchronous webhook execution timed out.')), timeoutMs);
+    let clientDisconnected = false;
+    const onClose = () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+        syncAc.abort(new Error('Client disconnected during synchronous webhook execution.'));
+      }
+    };
+    res.on?.('close', onClose);
     try {
       const runRecord = await deps.workflowRunner.run(wf, { ...runOpts, signal: syncAc.signal });
       await notifyCompletion(runRecord);
-      sendJson(res, 200, {
+      if (res.writableEnded || clientDisconnected) return;
+      if (syncAc.signal.aborted) {
+        sendJson(res, 504, {
+          ok: false,
+          runId: runRecord.runId,
+          workflowId: wf.id,
+          status: runRecord.status,
+          error: runRecord.error || 'Synchronous webhook execution timed out.',
+        });
+        return;
+      }
+      sendJson(res, runRecord.status === 'completed' ? 200 : 500, {
         ok: runRecord.status === 'completed',
         runId: runRecord.runId,
         workflowId: wf.id,
         status: runRecord.status,
+        ...(runRecord.error ? { error: runRecord.error } : {}),
       });
     } catch (err) {
       const isTimeout = syncAc.signal.aborted;
       const errMsg = err instanceof Error ? err.message : String(err);
       await notifyCompletion({ status: 'failed', error: errMsg });
+      if (res.writableEnded || clientDisconnected) return;
       sendJson(res, isTimeout ? 504 : 500, { ok: false, workflowId: wf.id, error: errMsg });
     } finally {
+      res.removeListener?.('close', onClose);
       clearTimeout(timer);
       counter.count = Math.max(0, counter.count - 1);
     }

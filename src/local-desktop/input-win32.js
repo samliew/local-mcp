@@ -249,7 +249,14 @@ async function loadWin32BindingsUncached(loadKoffiFn) {
     getCursorPos: () => {
       ensureDpiAware();
       const pt = { x: 0, y: 0 };
-      GetCursorPos(pt);
+      const ok = GetCursorPos(pt);
+      if (!ok) {
+        const err = /** @type {Error & { code?: string }} */ (
+          new Error('CURSOR_UNAVAILABLE: GetCursorPos failed (desktop may be locked or showing UAC).')
+        );
+        err.code = 'CURSOR_UNAVAILABLE';
+        throw err;
+      }
       return { x: Number(pt.x) || 0, y: Number(pt.y) || 0 };
     },
     getVirtualBounds: () => {

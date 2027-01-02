@@ -6,6 +6,7 @@ import path from 'node:path';
 import { escapeHtml } from './audit-formatter.js';
 import { renderDashboardFooterHtml } from './dashboard-shell.js';
 import { DEFAULT_SECURITY_HEADERS, PayloadTooLargeError, readBoundedBody } from './http-utils.js';
+import { fetchClientMetadataDocument, isClientMetadataUrl } from './oauth-cimd.js';
 import { extractClientIp, isLoopbackAddress, isSameMachineRequest, RateLimiter } from './rate-limiter.js';
 
 /**
@@ -740,7 +741,32 @@ export class OAuthServer {
       const scopeParam = url.searchParams.get('scope') || '';
 
       this._pruneExpired();
-      const client = this.clients.get(clientId) || this.pendingClients.get(clientId);
+      let client = this.clients.get(clientId) || this.pendingClients.get(clientId);
+      if (!client && isClientMetadataUrl(clientId)) {
+        try {
+          const doc = await fetchClientMetadataDocument(clientId, { isValidRedirectUri });
+          capMap(this.pendingClients, MAX_PENDING_CLIENTS);
+          const cimdClient = {
+            clientId: doc.client_id,
+            clientName:
+              typeof doc.client_name === 'string' && doc.client_name.trim()
+                ? doc.client_name.trim().slice(0, 80)
+                : new URL(doc.client_id).hostname,
+            redirectUris: doc.redirect_uris,
+            createdAt: new Date().toISOString(),
+            expiresAt: Date.now() + UNVERIFIED_CLIENT_TTL_MS,
+          };
+          this.pendingClients.set(clientId, cimdClient);
+          client = cimdClient;
+        } catch (err) {
+          this._authorizeLimiter.recordFailure(clientIp);
+          this._sendJson(res, 400, {
+            error: 'invalid_client',
+            error_description: err instanceof Error ? err.message : 'Invalid Client ID Metadata Document',
+          });
+          return true;
+        }
+      }
       if (!client || !client.redirectUris.includes(redirectUri)) {
         this._authorizeLimiter.recordFailure(clientIp);
         this._sendJson(res, 400, { error: 'invalid_request', error_description: 'Unknown client_id or redirect_uri' });

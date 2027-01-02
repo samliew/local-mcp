@@ -573,11 +573,13 @@ describe('Desktop input backends & DesktopInputAdapter', () => {
     assert.equal(winHud.getStatus().active, true);
     assert.ok(sent.some((m) => m.type === 'activity' && m.action === 'click'));
 
-    // Simulated ESC from worker triggers onEscape, marks escaped=true, and terminates stale worker
+    // Simulated ESC from worker triggers onEscape immediately, marks escaped=true, and waits for cleanup before terminating
     activeWorker.emit('message', { type: 'escaped' });
     assert.equal(escapeCalls, 1);
     assert.equal(winHud.isEscaped(), true);
     assert.equal(winHud.getStatus().active, false);
+    assert.equal(terminated, false);
+    activeWorker.emit('message', { type: 'stopped' });
     assert.equal(terminated, true);
 
     // Reset escape, restart, and stop via setEnabled(false)

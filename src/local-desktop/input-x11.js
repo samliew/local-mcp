@@ -161,7 +161,14 @@ async function loadX11Bindings(displayName, loadKoffiFn) {
       const wx = [0];
       const wy = [0];
       const mask = [0];
-      XQueryPointer(dpy, root, rootRet, childRet, rx, ry, wx, wy, mask);
+      const ok = XQueryPointer(dpy, root, rootRet, childRet, rx, ry, wx, wy, mask);
+      if (!ok) {
+        const err = /** @type {Error & { code?: string }} */ (
+          new Error('CURSOR_UNAVAILABLE: XQueryPointer returned false (pointer may be on another screen).')
+        );
+        err.code = 'CURSOR_UNAVAILABLE';
+        throw err;
+      }
       return {
         x: Number(rx[0]) || 0,
         y: Number(ry[0]) || 0,

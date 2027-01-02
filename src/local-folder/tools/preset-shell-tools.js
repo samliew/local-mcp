@@ -236,7 +236,7 @@ export function createPresetAndShellTools(options) {
       category: 'preset',
       requiredScope: 'folder:write',
       description:
-        'Run 1-12 presetId entries and/or raw commands concurrently (default concurrency: 4). Raw commands require Shell toggle ON and folder:shell scope.',
+        'Run 1-12 preset_id entries and/or raw commands concurrently (default concurrency: 4). Raw commands require Shell toggle ON and folder:shell scope.',
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: 'object',
@@ -250,6 +250,12 @@ export function createPresetAndShellTools(options) {
               properties: {
                 name: { type: 'string' },
                 preset_id: { type: 'string' },
+                params: {
+                  type: 'object',
+                  additionalProperties: { type: 'string' },
+                  description:
+                    'Optional parameter values for {{name}} or {{name:default}} placeholders in preset args.',
+                },
                 mount: { type: 'string' },
                 command: { type: 'string' },
                 args: { type: 'array', items: { type: 'string' } },
@@ -285,8 +291,8 @@ export function createPresetAndShellTools(options) {
           const { mount, absPath } = await ctx.mounts.resolvePath({ mount: mountName, path: '' });
           if (mount.readOnly) throw new Error(`Mount "${mount.name}" is read-only.`);
 
-          if (typeof item.presetId === 'string' && item.presetId.trim()) {
-            const presetId = item.presetId.trim();
+          if (typeof item.preset_id === 'string' && item.preset_id.trim()) {
+            const presetId = item.preset_id.trim();
             const preset = presets.find((p) => p.id === presetId || p.name === presetId);
             if (!preset) throw new Error(`Unknown command preset "${presetId}".`);
             if (preset.mount && preset.mount !== mount.name) {
@@ -313,7 +319,7 @@ export function createPresetAndShellTools(options) {
               throw new Error('Insufficient scope: raw commands in folder_run_checks require "folder:shell".');
             }
             const command = String(item.command || '').trim();
-            if (!command) throw new Error('Each check requires either presetId or command.');
+            if (!command) throw new Error('Each check requires either preset_id or command.');
             const cmdArgs = Array.isArray(item.args) ? item.args.map((a) => String(a)) : [];
             planned.push({
               name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : command,

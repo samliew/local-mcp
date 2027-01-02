@@ -9,9 +9,11 @@
  */
 
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
-const MUSTACHE_EXACT_RE = /^\{\{\s*([^{}]+?)\s*\}\}$/;
-const MUSTACHE_GLOBAL_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
-const STEP_REF_RE = /\{\{\s*steps\./;
+const MUSTACHE_EXACT_RE = /^\{\{([^{}]+)\}\}$/;
+const MUSTACHE_GLOBAL_RE = /\{\{([^{}]+)\}\}/g;
+const STEP_REF_RE = /\{\{\s*steps(?:\.[a-zA-Z0-9_-]+|\[["'][a-zA-Z0-9_-]+["']\])/;
+const PREDICATE_STEP_REF_RE = /\bsteps(?:\.[a-zA-Z0-9_-]+|\[["'][a-zA-Z0-9_-]+["']\])/;
+const STEP_REF_EXTRACT_RE = /\bsteps(?:\.([a-zA-Z0-9_-]+)|\[["']([a-zA-Z0-9_-]+)["']\])/g;
 
 /**
  * Splits a dotted/bracketed path expression (e.g. `steps.fetch.output.items[0].name`)
@@ -84,11 +86,11 @@ export function interpolateValue(value, context, depth = 0) {
   if (typeof value === 'string') {
     const exact = value.match(MUSTACHE_EXACT_RE);
     if (exact) {
-      const resolved = resolvePath(context, exact[1]);
+      const resolved = resolvePath(context, exact[1].trim());
       return resolved === undefined ? '' : resolved;
     }
     return value.replace(MUSTACHE_GLOBAL_RE, (_m, expr) => {
-      const resolved = resolvePath(context, expr);
+      const resolved = resolvePath(context, String(expr).trim());
       if (resolved === undefined || resolved === null) return '';
       if (typeof resolved === 'object') return JSON.stringify(resolved);
       return String(resolved);
@@ -110,7 +112,7 @@ export function interpolateValue(value, context, depth = 0) {
 }
 
 /**
- * Returns true if any string inside `value` references `{{ steps.* }}` dynamic outputs.
+ * Returns true if any string inside `value` references `{{ steps.* }}` or `{{ steps["*"] }}` dynamic outputs.
  *
  * @param {unknown} value
  * @returns {boolean}
@@ -126,6 +128,48 @@ export function hasDynamicStepReference(value) {
     return Object.values(value).some((v) => hasDynamicStepReference(v));
   }
   return false;
+}
+
+/**
+ * Returns true if a raw predicate expression (without `{{ }}`) references `steps.<id>` or `steps["<id>"]`.
+ *
+ * @param {unknown} expr
+ * @returns {boolean}
+ */
+export function hasDynamicPredicateStepReference(expr) {
+  if (typeof expr !== 'string') return false;
+  return PREDICATE_STEP_REF_RE.test(expr);
+}
+
+/**
+ * Collects all referenced step IDs from dot or bracket `steps` expressions across unescaped string leaves.
+ *
+ * @param {unknown} value
+ * @param {Set<string>} [out]
+ * @returns {Set<string>}
+ */
+export function collectStepReferences(value, out = new Set()) {
+  if (typeof value === 'string') {
+    STEP_REF_EXTRACT_RE.lastIndex = 0;
+    let match;
+    while ((match = STEP_REF_EXTRACT_RE.exec(value)) !== null) {
+      const refId = match[1] || match[2];
+      if (refId) out.add(refId);
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectStepReferences(item, out);
+    }
+    return out;
+  }
+  if (value && typeof value === 'object') {
+    for (const v of Object.values(value)) {
+      collectStepReferences(v, out);
+    }
+  }
+  return out;
 }
 
 /**

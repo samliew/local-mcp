@@ -897,15 +897,20 @@ export class LocalBrowserMcpOrchestrator {
           };
         },
         setServiceEnabled: async (serviceId, enabled) => {
-          const svc = this.registry.get(serviceId);
-          if (!svc) {
+          const typedServiceId = /** @type {import('./service-catalog.js').ServiceId} */ (serviceId);
+          if (!SERVICE_IDS.includes(typedServiceId)) {
             throw new Error(`Unknown service "${serviceId}".`);
           }
-          await this.applySettings({ services: { [serviceId]: { enabled } } });
+          await this.applySettings({ services: { [typedServiceId]: { enabled } } });
+          const svc = this.registry.get(typedServiceId) ?? (enabled ? await this.ensureService(typedServiceId) : null);
           this.gateway.getUnifiedMcp().clearBridgeSessions();
           this.gateway.getUnifiedMcp().notifyToolsListChanged();
           this._scheduleStateBroadcast();
-          return { id: serviceId, enabled, status: svc.getStatus() };
+          return {
+            id: serviceId,
+            enabled,
+            status: svc ? svc.getStatus() : { id: serviceId, enabled: Boolean(enabled), state: 'stopped' },
+          };
         },
       },
     });
@@ -936,7 +941,7 @@ export class LocalBrowserMcpOrchestrator {
       packageRoot: this._packageRoot,
       auditLog: this.auditLog,
       getMdmStatus: () => {
-        const snap = this.mdmManager.getSnapshot();
+        const snap = this.mdmManager?.getSnapshot?.() ?? { installed: false, state: 'stopped', version: null };
         return {
           installed: Boolean(snap.installed),
           version: snap.version || null,
@@ -955,7 +960,11 @@ export class LocalBrowserMcpOrchestrator {
         return ctrl.updateMdmHelpers({ isLoopback });
       },
       getMeshAgentStatus: () => {
-        const snap = this.meshcentral.getSnapshot();
+        const snap = this.meshcentral?.getSnapshot?.() ?? {
+          enabled: false,
+          state: 'stopped',
+          port: null,
+        };
         return {
           installed: Boolean(snap.state === 'running' || snap.enabled),
           version: null,
@@ -1186,6 +1195,17 @@ export class LocalBrowserMcpOrchestrator {
       if (this.browserService) {
         this.browserService.enabled = updated.services.browser.enabled;
         this.browserService.trayEnabled = updated.services.browser.trayEnabled;
+        const browserWithProfile = /** @type {{ setToolsetProfile?: (profile: 'full' | 'compact') => void }} */ (
+          /** @type {unknown} */ (this.browserService)
+        );
+        if (
+          typeof updated.services.browser.toolsetProfile === 'string' &&
+          typeof browserWithProfile.setToolsetProfile === 'function'
+        ) {
+          browserWithProfile.setToolsetProfile(
+            updated.services.browser.toolsetProfile === 'compact' ? 'compact' : 'full'
+          );
+        }
         if (updated.services.browser.enabled && this.browserService.getStatus().state !== 'running') {
           await this.browserService.start().catch(() => {});
         } else if (!updated.services.browser.enabled && this.browserService.getStatus().state === 'running') {
@@ -1200,6 +1220,14 @@ export class LocalBrowserMcpOrchestrator {
         this.folderService.enabled = updated.services.folder.enabled;
         this.folderService.trayEnabled = updated.services.folder.trayEnabled;
         this.folderService.readOnly = updated.services.folder.readOnly;
+        if (
+          typeof updated.services.folder.toolsetProfile === 'string' &&
+          typeof this.folderService.setToolsetProfile === 'function'
+        ) {
+          this.folderService.setToolsetProfile(
+            updated.services.folder.toolsetProfile === 'compact' ? 'compact' : 'full'
+          );
+        }
         if (this.folderService.secretGuardEnabled !== updated.services.folder.secretGuardEnabled) {
           this.folderService.secretGuardEnabled = updated.services.folder.secretGuardEnabled;
           this.folderService.mountWatcher.invalidateMount();
@@ -1269,6 +1297,14 @@ export class LocalBrowserMcpOrchestrator {
         this.terminalService.trayEnabled = updated.services.terminal.trayEnabled;
         this.terminalService.readOnly = updated.services.terminal.readOnly;
         this.terminalService.approvalRequired = updated.services.terminal.approvalRequired;
+        if (
+          typeof updated.services.terminal.toolsetProfile === 'string' &&
+          typeof this.terminalService.setToolsetProfile === 'function'
+        ) {
+          this.terminalService.setToolsetProfile(
+            updated.services.terminal.toolsetProfile === 'compact' ? 'compact' : 'full'
+          );
+        }
         if (!updated.services.terminal.allowElevated && this.terminalService.allowElevated) {
           this.terminalService.allowElevated = false;
           await this.terminalService.pty.killElevatedSessions().catch(() => {});
@@ -1309,6 +1345,7 @@ export class LocalBrowserMcpOrchestrator {
         this.desktopService.allowScreenCapture = updated.services.desktop.allowScreenCapture;
         this.desktopService.allowClipboardWrite = updated.services.desktop.allowClipboardWrite;
         this.desktopService.allowDesktopInput = updated.services.desktop.allowDesktopInput;
+        this.desktopService.allowWindowControl = updated.services.desktop.allowDesktopInput;
         this.desktopService.hudOverlayEnabled = updated.services.desktop.hudOverlayEnabled;
         this.desktopService.cornerFailsafeEnabled = updated.services.desktop.cornerFailsafeEnabled;
         this.desktopService.escapeKillSwitchEnabled = updated.services.desktop.escapeKillSwitchEnabled;
@@ -1318,6 +1355,14 @@ export class LocalBrowserMcpOrchestrator {
         this.desktopService.allowWaylandInput = Boolean(updated.services.desktop.allowWaylandInput);
         this.desktopService.coDriveResumeIdleSecs = updated.services.desktop.coDriveResumeIdleSecs;
         this.desktopService.coDriveMaxPauseSecs = updated.services.desktop.coDriveMaxPauseSecs;
+        if (
+          typeof updated.services.desktop.toolsetProfile === 'string' &&
+          typeof this.desktopService.setToolsetProfile === 'function'
+        ) {
+          this.desktopService.setToolsetProfile(
+            updated.services.desktop.toolsetProfile === 'compact' ? 'compact' : 'full'
+          );
+        }
         this.desktopService.syncInputSafetySettings();
         if (!updated.services.desktop.allowDesktopInput || updated.services.desktop.readOnly || updated.readOnlyMode) {
           await this.desktopService.inputAdapter.abortAll().catch(() => {});
@@ -1369,6 +1414,14 @@ export class LocalBrowserMcpOrchestrator {
         this.downloadService.trayEnabled = updated.services.download.trayEnabled;
         this.downloadService.readOnly = updated.services.download.readOnly;
         this.downloadService.disabledTools = new Set(updated.services.download.disabledTools);
+        if (
+          typeof updated.services.download.toolsetProfile === 'string' &&
+          typeof this.downloadService.setToolsetProfile === 'function'
+        ) {
+          this.downloadService.setToolsetProfile(
+            updated.services.download.toolsetProfile === 'compact' ? 'compact' : 'full'
+          );
+        }
         const mdmManager = this.mdmManager ?? (await this._ensureMdmManager());
         const { runtimeSettingsChanged: mdmSettingsChanged } = mdmManager.updateSettings(updated.services.download);
         const dlWasRunning = this.downloadService.state !== 'stopped';
@@ -1760,6 +1813,7 @@ export class LocalBrowserMcpOrchestrator {
       dbOpenApiUrl: `${openApiOrigin}/db/openapi.json${tokenSuffix}`,
       automationOpenApiUrl: `${openApiOrigin}/automation/openapi.json${tokenSuffix}`,
       sshOpenApiUrl: `${openApiOrigin}/ssh/openapi.json${tokenSuffix}`,
+      agentsOpenApiUrl: `${openApiOrigin}/agents/openapi.json${tokenSuffix}`,
     };
   }
 
@@ -2204,12 +2258,18 @@ export class LocalBrowserMcpOrchestrator {
               terminal: loadedSettings.services.terminal.allowElevated,
             });
             if (this._stopping) return;
-            this.desktopService.allowElevated = Boolean(autoSt.services.desktop);
-            this.terminalService.allowElevated = Boolean(autoSt.services.terminal);
+            if (this.desktopService) {
+              this.desktopService.allowElevated = Boolean(autoSt.services.desktop);
+            }
+            if (this.terminalService) {
+              this.terminalService.allowElevated = Boolean(autoSt.services.terminal);
+            }
           }
           if (!this._stopping) this._scheduleStateBroadcast();
-        } catch {
-          // Best-effort background refresh/auto-start.
+        } catch (err) {
+          this._log(
+            `[elevated] Background refresh/auto-start failed: ${err instanceof Error ? err.message : String(err)}`
+          );
         }
       })();
 
@@ -2488,6 +2548,8 @@ export class LocalBrowserMcpOrchestrator {
       proxyPort: this.gateway.port || this.proxy.getPort(),
       internalProxyPort: this.proxy.getPort(),
       dashboardPort: this.dashboard.getPort(),
+      funnelHttpsPort: this.tailscale.httpsPort,
+      funnelPath: this.tailscale.funnelPath,
       meshcentralPort:
         this.meshcentral?.getSnapshot().port ??
         this.settingsStore.getReadOnly().services.desktop.meshcentral?.port ??

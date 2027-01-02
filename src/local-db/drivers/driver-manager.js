@@ -1,7 +1,13 @@
 // @ts-check
 import { DatabaseSync } from 'node:sqlite';
 import { computeCredentialFingerprint, isDbAuthFailureError } from '../../shared/auth-cooldown.js';
-import { classifySql, extractSqlIdentifiers, validateReadOnlySql } from '../../shared/sql-guard.js';
+import {
+  classifySql,
+  extractSqlIdentifiers,
+  FORBIDDEN_READ_FUNCTIONS,
+  lexSql,
+  validateReadOnlySql,
+} from '../../shared/sql-guard.js';
 import {
   closeDuckDbPool,
   closeDuckDbPools,
@@ -144,15 +150,19 @@ export function isTableBlocked(blocked, tableName, schemaName) {
  * @param {string} sql
  * @param {string[]} blockedTables
  * @param {'sqlite' | 'postgres' | 'mysql' | 'duckdb' | 'redis'} [dialect]
+ * @param {string} [defaultSchema]
  */
-export function assertNoBlockedTablesInSql(sql, blockedTables, dialect) {
+export function assertNoBlockedTablesInSql(sql, blockedTables, dialect, defaultSchema) {
   if (!Array.isArray(blockedTables) || blockedTables.length === 0) return;
   const blocked = new Set(blockedTables.map((t) => t.trim().toLowerCase()).filter(Boolean));
   if (blocked.size === 0) return;
+  const resolvedDefaultSchema =
+    defaultSchema ||
+    (dialect === 'postgres' ? 'public' : dialect === 'sqlite' || dialect === 'duckdb' ? 'main' : undefined);
   const idents = extractSqlIdentifiers(sql, dialect ? { dialect } : undefined);
   for (let i = 0; i < idents.length; i += 1) {
     const ident = idents[i];
-    if (isTableBlocked(blocked, ident)) {
+    if (isTableBlocked(blocked, ident, resolvedDefaultSchema)) {
       throw new Error(`Access denied: table "${ident}" is in blockedTables for this connection.`);
     }
     if (i + 1 < idents.length) {
@@ -332,7 +342,7 @@ export async function queryDb(conn, sql, opts = {}) {
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries are permitted.');
   }
-  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver);
+  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver, conn.database);
 
   const limitCap =
     opts.maxOutputBytes && opts.maxOutputBytes > MAX_QUERY_OUTPUT_BYTES ? MAX_EXPORT_ROWS : MAX_QUERY_ROWS;
@@ -379,7 +389,7 @@ export async function explainDb(conn, sql, params = [], opts = {}) {
   if (!check.ok) {
     throw new Error(check.reason || 'Only single-statement read-only SELECT / WITH queries can be explained.');
   }
-  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver);
+  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver, conn.database);
 
   if (conn.driver === 'sqlite') return explainSqlite(conn, sql, params);
   if (conn.driver === 'postgres') return explainPostgres(conn, sql, params);
@@ -406,7 +416,7 @@ export async function executeDbWrite(conn, sql, params = []) {
   if (!info.firstKeyword) {
     throw new Error('SQL statement is empty.');
   }
-  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver);
+  assertNoBlockedTablesInSql(sql, conn.blockedTables, conn.driver, conn.database);
 
   if (conn.driver === 'sqlite') return executeSqliteWrite(conn, sql, params);
   if (conn.driver === 'postgres') return executePostgresWrite(conn, sql, params);
@@ -443,6 +453,57 @@ export async function executeRedisDbCommand(conn, command, args = []) {
   return executeRedisCommand(conn, command, args);
 }
 
+const DRY_RUN_BLOCKED_KEYWORDS = new Set([
+  'ATTACH',
+  'DETACH',
+  'PRAGMA',
+  'VACUUM',
+  'REINDEX',
+  'DROP',
+  'TRUNCATE',
+  'ALTER',
+  'CREATE',
+  'RENAME',
+  'GRANT',
+  'REVOKE',
+  'LOCK',
+  'UNLOCK',
+  'CALL',
+  'EXEC',
+  'EXECUTE',
+  'SET',
+  'USE',
+  'BEGIN',
+  'START',
+  'COMMIT',
+  'ROLLBACK',
+  'SAVEPOINT',
+  'RELEASE',
+  'LOAD',
+  'INSTALL',
+  'COPY',
+  'EXPORT',
+  'IMPORT',
+  'ANALYZE',
+  'OPTIMIZE',
+  'REPAIR',
+  'FLUSH',
+  'RESET',
+  'HANDLER',
+  'DO',
+]);
+
+const DRY_RUN_SIDE_EFFECT_FUNCTIONS = new Set([
+  ...FORBIDDEN_READ_FUNCTIONS,
+  'NEXTVAL',
+  'SETVAL',
+  'LO_UNLINK',
+  'PG_ADVISORY_LOCK',
+  'PG_TRY_ADVISORY_LOCK',
+  'GET_LOCK',
+  'RELEASE_LOCK',
+]);
+
 /**
  * Executes an atomic multi-statement SQL transaction (`BEGIN` / `COMMIT` / `ROLLBACK`).
  * Rejects Redis connections cleanly. Supports `dryRun: true` (executes then rolls back).
@@ -462,25 +523,44 @@ export async function executeDbTransaction(conn, statements, opts = {}) {
   if (statements.length > 50) {
     throw new Error('Transaction exceeds maximum of 50 statements.');
   }
+  const dryRun = Boolean(opts.dryRun);
   for (const st of statements) {
     if (!st || typeof st.sql !== 'string' || !st.sql.trim()) {
       throw new Error('Every transaction statement must have a non-empty sql string.');
     }
-    assertNoBlockedTablesInSql(st.sql, conn.blockedTables, conn.driver);
-  }
-  const dryRun = Boolean(opts.dryRun);
-
-  if (conn.driver === 'sqlite') {
-    const safePath = resolveSafeSqlitePath(conn.filePath);
+    const cls = classifySql(st.sql, { dialect: conn.driver });
+    if (cls.multiStatement) {
+      throw new Error('Multi-statement SQL batches are not permitted inside db_transaction.');
+    }
+    if (!cls.firstKeyword) {
+      throw new Error('SQL statement is empty.');
+    }
+    assertNoBlockedTablesInSql(st.sql, conn.blockedTables, conn.driver, conn.database);
     if (dryRun) {
-      for (const st of statements) {
-        const cls = classifySql(st.sql, { dialect: 'sqlite' });
-        const kw = String(cls.firstKeyword || '').toUpperCase();
-        if (['ATTACH', 'DETACH', 'PRAGMA', 'VACUUM'].includes(kw)) {
-          throw new Error(`Statement "${kw}" cannot be safely rolled back in dryRun mode.`);
+      const kw = String(cls.firstKeyword || '').toUpperCase();
+      if (cls.kind === 'read' || cls.kind === 'explain') {
+        const roCheck = validateReadOnlySql(st.sql, {
+          allowExplain: true,
+          allowMountedFiles: false,
+          dialect: conn.driver,
+        });
+        if (!roCheck.ok) {
+          throw new Error(roCheck.reason || `Statement "${kw}" cannot be safely rolled back in dryRun mode.`);
+        }
+      } else if (cls.grantable === false || cls.kind === 'ddl' || DRY_RUN_BLOCKED_KEYWORDS.has(kw)) {
+        throw new Error(`Statement "${kw}" cannot be safely rolled back in dryRun mode.`);
+      }
+      const { tokens } = lexSql(st.sql, { dialect: conn.driver });
+      for (const tok of tokens) {
+        if (DRY_RUN_SIDE_EFFECT_FUNCTIONS.has(tok)) {
+          throw new Error(`Function "${tok}" has side effects and cannot run in dryRun mode.`);
         }
       }
     }
+  }
+
+  if (conn.driver === 'sqlite') {
+    const safePath = resolveSafeSqlitePath(conn.filePath);
     return runWithBusyRetry(conn.timeoutMs, () => {
       if (!dryRun) invalidateSqliteHandle(safePath);
       const db = new DatabaseSync(safePath);

@@ -81,17 +81,17 @@ test('ssh tools: ssh_upload_file, ssh_download_file, and ssh_sync_dir error and 
     },
     sftpListDir: async (/** @type {any} */ _h, /** @type {string} */ remoteDir) => {
       if (remoteDir.endsWith('/nested')) {
-        return { entries: [{ name: 'leaf.txt', type: 'file', size: 5 }] };
+        return { entries: [{ filename: 'leaf.txt', isDirectory: false, isSymlink: false, type: 'file', size: 5 }] };
       }
       return {
         entries: [
-          { name: '.', type: 'dir', size: 0 },
-          { name: '..', type: 'dir', size: 0 },
-          { name: '.git', type: 'dir', size: 0 },
-          { name: '.env', type: 'file', size: 8 },
-          { name: 'sym', type: 'symlink', size: 0 },
-          { name: 'nested', type: 'dir', size: 0 },
-          { name: 'a.txt', type: 'file', size: 4 },
+          { filename: '.', isDirectory: true, isSymlink: false, type: 'dir', size: 0 },
+          { filename: '..', isDirectory: true, isSymlink: false, type: 'dir', size: 0 },
+          { filename: '.git', isDirectory: true, isSymlink: false, type: 'dir', size: 0 },
+          { filename: '.env', isDirectory: false, isSymlink: false, type: 'file', size: 8 },
+          { filename: 'sym', isDirectory: false, isSymlink: true, type: 'symlink', size: 0 },
+          { filename: 'nested', isDirectory: true, isSymlink: false, type: 'dir', size: 0 },
+          { filename: 'a.txt', isDirectory: false, isSymlink: false, type: 'file', size: 4 },
         ],
       };
     },

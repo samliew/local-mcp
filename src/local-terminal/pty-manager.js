@@ -237,13 +237,56 @@ export class PtyManager {
     const connected = await this._supervisor.connectExisting();
     if (!connected) return 0;
     await this._supervisor.subscribe();
-    const remoteSessions = await this._supervisor.listSessions({ includeBuffer: true });
+    const remoteSessions = await this._supervisor.listSessions({ includeBuffer: false });
     let adopted = 0;
+    const chunkChars = 128 * 1024;
+    const maxChunksPerSession = 16;
     for (const rs of remoteSessions) {
       if (!rs || typeof rs.id !== 'string' || this._sessions.has(rs.id)) continue;
       if (rs.elevated) continue;
       const sid = rs.id;
-      const initialBuffer = typeof rs.buffer === 'string' ? rs.buffer : '';
+      let initialBuffer = typeof rs.buffer === 'string' ? rs.buffer : '';
+      let baseOffset = Number(rs.baseOffset) || 0;
+      let nextOffset = Number(rs.nextOffset) || initialBuffer.length;
+      if (typeof this._supervisor.readSession === 'function') {
+        const chunks = [];
+        let cursor = baseOffset;
+        let fetchedAny = false;
+        let readFailed = false;
+        for (let i = 0; i < maxChunksPerSession; i += 1) {
+          let readRes;
+          try {
+            readRes = await this._supervisor.readSession(sid, { offset: cursor, maxChars: chunkChars });
+          } catch (err) {
+            readFailed = true;
+            console.warn(
+              `[local-terminal] Failed to read scrollback while adopting session "${sid}":`,
+              err instanceof Error ? err.message : String(err)
+            );
+            break;
+          }
+          if (!readRes || typeof readRes !== 'object') break;
+          fetchedAny = true;
+          if (i === 0 && Number.isFinite(Number(readRes.baseOffset))) {
+            baseOffset = Number(readRes.baseOffset);
+          }
+          if (Number.isFinite(Number(readRes.nextOffset))) {
+            nextOffset = Number(readRes.nextOffset);
+          }
+          const part = typeof readRes.data === 'string' ? readRes.data : '';
+          if (part) chunks.push(part);
+          const endOffset = Number.isFinite(Number(readRes.chunkEndOffset))
+            ? Number(readRes.chunkEndOffset)
+            : cursor + part.length;
+          if (!readRes.hasMore || endOffset <= cursor) break;
+          cursor = endOffset;
+        }
+        if (fetchedAny && !readFailed) {
+          initialBuffer = chunks.length === 1 ? chunks[0] : chunks.join('');
+        } else if (chunks.length > 0) {
+          initialBuffer = chunks.join('');
+        }
+      }
       const session = {
         id: sid,
         shell: String(rs.shell || defaultShell()),
@@ -257,8 +300,8 @@ export class PtyManager {
         rows: Number(rs.rows) || 32,
         ringBuffer: new ChunkedRingBuffer(this.bufferLimitBytes, initialBuffer),
         bufferBytes: Buffer.byteLength(initialBuffer, 'utf8'),
-        baseOffset: Number(rs.baseOffset) || 0,
-        nextOffset: Number(rs.nextOffset) || initialBuffer.length,
+        baseOffset,
+        nextOffset,
         createdAt: typeof rs.createdAt === 'string' ? rs.createdAt : new Date().toISOString(),
         lastActivityMs: Date.now(),
         /** @type {(chunk: string) => void} */

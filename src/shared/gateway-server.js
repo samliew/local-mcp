@@ -650,6 +650,38 @@ export class GatewayServer {
           );
           return null;
         }
+        const rl = this.keyring.checkRateLimit(keyRes.key.id);
+        if (!rl.allowed) {
+          this._auditLog?.record(
+            {
+              clientIp,
+              httpMethod: req.method || 'GET',
+              transport: 'gateway',
+              path: this.keyring.redact(pathname),
+              rpcMethod: null,
+              toolName: null,
+              argsSummary: null,
+              statusCode: 429,
+              durationMs: 0,
+              outcome: 'rate_limited',
+              note: `Key "${keyRes.key.name}" exceeded rate limit (${rl.limit}/min)`,
+            },
+            this.keyring.keys.map((k) => k.secret).filter(Boolean)
+          );
+          sendJson(res, 429, { error: `Rate limit exceeded for key "${keyRes.key.name}".` }, { 'retry-after': '60' });
+          return null;
+        }
+        const matchedKeyId = keyRes.key.id;
+        if (typeof res.once === 'function') {
+          let usageRecorded = false;
+          res.once('finish', () => {
+            if (usageRecorded) return;
+            usageRecorded = true;
+            this.keyring.recordUsage(matchedKeyId, res.statusCode >= 400 ? 'error' : 'ok');
+          });
+        } else {
+          this.keyring.recordUsage(matchedKeyId, 'ok');
+        }
         authContext = {
           method: 'token',
           scopes: effectiveScopes,

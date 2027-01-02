@@ -87,5 +87,37 @@ describe('LocalBrowserMcpOrchestrator lazy service loading & hot-enable', () => 
     assert.equal(termSvc.getStatus().enabled, true);
     assert.equal(termSvc.getStatus().state, 'running');
     assert.equal(orch.registry.list().length, 1);
+
+    // H4: maintenanceManager status callbacks do not throw when mdmManager/meshcentral are null
+    const maintStatus = await orch.maintenanceManager.getStatus();
+    assert.ok(maintStatus && Array.isArray(maintStatus.targets));
+    const mdmTarget = maintStatus.targets.find((tgt) => tgt.id === 'mdm');
+    const meshTarget = maintStatus.targets.find((tgt) => tgt.id === 'meshagent');
+    assert.equal(mdmTarget?.installed, false);
+    assert.equal(mdmTarget?.detail, 'Not installed');
+    assert.equal(meshTarget?.installed, false);
+    assert.equal(meshTarget?.detail, 'Remote Desktop disabled');
+
+    // UI-H3: getAgentsDashboardState populates settings, setupDismissed, collapsedSections, audit, telemetry, urls.openApiUrl
+    const agentsState = await ctrl.getAgentsDashboardState();
+    assert.ok(agentsState.settings && typeof agentsState.settings === 'object');
+    assert.equal(typeof agentsState.setupDismissed, 'boolean');
+    assert.ok(agentsState.collapsedSections && typeof agentsState.collapsedSections === 'object');
+    assert.ok(Array.isArray(agentsState.audit));
+    assert.ok(agentsState.telemetry && typeof agentsState.telemetry === 'object');
+    assert.match(String(agentsState.urls?.openApiUrl ?? ''), /\/agents\/openapi\.json/);
+
+    // H11: state.json persists funnelHttpsPort and funnelPath
+    const { readFile } = await import('node:fs/promises');
+    const stateRaw = JSON.parse(await readFile(config.stateFile, 'utf8'));
+    assert.equal(stateRaw.funnelHttpsPort, orch.tailscale.httpsPort);
+    assert.equal(stateRaw.funnelPath, orch.tailscale.funnelPath);
+
+    // H3: setServiceEnabled rejects unknown service IDs cleanly
+    await assert.rejects(() => ctrl.setServiceEnabled('not-a-service', true), /Unknown service/);
+
+    // H5: runServiceSelfRepair does not throw when desktop/download/folder/db managers are still null
+    const repairRes = await orch.runServiceSelfRepair('download', { isLoopback: true });
+    assert.equal(repairRes.serviceId, 'download');
   });
 });

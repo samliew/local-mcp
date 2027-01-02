@@ -64,15 +64,31 @@ function assertMountWritable(mount, toolName) {
 }
 
 /**
+ * Strips an optional leading `a/` or `b/` Git diff prefix from an already-unquoted path.
+ *
+ * @param {string} relPath
+ * @returns {string}
+ */
+function stripGitDiffPrefix(relPath) {
+  if (relPath.startsWith('a/') || relPath.startsWith('b/')) {
+    return relPath.slice(2);
+  }
+  return relPath;
+}
+
+/**
  * Validates a patch header target path for traversal, drive letters, backslashes, and Secret Guard.
  *
  * @param {string} rawTarget
  * @param {boolean} sgEnabled
  * @param {boolean} [shellEnabled=false]
+ * @param {boolean} [stripPrefix=false]
  */
-function validatePatchTargetPath(rawTarget, sgEnabled, shellEnabled = false) {
+function validatePatchTargetPath(rawTarget, sgEnabled, shellEnabled = false, stripPrefix = false) {
   const noTimestamp = rawTarget.split('\t', 1)[0] ?? '';
-  const target = unquoteGitPath(noTimestamp);
+  const decoded = unquoteGitPath(noTimestamp);
+  if (!decoded || decoded === '/dev/null') return;
+  const target = stripPrefix ? stripGitDiffPrefix(decoded) : decoded;
   if (!target || target === '/dev/null') return;
   if (
     target.includes('\\') ||
@@ -106,26 +122,29 @@ function validatePatchSafety(patch, sgEnabled, shellEnabled = false) {
     ) {
       throw new Error('Patch containing symlink mode 120000 is blocked.');
     }
-    const headerMatch = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
+    const headerMatch = /^(?:\+\+\+|---)\s+(.+)$/.exec(line);
     if (headerMatch) {
-      validatePatchTargetPath(headerMatch[1], sgEnabled, shellEnabled);
+      validatePatchTargetPath(headerMatch[1], sgEnabled, shellEnabled, true);
       continue;
     }
     const renameCopyMatch = /^(?:rename from|rename to|copy from|copy to)\s+(.+)$/.exec(line);
     if (renameCopyMatch) {
-      validatePatchTargetPath(renameCopyMatch[1], sgEnabled, shellEnabled);
+      validatePatchTargetPath(renameCopyMatch[1], sgEnabled, shellEnabled, false);
       continue;
     }
     if (line.startsWith('diff --git ')) {
-      const quoted = /^diff --git "(?:a\/)?(.+?)" "(?:b\/)?(.+?)"$/.exec(line);
+      const quoted = /^diff --git "((?:\\.|[^"\\])+)" "((?:\\.|[^"\\])+)"$/.exec(line);
       if (quoted) {
-        validatePatchTargetPath(`"${quoted[1]}"`, sgEnabled, shellEnabled);
-        validatePatchTargetPath(`"${quoted[2]}"`, sgEnabled, shellEnabled);
+        validatePatchTargetPath(`"${quoted[1]}"`, sgEnabled, shellEnabled, true);
+        validatePatchTargetPath(`"${quoted[2]}"`, sgEnabled, shellEnabled, true);
       } else {
         const unquoted = /^diff --git a\/(.+?) b\/(.+?)$/.exec(line);
         if (unquoted) {
-          validatePatchTargetPath(unquoted[1], sgEnabled, shellEnabled);
-          validatePatchTargetPath(unquoted[2], sgEnabled, shellEnabled);
+          validatePatchTargetPath(unquoted[1], sgEnabled, shellEnabled, false);
+          validatePatchTargetPath(unquoted[2], sgEnabled, shellEnabled, false);
+        } else {
+          // Handle mixed quoted/unquoted or malformed diff --git headers fail-closed.
+          throw new Error(`Malformed diff --git header blocked: "${line.slice(0, 120)}"`);
         }
       }
     }
@@ -175,17 +194,72 @@ async function runGit(cwd, args, signal) {
 }
 
 /**
- * Strips optional surrounding double quotes and unescapes Git C-quoted characters.
+ * Strips optional surrounding double quotes and fully decodes Git C-style quoting
+ * (octal byte escapes `\000`-`\377`, `\a \b \f \n \r \t \v \\ \"`).
+ * Fails closed by throwing on unknown escapes or NUL/control characters.
  *
  * @param {string} raw
  * @returns {string}
  */
 function unquoteGitPath(raw) {
   const trimmed = raw.trim();
+  let decoded = trimmed;
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    const inner = trimmed.slice(1, -1);
+    /** @type {number[]} */
+    const bytes = [];
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i];
+      if (ch === '\\') {
+        const next = inner[i + 1];
+        if (next === undefined) {
+          throw new Error('Malformed Git C-quoted path: trailing backslash.');
+        }
+        if (next >= '0' && next <= '3') {
+          const oct = inner.slice(i + 1, i + 4);
+          if (!/^[0-3][0-7]{2}$/.test(oct)) {
+            throw new Error(`Malformed Git octal escape "\\${oct}".`);
+          }
+          bytes.push(parseInt(oct, 8));
+          i += 3;
+        } else {
+          /** @type {Record<string, number>} */
+          const simpleEscapes = {
+            a: 0x07,
+            b: 0x08,
+            f: 0x0c,
+            n: 0x0a,
+            r: 0x0d,
+            t: 0x09,
+            v: 0x0b,
+            '\\': 0x5c,
+            '"': 0x22,
+          };
+          if (simpleEscapes[next] === undefined) {
+            throw new Error(`Unsupported Git escape sequence "\\${next}".`);
+          }
+          bytes.push(simpleEscapes[next]);
+          i += 1;
+        }
+      } else {
+        const code = inner.charCodeAt(i);
+        if (code < 0x80) {
+          bytes.push(code);
+        } else {
+          const charBuf = Buffer.from(ch, 'utf8');
+          for (const b of charBuf) bytes.push(b);
+        }
+      }
+    }
+    decoded = Buffer.from(bytes).toString('utf8');
   }
-  return trimmed;
+  for (let i = 0; i < decoded.length; i += 1) {
+    const code = decoded.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      throw new Error('Git path contains disallowed control character.');
+    }
+  }
+  return decoded;
 }
 
 /**
@@ -202,15 +276,25 @@ function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
     .filter((block) => {
       if (!block.startsWith('diff --git ')) return true;
       const firstLine = block.split(/\r?\n/, 1)[0] || '';
-      const quoted = /^diff --git "(?:a\/)?(.+?)" "(?:b\/)?(.+?)"$/.exec(firstLine);
+      const quoted = /^diff --git "((?:\\.|[^"\\])+)" "((?:\\.|[^"\\])+)"$/.exec(firstLine);
       if (quoted) {
-        const p1 = unquoteGitPath(`"${quoted[1]}"`);
-        const p2 = unquoteGitPath(`"${quoted[2]}"`);
-        return !checkSecretGuard(p1).blocked && !checkSecretGuard(p2).blocked;
+        try {
+          const p1 = stripGitDiffPrefix(unquoteGitPath(`"${quoted[1]}"`));
+          const p2 = stripGitDiffPrefix(unquoteGitPath(`"${quoted[2]}"`));
+          return !checkSecretGuard(p1).blocked && !checkSecretGuard(p2).blocked;
+        } catch {
+          return false;
+        }
       }
       const unquoted = /^diff --git a\/(.+?) b\/(.+?)$/.exec(firstLine);
       if (unquoted) {
-        return !checkSecretGuard(unquoted[1]).blocked && !checkSecretGuard(unquoted[2]).blocked;
+        try {
+          const p1 = unquoteGitPath(unquoted[1]);
+          const p2 = unquoteGitPath(unquoted[2]);
+          return !checkSecretGuard(p1).blocked && !checkSecretGuard(p2).blocked;
+        } catch {
+          return false;
+        }
       }
       // Fail closed if diff header cannot be parsed cleanly.
       return false;
@@ -230,7 +314,13 @@ function filterDiffBySecretGuard(diffText, secretGuardEnabled) {
                 `${braceMatch[1]}${braceMatch[3]}${braceMatch[4]}`.replace(/\/+/g, '/'),
               ]
             : filePart.split(' => ').map((p) => p.trim());
-          return renameParts.every((p) => !checkSecretGuard(unquoteGitPath(p)).blocked);
+          return renameParts.every((p) => {
+            try {
+              return !checkSecretGuard(unquoteGitPath(p)).blocked;
+            } catch {
+              return false;
+            }
+          });
         })
         .join('\n');
     })
@@ -289,6 +379,8 @@ async function runGitWithStdin(cwd, args, stdinText, signal) {
         'core.quotepath=false',
         '-c',
         'core.attributesfile=/dev/null',
+        '-c',
+        'core.symlinks=false',
         ...args,
       ],
       {
@@ -407,8 +499,12 @@ export function createGitTools() {
                 if (!line || line.startsWith('##')) return true;
                 const parts = line.slice(3).trim().split(' -> ');
                 return parts.every((p) => {
-                  const clean = unquoteGitPath(p);
-                  return !clean.startsWith('../') && !clean.startsWith('..\\') && !checkSecretGuard(clean).blocked;
+                  try {
+                    const clean = unquoteGitPath(p);
+                    return !clean.startsWith('../') && !clean.startsWith('..\\') && !checkSecretGuard(clean).blocked;
+                  } catch {
+                    return false;
+                  }
                 });
               })
               .join('\n')
@@ -609,8 +705,12 @@ export function createGitTools() {
                 if (!line || line.startsWith('##')) return true;
                 const parts = line.slice(3).trim().split(' -> ');
                 return parts.every((p) => {
-                  const clean = unquoteGitPath(p);
-                  return !clean.startsWith('../') && !clean.startsWith('..\\') && !checkSecretGuard(clean).blocked;
+                  try {
+                    const clean = unquoteGitPath(p);
+                    return !clean.startsWith('../') && !clean.startsWith('..\\') && !checkSecretGuard(clean).blocked;
+                  } catch {
+                    return false;
+                  }
                 });
               })
               .join('\n')
@@ -933,10 +1033,12 @@ export function createGitTools() {
         if (!checkOnly && ctx.snapshots) {
           const seen = new Set();
           for (const line of patch.split(/\r?\n/)) {
-            const m = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/.exec(line);
+            const m = /^(?:\+\+\+|---)\s+(.+)$/.exec(line);
             if (!m) continue;
             const rawTarget = (m[1].split('\t', 1)[0] ?? '').trim();
-            const rel = unquoteGitPath(rawTarget);
+            const decoded = unquoteGitPath(rawTarget);
+            if (!decoded || decoded === '/dev/null') continue;
+            const rel = stripGitDiffPrefix(decoded);
             if (!rel || rel === '/dev/null' || seen.has(rel)) continue;
             seen.add(rel);
             touchedPaths.push(rel);

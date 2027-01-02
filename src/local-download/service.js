@@ -474,17 +474,56 @@ export class LocalDownloadService extends McpServiceBase {
       requestApproval: aq
         ? async (/** @type {string} */ toolName, /** @type {Record<string, unknown>} */ args) => {
             const sanitized = this.sanitizeAuditArgs(toolName, args);
-            let scopeKey = `download:${toolName}`;
-            if (typeof args?.url === 'string' && args.url.trim()) {
-              try {
-                scopeKey = `origin:${new URL(args.url).origin}`;
-              } catch {
-                // Keep default scopeKey on non-standard/magnet URLs.
-              }
-            }
+            const urls = Array.isArray(args?.urls) ? args.urls.filter((u) => typeof u === 'string') : [];
+            const isUrlMagnet = (/** @type {string} */ u) => u.trim().toLowerCase().startsWith('magnet:');
             const isMagnet =
               args?.protocol === 'magnet:' ||
-              (typeof args?.url === 'string' && args.url.trim().toLowerCase().startsWith('magnet:'));
+              (typeof args?.url === 'string' && isUrlMagnet(args.url)) ||
+              urls.some(isUrlMagnet);
+            let scopeKey = `download:${toolName}`;
+            let nonGrantableOrigin = false;
+            /** @param {string} rawUrl */
+            const resolveOriginScope = (rawUrl) => {
+              const parsed = new URL(rawUrl);
+              if (parsed.protocol === 'magnet:' || !parsed.host) {
+                return null;
+              }
+              const origin =
+                parsed.origin && parsed.origin !== 'null' ? parsed.origin : `${parsed.protocol}//${parsed.host}`;
+              return `origin:${origin}`;
+            };
+            if (typeof args?.url === 'string' && args.url.trim()) {
+              try {
+                const resolved = resolveOriginScope(args.url);
+                if (resolved) {
+                  scopeKey = resolved;
+                } else {
+                  nonGrantableOrigin = true;
+                }
+              } catch {
+                nonGrantableOrigin = true;
+              }
+            } else if (urls.length > 0) {
+              const originSet = new Set();
+              for (const u of urls) {
+                try {
+                  const resolved = resolveOriginScope(u);
+                  if (!resolved) {
+                    nonGrantableOrigin = true;
+                    break;
+                  }
+                  originSet.add(resolved);
+                } catch {
+                  nonGrantableOrigin = true;
+                  break;
+                }
+              }
+              if (!nonGrantableOrigin && originSet.size === 1) {
+                scopeKey = [...originSet][0];
+              } else {
+                nonGrantableOrigin = true;
+              }
+            }
             const isBatchDelete =
               toolName === 'download_control_batch' && Array.isArray(args?.deleteIds) && args.deleteIds.length > 0;
             const grantable = !(
@@ -492,7 +531,8 @@ export class LocalDownloadService extends McpServiceBase {
               isBatchDelete ||
               toolName === 'download_extract_archive' ||
               toolName === 'download_run_task' ||
-              isMagnet
+              isMagnet ||
+              nonGrantableOrigin
             );
             return aq.requestApproval({
               toolName,

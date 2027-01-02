@@ -90,6 +90,7 @@ describe('BrowserTaskAgent (handoff & truncation)', () => {
           allowedDomains: [],
           approvalEnabled: false,
           approvalTools: [],
+          capabilities: { inspect: true, interact: true, eval: true },
         }),
         getApprovalTimeoutMs: () => 5000,
         getScreenshotOptions: () => ({ enabled: false, format: 'jpeg', maxWidth: 1280, quality: 80 }),

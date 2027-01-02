@@ -29,6 +29,7 @@ describe('BrowserTaskAgent (security & humanize)', () => {
       allowedDomains: [],
       approvalEnabled: false,
       approvalTools: [],
+      capabilities: { inspect: true, interact: true, eval: true },
     };
     const approvalQueue = new ApprovalQueue(() => 5000);
     const settings = mergeUserSettings({ ...DEFAULT_USER_SETTINGS, humanizeMode: 'default' });

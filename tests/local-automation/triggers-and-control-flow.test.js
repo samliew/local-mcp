@@ -125,7 +125,8 @@ test('Phase 9: automation authoring MCP tools validate, create, update, configur
   });
   const tools = createAutomationTools({
     getStore: () => mockStore,
-    getRunner: () => /** @type {any} */ ({}),
+    getRunner: () =>
+      /** @type {any} */ ({ analyzeWorkflow: () => ({ requiredScopes: ['folder:read'], writeSteps: [] }) }),
     getScheduler: () => /** @type {any} */ ({}),
     isEffectiveReadOnly: () => false,
     requireApproval: async () => {},

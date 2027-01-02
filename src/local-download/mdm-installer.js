@@ -14,7 +14,8 @@ import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveEnvDataDir } from '../shared/runtime-info.js';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { extractArchiveSafely } from './archive.js';
 
@@ -441,48 +442,19 @@ async function streamResponseToFileWithSha256(res, destFile, maxBytes) {
   if (res.body && typeof res.body.getReader === 'function') {
     const nodeReadable = Readable.fromWeb(/** @type {import('node:stream/web').ReadableStream} */ (res.body));
     const ws = createWriteStream(destFile, { mode: 0o600 });
-    try {
-      for await (const rawChunk of nodeReadable) {
-        const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+    const limitAndHash = new Transform({
+      transform(chunk, _encoding, callback) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         totalBytes += buf.length;
         if (totalBytes > maxBytes) {
-          throw new Error(`Downloaded archive exceeded ${maxBytes} byte safety limit.`);
-        }
-        hash.update(buf);
-        if (!ws.write(buf)) {
-          await new Promise((resolve, reject) => {
-            const onDrain = () => {
-              ws.off('error', onError);
-              resolve(undefined);
-            };
-            const onError = (/** @type {unknown} */ err) => {
-              ws.off('drain', onDrain);
-              reject(err);
-            };
-            ws.once('drain', onDrain);
-            ws.once('error', onError);
-          });
-        }
-      }
-      await new Promise((resolve, reject) => {
-        ws.once('error', reject);
-        ws.end(() => resolve(undefined));
-      });
-    } catch (err) {
-      await new Promise((resolve) => {
-        if (ws.closed) {
-          resolve(undefined);
+          callback(new Error(`Downloaded archive exceeded ${maxBytes} byte safety limit.`));
           return;
         }
-        ws.once('close', () => resolve(undefined));
-        if (!ws.destroyed) {
-          ws.destroy();
-        } else {
-          setTimeout(() => resolve(undefined), 500);
-        }
-      });
-      throw err;
-    }
+        hash.update(buf);
+        callback(null, buf);
+      },
+    });
+    await pipeline(nodeReadable, limitAndHash, ws);
   } else {
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > maxBytes) {

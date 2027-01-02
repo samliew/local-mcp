@@ -54,7 +54,7 @@ export function renderAgentsDashboardView(state) {
               <td class="mono">${escapeHtml(String(r.run_id || ''))}</td>
               <td>${escapeHtml(String(r.profile || ''))}</td>
               <td>${escapeHtml(String(r.adapter || ''))}</td>
-              <td><span class="pill ${r.status === 'completed' ? 'ok' : r.status === 'failed' || r.status === 'cancelled' ? 'danger' : 'warn'}">${escapeHtml(String(r.status || ''))}</span></td>
+              <td><span class="pill ${r.status === 'completed' ? 'ok' : r.status === 'failed' || r.status === 'cancelled' ? 'err' : 'warn'}">${escapeHtml(String(r.status || ''))}</span></td>
               <td class="mono nowrap"${ts ? ` ${ts.attrs}` : ''}>${escapeHtml(ts ? ts.text : '')}</td>
             </tr>`;
           })

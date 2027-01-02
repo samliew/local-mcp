@@ -712,4 +712,124 @@ describe('LocalSshService tools, approvals, secrets redaction & SFTP binary safe
     assert.equal(/** @type {any} */ (health.details?.telemetry)?.totalRequests, 1);
     assert.equal(status.details?.hostCount, health.details?.hostCount);
   });
+
+  it('Wave 1 SSH regressions: S-01 isSymlink/type, S-02 single-flight coalescing & abort, S-03 tunnel idle pin', async () => {
+    const tmpDir = await createTempDir('lmcp-ssh-w1-');
+    try {
+      const store = new SettingsStore(path.join(tmpDir, 'config.json'));
+      const svc = new LocalSshService({ enabled: true, settingsStore: store });
+      const host = await svc.hostStore.upsertHost({
+        name: 'poolbox',
+        hostname: '10.0.0.66',
+        username: 'deploy',
+        allowAiCommands: true,
+        allowAiFiles: true,
+      });
+      await svc.hostStore.pinHostKey(host.hostname, host.port, 'SHA256:p');
+
+      // S-01: sftpListDir detects symlinks/dirs from both longname and POSIX attrs.mode.
+      const s1Client = new ManagedSshClient({
+        hostStore: svc.hostStore,
+        clientFactory: () =>
+          makeFakeSshClient({
+            sftpDirEntries: [
+              { filename: 'sym', longname: 'lrwxrwxrwx 1 u u 5 Jan 1 sym -> a', attrs: { size: 5, mtime: 1000 } },
+              { filename: 'dir', longname: 'drwxr-xr-x 2 u u 4096 Jan 1 dir', attrs: { size: 4096, mtime: 1000 } },
+              { filename: 'file', longname: '-rw-r--r-- 1 u u 10 Jan 1 file', attrs: { size: 10, mtime: 1000 } },
+              // Mode-only fallback when longname is empty
+              /** @type {any} */ ({
+                filename: 'mode-sym',
+                longname: '',
+                attrs: { size: 0, mtime: 1000, mode: 0o120777 },
+              }),
+              /** @type {any} */ ({
+                filename: 'mode-dir',
+                longname: '',
+                attrs: { size: 0, mtime: 1000, mode: 0o040755 },
+              }),
+            ],
+          }),
+      });
+      const listed = await s1Client.sftpListDir(host, '/');
+      assert.equal(listed.entries[0].isSymlink, true);
+      assert.equal(listed.entries[0].type, 'symlink');
+      assert.equal(listed.entries[1].isDirectory, true);
+      assert.equal(listed.entries[1].type, 'dir');
+      assert.equal(listed.entries[2].isDirectory, false);
+      assert.equal(listed.entries[2].isSymlink, false);
+      assert.equal(listed.entries[2].type, 'file');
+      assert.equal(listed.entries[3].isSymlink, true);
+      assert.equal(listed.entries[3].type, 'symlink');
+      assert.equal(listed.entries[4].isDirectory, true);
+      assert.equal(listed.entries[4].type, 'dir');
+      s1Client.closeAll();
+
+      // S-02: concurrent cold-pool calls coalesce to a single SSH connection.
+      let factoryCalls = 0;
+      /** @type {any[]} */
+      const createdClients = [];
+      const s2Client = new ManagedSshClient({
+        hostStore: svc.hostStore,
+        poolIdleMs: 120,
+        clientFactory: () => {
+          factoryCalls += 1;
+          const c = new EventEmitter();
+          /** @type {any} */ (c).connect = () => {
+            setTimeout(() => c.emit('ready'), 30);
+          };
+          /** @type {any} */ (c).end = () => {
+            /** @type {any} */ (c).ended = true;
+            c.emit('close');
+          };
+          createdClients.push(c);
+          return c;
+        },
+      });
+      const results = await Promise.all([
+        s2Client.withConnection(host, async () => 'r1'),
+        s2Client.withConnection(host, async () => 'r2'),
+        s2Client.withConnection(host, async () => 'r3'),
+        s2Client.withConnection(host, async () => 'r4'),
+      ]);
+      assert.deepEqual(results, ['r1', 'r2', 'r3', 'r4']);
+      assert.equal(factoryCalls, 1, 'concurrent cold-pool calls must share one SSH handshake');
+      assert.equal(s2Client.getPooledConnectionCount(), 1);
+
+      // S-03: active tunnel stream prevents idle eviction until stream closes.
+      const tunnelStream = new EventEmitter();
+      /** @type {any} */ (tunnelStream).destroyed = false;
+      await s2Client.withConnection(host, async (conn) => {
+        s2Client.trackTunnelStream(host.id, conn, tunnelStream);
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(s2Client.getPooledConnectionCount(), 1, 'active tunnel must keep pooled SSH connection alive');
+      tunnelStream.emit('close');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(s2Client.getPooledConnectionCount(), 0, 'connection should evict after tunnel closes and idles out');
+
+      // S-02 signal abort cancels pending handshake cleanly.
+      const ac = new AbortController();
+      let abortedConnEnded = false;
+      const s2AbortClient = new ManagedSshClient({
+        hostStore: svc.hostStore,
+        clientFactory: () => {
+          const c = new EventEmitter();
+          /** @type {any} */ (c).connect = () => {
+            // Never emits ready
+          };
+          /** @type {any} */ (c).end = () => {
+            abortedConnEnded = true;
+          };
+          return c;
+        },
+      });
+      const pendingPromise = s2AbortClient.withConnection(host, async () => 'nope', { signal: ac.signal });
+      setTimeout(() => ac.abort(), 15);
+      await assert.rejects(() => pendingPromise, /aborted/i);
+      assert.equal(abortedConnEnded, true);
+      s2AbortClient.closeAll();
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -37,7 +37,7 @@ export function renderPlaygroundParts(tools) {
           <span id="pg-selected-service" class="pill hidden"></span>
         </div>
         <p id="pg-selected-desc" class="muted">Choose an enabled tool from the left to generate its input form and execute it through the gateway.</p>
-        <form id="pg-form" class="playground-form">
+        <form id="pg-form" class="playground-form" novalidate>
           <div id="pg-fields"></div>
           <details class="playground-raw-toggle">
             <summary>Raw JSON Arguments</summary>
@@ -300,7 +300,14 @@ export function renderPlaygroundParts(tools) {
     for (const el of inputs) {
       const k = el.dataset.key;
       const t = el.dataset.ptype;
-      if (el.type === 'checkbox' || el.value === '') continue;
+      if (el.type === 'checkbox') continue;
+      if (el.value === '') {
+        if (el.required || el.getAttribute('aria-required') === 'true') {
+          el.focus();
+          return '"' + k + '" is required.';
+        }
+        continue;
+      }
       if (t === 'integer' || t === 'number') {
         const num = Number(el.value);
         if (!Number.isFinite(num) || (t === 'integer' && !Number.isInteger(num))) {

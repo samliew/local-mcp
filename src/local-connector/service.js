@@ -798,8 +798,8 @@ export class LocalConnectorService extends McpServiceBase {
       sendJson(res, 503, { ok: false, error: 'Local MCP is paused (Kill Switch active).' }, DEFAULT_SECURITY_HEADERS);
       return;
     }
-    const conn = this._connectionStore.get(connectionId);
-    if (!conn || !conn.enabled) {
+    const rawConn = this._connectionStore.get(connectionId);
+    if (!rawConn || !rawConn.enabled) {
       sendJson(
         res,
         404,
@@ -808,7 +808,8 @@ export class LocalConnectorService extends McpServiceBase {
       );
       return;
     }
-    const limitCheck = this._rateLimiter.consume(conn.id, conn.rateLimitPerMin || 60);
+    const conn = this._connectionStore.resolveEffective(rawConn);
+    const limitCheck = this._rateLimiter.consume(`inbound:${conn.id}`, conn.rateLimitPerMin || 60);
     if (!limitCheck.allowed) {
       const retrySec = Math.max(1, Math.ceil((limitCheck.retryAfterMs || 1000) / 1000));
       sendJson(
@@ -816,6 +817,16 @@ export class LocalConnectorService extends McpServiceBase {
         429,
         { ok: false, error: `Rate limit exceeded for connection "${conn.id}".` },
         { ...DEFAULT_SECURITY_HEADERS, 'Retry-After': String(retrySec) }
+      );
+      return;
+    }
+    const secret = conn.secrets?.webhookSecret ?? '';
+    if (!secret) {
+      sendJson(
+        res,
+        401,
+        { ok: false, error: 'Inbound webhook secret is not configured for this connection.' },
+        DEFAULT_SECURITY_HEADERS
       );
       return;
     }
@@ -837,7 +848,6 @@ export class LocalConnectorService extends McpServiceBase {
       return;
     }
 
-    const secret = conn.secrets?.webhookSecret ?? '';
     const hdrs = /** @type {Record<string, unknown>} */ (req.headers ?? {});
     const sigRaw =
       hdrs['x-hub-signature-256'] ?? hdrs['x-signature-256'] ?? hdrs['x-webhook-signature'] ?? hdrs['x-signature'];

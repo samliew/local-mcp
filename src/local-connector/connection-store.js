@@ -1,6 +1,10 @@
 // @ts-check
 import crypto from 'node:crypto';
-import { validateConnectionAgainstProfile } from './credential-store.js';
+import {
+  hasOAuthIdentityChanged,
+  validateConnectionAgainstProfile,
+  validateConnectorAuth,
+} from './credential-store.js';
 import {
   DEFAULT_CONNECTOR_SETTINGS,
   mergeConnectorSecrets,
@@ -17,20 +21,9 @@ export const MAX_ACTIONS_PER_CONNECTION = 100;
 const VALID_KINDS = new Set(['rest', 'graphql', 'webhook', 'mcp-stdio', 'mcp-http']);
 const UNSAFE_COMMAND_RE = /[;&|`$<>!()\r\n\0]/;
 const VALID_APPROVALS = new Set(['off', 'writes', 'always']);
-const VALID_AUTH_TYPES = new Set(['none', 'apiKey', 'bearer', 'basic', 'oauth2']);
 const VALID_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const VALID_WEBHOOK_TEMPLATES = new Set(['ntfy', 'discord', 'telegram', 'generic']);
 const FORBIDDEN_HEADER_NAMES = new Set(['authorization', 'cookie', 'host']);
-const FORBIDDEN_API_KEY_HEADERS = new Set(['cookie', 'host']);
-const RESERVED_OAUTH_AUTH_PARAMS = new Set([
-  'response_type',
-  'client_id',
-  'redirect_uri',
-  'state',
-  'code_challenge',
-  'code_challenge_method',
-  'scope',
-]);
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const PATH_TEMPLATE_PARAM_RE = /\{([A-Za-z0-9_.-]+)\}/g;
 
@@ -698,120 +691,11 @@ export class ConnectionStore {
     if (!rawAuth || typeof rawAuth !== 'object' || Array.isArray(rawAuth)) {
       throw new Error('auth must be an object.');
     }
-    const authType = String(rawAuth.type || 'none');
-    if (!VALID_AUTH_TYPES.has(authType)) {
-      throw new Error(`Unsupported auth.type "${authType}".`);
-    }
-    /** @type {import('../shared/settings-store.js').ConnectorAuth} */
-    const auth = { type: /** @type {import('../shared/settings-store.js').ConnectorAuth['type']} */ (authType) };
-    if (auth.type === 'apiKey') {
-      const ak = /** @type {Record<string, unknown>} */ (rawAuth.apiKey ?? preset?.apiKey ?? {});
-      const inLoc = ak.in === 'query' ? 'query' : 'header';
-      const akName = typeof ak.name === 'string' && ak.name.trim() ? ak.name.trim() : 'X-API-Key';
-      if (inLoc === 'header') {
-        const lowerAk = akName.toLowerCase();
-        if (!HEADER_NAME_RE.test(akName)) {
-          throw new Error(`Invalid apiKey header name "${akName}".`);
-        }
-        if (FORBIDDEN_API_KEY_HEADERS.has(lowerAk) || lowerAk.startsWith('proxy-')) {
-          throw new Error(`Forbidden apiKey header name "${akName}".`);
-        }
-      }
-      const prefix = typeof ak.prefix === 'string' ? ak.prefix : undefined;
-      auth.apiKey = { in: inLoc, name: akName, ...(prefix ? { prefix } : {}) };
-    } else if (auth.type === 'oauth2') {
-      const oa = /** @type {Record<string, unknown>} */ (rawAuth.oauth2 ?? {});
-      const poa = preset?.oauth2;
-      const grant =
-        oa.grant === 'client_credentials'
-          ? 'client_credentials'
-          : oa.grant === 'jwt_bearer'
-            ? 'jwt_bearer'
-            : oa.grant === 'authorization_code'
-              ? 'authorization_code'
-              : (poa?.grant ?? 'authorization_code');
-      const authorizeUrl =
-        grant === 'jwt_bearer'
-          ? undefined
-          : typeof oa.authorizeUrl === 'string' && oa.authorizeUrl.trim()
-            ? validateBaseUrl(oa.authorizeUrl)
-            : poa?.authorizeUrl;
-      const tokenUrl = validateBaseUrl(
-        typeof oa.tokenUrl === 'string' && oa.tokenUrl.trim() ? oa.tokenUrl : (poa?.tokenUrl ?? ''),
-        false
-      );
-      const scopes = Array.isArray(oa.scopes)
-        ? oa.scopes.map((s) => String(s).trim()).filter(Boolean)
-        : [...(poa?.scopes ?? [])];
-      const clientId = grant === 'jwt_bearer' ? '' : typeof oa.clientId === 'string' ? oa.clientId.trim() : '';
-      const usePkce =
-        grant === 'jwt_bearer'
-          ? false
-          : typeof oa.usePkce === 'boolean'
-            ? oa.usePkce
-            : (poa?.usePkce ?? grant === 'authorization_code');
-      const serviceAccountEmail =
-        typeof oa.serviceAccountEmail === 'string' && oa.serviceAccountEmail.trim()
-          ? oa.serviceAccountEmail.trim().slice(0, 320)
-          : existing?.auth?.oauth2?.serviceAccountEmail;
-      if (serviceAccountEmail && (!serviceAccountEmail.includes('@') || /[\r\n\0\s]/.test(serviceAccountEmail))) {
-        throw new Error('oauth2.serviceAccountEmail must be a valid email address.');
-      }
-      const subject =
-        oa.subject !== undefined
-          ? typeof oa.subject === 'string' && oa.subject.trim()
-            ? oa.subject.trim().slice(0, 320)
-            : undefined
-          : existing?.auth?.oauth2?.subject;
-      if (subject && (!subject.includes('@') || /[\r\n\0\s]/.test(subject))) {
-        throw new Error('oauth2.subject must be a valid email address.');
-      }
-      const privateKeyId =
-        typeof oa.privateKeyId === 'string' && oa.privateKeyId.trim()
-          ? oa.privateKeyId.trim().slice(0, 128)
-          : existing?.auth?.oauth2?.privateKeyId;
-      const tokenAuthMethod =
-        oa.tokenAuthMethod === 'client_secret_basic'
-          ? 'client_secret_basic'
-          : oa.tokenAuthMethod === 'client_secret_post'
-            ? 'client_secret_post'
-            : (poa?.tokenAuthMethod ?? 'client_secret_post');
-      const rawExtraAuthParams =
-        oa.extraAuthParams && typeof oa.extraAuthParams === 'object' && !Array.isArray(oa.extraAuthParams)
-          ? /** @type {Record<string, unknown>} */ (oa.extraAuthParams)
-          : poa?.extraAuthParams;
-      /** @type {Record<string, string> | undefined} */
-      let extraAuthParams;
-      if (rawExtraAuthParams) {
-        extraAuthParams = {};
-        for (const [k, v] of Object.entries(rawExtraAuthParams)) {
-          const key = k.trim();
-          if (!key || /[\r\n\0]/.test(key)) {
-            throw new Error(`Invalid OAuth extraAuthParams key "${k}".`);
-          }
-          if (RESERVED_OAUTH_AUTH_PARAMS.has(key.toLowerCase())) {
-            throw new Error(`OAuth extraAuthParams cannot override reserved parameter "${key}".`);
-          }
-          if (typeof v !== 'string' || /[\r\n\0]/.test(v)) {
-            throw new Error(`OAuth extraAuthParams value for "${key}" must be a string without control characters.`);
-          }
-          extraAuthParams[key] = v;
-        }
-      }
-      auth.oauth2 = {
-        grant,
-        ...(authorizeUrl ? { authorizeUrl } : {}),
-        tokenUrl,
-        scopes,
-        clientId,
-        usePkce,
-        tokenAuthMethod,
-        ...(extraAuthParams ? { extraAuthParams: { ...extraAuthParams } } : {}),
-        ...(serviceAccountEmail ? { serviceAccountEmail } : {}),
-        ...(subject ? { subject } : {}),
-        ...(privateKeyId ? { privateKeyId } : {}),
-      };
-    }
+    const auth = validateConnectorAuth(rawAuth, {
+      preset,
+      existingAuth: existing?.auth,
+      validateUrl: validateBaseUrl,
+    });
 
     const rawTemplate =
       rawInput.webhookTemplateType !== undefined
@@ -859,18 +743,8 @@ export class ConnectionStore {
       if (normalizedOrigins.length > 0) allowedOrigins = normalizedOrigins;
     }
 
-    // Invalidate cached accessToken/expiresAt when OAuth identity/scopes/grant/tokenUrl change
-    const prevOa = existing?.auth?.oauth2;
-    const nextOa = auth.oauth2;
-    const oauthConfigChanged = Boolean(
-      prevOa &&
-      nextOa &&
-      (prevOa.grant !== nextOa.grant ||
-        prevOa.tokenUrl !== nextOa.tokenUrl ||
-        prevOa.serviceAccountEmail !== nextOa.serviceAccountEmail ||
-        prevOa.subject !== nextOa.subject ||
-        prevOa.scopes.join(' ') !== nextOa.scopes.join(' '))
-    );
+    // Invalidate cached accessToken/refreshToken/expiresAt when OAuth identity/scopes/grant/tokenUrl change
+    const oauthConfigChanged = hasOAuthIdentityChanged(existing?.auth, auth);
 
     const rateLimitPerMin =
       typeof rawInput.rateLimitPerMin === 'number' && Number.isFinite(rawInput.rateLimitPerMin)
@@ -1018,6 +892,7 @@ export class ConnectionStore {
                 ? rawInput.secrets
                 : {}),
               accessToken: '',
+              refreshToken: '',
               expiresAt: 0,
             }
           : opts.allowSecrets

@@ -1212,6 +1212,7 @@ export function createDownloadTools(deps) {
             count: validItems.length,
             dir: dirRes.dir,
             urls: validItems.map((i) => i.validatedUrl),
+            ...(hasMagnet ? { protocol: 'magnet:' } : {}),
           });
           if (!approval?.approved) {
             throw new Error(`Approval denied for download_add_batch${approval?.reason ? `: ${approval.reason}` : '.'}`);
@@ -1227,11 +1228,35 @@ export function createDownloadTools(deps) {
               'download_add_batch blocked: torrent/magnet downloads were disabled while awaiting approval.'
             );
           }
-          const postDisk = await statfs(dirRes.dir);
-          const postFreeBytes = Number(postDisk.bavail) * Number(postDisk.bsize);
-          const postDiskCheck = checkMinFreeDisk(postFreeBytes, liveSettings);
-          if (!postDiskCheck.ok) {
-            throw new Error(postDiskCheck.reason);
+          /** @type {number | null} */
+          let postFreeBytes = null;
+          try {
+            const postList = await ipc.list();
+            if (typeof postList?.free === 'number' && Number.isFinite(postList.free)) {
+              postFreeBytes = postList.free;
+            }
+          } catch {
+            // Fall back to statfs below if IPC list fails.
+          }
+          if (postFreeBytes === null) {
+            let probeDir = dirRes.dir;
+            for (let i = 0; i < 64; i++) {
+              try {
+                const postDisk = await statfs(probeDir);
+                postFreeBytes = Number(postDisk.bavail) * Number(postDisk.bsize);
+                break;
+              } catch {
+                const parent = path.dirname(probeDir);
+                if (!parent || parent === probeDir) break;
+                probeDir = parent;
+              }
+            }
+          }
+          if (postFreeBytes !== null) {
+            const postDiskCheck = checkMinFreeDisk(postFreeBytes, liveSettings);
+            if (!postDiskCheck.ok) {
+              throw new Error(postDiskCheck.reason);
+            }
           }
         }
 

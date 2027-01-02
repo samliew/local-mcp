@@ -2045,7 +2045,17 @@ describe('Wave 6A shared dashboard UI builders and parity fixes', () => {
     assert.match(termHtml, /data-ro-off-label="PROTECTED"/);
 
     const sharedSrc = fs.readFileSync('src/shared/shared-dashboard-view.js', 'utf8');
-    assert.match(sharedSrc, /role="region" aria-label="Remote connections"><table aria-label="Remote connections">/);
+    assert.match(sharedSrc, /label:\s*'Webhook targets'/);
+    assert.match(sharedSrc, /<table aria-label="Webhook targets">/);
+    assert.doesNotMatch(sharedSrc, /aria-label="Remote connections"/);
+    const uiSrc = fs.readFileSync('src/shared/dashboard-ui.js', 'utf8');
+    assert.match(uiSrc, /<div class="card overview-card" data-advanced-only="true">\s*<h2>Extra Tools<\/h2>/);
+    const browserClientSrc = fs.readFileSync('src/shared/client/browser-dashboard-client.js', 'utf8');
+    assert.match(
+      browserClientSrc,
+      /<div class="mt-12" data-advanced-only="true">\s*<div class="subpanel-title">Per-Tool Access<\/div>/
+    );
+    assert.match(browserClientSrc, /table\.setAttribute\('aria-label', 'Extra tools'\)/);
 
     const ccTemplate = fs.readFileSync('src/shared/mcp-app/template.html', 'utf8');
     assert.match(ccTemplate, /<main>[\s\S]*id="panel-services"[\s\S]*<\/main>/);

@@ -281,4 +281,157 @@ describe('Phase 4.1: Local Agents service', () => {
 
     await svc.stop();
   });
+
+  it('Wave 1 regressions: A-01 mount.readOnly & TOCTOU re-check, A-02 stdin piping, UI-H2 .pill.err', async (t) => {
+    const root = await createTempDir('lmcp-agents-w1-', t);
+    const dataDir = path.join(root, 'data');
+    const roMountDir = path.join(root, 'ro-repo');
+    const rwMountDir = path.join(root, 'rw-repo');
+    fs.mkdirSync(roMountDir, { recursive: true });
+    fs.mkdirSync(rwMountDir, { recursive: true });
+    writeProfile(
+      path.join(dataDir, 'agent-profiles'),
+      'rw.md',
+      '---\nname: rw\nadapter: claude-code\nread_only: false\n---\nWrite allowed.'
+    );
+    writeProfile(
+      path.join(dataDir, 'agent-profiles'),
+      'ro.md',
+      '---\nname: ro\nadapter: claude-code\nread_only: true\n---\nRead only.'
+    );
+
+    const mounts = new MountManager();
+    mounts.addMount(roMountDir, { name: 'ro-repo', readOnly: true });
+    mounts.addMount(rwMountDir, { name: 'rw-repo', readOnly: false });
+
+    /** @type {'none' | 'flip-ro' | 'remove-mount' | 'mutate-profile'} */
+    let toctouAction = 'none';
+    const stdinAdapter = {
+      id: 'claude-code',
+      label: 'Stdin Echo',
+      extraEnvAllowlist: Object.freeze([]),
+      detect: async () => ({ available: true, bin: process.execPath }),
+      buildCommand: (/** @type {{ prompt: string, cwd: string }} */ { prompt, cwd }) => ({
+        bin: process.execPath,
+        args: [
+          '-e',
+          'let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>console.log("LEN:"+d.length));',
+        ],
+        cwd,
+        stdin: prompt,
+      }),
+      parseOutput: (/** @type {string} */ stdout, /** @type {string} */ stderr, /** @type {number} */ exitCode) => ({
+        ok: exitCode === 0,
+        output: stdout || stderr,
+        summary: (stdout || stderr).trim(),
+      }),
+    };
+
+    const svc = new LocalAgentsService({
+      enabled: true,
+      dataDir,
+      mountManager: mounts,
+      adapters: [stdinAdapter],
+      approvalQueue: /** @type {any} */ ({
+        requestApproval: async () => {
+          if (toctouAction === 'flip-ro') {
+            mounts.removeMount('rw-repo');
+            mounts.addMount(rwMountDir, { name: 'rw-repo', readOnly: true });
+          } else if (toctouAction === 'remove-mount') {
+            mounts.removeMount('rw-repo');
+          } else if (toctouAction === 'mutate-profile') {
+            writeProfile(
+              path.join(dataDir, 'agent-profiles'),
+              'rw.md',
+              '---\nname: rw\nadapter: claude-code\nread_only: false\n---\nMutated instructions.'
+            );
+          }
+          return { approved: true, reason: '' };
+        },
+      }),
+    });
+
+    // A-01: write-capable profile rejected on read-only mount.
+    await assert.rejects(
+      () =>
+        svc.callTool('agent_run', { profile: 'rw', prompt: 'edit', mount: 'ro-repo' }, { scopes: ['agents:write'] }),
+      /read-only/i
+    );
+
+    // A-01: read-only profile allowed on read-only mount with read_only: true.
+    const bigPrompt = 'P'.repeat(28_000);
+    const roRun = /** @type {any} */ (
+      await svc.callTool(
+        'agent_run',
+        { profile: 'ro', prompt: bigPrompt, mount: 'ro-repo' },
+        { scopes: ['agents:write'] }
+      )
+    );
+    assert.equal(roRun.read_only, true);
+    // A-02: large prompt piped cleanly over stdin.
+    const roWait = /** @type {any} */ (
+      await svc.callTool('agent_wait', { run_id: roRun.run_id, timeout_sec: 15 }, { scopes: ['agents:read'] })
+    );
+    assert.equal(roWait.status, 'completed');
+    assert.equal(roWait.summary, `LEN:${bigPrompt.length}`);
+
+    // A-01 TOCTOU: flipping mount to readOnly during approval rejects write-capable profile.
+    toctouAction = 'flip-ro';
+    await assert.rejects(
+      () =>
+        svc.callTool('agent_run', { profile: 'rw', prompt: 'edit', mount: 'rw-repo' }, { scopes: ['agents:write'] }),
+      /read-only/i
+    );
+
+    // A-01 TOCTOU: removing mount during approval rejects.
+    mounts.removeMount('rw-repo');
+    mounts.addMount(rwMountDir, { name: 'rw-repo', readOnly: false });
+    toctouAction = 'remove-mount';
+    await assert.rejects(
+      () =>
+        svc.callTool('agent_run', { profile: 'rw', prompt: 'edit', mount: 'rw-repo' }, { scopes: ['agents:write'] }),
+      /no longer available/i
+    );
+
+    // A-01 TOCTOU: mutating profile during approval rejects.
+    mounts.addMount(rwMountDir, { name: 'rw-repo', readOnly: false });
+    toctouAction = 'mutate-profile';
+    await assert.rejects(
+      () =>
+        svc.callTool('agent_run', { profile: 'rw', prompt: 'edit', mount: 'rw-repo' }, { scopes: ['agents:write'] }),
+      /changed while awaiting approval/i
+    );
+
+    // UI-H2: failed and cancelled runs render .pill.err (not nonexistent .pill.danger).
+    const html = renderAgentsDashboardView({
+      enabled: true,
+      readOnly: false,
+      allowMountProfiles: false,
+      services: [{ id: 'agents', name: 'Local Agents', enabled: true, running: true, dashboardPath: '/agents' }],
+      paused: false,
+      globalReadOnly: false,
+      version: '4.0.0',
+      runs: [
+        { run_id: 'r1', profile: 'ro', adapter: 'claude-code', status: 'failed', started_at: new Date().toISOString() },
+        {
+          run_id: 'r2',
+          profile: 'ro',
+          adapter: 'claude-code',
+          status: 'cancelled',
+          started_at: new Date().toISOString(),
+        },
+        {
+          run_id: 'r3',
+          profile: 'ro',
+          adapter: 'claude-code',
+          status: 'completed',
+          started_at: new Date().toISOString(),
+        },
+      ],
+    });
+    assert.equal((html.match(/class="pill err"/g) || []).length, 2);
+    assert.doesNotMatch(html, /class="pill danger"/);
+
+    await svc.stop();
+  });
 });

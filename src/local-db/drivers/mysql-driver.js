@@ -1,5 +1,6 @@
 // @ts-check
 import { createHash } from 'node:crypto';
+import { classifySql, FORBIDDEN_READ_FUNCTIONS, lexSql } from '../../shared/sql-guard.js';
 /**
  * Lazy-loaded MySQL driver (`mysql2/promise`) with capped pool (`connectionLimit: 4`),
  * query timeouts, TLS support, and `SET TRANSACTION READ ONLY` + `ROLLBACK`
@@ -105,37 +106,142 @@ function buildMysqlConfig(conn) {
   };
 }
 
-/** @type {Map<string, Promise<any>>} */
+/** @type {Map<string, { key: string, gen: number, promise: Promise<any> }>} */
 const mysqlPoolInflight = new Map();
+/** @type {Map<string, number>} */
+const mysqlPoolGeneration = new Map();
+
+const MYSQL_DRY_RUN_BLOCKED_KEYWORDS = new Set([
+  'DROP',
+  'TRUNCATE',
+  'ALTER',
+  'CREATE',
+  'RENAME',
+  'GRANT',
+  'REVOKE',
+  'LOCK',
+  'UNLOCK',
+  'SET',
+  'USE',
+  'BEGIN',
+  'START',
+  'COMMIT',
+  'ROLLBACK',
+  'SAVEPOINT',
+  'RELEASE',
+  'LOAD',
+  'CALL',
+  'DO',
+  'HANDLER',
+  'ANALYZE',
+  'OPTIMIZE',
+  'REPAIR',
+  'FLUSH',
+  'RESET',
+  'CACHE',
+  'PREPARE',
+  'EXECUTE',
+  'DEALLOCATE',
+]);
+
+/**
+ * Increments and returns the monotonic pool generation counter for a MySQL connection ID.
+ *
+ * @param {string} id
+ * @returns {number}
+ */
+function nextMysqlGeneration(id) {
+  const next = (mysqlPoolGeneration.get(id) ?? 0) + 1;
+  mysqlPoolGeneration.set(id, next);
+  return next;
+}
+
+/**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isMysqlTimeoutError(err) {
+  const code = /** @type {any} */ (err)?.code;
+  return code === 'PROTOCOL_SEQUENCE_TIMEOUT' || code === 'ETIMEDOUT';
+}
+
+/**
+ * Runs a MySQL transaction control statement with a bounded timeout.
+ * Destroys the connection and calls `onDirty()` if the timer expires so the connection is never returned to the pool.
+ *
+ * @template T
+ * @param {any} connection
+ * @param {() => Promise<T>} fn
+ * @param {number} timeoutMs
+ * @param {() => void} onDirty
+ * @returns {Promise<T>}
+ */
+async function runMysqlControl(connection, fn, timeoutMs, onDirty) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const op = Promise.resolve().then(fn);
+  op.catch(() => {});
+  try {
+    return await Promise.race([
+      op,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          onDirty();
+          try {
+            if (typeof connection.destroy === 'function') connection.destroy();
+          } catch {
+            // ignore destroy error
+          }
+          const err = /** @type {any} */ (new Error(`MySQL transaction control timed out after ${timeoutMs}ms.`));
+          err.code = 'PROTOCOL_SEQUENCE_TIMEOUT';
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /**
  * Returns a cached MySQL pool keyed by connection config, closing stale pools on config change.
- * Deduplicates concurrent cold pool creation per connection ID.
+ * Deduplicates concurrent cold pool creation per connection ID and invalidates superseded/closed opens.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
 async function getOrCreateMysqlPool(conn) {
   const cfg = buildMysqlConfig(conn);
   const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
-  const inflightKey = `${conn.id}:${key}`;
   const existingReady = mysqlPools.get(conn.id);
   if (existingReady && existingReady.key === key) {
     return existingReady.pool;
   }
-  const inflight = mysqlPoolInflight.get(inflightKey);
-  if (inflight) {
-    return inflight;
+  const inflight = mysqlPoolInflight.get(conn.id);
+  if (inflight && inflight.key === key) {
+    return inflight.promise;
   }
+  const gen = nextMysqlGeneration(conn.id);
   const promise = (async () => {
     const mysql = await loadMysql();
+    if (mysqlPoolGeneration.get(conn.id) !== gen) {
+      throw new Error('MySQL connection pool was superseded or closed during creation.');
+    }
     const existing = mysqlPools.get(conn.id);
     if (existing && existing.key === key) {
       return existing.pool;
     }
     if (existing) {
+      mysqlPools.delete(conn.id);
       await existing.pool.end().catch(() => {});
     }
+    if (mysqlPoolGeneration.get(conn.id) !== gen) {
+      throw new Error('MySQL connection pool was superseded or closed during creation.');
+    }
     const pool = mysql.createPool(cfg);
+    if (mysqlPoolGeneration.get(conn.id) !== gen) {
+      await pool.end?.().catch(() => {});
+      throw new Error('MySQL connection pool was superseded or closed during creation.');
+    }
     if (typeof pool.on === 'function') {
       pool.on('error', () => {
         if (mysqlPools.get(conn.id)?.pool === pool) {
@@ -147,35 +253,39 @@ async function getOrCreateMysqlPool(conn) {
     mysqlPools.set(conn.id, { key, pool });
     return pool;
   })();
-  mysqlPoolInflight.set(inflightKey, promise);
+  mysqlPoolInflight.set(conn.id, { key, gen, promise });
   try {
     return await promise;
   } finally {
-    if (mysqlPoolInflight.get(inflightKey) === promise) {
-      mysqlPoolInflight.delete(inflightKey);
+    if (mysqlPoolInflight.get(conn.id)?.promise === promise) {
+      mysqlPoolInflight.delete(conn.id);
     }
   }
 }
 
 /**
- * Closes a single cached MySQL pool by connection ID.
+ * Closes a single cached MySQL pool by connection ID, invalidating any in-flight open.
  *
  * @param {string} id
  */
 export async function closeMysqlPool(id) {
+  nextMysqlGeneration(id);
+  const inflight = mysqlPoolInflight.get(id);
+  if (inflight) mysqlPoolInflight.delete(id);
   const existing = mysqlPools.get(id);
-  if (!existing) return;
-  mysqlPools.delete(id);
-  await existing.pool.end().catch(() => {});
+  if (existing) mysqlPools.delete(id);
+  await Promise.all([
+    existing ? existing.pool.end().catch(() => {}) : Promise.resolve(),
+    inflight ? inflight.promise.catch(() => {}) : Promise.resolve(),
+  ]);
 }
 
 /**
- * Closes all cached MySQL pools.
+ * Closes all cached and in-flight MySQL pools.
  */
 export async function closeMysqlPools() {
-  const entries = [...mysqlPools.values()];
-  mysqlPools.clear();
-  await Promise.all(entries.map((e) => e.pool.end().catch(() => {})));
+  const ids = new Set([...mysqlPools.keys(), ...mysqlPoolInflight.keys()]);
+  await Promise.all([...ids].map((id) => closeMysqlPool(id)));
 }
 
 /**
@@ -189,16 +299,29 @@ async function withReadOnlyMysqlClient(conn, fn) {
   const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
   let dirty = false;
+  const markDirty = () => {
+    dirty = true;
+  };
   try {
-    await connection.query('SET TRANSACTION READ ONLY');
-    await connection.beginTransaction();
+    await runMysqlControl(
+      connection,
+      () => connection.query({ sql: 'SET TRANSACTION READ ONLY', timeout: timeoutMs }),
+      timeoutMs,
+      markDirty
+    );
+    await runMysqlControl(connection, () => connection.beginTransaction(), timeoutMs, markDirty);
     try {
       return await fn(connection, timeoutMs);
+    } catch (err) {
+      if (isMysqlTimeoutError(err)) dirty = true;
+      throw err;
     } finally {
-      try {
-        await connection.rollback();
-      } catch {
-        dirty = true;
+      if (!dirty) {
+        try {
+          await runMysqlControl(connection, () => connection.rollback(), timeoutMs, markDirty);
+        } catch {
+          dirty = true;
+        }
       }
     }
   } finally {
@@ -346,24 +469,30 @@ export async function executeMysqlWrite(conn, sql, params) {
   const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
   let dirty = false;
+  const markDirty = () => {
+    dirty = true;
+  };
   try {
-    await connection.beginTransaction();
+    await runMysqlControl(connection, () => connection.beginTransaction(), timeoutMs, markDirty);
     try {
       const [res] = await connection.query({
         sql,
         values: Array.isArray(params) ? params : [],
         timeout: timeoutMs,
       });
-      await connection.commit();
+      await runMysqlControl(connection, () => connection.commit(), timeoutMs, markDirty);
       return {
         changes: Number(res?.affectedRows ?? 0),
         lastInsertRowid: res?.insertId !== undefined && res?.insertId !== 0 ? Number(res.insertId) : null,
       };
     } catch (err) {
-      try {
-        await connection.rollback();
-      } catch {
-        dirty = true;
+      if (isMysqlTimeoutError(err)) dirty = true;
+      if (!dirty) {
+        try {
+          await runMysqlControl(connection, () => connection.rollback(), timeoutMs, markDirty);
+        } catch {
+          dirty = true;
+        }
       }
       throw err;
     }
@@ -387,14 +516,37 @@ export async function executeMysqlWrite(conn, sql, params) {
  */
 export async function executeMysqlTransaction(conn, statements, opts = {}) {
   const dryRun = Boolean(opts.dryRun);
+  if (dryRun) {
+    for (const st of statements) {
+      const cls = classifySql(String(st?.sql ?? ''), { dialect: 'mysql' });
+      const kw = String(cls.firstKeyword || '').toUpperCase();
+      if (cls.multiStatement) {
+        throw new Error('Multi-statement SQL batches are not permitted inside MySQL transactions.');
+      }
+      if (cls.kind === 'ddl' || cls.grantable === false || MYSQL_DRY_RUN_BLOCKED_KEYWORDS.has(kw)) {
+        throw new Error(
+          `Statement "${kw || 'UNKNOWN'}" triggers implicit commit or cannot be safely rolled back in MySQL dryRun mode.`
+        );
+      }
+      const { tokens } = lexSql(String(st?.sql ?? ''), { dialect: 'mysql' });
+      for (const tok of tokens) {
+        if (FORBIDDEN_READ_FUNCTIONS.has(tok) || tok === 'GET_LOCK' || tok === 'RELEASE_LOCK') {
+          throw new Error(`Function "${tok}" has side effects and cannot run in MySQL dryRun mode.`);
+        }
+      }
+    }
+  }
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.round(conn.timeoutMs || 10_000)));
   const pool = await getOrCreateMysqlPool(conn);
   const connection = await pool.getConnection();
   let dirty = false;
+  const markDirty = () => {
+    dirty = true;
+  };
   /** @type {Array<{ index: number, changes?: number, rows?: number }>} */
   const results = [];
   try {
-    await connection.beginTransaction();
+    await runMysqlControl(connection, () => connection.beginTransaction(), timeoutMs, markDirty);
     try {
       for (let i = 0; i < statements.length; i++) {
         const st = statements[i];
@@ -411,16 +563,19 @@ export async function executeMysqlTransaction(conn, statements, opts = {}) {
         }
       }
       if (dryRun) {
-        await connection.rollback();
+        await runMysqlControl(connection, () => connection.rollback(), timeoutMs, markDirty);
       } else {
-        await connection.commit();
+        await runMysqlControl(connection, () => connection.commit(), timeoutMs, markDirty);
       }
       return { committed: !dryRun, dryRun, statementCount: statements.length, results };
     } catch (err) {
-      try {
-        await connection.rollback();
-      } catch {
-        dirty = true;
+      if (isMysqlTimeoutError(err)) dirty = true;
+      if (!dirty) {
+        try {
+          await runMysqlControl(connection, () => connection.rollback(), timeoutMs, markDirty);
+        } catch {
+          dirty = true;
+        }
       }
       throw err;
     }

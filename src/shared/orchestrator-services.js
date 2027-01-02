@@ -371,9 +371,15 @@ export async function loadServiceInternal(orch, serviceId) {
         getDownloadSettings: () => orch.settingsStore.getReadOnly().services.download,
         schedule: s.services.download.schedule ?? undefined,
         onScheduleChange: (schedule) => {
-          orch.settingsStore.update({
-            services: { download: { ...orch.settingsStore.getReadOnly().services.download, schedule } },
-          });
+          void orch.settingsStore
+            .update({
+              services: { download: { schedule } },
+            })
+            .catch((err) => {
+              orch._log(
+                `[download] Failed to persist schedule change: ${err instanceof Error ? err.message : String(err)}`
+              );
+            });
         },
         getTaskAgentSettings: () => resolveTaskAgentSettings(orch.settingsStore.getReadOnly(), 'download'),
         isGlobalReadOnly: () => orch.settingsStore.getReadOnly().readOnlyMode,
@@ -402,6 +408,7 @@ export async function loadServiceInternal(orch, serviceId) {
           /** @type {number[]} */
           const ports = [
             orch.gateway?.port || orch.config.proxyPort,
+            orch.proxy?.getPort?.(),
             orch.dashboard?.getPort() || orch.config.dashboardPort,
             orch.config.playwrightPort,
             orch.meshcentral?.getSnapshot?.()?.port ||

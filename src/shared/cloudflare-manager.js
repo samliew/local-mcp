@@ -60,6 +60,18 @@ export class CloudflareManager {
     this._stopPromise = null;
     /** @type {Promise<string> | null} */
     this._downloadPromise = null;
+    this._startGen = 0;
+    /** @type {((code: number | null) => void) | null} */
+    this._onExit = null;
+  }
+
+  /**
+   * Registers a callback invoked when the active `cloudflared` child exits.
+   *
+   * @param {((code: number | null) => void) | null} fn
+   */
+  setOnExit(fn) {
+    this._onExit = typeof fn === 'function' ? fn : null;
   }
 
   /**
@@ -249,7 +261,11 @@ export class CloudflareManager {
    * @returns {Promise<CloudflareTunnelStatus>}
    */
   async startQuickTunnel() {
-    await this.stop();
+    const gen = ++this._startGen;
+    await this.stop({ _preserveGen: true });
+    if (gen !== this._startGen) {
+      throw new Error('Cloudflare Quick Tunnel start was cancelled.');
+    }
     this._mode = 'quick';
     this._publicUrl = null;
     this._lastError = null;
@@ -258,8 +274,14 @@ export class CloudflareManager {
     try {
       bin = await this.ensureBinary();
     } catch (err) {
-      this._lastError = err instanceof Error ? err.message : String(err);
+      if (gen === this._startGen) {
+        this._mode = null;
+        this._lastError = err instanceof Error ? err.message : String(err);
+      }
       throw err;
+    }
+    if (gen !== this._startGen) {
+      throw new Error('Cloudflare Quick Tunnel start was cancelled.');
     }
     const args = ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${this.proxyPort}`];
 
@@ -326,6 +348,7 @@ export class CloudflareManager {
         if (this._child === child) {
           this._child = null;
           this._publicUrl = null;
+          this._onExit?.(code);
         }
         if (!settled) {
           settled = true;
@@ -349,8 +372,8 @@ export class CloudflareManager {
     if (!tunnelToken || !tunnelToken.trim()) {
       throw new Error('Cloudflare Named Tunnel requires a non-empty tunnel token.');
     }
-    await this.stop();
-    this._mode = 'named';
+    /** @type {string | null} */
+    let validatedPublicUrl = null;
     if (publicHostname) {
       const cleanedHost = publicHostname
         .replace(/^https?:\/\//i, '')
@@ -359,18 +382,30 @@ export class CloudflareManager {
       if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(cleanedHost)) {
         throw new Error(`Invalid Cloudflare public hostname: "${publicHostname}"`);
       }
-      this._publicUrl = `https://${cleanedHost}`;
-    } else {
-      this._publicUrl = null;
+      validatedPublicUrl = `https://${cleanedHost}`;
     }
+    const gen = ++this._startGen;
+    await this.stop({ _preserveGen: true });
+    if (gen !== this._startGen) {
+      throw new Error('Cloudflare Named Tunnel start was cancelled.');
+    }
+    this._mode = 'named';
+    this._publicUrl = validatedPublicUrl;
     this._lastError = null;
 
     let bin;
     try {
       bin = await this.ensureBinary();
     } catch (err) {
-      this._lastError = err instanceof Error ? err.message : String(err);
+      if (gen === this._startGen) {
+        this._mode = null;
+        this._publicUrl = null;
+        this._lastError = err instanceof Error ? err.message : String(err);
+      }
       throw err;
+    }
+    if (gen !== this._startGen) {
+      throw new Error('Cloudflare Named Tunnel start was cancelled.');
     }
     const args = ['tunnel', '--no-autoupdate', 'run'];
 
@@ -430,6 +465,7 @@ export class CloudflareManager {
         if (this._child === child) {
           this._child = null;
           this._publicUrl = null;
+          this._onExit?.(code);
         }
         if (!settled) {
           settled = true;
@@ -458,10 +494,15 @@ export class CloudflareManager {
   /**
    * Stops any running `cloudflared` child process cleanly, serialized via `_stopPromise`.
    *
-   * @param {number} [graceMs]
+   * @param {number | { graceMs?: number, _preserveGen?: boolean }} [graceMsOrOpts]
    * @returns {Promise<void>}
    */
-  async stop(graceMs = 3_000) {
+  async stop(graceMsOrOpts = 3_000) {
+    const graceMs = typeof graceMsOrOpts === 'number' ? graceMsOrOpts : (graceMsOrOpts?.graceMs ?? 3_000);
+    const preserveGen = typeof graceMsOrOpts === 'object' && Boolean(graceMsOrOpts?._preserveGen);
+    if (!preserveGen) {
+      this._startGen += 1;
+    }
     if (this._stopPromise) {
       return this._stopPromise;
     }

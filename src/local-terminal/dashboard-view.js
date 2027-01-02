@@ -129,7 +129,7 @@ export function renderTerminalDashboardView(state) {
               : state.sessions
                   .map(
                     (s) =>
-                      `<tr><td class="mono col-id">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok" data-tooltip="Terminal process is currently running.">ALIVE</span>' : `<span class="pill" data-tooltip="Terminal process exited with code ${s.exitCode ?? 0}.">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right"><button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button></td></tr>`
+                      `<tr><td class="mono col-id">${escapeHtml(s.id)}</td><td class="mono">${escapeHtml(s.shell)}</td><td class="mono">${escapeHtml(s.cwd)}</td><td class="mono">${escapeHtml(s.backend)} (${s.pid ?? 'n/a'})</td><td>${s.alive ? '<span class="pill ok" data-tooltip="Terminal process is currently running.">ALIVE</span>' : `<span class="pill" data-tooltip="Terminal process exited with code ${s.exitCode ?? 0}.">EXITED (${s.exitCode ?? 0})</span>`}</td><td class="text-right">${s.alive ? `<button type="button" class="btn danger" data-action="kill-session" data-sid="${escapeHtml(s.id)}">Kill</button>` : '<span class="muted">—</span>'}</td></tr>`
                   )
                   .join('')
           }</tbody>
@@ -365,7 +365,17 @@ export function renderTerminalDashboardView(state) {
           <div class="xterm-toolbar">
             <label for="xterm-session-select">Session:</label>
             <select id="xterm-session-select">
-              ${state.sessions.length === 0 ? '<option value="">No active sessions</option>' : state.sessions.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${escapeHtml(s.shell)})</option>`).join('')}
+              ${(() => {
+                const alive = state.sessions.filter((s) => s.alive);
+                return alive.length === 0
+                  ? '<option value="">No active sessions</option>'
+                  : alive
+                      .map(
+                        (s) =>
+                          `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} (${escapeHtml(s.shell)})</option>`
+                      )
+                      .join('');
+              })()}
             </select>
             <span id="xterm-conn-status" class="muted" role="status" aria-live="polite">Idle</span>
             <button type="button" id="xterm-btn-reconnect" class="btn btn-sm" title="Reconnect stream">Reconnect</button>

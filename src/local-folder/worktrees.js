@@ -1,9 +1,11 @@
 // @ts-check
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { killProcessTree } from '../shared/force-stop.js';
 import { processRegistry } from '../shared/process-registry.js';
 import { getDefaultDataDir } from '../shared/runtime-info.js';
 import { buildMinimalSubprocessEnv } from '../shared/subprocess-env.js';
@@ -103,7 +105,7 @@ export function isGitRepoOrWorktree(dirPath) {
 
 /**
  * Executes a `git` command safely (`shell: false`, `windowsHide: true`, minimal env,
- * tracked via `processRegistry`).
+ * hooks and external diff disabled, tracked via `processRegistry`, full tree kill on timeout/abort).
  *
  * @param {string} cwd
  * @param {string[]} args
@@ -111,10 +113,26 @@ export function isGitRepoOrWorktree(dirPath) {
  * @returns {Promise<string>}
  */
 export async function runGit(cwd, args, signal) {
+  if (signal?.aborted) {
+    throw new Error(`git ${args[0]} aborted.`);
+  }
+  const MAX_BUFFER = 4 * 1024 * 1024;
   return new Promise((resolve, reject) => {
     /** @type {() => void} */
     let unregister = () => {};
-    const child = execFile(
+    let settled = false;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+
+    const safeArgs =
+      args[0] === 'diff' || args[0] === 'show' || args[0] === 'log'
+        ? [args[0], '--no-ext-diff', '--no-textconv', ...args.slice(1)]
+        : args;
+    const child = spawn(
       'git',
       [
         '--no-pager',
@@ -125,31 +143,92 @@ export async function runGit(cwd, args, signal) {
         '-c',
         'core.attributesfile=/dev/null',
         '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
         'diff.textconv=',
-        ...args,
+        ...safeArgs,
       ],
       {
         cwd,
         shell: false,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         env: buildMinimalSubprocessEnv({ GIT_TERMINAL_PROMPT: '0' }),
-        timeout: 30_000,
-        maxBuffer: 4 * 1024 * 1024,
-        signal,
-      },
-      (err, stdout, stderr) => {
-        unregister();
-        if (err) {
-          const detail = String(stderr || err.message || '').trim();
-          reject(new Error(`git ${args[0]} failed: ${detail}`));
-        } else {
-          resolve(String(stdout ?? ''));
-        }
+        stdio: ['ignore', 'pipe', 'pipe'],
       }
     );
     if (child.pid) {
       unregister = processRegistry.registerPid(child.pid, { name: 'git', label: `git-worktree:${args[0]}` });
     }
+
+    const terminate = () => {
+      if (child.pid) {
+        void killProcessTree(child.pid).catch(() => {});
+      } else {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill failures on already-exited child.
+        }
+      }
+    };
+
+    const finish = (/** @type {Error | null} */ err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      unregister();
+      if (err) reject(err);
+      else resolve(stdout);
+    };
+
+    const onAbort = () => {
+      terminate();
+      finish(new Error(`git ${args[0]} failed: aborted.`));
+    };
+
+    const timer = setTimeout(() => {
+      terminate();
+      finish(new Error(`git ${args[0]} failed: timed out.`));
+    }, 30_000);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    child.stdout?.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (stdoutBytes > MAX_BUFFER) {
+        terminate();
+        finish(new Error(`git ${args[0]} failed: stdout exceeded maxBuffer.`));
+        return;
+      }
+      stdout += stdoutDecoder.write(buf);
+    });
+    child.stderr?.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buf.length;
+      if (stderrBytes <= MAX_BUFFER) {
+        stderr += stderrDecoder.write(buf);
+      }
+    });
+    child.once('error', (err) => {
+      finish(new Error(`git ${args[0]} failed: ${err.message}`));
+    });
+    child.once('close', (code) => {
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+      if (code === 0) {
+        finish(null);
+      } else {
+        const detail = stderr.trim() || `exited with code ${code}`;
+        finish(new Error(`git ${args[0]} failed: ${detail}`));
+      }
+    });
   });
 }
 

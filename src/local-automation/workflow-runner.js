@@ -41,7 +41,13 @@ import {
 } from './schema.js';
 
 const NON_INTERACTIVE_TRIGGERS = new Set(['cron', 'webhook', 'file_watch', 'download_complete', 'connector_webhook']);
-import { evaluatePredicate, hasDynamicStepReference, interpolateValue } from './template-engine.js';
+import {
+  collectStepReferences,
+  evaluatePredicate,
+  hasDynamicPredicateStepReference,
+  hasDynamicStepReference,
+  interpolateValue,
+} from './template-engine.js';
 
 /**
  * Sleeps for `ms` milliseconds, resolving immediately if `signal` aborts.
@@ -351,7 +357,7 @@ export class WorkflowRunner {
     const stepPreviews = workflow.steps.map((step) => {
       const info = this.classifyStep(step);
       const hasDyn = hasDynamicStepReference(step.args);
-      const hasDynWhen = Boolean(step.when && hasDynamicStepReference(step.when));
+      const hasDynWhen = Boolean(step.when && hasDynamicPredicateStepReference(step.when));
       const wouldSkip = step.when ? (hasDynWhen ? null : !evaluatePredicate(step.when, baseCtx)) : false;
       return {
         id: step.id,
@@ -838,13 +844,14 @@ export class WorkflowRunner {
             remainingErrorSources.set(step.onErrorStepId, (remainingErrorSources.get(step.onErrorStepId) ?? 0) + 1);
           }
         }
-        // Also track explicit `steps.<id>` references inside args/when/forEach so stepContext is never pruned early
+        // Also track explicit `steps.<id>` and `steps["<id>"]` references inside unescaped string leaves so stepContext is never pruned early
         for (const step of workflow.steps) {
-          const exprBlob = `${step.when ?? ''} ${JSON.stringify(step.args ?? {})} ${JSON.stringify(step.forEach ?? {})}`;
-          const refRe = /\bsteps\.([a-zA-Z0-9_-]+)/g;
-          let match;
-          while ((match = refRe.exec(exprBlob)) !== null) {
-            const refId = match[1];
+          /** @type {Set<string>} */
+          const referencedIds = new Set();
+          collectStepReferences(step.when, referencedIds);
+          collectStepReferences(step.args, referencedIds);
+          collectStepReferences(step.forEach, referencedIds);
+          for (const refId of referencedIds) {
             if (refId !== step.id && stepMap.has(refId)) {
               let readers = readersByStep.get(refId);
               if (!readers) {
@@ -876,6 +883,8 @@ export class WorkflowRunner {
         let finished = false;
         /** @type {Set<string>} */
         const enqueuedOrSettled = new Set();
+        /** @type {() => void} */
+        let onSchedulerAbort = () => {};
         await new Promise((resolve, reject) => {
           /** @param {unknown} err */
           const failRun = (err) => {
@@ -884,12 +893,78 @@ export class WorkflowRunner {
             reject(err);
           };
 
-          const checkDone = () => {
+          onSchedulerAbort = () => {
+            failRun(runController.signal.reason ?? new Error('Workflow run cancelled.'));
+          };
+          runController.signal.addEventListener('abort', onSchedulerAbort, { once: true });
+
+          const settleAndCheckDone = () => {
             if (finished) return;
             settledCount += 1;
             if (settledCount >= totalSteps) {
               finished = true;
               resolve(undefined);
+            }
+          };
+
+          /** @param {string} handlerId */
+          const maybeDispatchErrorHandler = (handlerId) => {
+            if (finished || enqueuedOrSettled.has(handlerId)) return;
+            if ((inDegree.get(handlerId) ?? 0) > 0) return;
+            if (errorHandlerTriggered.has(handlerId)) {
+              enqueue(handlerId);
+              return;
+            }
+            if ((remainingErrorSources.get(handlerId) ?? 0) === 0) {
+              enqueuedOrSettled.add(handlerId);
+              const hStep = stepMap.get(handlerId);
+              if (hStep) {
+                stepResults[handlerId] = {
+                  stepId: handlerId,
+                  service: hStep.service,
+                  tool: hStep.tool,
+                  ok: false,
+                  skipped: true,
+                  durationMs: 0,
+                  attempts: 0,
+                };
+                stepContext[handlerId] = { ok: false, skipped: true, error: null, output: null };
+                completedSteps += 1;
+                opts.onProgress?.({
+                  progress: completedSteps,
+                  total: totalSteps,
+                  message: `Skipped ${handlerId}`,
+                });
+              }
+              settleStep(handlerId, false);
+            }
+          };
+
+          /**
+           * @param {string} stepId
+           * @param {boolean} failed
+           */
+          const settleStep = (stepId, failed) => {
+            if (finished) return;
+            settleAndCheckDone();
+            pruneSettledStepContexts(stepId);
+            if (finished) return;
+            for (const handlerId of errorHandlersByStep.get(stepId) ?? []) {
+              const rem = Math.max(0, (remainingErrorSources.get(handlerId) ?? 1) - 1);
+              remainingErrorSources.set(handlerId, rem);
+              if (failed) {
+                errorHandlerTriggered.add(handlerId);
+              }
+              maybeDispatchErrorHandler(handlerId);
+            }
+            for (const nextId of dependents.get(stepId) ?? []) {
+              const nextDeg = Math.max(0, (inDegree.get(nextId) ?? 1) - 1);
+              inDegree.set(nextId, nextDeg);
+              if (errorHandlerTargets.has(nextId)) {
+                maybeDispatchErrorHandler(nextId);
+              } else if (nextDeg === 0) {
+                enqueue(nextId);
+              }
             }
           };
 
@@ -903,50 +978,9 @@ export class WorkflowRunner {
             }).then(
               () => {
                 if (finished) return;
-                checkDone();
-                pruneSettledStepContexts(stepId);
-                if (finished) return;
                 const res = stepResults[stepId];
                 const failed = Boolean(res && !res.ok && !res.skipped);
-                for (const handlerId of errorHandlersByStep.get(stepId) ?? []) {
-                  const rem = Math.max(0, (remainingErrorSources.get(handlerId) ?? 1) - 1);
-                  remainingErrorSources.set(handlerId, rem);
-                  if (failed) {
-                    errorHandlerTriggered.add(handlerId);
-                    enqueue(handlerId);
-                  } else if (rem === 0 && !errorHandlerTriggered.has(handlerId) && !enqueuedOrSettled.has(handlerId)) {
-                    enqueuedOrSettled.add(handlerId);
-                    const hStep = stepMap.get(handlerId);
-                    if (hStep) {
-                      stepResults[handlerId] = {
-                        stepId: handlerId,
-                        service: hStep.service,
-                        tool: hStep.tool,
-                        ok: false,
-                        skipped: true,
-                        durationMs: 0,
-                        attempts: 0,
-                      };
-                      stepContext[handlerId] = { ok: false, skipped: true, error: null, output: null };
-                      completedSteps += 1;
-                      opts.onProgress?.({
-                        progress: completedSteps,
-                        total: totalSteps,
-                        message: `Skipped ${handlerId}`,
-                      });
-                      checkDone();
-                      pruneSettledStepContexts(handlerId);
-                    }
-                  }
-                }
-                for (const nextId of dependents.get(stepId) ?? []) {
-                  if (errorHandlerTargets.has(nextId)) continue;
-                  const nextDeg = (inDegree.get(nextId) ?? 1) - 1;
-                  inDegree.set(nextId, nextDeg);
-                  if (nextDeg === 0) {
-                    enqueue(nextId);
-                  }
-                }
+                settleStep(stepId, failed);
               },
               (err) => {
                 failRun(err);
@@ -954,12 +988,19 @@ export class WorkflowRunner {
             );
           };
 
+          if (runController.signal.aborted) {
+            onSchedulerAbort();
+            return;
+          }
+
           for (const step of workflow.steps) {
             if (errorHandlerTargets.has(step.id)) continue;
             if ((inDegree.get(step.id) ?? 0) === 0) {
               enqueue(step.id);
             }
           }
+        }).finally(() => {
+          runController.signal.removeEventListener('abort', onSchedulerAbort);
         });
       }
 

@@ -209,3 +209,49 @@ test('TunnelManager covers updateHealthConfig, enable("none"), enable("cloudflar
   assert.ok(regen >= 1);
   await mgr.disable();
 });
+
+test('H10: TunnelManager resets trustCloudflareHeaders on unexpected cloudflared exit and inactive getStatus()', async () => {
+  const { getTrustCloudflareHeaders, setTrustCloudflareHeaders } = await import('../../src/shared/rate-limiter.js');
+  /** @type {{ exitCb: ((code: number | null) => void) | null }} */
+  const hooks = { exitCb: null };
+  let cfActive = true;
+  const tm = new TunnelManager({
+    tailscale: /** @type {any} */ ({ disable: async () => {} }),
+    cloudflare: /** @type {any} */ ({
+      setOnExit: (/** @type {any} */ fn) => {
+        hooks.exitCb = fn;
+      },
+      stop: async () => {
+        cfActive = false;
+      },
+      getStatus: () => ({
+        active: cfActive,
+        publicUrl: cfActive ? 'https://x.trycloudflare.com' : null,
+      }),
+      startQuickTunnel: async () => {
+        cfActive = true;
+        return { active: true, publicUrl: 'https://x.trycloudflare.com' };
+      },
+    }),
+    healthIntervalMs: 0,
+  });
+  try {
+    await tm.enable('cloudflare-quick');
+    assert.equal(getTrustCloudflareHeaders(), true);
+
+    // Unexpected exit callback clears trust flag immediately.
+    cfActive = false;
+    hooks.exitCb?.(1);
+    assert.equal(getTrustCloudflareHeaders(), false);
+    assert.equal(tm.getStatus().active, false);
+
+    // Even if exit callback wasn't wired, getStatus() seeing inactive cloudflare clears it.
+    setTrustCloudflareHeaders(true);
+    cfActive = false;
+    assert.equal(tm.getStatus().active, false);
+    assert.equal(getTrustCloudflareHeaders(), false);
+  } finally {
+    setTrustCloudflareHeaders(false);
+    await tm.disable();
+  }
+});

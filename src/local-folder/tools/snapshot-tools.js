@@ -58,9 +58,11 @@ export function createSnapshotTools() {
         const prefix = typeof args.path_prefix === 'string' ? args.path_prefix.trim().replace(/\\/g, '/') : '';
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
+        const allowedMounts = new Set(ctx.mounts.listMounts().map((m) => m.name));
         const all = ctx.snapshots.list(100);
         const filtered = all
           .filter((rec) => {
+            if (!allowedMounts.has(rec.mountName)) return false;
             if (sgEnabled && checkSecretGuard(rec.relPath).blocked) return false;
             if (!prefix) return true;
             return rec.relPath.replace(/\\/g, '/').startsWith(prefix);
@@ -98,6 +100,10 @@ export function createSnapshotTools() {
         if (!id) throw new Error('Snapshot id is required.');
         const rec = ctx.snapshots.get(id);
         if (!rec) throw new Error(`Snapshot "${id}" not found.`);
+        const mountObj = ctx.mounts.listMounts().find((m) => m.name === rec.mountName);
+        if (!mountObj) {
+          throw new Error(`Mount "${rec.mountName}" is not available.`);
+        }
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
         if (sgEnabled && checkSecretGuard(rec.relPath).blocked) {
@@ -147,14 +153,37 @@ export function createSnapshotTools() {
         if (!id) throw new Error('Snapshot id is required.');
         const rec = ctx.snapshots.get(id);
         if (!rec) throw new Error(`Snapshot "${id}" not found.`);
+        const assertWritableMounts = () => {
+          const targetMount = ctx.mounts.listMounts().find((m) => m.name === rec.mountName);
+          if (!targetMount) {
+            throw new Error(`Mount "${rec.mountName}" is not available or no longer mounted.`);
+          }
+          if (targetMount.readOnly) {
+            throw new Error(`Mount "${rec.mountName}" is read-only. snapshot_revert is blocked.`);
+          }
+          if (rec.movedFromAbs) {
+            const fromMountName = rec.movedFromMountName || rec.mountName;
+            const fromMount = ctx.mounts.listMounts().find((m) => m.name === fromMountName);
+            if (!fromMount) {
+              throw new Error(`Mount "${fromMountName}" is not available or no longer mounted.`);
+            }
+            if (fromMount.readOnly) {
+              throw new Error(`Mount "${fromMountName}" is read-only. snapshot_revert is blocked.`);
+            }
+          }
+        };
+        assertWritableMounts();
         const sgEnabled = sec.secretGuardEnabled !== false;
         const shellEnabled = Boolean(sec.shellEnabled);
         const checkMovedFromGuard = (/** @type {boolean} */ enabled, /** @type {boolean} */ liveShell) => {
           if (!rec.movedFromAbs) return;
           const fromMount = ctx.mounts.listMounts().find((m) => m.name === (rec.movedFromMountName || rec.mountName));
-          const fromRel = fromMount
-            ? path.relative(path.resolve(fromMount.rootPath), path.resolve(rec.movedFromAbs)).replace(/\\/g, '/')
-            : rec.movedFromAbs;
+          if (!fromMount) {
+            throw new Error(`Mount "${rec.movedFromMountName || rec.mountName}" is not available.`);
+          }
+          const fromRel = path
+            .relative(path.resolve(fromMount.rootPath), path.resolve(rec.movedFromAbs))
+            .replace(/\\/g, '/');
           const fromGuard = checkSecretGuard(fromRel, { isWrite: true, shellEnabled: liveShell, enabled });
           if (fromGuard.blocked) {
             throw new Error(
@@ -192,6 +221,7 @@ export function createSnapshotTools() {
           opts: { scopeKey: `snapshot_revert:${rec.mountName}` },
           getReadOnly: () => Boolean(ctx.getSecurity().readOnly),
           revalidate: () => {
+            assertWritableMounts();
             const liveSec = ctx.getSecurity();
             const liveSg = liveSec.secretGuardEnabled !== false;
             const liveShell = Boolean(liveSec.shellEnabled);
@@ -210,7 +240,10 @@ export function createSnapshotTools() {
             }
             const mount = ctx.mounts.listMounts().find((m) => m.name === mountName);
             if (!mount) {
-              throw new Error(`Mount "${mountName}" is no longer mounted.`);
+              throw new Error(`Mount "${mountName}" is not available or no longer mounted.`);
+            }
+            if (mount.readOnly) {
+              throw new Error(`Mount "${mountName}" is read-only. snapshot_revert is blocked.`);
             }
             const rel = path.relative(path.resolve(mount.rootPath), path.resolve(absPath));
             if (rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -263,14 +296,39 @@ export function createSnapshotTools() {
         additionalProperties: false,
       },
       handler: async (args, ctx) => {
+        const sec = ctx.getSecurity();
+        if (sec.readOnly) {
+          throw new Error('Read-Only Mode is active. folder_checkpoint_create is blocked.');
+        }
         const mount = String(args.mount || '').trim();
+        const mountObj = ctx.mounts.listMounts().find((m) => m.name === mount);
+        if (!mountObj) {
+          throw new Error(`Mount "${mount}" is not available.`);
+        }
+        if (mountObj.readOnly) {
+          throw new Error(`Mount "${mount}" is read-only. folder_checkpoint_create is blocked.`);
+        }
         const title = String(args.title || '').trim();
         const snapshotIds = Array.isArray(args.snapshot_ids) ? args.snapshot_ids.map((id) => String(id)) : [];
         const worktreeId = typeof args.worktree_id === 'string' ? args.worktree_id.trim() : null;
         if (typeof ctx.snapshots.createCheckpoint !== 'function') {
           throw new Error('Review checkpoints are not supported by this SnapshotStore.');
         }
-        const ckpt = ctx.snapshots.createCheckpoint({ mount, title, snapshotIds, worktreeId });
+        const sgEnabled = sec.secretGuardEnabled !== false;
+        const shellEnabled = Boolean(sec.shellEnabled);
+        for (const snapId of snapshotIds) {
+          const rec = ctx.snapshots.get(String(snapId).trim());
+          if (!rec) {
+            throw new Error(`Snapshot "${snapId}" not found.`);
+          }
+          if (rec.mountName !== mountObj.name) {
+            throw new Error(`Snapshot "${snapId}" belongs to mount "${rec.mountName}", not "${mountObj.name}".`);
+          }
+          if (checkSecretGuard(rec.relPath, { isWrite: true, shellEnabled, enabled: sgEnabled }).blocked) {
+            throw new Error(`Secret Guard blocked folder_checkpoint_create on sensitive path "${rec.relPath}".`);
+          }
+        }
+        const ckpt = ctx.snapshots.createCheckpoint({ mount: mountObj.name, title, snapshotIds, worktreeId });
         return { ok: true, checkpoint: ckpt };
       },
     },
@@ -293,17 +351,24 @@ export function createSnapshotTools() {
         if (typeof ctx.snapshots.listCheckpoints !== 'function') {
           return { count: 0, checkpoints: [] };
         }
+        const allowedMounts = new Set(ctx.mounts.listMounts().map((m) => m.name));
         const mount = typeof args.mount === 'string' && args.mount.trim() ? args.mount.trim() : undefined;
+        if (mount && !allowedMounts.has(mount)) {
+          throw new Error(`Mount "${mount}" is not available.`);
+        }
         const status =
           args.status === 'pending' || args.status === 'accepted' || args.status === 'reverted'
             ? args.status
             : undefined;
         const sec = ctx.getSecurity();
         const sgEnabled = sec.secretGuardEnabled !== false;
-        const checkpoints = ctx.snapshots.listCheckpoints({ mount, status }).map((ckpt) => ({
-          ...ckpt,
-          files: sgEnabled ? ckpt.files.filter((f) => !checkSecretGuard(f.path).blocked) : ckpt.files,
-        }));
+        const checkpoints = ctx.snapshots
+          .listCheckpoints({ mount, status })
+          .filter((ckpt) => allowedMounts.has(ckpt.mount))
+          .map((ckpt) => ({
+            ...ckpt,
+            files: sgEnabled ? ckpt.files.filter((f) => !checkSecretGuard(f.path).blocked) : ckpt.files,
+          }));
         return { count: checkpoints.length, checkpoints };
       },
     },
@@ -330,21 +395,20 @@ export function createSnapshotTools() {
         if (action !== 'accept' && action !== 'revert') {
           throw new Error('action must be "accept" or "revert".');
         }
-        if (action === 'accept') {
-          const accepted = ctx.snapshots.acceptCheckpoint(checkpointId);
-          return { ok: true, checkpoint_id: checkpointId, status: accepted.status, reverted: [] };
-        }
-
         const sec = ctx.getSecurity();
         if (sec.readOnly) {
-          throw new Error('Read-Only Mode is active. folder_checkpoint_resolve revert is blocked.');
+          throw new Error(`Read-Only Mode is active. folder_checkpoint_resolve ${action} is blocked.`);
         }
         const ckpt = ctx.snapshots.getCheckpoint(checkpointId);
         if (!ckpt) throw new Error(`Checkpoint "${checkpointId}" not found.`);
         const mountObj = ctx.mounts.listMounts().find((m) => m.name === ckpt.mount);
-        if (!mountObj) throw new Error(`Mount "${ckpt.mount}" is no longer mounted.`);
+        if (!mountObj) throw new Error(`Mount "${ckpt.mount}" is not available or no longer mounted.`);
         if (mountObj.readOnly) {
-          throw new Error(`Mount "${ckpt.mount}" is read-only. folder_checkpoint_resolve revert is blocked.`);
+          throw new Error(`Mount "${ckpt.mount}" is read-only. folder_checkpoint_resolve ${action} is blocked.`);
+        }
+        if (action === 'accept') {
+          const accepted = ctx.snapshots.acceptCheckpoint(checkpointId);
+          return { ok: true, checkpoint_id: checkpointId, status: accepted.status, reverted: [] };
         }
         const sgEnabled = sec.secretGuardEnabled !== false;
         const shellEnabled = Boolean(sec.shellEnabled);
@@ -387,7 +451,7 @@ export function createSnapshotTools() {
               throw new Error('Blocked checkpoint revert inside local-mcp data directory.');
             }
             const liveMount = ctx.mounts.listMounts().find((m) => m.name === mountName);
-            if (!liveMount) throw new Error(`Mount "${mountName}" is no longer mounted.`);
+            if (!liveMount) throw new Error(`Mount "${mountName}" is not available or no longer mounted.`);
             if (liveMount.readOnly) throw new Error(`Mount "${mountName}" is read-only.`);
             const rel = path.relative(path.resolve(liveMount.rootPath), path.resolve(absPath));
             if (rel.startsWith('..') || path.isAbsolute(rel)) {

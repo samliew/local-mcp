@@ -71,7 +71,13 @@ describe('Local Connector MCP tools & service (core)', () => {
     assert.ok(String(added.parsed.dashboardUrl || '').includes('/connector'));
     assert.equal(approvals[approvals.length - 1].grantable, false);
 
-    // Add secret via store and verify connection_get never leaks it
+    // Add secret via store and opt loopback fixture into allowPrivate: true
+    const demoConn = /** @type {Record<string, unknown>} */ ({
+      ...svc.getConnectionStore().get('demo-api'),
+      allowPrivate: true,
+    });
+    delete demoConn.secrets;
+    await svc.getConnectionStore().upsert(demoConn, { allowSecrets: false });
     await svc.getConnectionStore().setSecrets('demo-api', { apiKey: 'top-secret-api-key-987654' });
     const got = await callTool(svc, 'connection_get', { id: 'demo-api' });
     assert.equal(got.res.isError, false, got.parsed.error);
@@ -172,6 +178,13 @@ describe('Local Connector MCP tools & service (core)', () => {
     });
     assert.equal(whAdd.res.isError, false, whAdd.parsed.error);
     assert.ok(!JSON.stringify(whAdd.parsed).includes('/hook'));
+
+    const whConn = /** @type {Record<string, unknown>} */ ({
+      ...svc.getConnectionStore().get('wh-ok'),
+      allowPrivate: true,
+    });
+    delete whConn.secrets;
+    await svc.getConnectionStore().upsert(whConn, { allowSecrets: false });
 
     const whSend = await callTool(svc, 'connection_webhook_send', {
       connection_id: 'wh-ok',
@@ -373,6 +386,12 @@ describe('Local Connector MCP tools & service (core)', () => {
       require_approval: 'off',
     });
     assert.equal(presetAdded.res.isError, false, presetAdded.parsed.error);
+    const ghConn = /** @type {Record<string, unknown>} */ ({
+      ...svc.getConnectionStore().get('gh-preset'),
+      allowPrivate: true,
+    });
+    delete ghConn.secrets;
+    await svc.getConnectionStore().upsert(ghConn, { allowSecrets: false });
     await svc.getConnectionStore().setSecrets('gh-preset', { apiKey: 'test-gh-token-12345' });
 
     // link_header pagination (2 pages)

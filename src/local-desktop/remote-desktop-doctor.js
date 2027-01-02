@@ -152,7 +152,7 @@ function errMsg(err) {
  * }} opts
  * @returns {Promise<OsAgentServiceStartResult>}
  */
-async function defaultStartOsService(opts) {
+export async function defaultStartOsService(opts) {
   const { platform, execFileFn } = opts;
   const elevate = opts.runElevatedFn ?? runElevated;
 
@@ -254,7 +254,10 @@ async function defaultStartOsService(opts) {
     timeout: 8_000,
     windowsHide: true,
     maxBuffer: 512 * 1024,
-  }).catch((err) => ({ stdout: errMsg(err), stderr: '' }));
+  }).catch((err) => ({
+    stdout: typeof err?.stdout === 'string' && err.stdout.trim() ? err.stdout : errMsg(err),
+    stderr: '',
+  }));
   const activeState = statusRes.stdout.trim().toLowerCase();
   if (activeState === 'active') {
     return { installed: true, attempted: false, started: false, alreadyRunning: true };

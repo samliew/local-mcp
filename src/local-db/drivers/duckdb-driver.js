@@ -349,6 +349,22 @@ export function validateDuckDbSqlPolicy(sql, opts = {}) {
 
 /** @type {Map<string, Promise<any>>} */
 const inflightPoolCreates = new Map();
+/** @type {Map<string, string>} */
+const inflightConnPaths = new Map();
+/** @type {Map<string, number>} */
+const duckDbConnGen = new Map();
+
+/**
+ * Increments and returns the monotonic generation counter for a DuckDB connection ID.
+ *
+ * @param {string} id
+ * @returns {number}
+ */
+function nextDuckDbConnGen(id) {
+  const next = (duckDbConnGen.get(id) ?? 0) + 1;
+  duckDbConnGen.set(id, next);
+  return next;
+}
 
 /**
  * Acquires (or reuses) the single-writer pooled DuckDB connection for a resolved file path.
@@ -361,62 +377,106 @@ async function acquireDuckDbPool(conn, opts = {}) {
   const resolvedPath = resolveSafeDuckDbPath(conn.filePath);
   const wantExternal = Boolean(opts.requireExternalAccess && conn.allowMountedFiles);
   const allowedPaths = Array.isArray(opts.allowedPaths) ? opts.allowedPaths : [];
+  const genAtStart = duckDbConnGen.get(conn.id) ?? 0;
 
-  // Wait for any in-flight open on the same file path (Windows enforces exclusive per-file locks)
-  while (inflightPoolCreates.has(resolvedPath)) {
-    try {
-      await inflightPoolCreates.get(resolvedPath);
-    } catch {
-      // ignore prior failed open and retry below
-    }
-  }
-
-  let entry = poolByPath.get(resolvedPath);
-  if (entry && entry.externalAccess !== wantExternal) {
-    // Close the existing handle before reopening with the requested enable_external_access mode
-    closeEntry(resolvedPath, entry);
-    entry = undefined;
-  }
-
-  if (!entry) {
-    const pending = (async () => {
-      const mod = await loadDuckDbModule();
-      const instance = await mod.DuckDBInstance.create(resolvedPath, {
-        enable_external_access: wantExternal ? 'true' : 'false',
-        autoinstall_known_extensions: 'false',
-        autoload_known_extensions: 'false',
-      });
-      const connection = await instance.connect();
-      if (wantExternal) {
-        await connection.run("SET disabled_filesystems = 'HTTPFileSystem'");
+  inflightConnPaths.set(conn.id, resolvedPath);
+  try {
+    // Wait for any in-flight open on the same file path (Windows enforces exclusive per-file locks)
+    while (inflightPoolCreates.has(resolvedPath)) {
+      try {
+        await inflightPoolCreates.get(resolvedPath);
+      } catch {
+        // ignore prior failed open and retry below
       }
-      const created = {
-        instance,
-        connection,
-        filePath: resolvedPath,
-        connIds: new Set(),
-        externalAccess: wantExternal,
-      };
-      poolByPath.set(resolvedPath, created);
-      return created;
-    })();
-    inflightPoolCreates.set(resolvedPath, pending);
-    try {
-      entry = await pending;
-    } finally {
-      inflightPoolCreates.delete(resolvedPath);
+    }
+
+    if ((duckDbConnGen.get(conn.id) ?? 0) !== genAtStart) {
+      throw new Error('DuckDB connection was closed during open.');
+    }
+
+    let entry = poolByPath.get(resolvedPath);
+    if (entry && entry.externalAccess !== wantExternal) {
+      // Close the existing handle before reopening with the requested enable_external_access mode
+      closeEntry(resolvedPath, entry);
+      entry = undefined;
+    }
+
+    if (!entry) {
+      const pending = (async () => {
+        const mod = await loadDuckDbModule();
+        /** @type {any} */
+        let instance = null;
+        /** @type {any} */
+        let connection = null;
+        try {
+          instance = await mod.DuckDBInstance.create(resolvedPath, {
+            enable_external_access: wantExternal ? 'true' : 'false',
+            autoinstall_known_extensions: 'false',
+            autoload_known_extensions: 'false',
+          });
+          connection = await instance.connect();
+          if (wantExternal) {
+            await connection.run("SET disabled_filesystems = 'HTTPFileSystem'");
+          }
+        } catch (err) {
+          try {
+            if (typeof connection?.closeSync === 'function') connection.closeSync();
+            else if (typeof connection?.disconnectSync === 'function') connection.disconnectSync();
+          } catch {
+            // ignore teardown error
+          }
+          try {
+            if (typeof instance?.closeSync === 'function') instance.closeSync();
+          } catch {
+            // ignore teardown error
+          }
+          throw err;
+        }
+        const created = {
+          instance,
+          connection,
+          filePath: resolvedPath,
+          connIds: new Set(),
+          externalAccess: wantExternal,
+        };
+        poolByPath.set(resolvedPath, created);
+        return created;
+      })();
+      inflightPoolCreates.set(resolvedPath, pending);
+      try {
+        entry = await pending;
+      } finally {
+        inflightPoolCreates.delete(resolvedPath);
+      }
+    }
+
+    if (!entry) throw new Error(`Failed to acquire DuckDB pool for ${resolvedPath}`);
+    if ((duckDbConnGen.get(conn.id) ?? 0) !== genAtStart) {
+      if (entry.connIds.size === 0) closeEntry(resolvedPath, entry);
+      throw new Error('DuckDB connection was closed during open.');
+    }
+    if (wantExternal) {
+      try {
+        const quoted = allowedPaths.map((p) => `'${p.replace(/'/g, "''")}'`).join(', ');
+        await entry.connection.run('SET allowed_directories = []');
+        await entry.connection.run(`SET allowed_paths = [${quoted}]`);
+      } catch (err) {
+        closeEntry(resolvedPath, entry);
+        throw err;
+      }
+    }
+    if ((duckDbConnGen.get(conn.id) ?? 0) !== genAtStart) {
+      if (entry.connIds.size === 0) closeEntry(resolvedPath, entry);
+      throw new Error('DuckDB connection was closed during open.');
+    }
+    entry.connIds.add(conn.id);
+    pathByConnId.set(conn.id, resolvedPath);
+    return entry;
+  } finally {
+    if (inflightConnPaths.get(conn.id) === resolvedPath) {
+      inflightConnPaths.delete(conn.id);
     }
   }
-
-  if (!entry) throw new Error(`Failed to acquire DuckDB pool for ${resolvedPath}`);
-  if (wantExternal) {
-    const quoted = allowedPaths.map((p) => `'${p.replace(/'/g, "''")}'`).join(', ');
-    await entry.connection.run('SET allowed_directories = []');
-    await entry.connection.run(`SET allowed_paths = [${quoted}]`);
-  }
-  entry.connIds.add(conn.id);
-  pathByConnId.set(conn.id, resolvedPath);
-  return entry;
 }
 
 /**
@@ -454,8 +514,11 @@ function closeEntry(resolvedPath, entry) {
  */
 export async function closeDuckDbPool(idOrPath) {
   /** @type {string | null} */
-  let targetPath = pathByConnId.get(idOrPath) ?? null;
+  let targetPath = pathByConnId.get(idOrPath) ?? inflightConnPaths.get(idOrPath) ?? null;
   const isConnId = targetPath !== null;
+  if (isConnId) {
+    nextDuckDbConnGen(idOrPath);
+  }
   if (!targetPath) {
     if (poolByPath.has(idOrPath) || inflightPoolCreates.has(idOrPath)) {
       targetPath = idOrPath;
@@ -506,7 +569,15 @@ export async function closeDuckDbPool(idOrPath) {
  * Closes all pooled DuckDB handles (critical for clean shutdown and Windows temp-dir cleanup).
  */
 export async function closeDuckDbPools() {
-  const paths = new Set([...poolByPath.keys(), ...inflightPoolCreates.keys(), ...pathByConnId.values()]);
+  for (const id of new Set([...pathByConnId.keys(), ...inflightConnPaths.keys()])) {
+    nextDuckDbConnGen(id);
+  }
+  const paths = new Set([
+    ...poolByPath.keys(),
+    ...inflightPoolCreates.keys(),
+    ...pathByConnId.values(),
+    ...inflightConnPaths.values(),
+  ]);
   await Promise.all(
     [...paths].map((resolvedPath) =>
       withDuckDbPathLock(resolvedPath, async () => {

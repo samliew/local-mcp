@@ -252,15 +252,31 @@ export function isSafeSchemaRegex(pattern) {
   if (/([+*?]|\{\d+,?\d*\})\s*([+*?]|\{\d+,?\d*\})/.test(pattern)) {
     return false;
   }
-  // Reject grouped quantifiers nested inside quantified groups, e.g. (a+)+, ([a-z]+)*, (a{2,})+
+  // Reject grouped quantifiers or alternation nested inside quantified groups (e.g. (a+)+, (a|a?)+, (a|aa)+, ([a-z]|[a-c])+)
+  // and reject runs of >= 3 directly adjacent quantified atoms (e.g. a*a*a*b, .*.*.*x)
   let inClass = false;
   let escaped = false;
-  /** @type {boolean[]} */
-  const groupHasQuantifier = [];
+  let adjacentQuantified = 0;
+  /** @type {Array<{ hasQuantifier: boolean, hasAlternation: boolean, prevAdjacent: number }>} */
+  const groupStack = [];
+  const isQuantStart = (/** @type {string | undefined} */ c) => c === '+' || c === '*' || c === '?' || c === '{';
+  const skipBraceQuant = (/** @type {number} */ startIdx) => {
+    const closeIdx = pattern.indexOf('}', startIdx);
+    return closeIdx === -1 ? startIdx : closeIdx;
+  };
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
     if (escaped) {
       escaped = false;
+      const next = pattern[i + 1];
+      if (isQuantStart(next)) {
+        adjacentQuantified += 1;
+        if (adjacentQuantified >= 3) return false;
+        if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuantifier = true;
+        i = next === '{' ? skipBraceQuant(i + 1) : i + 1;
+      } else {
+        adjacentQuantified = 0;
+      }
       continue;
     }
     if (ch === '\\') {
@@ -268,7 +284,18 @@ export function isSafeSchemaRegex(pattern) {
       continue;
     }
     if (inClass) {
-      if (ch === ']') inClass = false;
+      if (ch === ']') {
+        inClass = false;
+        const next = pattern[i + 1];
+        if (isQuantStart(next)) {
+          adjacentQuantified += 1;
+          if (adjacentQuantified >= 3) return false;
+          if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuantifier = true;
+          i = next === '{' ? skipBraceQuant(i + 1) : i + 1;
+        } else {
+          adjacentQuantified = 0;
+        }
+      }
       continue;
     }
     if (ch === '[') {
@@ -276,23 +303,59 @@ export function isSafeSchemaRegex(pattern) {
       continue;
     }
     if (ch === '(') {
-      groupHasQuantifier.push(false);
+      groupStack.push({ hasQuantifier: false, hasAlternation: false, prevAdjacent: adjacentQuantified });
+      adjacentQuantified = 0;
+      continue;
+    }
+    if (ch === '|') {
+      adjacentQuantified = 0;
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1].hasAlternation = true;
+      }
       continue;
     }
     if (ch === ')') {
-      const hadQuant = groupHasQuantifier.pop() ?? false;
+      const frame = groupStack.pop();
+      const hadQuant = frame?.hasQuantifier ?? false;
+      const hadAlt = frame?.hasAlternation ?? false;
       const next = pattern[i + 1];
-      const quantified = next === '+' || next === '*' || next === '?' || next === '{';
-      if (hadQuant && quantified) {
+      const quantified = isQuantStart(next);
+      if ((hadQuant || hadAlt) && quantified) {
         return false;
       }
-      if ((hadQuant || quantified) && groupHasQuantifier.length > 0) {
-        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      if (quantified) {
+        adjacentQuantified = (frame?.prevAdjacent ?? 0) + 1;
+        if (adjacentQuantified >= 3) return false;
+        i = next === '{' ? skipBraceQuant(i + 1) : i + 1;
+      } else {
+        adjacentQuantified = 0;
+      }
+      if (groupStack.length > 0) {
+        if (hadQuant || quantified) groupStack[groupStack.length - 1].hasQuantifier = true;
+        if (hadAlt) groupStack[groupStack.length - 1].hasAlternation = true;
       }
       continue;
     }
-    if ((ch === '+' || ch === '*' || ch === '{') && groupHasQuantifier.length > 0) {
-      groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+    if (isQuantStart(ch)) {
+      if (ch === '{') {
+        i = skipBraceQuant(i);
+      }
+      adjacentQuantified += 1;
+      if (adjacentQuantified >= 3) return false;
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1].hasQuantifier = true;
+      }
+      continue;
+    }
+    // Single literal/atom: peek whether it is immediately quantified
+    const next = pattern[i + 1];
+    if (isQuantStart(next)) {
+      adjacentQuantified += 1;
+      if (adjacentQuantified >= 3) return false;
+      if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuantifier = true;
+      i = next === '{' ? skipBraceQuant(i + 1) : i + 1;
+    } else {
+      adjacentQuantified = 0;
     }
   }
   try {
@@ -734,6 +797,9 @@ async function validateAndPinWebSocketUrl(rawUrl, options = {}) {
   if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
     throw new Error('WebSocket URL must use ws:// or wss://.');
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('WebSocket URL must not contain embedded credentials.');
+  }
   const httpEquivalent = `${parsed.protocol === 'wss:' ? 'https:' : 'http:'}//${parsed.host}${parsed.pathname}${parsed.search}`;
   const verdict = await validateOutboundUrl(httpEquivalent, {
     allowPrivate: options.allowPrivate,
@@ -746,8 +812,26 @@ async function validateAndPinWebSocketUrl(rawUrl, options = {}) {
 }
 
 /**
+ * Scrubs raw and URL-encoded secret values from WebSocket message payloads.
+ *
+ * @param {string} text
+ * @param {string[]} secretVariants
+ * @returns {string}
+ */
+function scrubWsMessage(text, secretVariants) {
+  let out = text;
+  for (const sec of secretVariants) {
+    if (out.includes(sec)) {
+      out = out.split(sec).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+/**
  * Runs a bounded WebSocket exchange (send optional message and/or listen for up to `maxMessages`)
- * enforcing SSRF validation with pinned DNS, optional auth headers, binary byte cap (256 KiB), and timeout cap (≤ 60s).
+ * enforcing SSRF validation with pinned DNS, optional auth headers, AbortSignal cancellation,
+ * binary byte cap (256 KiB), ordered Blob decoding, secret scrubbing, and timeout cap (≤ 60s).
  *
  * @param {{
  *   url: string,
@@ -758,17 +842,40 @@ async function validateAndPinWebSocketUrl(rawUrl, options = {}) {
  *   maxBytes?: number,
  *   blockedLocalPorts?: number[],
  *   allowPrivate?: boolean,
+ *   signal?: AbortSignal,
+ *   scrubSecrets?: string[],
  * }} opts
- * @returns {Promise<{ ok: boolean, url: string, messages: string[], totalBytes: number, timedOut: boolean }>}
+ * @returns {Promise<{ ok: boolean, url: string, messages: string[], totalBytes: number, timedOut: boolean, truncated: boolean }>}
  */
 export async function runBoundedWebSocket(opts) {
+  if (opts.signal?.aborted) {
+    throw new Error('WebSocket request cancelled.');
+  }
   const { parsed, httpEquivalent, resolvedIps } = await validateAndPinWebSocketUrl(opts.url, {
     blockedLocalPorts: opts.blockedLocalPorts,
     allowPrivate: opts.allowPrivate,
   });
+  if (opts.signal?.aborted) {
+    throw new Error('WebSocket request cancelled.');
+  }
   const timeoutMs = Math.min(MAX_WS_TIMEOUT_MS, Math.max(200, Math.floor(Number(opts.timeoutMs) || 5_000)));
   const maxMessages = Math.min(100, Math.max(1, Math.floor(Number(opts.maxMessages) || 10)));
   const maxBytes = Math.min(MAX_WS_BYTES, Math.max(256, Math.floor(Number(opts.maxBytes) || MAX_WS_BYTES)));
+
+  const secretVariantSet = new Set();
+  if (Array.isArray(opts.scrubSecrets)) {
+    for (const s of opts.scrubSecrets) {
+      if (typeof s !== 'string' || s.length < 4) continue;
+      secretVariantSet.add(s);
+      try {
+        const enc = encodeURIComponent(s);
+        if (enc !== s && enc.length >= 4) secretVariantSet.add(enc);
+      } catch {
+        // Ignore invalid UTF-16
+      }
+    }
+  }
+  const secretVariants = Array.from(secretVariantSet).sort((a, b) => b.length - a.length);
 
   const pinned = resolvedIps[0];
   const dispatcher = pinned ? getPinnedPool(new URL(httpEquivalent), pinned) : undefined;
@@ -785,18 +892,117 @@ export async function runBoundedWebSocket(opts) {
     let reservedBytes = 0;
     let settled = false;
     let timedOut = false;
+    let truncated = false;
+    /** @type {Promise<void>} */
+    let decodeChain = Promise.resolve();
+
+    const onOpen = () => {
+      if (settled) return;
+      if (typeof opts.message === 'string') {
+        if (Buffer.byteLength(opts.message, 'utf8') > maxBytes) {
+          finish(new Error(`Outbound WebSocket message exceeds ${maxBytes} byte cap.`));
+          return;
+        }
+        try {
+          ws.send(opts.message);
+        } catch (err) {
+          finish(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    };
+
+    const onMessage = (/** @type {any} */ evt) => {
+      if (settled) return;
+      const data = evt.data;
+      decodeChain = decodeChain.then(async () => {
+        if (settled) return;
+        let bytes;
+        let text;
+        if (typeof data === 'string') {
+          bytes = Buffer.byteLength(data, 'utf8');
+          text = data;
+        } else if (data instanceof ArrayBuffer) {
+          bytes = data.byteLength;
+          text = Buffer.from(data).toString('utf8');
+        } else if (ArrayBuffer.isView(data)) {
+          bytes = data.byteLength;
+          text = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8');
+        } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+          bytes = data.size;
+          if (reservedBytes + bytes > maxBytes) {
+            truncated = true;
+            finish(null);
+            return;
+          }
+          reservedBytes += bytes;
+          try {
+            text = await data.text();
+          } catch (err) {
+            reservedBytes = Math.max(0, reservedBytes - bytes);
+            finish(err instanceof Error ? err : new Error(String(err)));
+            return;
+          }
+          if (settled) return;
+          totalBytes += bytes;
+          messages.push(secretVariants.length > 0 ? scrubWsMessage(text, secretVariants) : text);
+          if (messages.length >= maxMessages) {
+            finish(null);
+          }
+          return;
+        } else {
+          text = String(data ?? '');
+          bytes = Buffer.byteLength(text, 'utf8');
+        }
+        if (settled) return;
+        if (reservedBytes + bytes > maxBytes) {
+          truncated = true;
+          finish(null);
+          return;
+        }
+        reservedBytes += bytes;
+        totalBytes += bytes;
+        messages.push(secretVariants.length > 0 ? scrubWsMessage(text, secretVariants) : text);
+        if (messages.length >= maxMessages) {
+          finish(null);
+        }
+      });
+      decodeChain.catch((err) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      });
+    };
+
+    const onError = () => {
+      finish(new Error('WebSocket connection error.'));
+    };
+
+    const onClose = () => {
+      decodeChain.finally(() => finish(null));
+    };
+
+    const onAbort = () => {
+      finish(new Error('WebSocket request cancelled.'));
+    };
 
     const finish = (/** @type {Error | null} */ err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      ws.removeEventListener('open', onOpen);
+      ws.removeEventListener('message', onMessage);
+      ws.removeEventListener('error', onError);
+      ws.removeEventListener('close', onClose);
       try {
-        ws.close();
+        if (typeof (/** @type {any} */ (ws).terminate) === 'function' && (err || timedOut || truncated)) {
+          /** @type {any} */ (ws).terminate();
+        } else {
+          ws.close();
+        }
       } catch {
-        // Ignore close error
+        // Ignore close/terminate errors
       }
       if (err) reject(err);
-      else resolve({ ok: true, url: parsed.toString(), messages, totalBytes, timedOut });
+      else resolve({ ok: true, url: parsed.toString(), messages, totalBytes, timedOut, truncated });
     };
 
     const timer = setTimeout(() => {
@@ -804,74 +1010,10 @@ export async function runBoundedWebSocket(opts) {
       finish(null);
     }, timeoutMs);
 
-    ws.addEventListener('open', () => {
-      if (typeof opts.message === 'string') {
-        if (Buffer.byteLength(opts.message, 'utf8') > maxBytes) {
-          finish(new Error(`Outbound WebSocket message exceeds ${maxBytes} byte cap.`));
-          return;
-        }
-        ws.send(opts.message);
-      }
-    });
-
-    ws.addEventListener('message', async (evt) => {
-      if (settled) return;
-      let bytes;
-      let text;
-      const data = evt.data;
-      if (typeof data === 'string') {
-        bytes = Buffer.byteLength(data, 'utf8');
-        text = data;
-      } else if (data instanceof ArrayBuffer) {
-        bytes = data.byteLength;
-        text = Buffer.from(data).toString('utf8');
-      } else if (ArrayBuffer.isView(data)) {
-        bytes = data.byteLength;
-        text = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8');
-      } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
-        bytes = data.size;
-        if (reservedBytes + bytes > maxBytes) {
-          finish(null);
-          return;
-        }
-        reservedBytes += bytes;
-        try {
-          text = await data.text();
-        } catch (err) {
-          reservedBytes = Math.max(0, reservedBytes - bytes);
-          finish(err instanceof Error ? err : new Error(String(err)));
-          return;
-        }
-        if (settled) return;
-        totalBytes += bytes;
-        messages.push(text);
-        if (messages.length >= maxMessages) {
-          finish(null);
-        }
-        return;
-      } else {
-        text = String(data ?? '');
-        bytes = Buffer.byteLength(text, 'utf8');
-      }
-      if (settled) return;
-      if (reservedBytes + bytes > maxBytes) {
-        finish(null);
-        return;
-      }
-      reservedBytes += bytes;
-      totalBytes += bytes;
-      messages.push(text);
-      if (messages.length >= maxMessages) {
-        finish(null);
-      }
-    });
-
-    ws.addEventListener('error', () => {
-      finish(new Error('WebSocket connection error.'));
-    });
-
-    ws.addEventListener('close', () => {
-      finish(null);
-    });
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    ws.addEventListener('open', onOpen);
+    ws.addEventListener('message', onMessage);
+    ws.addEventListener('error', onError);
+    ws.addEventListener('close', onClose);
   });
 }

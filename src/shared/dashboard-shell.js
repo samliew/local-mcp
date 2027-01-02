@@ -186,7 +186,8 @@ export function renderDashboardShell(options) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(options.title)} — Local MCP</title>
-  <link rel="stylesheet" href="${getVersionedAssetUrl('/assets/common.css')}" />${extraCss}
+  <link rel="stylesheet" href="${getVersionedAssetUrl('/assets/common.css')}" />
+  <link rel="stylesheet" href="${getVersionedAssetUrl('/assets/uplot.css')}" />${extraCss}
 </head>
 <body data-service="${escapeHtml(options.activeId || 'shared')}">
   <div class="container">
@@ -310,6 +311,7 @@ export function renderDashboardShell(options) {
   <div id="lmcp-longpress-tooltip" class="lmcp-tooltip" popover="hint" role="tooltip"></div>
   <script type="application/json" id="lmcp-shell-config">${JSON.stringify({ canRunMaintenance: options.canRunMaintenance !== false }).replace(/</g, '\\u003c')}</script>
   <script src="${getVersionedAssetUrl('/assets/dashboard-shell.bundle.js')}" data-idiomorph-ignore="true"></script>
+  <script src="${getVersionedAssetUrl('/assets/uplot.bundle.js')}" data-idiomorph-ignore="true"></script>
   <script src="${getVersionedAssetUrl('/assets/service-dashboard.bundle.js')}" data-idiomorph-ignore="true"></script>
   <script src="${getVersionedAssetUrl('/assets/idiomorph.bundle.js')}"></script>
   <script src="${getVersionedAssetUrl('/assets/ufuzzy.bundle.js')}"></script>

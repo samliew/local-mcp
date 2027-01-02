@@ -109,6 +109,7 @@ export function expandHomePath(p, homeDir = os.homedir()) {
  * @typedef {Object} StreamingSubprocessOptions
  * @property {string} [cwd]
  * @property {NodeJS.ProcessEnv} [env]
+ * @property {string | Buffer} [stdin] Optional payload written to child stdin and closed (avoids argv length limits).
  * @property {number} [timeoutMs] Timeout in ms (default 60000; pass `0` or `Infinity` to disable).
  * @property {AbortSignal} [signal]
  * @property {number} [maxOutputBytes] Max UTF-8 bytes retained per bounded tail buffer (default 256 KiB).
@@ -166,13 +167,23 @@ export function runStreamingSubprocess(cmd, args = [], opts = {}) {
       shell: false,
       windowsHide,
       detached: Boolean(opts.detached),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: opts.stdin !== undefined ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
     };
     if (opts.env !== undefined) {
       spawnOpts.env = opts.env;
     }
 
     const child = spawnFn(cmd, args, spawnOpts);
+    if (opts.stdin !== undefined && child.stdin) {
+      child.stdin.on('error', () => {
+        // Ignore EPIPE if child exits before consuming stdin.
+      });
+      try {
+        child.stdin.end(opts.stdin);
+      } catch {
+        // Ignore synchronous write errors on already-closed stdin.
+      }
+    }
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
 

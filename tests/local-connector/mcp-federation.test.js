@@ -528,7 +528,13 @@ describe('McpFederationManager guarded fetch & scope checks', () => {
       assert.equal(await res.text(), '{"ok":true}');
       assert.equal(seen[0].opts.headers['X-Custom-Key'], undefined);
       assert.equal(seen[0].opts.headers.Authorization, undefined);
-      assert.deepEqual(seen[0].opts.stripAuthHeaders, ['x-custom-key']);
+      assert.deepEqual(seen[0].opts.stripAuthHeaders, [
+        'x-api-key',
+        'x-auth-token',
+        'api-key',
+        'private-token',
+        'x-custom-key',
+      ]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

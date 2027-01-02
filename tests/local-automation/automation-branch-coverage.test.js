@@ -58,7 +58,7 @@ test('AutomationEventTriggerManager: filtering, debounce, cooldown, webhook resu
       calls.push({ id: wf.id, trigger: opts.trigger });
       if (shouldThrow) throw new Error('boom');
       if (shouldFailStatus) return { status: 'failed', error: 'step failed' };
-      return { status: 'succeeded' };
+      return { status: 'completed' };
     },
   });
 

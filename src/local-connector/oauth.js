@@ -463,7 +463,7 @@ export class ConnectorOAuthManager {
           timeoutMs: 10_000,
           maxBytes: 64 * 1024,
           maxRedirects: 0,
-          allowPrivate: true,
+          allowPrivate: effective.allowPrivate === true,
           blockedLocalPorts: this._getBlockedLocalPorts,
           blockMetadataIps: true,
         });
@@ -537,7 +537,7 @@ export class ConnectorOAuthManager {
       timeoutMs: 15_000,
       maxBytes: 256 * 1024,
       maxRedirects: 0,
-      allowPrivate: true,
+      allowPrivate: conn.allowPrivate === true,
       blockedLocalPorts: this._getBlockedLocalPorts,
       blockMetadataIps: true,
     });

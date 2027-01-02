@@ -190,7 +190,7 @@ export class DesktopHudController {
           const stale = this._worker;
           this._worker = null;
           if (stale) {
-            void Promise.resolve(stale.terminate?.()).catch(() => {});
+            this._stopWorkerGracefully(stale, false);
           }
           try {
             this._onEscape?.();
@@ -204,7 +204,7 @@ export class DesktopHudController {
           const stale = this._worker;
           this._worker = null;
           if (stale) {
-            void Promise.resolve(stale.terminate?.()).catch(() => {});
+            this._stopWorkerGracefully(stale, false);
           }
         } else if (msg.type === 'stopped') {
           this._active = false;
@@ -368,6 +368,16 @@ export class DesktopHudController {
     }
     this._pausedSecondsRemaining = null;
     if (!w) return;
+    this._stopWorkerGracefully(w, true);
+  }
+
+  /**
+   * Waits up to `HUD_STOP_GRACE_MS` for the worker to emit `'stopped'` or `'exit'` before calling `terminate()`.
+   *
+   * @param {any} w
+   * @param {boolean} sendStop
+   */
+  _stopWorkerGracefully(w, sendStop) {
     let settled = false;
     const forceTerminate = () => {
       if (settled) return;
@@ -399,11 +409,13 @@ export class DesktopHudController {
         }
       });
     }
-    try {
-      w.postMessage?.({ type: 'stop' });
-    } catch {
-      clearTimeout(graceTimer);
-      forceTerminate();
+    if (sendStop) {
+      try {
+        w.postMessage?.({ type: 'stop' });
+      } catch {
+        clearTimeout(graceTimer);
+        forceTerminate();
+      }
     }
   }
 

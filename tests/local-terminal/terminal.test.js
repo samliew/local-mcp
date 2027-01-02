@@ -647,3 +647,173 @@ test('renderTerminalDashboardView renders Idiomorph-preserved preset run feedbac
   assert.match(html, /dismiss-preset-feedback/);
   assert.match(html, /Completed with exit code 0 \(no console output\)\./);
 });
+
+test('Wave 1 regressions: T-01 elevated session_id guard, T-02 signal/preset scoping, UI-H6 alive-only Kill & select', async () => {
+  // T-01: terminal_run_task must check validated.session_id (snake_case) for elevated session guard and lastSessionId.
+  let seenReadId = '';
+  /** @type {string[]} */
+  const writtenIds = [];
+  let sawElevatedError = false;
+  let step = 0;
+  const mockRouter = {
+    async completeWithFallback(/** @type {any} */ req) {
+      step += 1;
+      if (step === 2 && JSON.stringify(req?.messages || []).match(/Elevated terminal execution is not permitted/i)) {
+        sawElevatedError = true;
+      }
+      if (step === 1) {
+        return {
+          text: '',
+          toolCalls: [{ id: 'c1', name: 'terminal_write', arguments: { session_id: 'elev-1', input: 'whoami\n' } }],
+          providerId: 'mock',
+          model: 'mock',
+        };
+      }
+      if (step === 2) {
+        return {
+          text: '',
+          toolCalls: [{ id: 'c2', name: 'terminal_write', arguments: { session_id: 'norm-1', input: 'echo ok\n' } }],
+          providerId: 'mock',
+          model: 'mock',
+        };
+      }
+      return { text: 'done', toolCalls: [], providerId: 'mock', model: 'mock' };
+    },
+  };
+  const writeToolEntry = {
+    name: 'terminal_write',
+    description: 'Write to PTY',
+    inputSchema: { type: 'object', properties: { session_id: { type: 'string' }, input: { type: 'string' } } },
+    zodSchema: /** @type {any} */ ({
+      safeParse: (/** @type {any} */ v) => ({ success: true, data: v }),
+    }),
+    handler: async (/** @type {any} */ args) => {
+      writtenIds.push(args.session_id);
+      return { ok: true };
+    },
+  };
+  const toolsMap = new Map([['terminal_write', writeToolEntry]]);
+  const taTools = createTerminalTaskAgentTools({
+    getLlmRouter: () => /** @type {any} */ (mockRouter),
+    getTaskAgentSettings: () =>
+      /** @type {any} */ ({
+        enabled: true,
+        maxSteps: 5,
+        timeoutMs: 5000,
+        llmTimeoutMs: 5000,
+        approvalMode: 'auto',
+      }),
+    getReadOnly: () => false,
+    getDisabledTools: () => new Set(),
+    getToolsMap: () => /** @type {any} */ (toolsMap),
+    buildContext: () => ({
+      requireApproval: async () => {},
+      pty: {
+        isElevatedSession: (/** @type {string} */ sid) => sid === 'elev-1',
+        readSession: (/** @type {string} */ sid) => {
+          seenReadId = sid;
+          return { output: 'tail-ok' };
+        },
+      },
+    }),
+  });
+  const runTask = /** @type {any} */ (taTools.find((t) => t.name === 'terminal_run_task'));
+  const taskOut = await runTask.handler(
+    { goal: 'test elevated block' },
+    {
+      requireApproval: async () => {},
+      pty: {
+        isElevatedSession: (/** @type {string} */ sid) => sid === 'elev-1',
+        readSession: (/** @type {string} */ sid) => {
+          seenReadId = sid;
+          return { output: 'tail-ok' };
+        },
+      },
+    }
+  );
+  // Step 1 (elev-1) was blocked by guard; Step 2 (norm-1) ran and updated lastSessionId.
+  assert.deepEqual(writtenIds, ['norm-1']);
+  assert.equal(sawElevatedError, true);
+  assert.equal(taskOut.sessionId, 'norm-1');
+  assert.equal(seenReadId, 'norm-1');
+  assert.equal(taskOut.outputTail, 'tail-ok');
+
+  // T-02: terminal_signal must enforce elevated-session check, nonGrantable, and session:<id> scopeKey;
+  // terminal_delete_preset must enforce nonGrantable and preset:<id> scopeKey.
+  /** @type {Array<Record<string, unknown>>} */
+  const approvalCalls = [];
+  const svc = new LocalTerminalService({
+    enabled: true,
+    approvalRequired: true,
+    allowElevated: false,
+    approvalQueue: /** @type {any} */ ({
+      requestApproval: async (/** @type {any} */ req) => {
+        approvalCalls.push(req);
+        return { approved: true, reason: '' };
+      },
+    }),
+  });
+  /** @type {any} */ (svc.pty).isElevatedSession = (/** @type {string} */ sid) => sid === 'elev-sess';
+  const ctx = /** @type {any} */ (svc._buildToolContext({}));
+  await assert.rejects(
+    () => ctx.requireApproval('terminal_signal', { session_id: 'elev-sess', signal: 'SIGKILL' }),
+    /Elevated Terminal execution is disabled/i
+  );
+  svc.allowElevated = true;
+  await ctx.requireApproval('terminal_signal', { session_id: 'elev-sess', signal: 'SIGINT' });
+  await ctx.requireApproval('terminal_signal', { session_id: 'norm-sess', signal: 'SIGINT' });
+  await ctx.requireApproval('terminal_delete_preset', { presetId: 'preset_abc' });
+  assert.equal(approvalCalls[0].elevated, true);
+  assert.equal(approvalCalls[0].grantable, false);
+  assert.equal(approvalCalls[0].scopeKey, 'session:elev-sess');
+  assert.equal(approvalCalls[1].grantable, false);
+  assert.equal(approvalCalls[1].scopeKey, 'session:norm-sess');
+  assert.equal(approvalCalls[2].grantable, false);
+  assert.equal(approvalCalls[2].scopeKey, 'preset:preset_abc');
+
+  // UI-H6: render Kill only for alive sessions and filter SSR dropdown to alive sessions.
+  const html = renderTerminalDashboardView({
+    services: [],
+    readOnly: false,
+    approvalRequired: true,
+    maxSessions: 4,
+    sessions: [
+      {
+        id: 'live-1',
+        shell: 'bash',
+        cwd: '/tmp',
+        backend: 'pty',
+        pid: 101,
+        alive: true,
+        exitCode: null,
+        cols: 120,
+        rows: 32,
+        bufferedBytes: 0,
+        nextOffset: 0,
+        createdAt: new Date().toISOString(),
+        lastActivityAt: new Date().toISOString(),
+      },
+      {
+        id: 'dead-1',
+        shell: 'bash',
+        cwd: '/tmp',
+        backend: 'pty',
+        pid: 102,
+        alive: false,
+        exitCode: 0,
+        cols: 120,
+        rows: 32,
+        bufferedBytes: 0,
+        nextOffset: 0,
+        createdAt: new Date().toISOString(),
+        lastActivityAt: new Date().toISOString(),
+      },
+    ],
+  });
+  assert.match(html, /data-action="kill-session" data-sid="live-1"/);
+  assert.doesNotMatch(html, /data-action="kill-session" data-sid="dead-1"/);
+  const selectMatch = html.match(/<select id="xterm-session-select">([\s\S]*?)<\/select>/);
+  assert.ok(selectMatch);
+  assert.match(selectMatch[1], /value="live-1"/);
+  assert.doesNotMatch(selectMatch[1], /value="dead-1"/);
+});

@@ -1,5 +1,6 @@
 // @ts-check
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /**
@@ -43,7 +44,7 @@ export function resolveDirectBinary(candidates) {
  *   label: string,
  *   extraEnvAllowlist: readonly string[],
  *   detect: () => Promise<{ available: boolean, bin: string | null, reason?: string }>,
- *   buildCommand: (opts: { profile: import('../profiles.js').AgentProfile, prompt: string, cwd: string, readOnly: boolean }) => { bin: string, args: string[], cwd: string },
+ *   buildCommand: (opts: { profile: import('../profiles.js').AgentProfile, prompt: string, cwd: string, readOnly: boolean }) => { bin: string, args: string[], cwd: string, stdin: string, cleanup?: () => void },
  *   parseOutput: (stdout: string, stderr: string, exitCode: number) => { summary: string, output: string, ok: boolean },
  * }}
  */
@@ -74,11 +75,22 @@ export const claudeCodeAdapter = {
     if (Array.isArray(profile.allowed_tools) && profile.allowed_tools.length > 0) {
       args.push('--allowedTools', profile.allowed_tools.join(','));
     }
+    /** @type {(() => void) | undefined} */
+    let cleanup;
     if (profile.instructions) {
-      args.push(`--append-system-prompt=${profile.instructions}`);
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcp-claude-'));
+      const promptFile = path.join(tmpDir, 'system-prompt.md');
+      fs.writeFileSync(promptFile, profile.instructions, { encoding: 'utf8', mode: 0o600 });
+      args.push('--append-system-prompt-file', promptFile);
+      cleanup = () => {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // Ignore temp cleanup errors.
+        }
+      };
     }
-    args.push('--', prompt);
-    return { bin: found.bin, args, cwd };
+    return { bin: found.bin, args, cwd, stdin: prompt, ...(cleanup ? { cleanup } : {}) };
   },
 
   parseOutput(stdout, stderr, exitCode) {

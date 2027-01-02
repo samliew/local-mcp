@@ -767,4 +767,80 @@ describe('UnifiedMcpGateway operator & branch coverage', () => {
     );
     assert.match(String(/** @type {any} */ (initResp).result?.instructions ?? ''), /untrusted-page-content/i);
   });
+
+  it('H7: does not blindly retry tools/call on arbitrary "session" error text, but retries on HTTP 404 with existing session id', async () => {
+    let toolCalls = 0;
+    let initCalls = 0;
+    let return404Once = false;
+    const reg = new ServiceRegistry();
+    const gw = new UnifiedMcpGateway({ registry: reg });
+    const plugin = /** @type {any} */ ({
+      id: 'bridge',
+      scopes: ['bridge:read', 'bridge:write'],
+      handleMcpRequest: async (/** @type {any} */ req, /** @type {any} */ res) => {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (body.method === 'initialize') {
+          initCalls += 1;
+          res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': `sid-${initCalls}` });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-11-25' } }));
+          return;
+        }
+        if (body.method === 'notifications/initialized') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (body.method === 'tools/call') {
+          toolCalls += 1;
+          if (return404Once) {
+            return404Once = false;
+            res.writeHead(404, { 'content-type': 'application/json' });
+            res.end(
+              JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: 'Session not found' } })
+            );
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              error: { code: -32000, message: 'Browser login session expired on target site' },
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }));
+      },
+    });
+
+    // Arbitrary error mentioning "session" on tools/call must NOT retry.
+    const res1 = await gw._invokePluginRpc(
+      plugin,
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mutate', arguments: {} } },
+      { method: 'token', scopes: ['bridge:read', 'bridge:write'], keyId: 'k1' },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    assert.equal(toolCalls, 1);
+    assert.match(String(/** @type {any} */ (res1)?.error?.message ?? ''), /Browser login session expired/);
+
+    // HTTP 404 with existing session ID DOES re-initialize and retry once.
+    toolCalls = 0;
+    return404Once = true;
+    await gw._invokePluginRpc(
+      plugin,
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'mutate', arguments: {} } },
+      { method: 'token', scopes: ['bridge:read', 'bridge:write'], keyId: 'k1' },
+      '127.0.0.1',
+      'POST',
+      '/mcp'
+    );
+    assert.equal(toolCalls, 2);
+    assert.equal(initCalls, 2);
+  });
 });

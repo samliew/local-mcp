@@ -227,7 +227,12 @@ export class LocalTerminalService extends McpServiceBase {
   async start() {
     await super.start();
     if (this.persistSessionsAcrossRestarts) {
-      await this.pty.adoptSupervisorSessions().catch(() => {});
+      await this.pty.adoptSupervisorSessions().catch((err) => {
+        console.warn(
+          '[local-terminal] Failed to adopt persistent PTY sessions:',
+          err instanceof Error ? err.message : String(err)
+        );
+      });
     }
   }
 
@@ -292,7 +297,7 @@ export class LocalTerminalService extends McpServiceBase {
         }
         const isElevated =
           Boolean(args.elevated) ||
-          (toolName === 'terminal_write' &&
+          ((toolName === 'terminal_write' || toolName === 'terminal_signal') &&
             typeof args.session_id === 'string' &&
             this.pty.isElevatedSession(args.session_id)) ||
           (toolName === 'terminal_exec_batch' &&
@@ -309,10 +314,18 @@ export class LocalTerminalService extends McpServiceBase {
           throw new Error(`Tool "${toolName}" requires operator approval, but approval queue is unavailable.`);
         }
         let scopeKey = `terminal:${toolName}`;
-        if (toolName === 'terminal_write') {
+        if (toolName === 'terminal_write' || toolName === 'terminal_signal') {
           const sid =
             typeof args.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : 'unknown';
           scopeKey = `session:${sid}`;
+        } else if (toolName === 'terminal_delete_preset') {
+          const presetId =
+            typeof args.preset_id === 'string' && args.preset_id.trim()
+              ? args.preset_id.trim()
+              : typeof args.presetId === 'string' && args.presetId.trim()
+                ? args.presetId.trim()
+                : 'unknown';
+          scopeKey = `preset:${presetId}`;
         } else if (toolName === 'terminal_exec' || toolName === 'terminal_create') {
           const resolvedCwd = path.resolve(
             typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : os.homedir()
@@ -325,6 +338,8 @@ export class LocalTerminalService extends McpServiceBase {
           'terminal_run_task',
           'terminal_run_checks',
           'terminal_create_preset',
+          'terminal_delete_preset',
+          'terminal_signal',
         ]);
         const grantable = !isElevated && !nonGrantableTools.has(toolName);
         const decision = await this._approvalQueue.requestApproval({

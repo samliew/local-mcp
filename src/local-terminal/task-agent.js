@@ -152,8 +152,8 @@ export function createTerminalTaskAgentTools(deps) {
               validated.elevated === true ||
               hasElevatedBatchItem ||
               (name === 'terminal_write' &&
-                typeof validated.sessionId === 'string' &&
-                ctx.pty?.isElevatedSession?.(validated.sessionId))
+                typeof validated.session_id === 'string' &&
+                ctx.pty?.isElevatedSession?.(validated.session_id))
             ) {
               throw new Error(
                 'Elevated terminal execution is not permitted inside autonomous terminal_run_task loops.'
@@ -171,8 +171,8 @@ export function createTerminalTaskAgentTools(deps) {
               typeof (/** @type {Record<string, unknown>} */ (out).id) === 'string'
             ) {
               lastSessionId = /** @type {string} */ (/** @type {Record<string, unknown>} */ (out).id);
-            } else if (typeof validated.sessionId === 'string' && validated.sessionId) {
-              lastSessionId = validated.sessionId;
+            } else if (typeof validated.session_id === 'string' && validated.session_id) {
+              lastSessionId = validated.session_id;
             }
             return out;
           },

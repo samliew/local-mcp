@@ -85,7 +85,7 @@ export async function runServiceSelfRepair(orch, serviceId, opts = {}) {
 
   if (
     serviceId === 'download' &&
-    (orch._downloadOpPromise || orch._mdmInstallPromise || orch.mdmManager.getSnapshot().state === 'installing')
+    (orch._downloadOpPromise || orch._mdmInstallPromise || orch.mdmManager?.getSnapshot?.().state === 'installing')
   ) {
     return {
       serviceId,
@@ -138,11 +138,11 @@ export async function runServiceSelfRepair(orch, serviceId, opts = {}) {
       playwrightPort: orch.playwright.options?.port || orch.config.playwrightPort,
       meshcentral: orch.meshcentral,
       meshcentralManager: orch.meshcentral,
-      meshcentralClient: orch.desktopService.meshctrl,
-      meshcentralPaths: orch.meshcentral.getPaths(),
+      meshcentralClient: orch.desktopService?.meshctrl,
+      meshcentralPaths: orch.meshcentral?.getPaths?.(),
       mdm: orch.mdmManager,
       mdmManager: orch.mdmManager,
-      mounts: orch.folderService.mounts,
+      mounts: orch.folderService?.mounts,
       dataDir: orch.config.dataDir,
       downloadDir: loadedSettings.services.download.defaultDownloadDir || undefined,
       settings:
@@ -286,9 +286,9 @@ export async function runServiceSelfRepair(orch, serviceId, opts = {}) {
     );
   }
 
-  if (serviceId === 'db') {
+  if (serviceId === 'db' && orch.dbService) {
     orch.dashboard?.broadcastEvent('db_status', orch.dbService.getStatus());
-  } else if (serviceId === 'desktop') {
+  } else if (serviceId === 'desktop' && orch.meshcentral) {
     orch.dashboard?.broadcastEvent('meshcentral_status', orch.meshcentral.getSnapshot());
   }
   orch._scheduleStateBroadcast();

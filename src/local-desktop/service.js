@@ -99,6 +99,7 @@ export class LocalDesktopService extends McpServiceBase {
     this.allowScreenCapture = options.allowScreenCapture ?? true;
     this.allowClipboardWrite = options.allowClipboardWrite ?? false;
     this.allowDesktopInput = options.allowDesktopInput ?? false;
+    this._hasExplicitAllowWindowControl = options.allowWindowControl !== undefined;
     this.allowWindowControl = options.allowWindowControl ?? this.allowDesktopInput;
     this.allowElevated = options.allowElevated ?? false;
     this.hudOverlayEnabled = options.hudOverlayEnabled ?? true;
@@ -364,6 +365,9 @@ export class LocalDesktopService extends McpServiceBase {
    */
   /** Synchronises safety & HUD settings onto `inputAdapter` and `hudController`. */
   syncInputSafetySettings() {
+    if (!this._hasExplicitAllowWindowControl) {
+      this.allowWindowControl = this.allowDesktopInput;
+    }
     this.inputAdapter.setSafetyConfig({
       cornerFailsafeEnabled: this.cornerFailsafeEnabled,
       escapeKillSwitchEnabled: this.escapeKillSwitchEnabled,

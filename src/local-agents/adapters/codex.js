@@ -42,7 +42,7 @@ function resolveCodexBinary(candidates) {
  *   label: string,
  *   extraEnvAllowlist: readonly string[],
  *   detect: () => Promise<{ available: boolean, bin: string | null, reason?: string }>,
- *   buildCommand: (opts: { profile: import('../profiles.js').AgentProfile, prompt: string, cwd: string, readOnly: boolean }) => { bin: string, args: string[], cwd: string },
+ *   buildCommand: (opts: { profile: import('../profiles.js').AgentProfile, prompt: string, cwd: string, readOnly: boolean }) => { bin: string, args: string[], cwd: string, stdin: string },
  *   parseOutput: (stdout: string, stderr: string, exitCode: number) => { summary: string, output: string, ok: boolean },
  * }}
  */
@@ -68,8 +68,8 @@ export const codexAdapter = {
     }
     const sandboxMode = readOnly ? 'read-only' : 'workspace-write';
     const fullPrompt = profile.instructions ? `${profile.instructions}\n\nTask:\n${prompt}` : prompt;
-    const args = [...found.prefixArgs, 'exec', '--sandbox', sandboxMode, '--cd', cwd, '--', fullPrompt];
-    return { bin: found.bin, args, cwd };
+    const args = [...found.prefixArgs, 'exec', '--sandbox', sandboxMode, '--cd', cwd, '-'];
+    return { bin: found.bin, args, cwd, stdin: fullPrompt };
   },
 
   parseOutput(stdout, stderr, exitCode) {

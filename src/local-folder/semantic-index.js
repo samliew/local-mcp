@@ -158,6 +158,7 @@ const ORAMA_SCHEMA = /** @type {const} */ ({
  * @property {string | null} lastUpdatedAt
  * @property {boolean} dirty
  * @property {Promise<void> | null} buildPromise
+ * @property {number} [_reservedVectors]
  */
 
 /**
@@ -364,23 +365,100 @@ function ensurePackedMatrix(state) {
   return state._packedMatrix;
 }
 
+const MAX_GLOB_LENGTH = 512;
+const MAX_GLOB_WILDCARDS = 32;
+const MAX_VECTOR_DIMS = 16_384;
+const MAX_VECTOR_SIDECAR_BYTES = 128 * 1024 * 1024; // 128 MiB
+
 /**
- * Converts a simple glob pattern (* and **) into a RegExp.
+ * Compiles a glob pattern (`*`, `**`, `**\/`) into a linear-time case-insensitive matcher
+ * without regex backtracking or placeholder injection.
  *
  * @param {string} glob
- * @returns {RegExp}
+ * @returns {(filePath: string) => boolean}
  */
-function globToRegExp(glob) {
+function compileGlobMatcher(glob) {
+  if (typeof glob !== 'string' || glob.length > MAX_GLOB_LENGTH) {
+    throw new Error(`Glob pattern exceeds maximum length (${MAX_GLOB_LENGTH} characters).`);
+  }
   const normalized = glob
     .replace(/\\/g, '/')
     .replace(/\*{3,}/g, '**')
-    .replace(/(?:\*\*\/)+/g, '**/');
-  const escaped = normalized
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, '___DOUBLESTAR___')
-    .replace(/\*/g, '[^/]*')
-    .replace(/___DOUBLESTAR___/g, '.*');
-  return new RegExp(`^${escaped}$`, 'i');
+    .replace(/(?:\*\*\/)+/g, '**/')
+    .toLowerCase();
+
+  /** @type {Array<{ type: 'doublestar_slash' | 'doublestar' | 'star' | 'lit', ch?: string }>} */
+  const tokens = [];
+  let wildcards = 0;
+  for (let i = 0; i < normalized.length; i += 1) {
+    if (normalized[i] === '*') {
+      wildcards += 1;
+      if (wildcards > MAX_GLOB_WILDCARDS) {
+        throw new Error(`Glob pattern exceeds maximum wildcard count (${MAX_GLOB_WILDCARDS}).`);
+      }
+      if (normalized[i + 1] === '*') {
+        if (normalized[i + 2] === '/') {
+          tokens.push({ type: 'doublestar_slash' });
+          i += 2;
+        } else {
+          tokens.push({ type: 'doublestar' });
+          i += 1;
+        }
+      } else {
+        tokens.push({ type: 'star' });
+      }
+    } else {
+      tokens.push({ type: 'lit', ch: normalized[i] });
+    }
+  }
+
+  return (filePath) => {
+    const str = String(filePath ?? '')
+      .replace(/\\/g, '/')
+      .toLowerCase();
+    const n = str.length;
+    /** @type {boolean[]} */
+    let dp = new Array(n + 1).fill(false);
+    dp[0] = true;
+
+    for (const tok of tokens) {
+      /** @type {boolean[]} */
+      const next = new Array(n + 1).fill(false);
+      if (tok.type === 'doublestar_slash') {
+        let active = false;
+        for (let i = 0; i <= n; i += 1) {
+          if (dp[i]) {
+            next[i] = true;
+            active = true;
+          }
+          if (i < n && active && str[i] === '/') {
+            next[i + 1] = true;
+          }
+        }
+      } else if (tok.type === 'doublestar') {
+        let active = false;
+        for (let i = 0; i <= n; i += 1) {
+          if (dp[i]) active = true;
+          if (active) next[i] = true;
+        }
+      } else if (tok.type === 'star') {
+        let active = false;
+        for (let i = 0; i <= n; i += 1) {
+          if (dp[i]) active = true;
+          if (active) next[i] = true;
+          if (i < n && str[i] === '/') active = false;
+        }
+      } else {
+        for (let i = 0; i < n; i += 1) {
+          if (dp[i] && str[i] === tok.ch) {
+            next[i + 1] = true;
+          }
+        }
+      }
+      dp = next;
+    }
+    return dp[n];
+  };
 }
 
 /**
@@ -427,7 +505,7 @@ export function serializeVectorSidecar(meta, vectors) {
  * @returns {{ dims: number, vectors: Map<string, Float32Array> } | null}
  */
 export function parseVectorSidecar(buf, expected) {
-  if (!Buffer.isBuffer(buf) || buf.length < VEC_MAGIC.length + 4) return null;
+  if (!Buffer.isBuffer(buf) || buf.length < VEC_MAGIC.length + 4 || buf.length > MAX_VECTOR_SIDECAR_BYTES) return null;
   if (!buf.subarray(0, VEC_MAGIC.length).equals(VEC_MAGIC)) return null;
   const headerLen = buf.readUInt32BE(VEC_MAGIC.length);
   const headerStart = VEC_MAGIC.length + 4;
@@ -444,15 +522,23 @@ export function parseVectorSidecar(buf, expected) {
     header.version !== 1 ||
     header.embeddingsMode !== expected.embeddingsMode ||
     header.embeddingModel !== expected.embeddingModel ||
-    typeof header.dims !== 'number' ||
+    !Number.isSafeInteger(header.dims) ||
     header.dims <= 0 ||
+    header.dims > MAX_VECTOR_DIMS ||
     !Array.isArray(header.ids)
   ) {
     return null;
   }
   const expectedBytes = header.ids.length * header.dims * 4;
   const dataSlice = buf.subarray(headerEnd);
-  if (dataSlice.length !== expectedBytes) return null;
+  if (
+    !Number.isSafeInteger(expectedBytes) ||
+    expectedBytes < 0 ||
+    expectedBytes > MAX_VECTOR_SIDECAR_BYTES ||
+    dataSlice.length !== expectedBytes
+  ) {
+    return null;
+  }
 
   const contiguousBytes = new Uint8Array(expectedBytes);
   dataSlice.copy(contiguousBytes, 0, 0, expectedBytes);
@@ -467,7 +553,27 @@ export function parseVectorSidecar(buf, expected) {
 }
 
 /**
- * Atomic file write with 0o600 permissions.
+ * Reads a persisted cache file safely with `O_RDONLY | O_NOFOLLOW` and a strict size cap.
+ *
+ * @param {string} filePath
+ * @param {number} maxBytes
+ * @returns {Promise<Buffer>}
+ */
+async function readCacheFileNoFollow(filePath, maxBytes) {
+  const fh = await fs.open(filePath, fsConstants.O_RDONLY | O_NOFOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > maxBytes) {
+      throw new Error(`Cache file exceeds limit or is not a regular file: ${filePath}`);
+    }
+    return await fh.readFile();
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Atomic file write with `O_CREAT | O_EXCL | O_NOFOLLOW`, 0o600 permissions, and error cleanup.
  *
  * @param {string} filePath
  * @param {Buffer | string} data
@@ -475,8 +581,19 @@ export function parseVectorSidecar(buf, expected) {
 async function writeFileAtomic(filePath, data) {
   await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  await fs.writeFile(tmpPath, data, { mode: 0o600 });
-  await fs.rename(tmpPath, filePath);
+  /** @type {import('node:fs/promises').FileHandle | undefined} */
+  let fh;
+  try {
+    fh = await fs.open(tmpPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW, 0o600);
+    await fh.writeFile(data);
+    await fh.close();
+    fh = undefined;
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    if (fh) await fh.close().catch(() => {});
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
 }
 
 export class MountSemanticIndex {
@@ -517,12 +634,25 @@ export class MountSemanticIndex {
 
     /** @type {Map<string, MountIndexState>} */
     this._states = new Map();
+    /** @type {Map<string, Promise<MountIndexState>>} */
+    this._ensuringPromises = new Map();
+    /** @type {Map<string, Promise<MountIndexState>>} */
+    this._rebuildingPromises = new Map();
+    /** @type {Map<string, Promise<void>>} */
+    this._persistChains = new Map();
     /** @type {Map<string, { paths: Map<string, 'create' | 'update' | 'delete'>, gitignoreChanged: boolean, timer: NodeJS.Timeout | null }>} */
     this._pendingUpdates = new Map();
     /** @type {Map<string, NodeJS.Timeout>} */
     this._persistTimers = new Map();
     /** @type {any} */
     this._localPipeline = null;
+    this._stopped = false;
+  }
+
+  /**
+   * Re-enables background watcher handling and persistence after `stop()`.
+   */
+  start() {
     this._stopped = false;
   }
 
@@ -576,12 +706,14 @@ export class MountSemanticIndex {
 
     const sgEnabled = this._getSecretGuardEnabled();
     const gitignore = await loadGitignoreFilter(mount.rootPath);
+    if (this._stopped || this._states.get(mountName) !== state) return;
     const settings = this._getSettings();
     let changed = false;
 
     for (const [relPath, type] of queue.paths.entries()) {
-      if (this._stopped) return;
+      if (this._stopped || this._states.get(mountName) !== state) return;
       await this._removeFileFromState(state, relPath);
+      if (this._stopped || this._states.get(mountName) !== state) return;
       changed = true;
       if (type === 'delete') continue;
       if (checkSecretGuard(relPath, { enabled: sgEnabled }).blocked) continue;
@@ -590,13 +722,15 @@ export class MountSemanticIndex {
 
       const absPath = path.join(mount.rootPath, relPath);
       const safe = await inspectSafeChild(mount.rootPath, absPath, sgEnabled);
+      if (this._stopped || this._states.get(mountName) !== state) return;
       if (!safe.ok || !safe.isFile) continue;
       if (gitignore(safe.canonicalRel, false)) continue;
 
       await this._indexSingleFile(state, mount.rootPath, safe.canonicalRel, settings);
+      if (this._stopped || this._states.get(mountName) !== state) return;
     }
 
-    if (changed) {
+    if (changed && this._states.get(mountName) === state) {
       state.lastUpdatedAt = new Date().toISOString();
       this._schedulePersist(state);
     }
@@ -743,14 +877,29 @@ export class MountSemanticIndex {
       return existing;
     }
 
-    // Attempt loading persisted snapshot first
-    const loaded = await this._loadPersistedState(mount, settings).catch(() => null);
-    if (loaded) {
-      this._states.set(mountName, loaded);
-      return loaded;
+    const inFlight = this._ensuringPromises.get(mountName);
+    if (inFlight) {
+      return inFlight;
     }
 
-    return this.rebuildMount(mountName, { signal });
+    const task = (async () => {
+      // Attempt loading persisted snapshot first
+      const loaded = await this._loadPersistedState(mount, settings).catch(() => null);
+      if (loaded) {
+        this._states.set(mountName, loaded);
+        return loaded;
+      }
+      return this.rebuildMount(mountName, { signal });
+    })();
+
+    this._ensuringPromises.set(mountName, task);
+    try {
+      return await task;
+    } finally {
+      if (this._ensuringPromises.get(mountName) === task) {
+        this._ensuringPromises.delete(mountName);
+      }
+    }
   }
 
   /**
@@ -770,33 +919,39 @@ export class MountSemanticIndex {
       throw new Error('Request cancelled.');
     }
 
-    const settings = this._getSettings();
-    const { create } = await loadOrama();
-    const db = await create({ schema: ORAMA_SCHEMA });
-    /** @type {MountIndexState} */
-    const state = {
-      mountName: mount.name,
-      rootPath: mount.rootPath,
-      mountHash: computeMountHash(mount.rootPath),
-      db,
-      fileChunkIds: new Map(),
-      docById: new Map(),
-      _packedMatrix: null,
-      _packedDirty: true,
-      fileMtimes: new Map(),
-      fileContentBytes: new Map(),
-      vectors: new Map(),
-      vectorDims: 0,
-      embeddingsMode: settings.embeddingsMode,
-      embeddingModel: settings.embeddingModel,
-      totalContentBytes: 0,
-      overflowed: false,
-      lastUpdatedAt: null,
-      dirty: false,
-      buildPromise: null,
-    };
+    const inFlight = this._rebuildingPromises.get(mount.name);
+    if (inFlight) {
+      return inFlight;
+    }
 
-    const buildTask = (async () => {
+    const settings = this._getSettings();
+    const buildPromise = (async () => {
+      const { create } = await loadOrama();
+      const db = await create({ schema: ORAMA_SCHEMA });
+      /** @type {MountIndexState} */
+      const state = {
+        mountName: mount.name,
+        rootPath: mount.rootPath,
+        mountHash: computeMountHash(mount.rootPath),
+        db,
+        fileChunkIds: new Map(),
+        docById: new Map(),
+        _packedMatrix: null,
+        _packedDirty: true,
+        fileMtimes: new Map(),
+        fileContentBytes: new Map(),
+        vectors: new Map(),
+        vectorDims: 0,
+        embeddingsMode: settings.embeddingsMode,
+        embeddingModel: settings.embeddingModel,
+        totalContentBytes: 0,
+        overflowed: false,
+        lastUpdatedAt: null,
+        dirty: false,
+        buildPromise: null,
+        _reservedVectors: 0,
+      };
+
       const sgEnabled = this._getSecretGuardEnabled();
       const gitignore = await loadGitignoreFilter(mount.rootPath);
       /** @type {string[]} */
@@ -854,18 +1009,24 @@ export class MountSemanticIndex {
         )
       );
 
+      if (opts.signal?.aborted) {
+        throw new Error('Request cancelled.');
+      }
+
       state.lastUpdatedAt = new Date().toISOString();
+      this._states.set(mount.name, state);
       await this._persistState(state).catch(() => {});
+      return state;
     })();
 
-    state.buildPromise = buildTask;
-    this._states.set(mount.name, state);
+    this._rebuildingPromises.set(mount.name, buildPromise);
     try {
-      await buildTask;
+      return await buildPromise;
     } finally {
-      state.buildPromise = null;
+      if (this._rebuildingPromises.get(mount.name) === buildPromise) {
+        this._rebuildingPromises.delete(mount.name);
+      }
     }
-    return state;
   }
 
   /**
@@ -913,7 +1074,7 @@ export class MountSemanticIndex {
     const requestedMode = params.mode || 'hybrid';
     const limit = Math.max(1, Math.min(25, Number(params.limit) || 10));
     const minScore = typeof params.minScore === 'number' && Number.isFinite(params.minScore) ? params.minScore : 0;
-    const globRe = params.glob ? globToRegExp(params.glob) : null;
+    const globMatch = params.glob ? compileGlobMatcher(params.glob) : null;
     const extFilter = params.ext
       ? params.ext.startsWith('.')
         ? params.ext.toLowerCase()
@@ -984,7 +1145,7 @@ export class MountSemanticIndex {
         for (const hit of res.hits) {
           const doc = /** @type {IndexedChunk} */ (hit.document);
           if (checkSecretGuard(doc.relPath, { enabled: sgEnabled }).blocked) continue;
-          if (globRe && !globRe.test(doc.relPath)) continue;
+          if (globMatch && !globMatch(doc.relPath)) continue;
           if (extFilter && doc.ext !== extFilter) continue;
           const prev = combined.get(doc.id);
           if (!prev) {
@@ -1071,7 +1232,7 @@ export class MountSemanticIndex {
         }
         if (!doc) continue;
         if (checkSecretGuard(doc.relPath, { enabled: sgEnabled }).blocked) continue;
-        if (globRe && !globRe.test(doc.relPath)) continue;
+        if (globMatch && !globMatch(doc.relPath)) continue;
         if (extFilter && doc.ext !== extFilter) continue;
         combined.set(doc.id, {
           chunk: doc,
@@ -1256,9 +1417,15 @@ export class MountSemanticIndex {
       state.overflowed = true;
       return;
     }
+    state.totalContentBytes += addedBytes;
 
-    const { insertMultiple } = await loadOrama();
-    await insertMultiple(state.db, chunks);
+    try {
+      const { insertMultiple } = await loadOrama();
+      await insertMultiple(state.db, chunks);
+    } catch (err) {
+      state.totalContentBytes = Math.max(0, state.totalContentBytes - addedBytes);
+      throw err;
+    }
     for (let i = 0; i < chunks.length; i += 1) {
       state.docById.set(chunks[i].id, chunks[i]);
     }
@@ -1268,12 +1435,13 @@ export class MountSemanticIndex {
     );
     state.fileMtimes.set(relPath, stat.mtimeMs);
     state.fileContentBytes.set(relPath, addedBytes);
-    state.totalContentBytes += addedBytes;
 
-    // Optional vector embedding generation (capped at maxEmbeddedChunks)
-    if (settings.embeddingsMode !== 'none' && state.vectors.size < this._maxEmbeddedChunks) {
-      const remaining = this._maxEmbeddedChunks - state.vectors.size;
+    // Optional vector embedding generation (capped at maxEmbeddedChunks across concurrency)
+    const reserved = state._reservedVectors ?? 0;
+    const remaining = this._maxEmbeddedChunks - (state.vectors.size + reserved);
+    if (settings.embeddingsMode !== 'none' && remaining > 0) {
       const toEmbed = chunks.slice(0, remaining);
+      state._reservedVectors = reserved + toEmbed.length;
       try {
         const res = await this._embedBatch(
           toEmbed.map((c) => (c.heading ? `${c.heading}\n${c.content}` : c.content)),
@@ -1293,6 +1461,8 @@ export class MountSemanticIndex {
         }
       } catch {
         // Graceful fallback to BM25-only for this file
+      } finally {
+        state._reservedVectors = Math.max(0, (state._reservedVectors ?? 0) - toEmbed.length);
       }
     }
   }
@@ -1354,46 +1524,60 @@ export class MountSemanticIndex {
   }
 
   /**
-   * Persists BM25 Orama JSON snapshot and binary .vec sidecar atomically.
+   * Persists BM25 Orama JSON snapshot and binary .vec sidecar atomically, serialized per mount.
    *
    * @param {MountIndexState} state
    */
   async _persistState(state) {
-    const { save: oramaSave } = await loadOrama();
-    const rawOrama = await oramaSave(state.db);
-    const snapshot = {
-      version: 1,
-      mountName: state.mountName,
-      rootPath: state.rootPath,
-      embeddingsMode: state.embeddingsMode,
-      embeddingModel: state.embeddingModel,
-      secretGuardEnabled: Boolean(this._getSecretGuardEnabled()),
-      totalContentBytes: state.totalContentBytes,
-      overflowed: state.overflowed,
-      lastUpdatedAt: state.lastUpdatedAt,
-      fileChunkIds: Array.from(state.fileChunkIds.entries()),
-      fileMtimes: Array.from(state.fileMtimes.entries()),
-      fileContentBytes: Array.from(state.fileContentBytes.entries()),
-      orama: rawOrama,
-    };
-    const gzPath = path.join(this._cacheDir, `${state.mountHash}.json.gz`);
-    const compressed = /** @type {Buffer} */ (await gzipAsync(Buffer.from(JSON.stringify(snapshot), 'utf8')));
-    await writeFileAtomic(gzPath, compressed);
-    await fs.rm(path.join(this._cacheDir, `${state.mountHash}.json`), { force: true }).catch(() => {});
-
-    const vecPath = path.join(this._cacheDir, `${state.mountHash}.vec`);
-    if (state.vectors.size > 0 && state.vectorDims > 0) {
-      const buf = serializeVectorSidecar(
-        {
+    const key = state.mountHash;
+    const prev = this._persistChains.get(key) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        const { save: oramaSave } = await loadOrama();
+        const rawOrama = await oramaSave(state.db);
+        const snapshot = {
+          version: 1,
+          mountName: state.mountName,
+          rootPath: state.rootPath,
           embeddingsMode: state.embeddingsMode,
           embeddingModel: state.embeddingModel,
-          dims: state.vectorDims,
-        },
-        state.vectors
-      );
-      await writeFileAtomic(vecPath, buf);
-    } else {
-      await fs.rm(vecPath, { force: true }).catch(() => {});
+          secretGuardEnabled: Boolean(this._getSecretGuardEnabled()),
+          totalContentBytes: state.totalContentBytes,
+          overflowed: state.overflowed,
+          lastUpdatedAt: state.lastUpdatedAt,
+          fileChunkIds: Array.from(state.fileChunkIds.entries()),
+          fileMtimes: Array.from(state.fileMtimes.entries()),
+          fileContentBytes: Array.from(state.fileContentBytes.entries()),
+          orama: rawOrama,
+        };
+        const gzPath = path.join(this._cacheDir, `${state.mountHash}.json.gz`);
+        const compressed = /** @type {Buffer} */ (await gzipAsync(Buffer.from(JSON.stringify(snapshot), 'utf8')));
+        await writeFileAtomic(gzPath, compressed);
+        await fs.rm(path.join(this._cacheDir, `${state.mountHash}.json`), { force: true }).catch(() => {});
+
+        const vecPath = path.join(this._cacheDir, `${state.mountHash}.vec`);
+        if (state.vectors.size > 0 && state.vectorDims > 0) {
+          const buf = serializeVectorSidecar(
+            {
+              embeddingsMode: state.embeddingsMode,
+              embeddingModel: state.embeddingModel,
+              dims: state.vectorDims,
+            },
+            state.vectors
+          );
+          await writeFileAtomic(vecPath, buf);
+        } else {
+          await fs.rm(vecPath, { force: true }).catch(() => {});
+        }
+      });
+    this._persistChains.set(key, run);
+    try {
+      await run;
+    } finally {
+      if (this._persistChains.get(key) === run) {
+        this._persistChains.delete(key);
+      }
     }
   }
 
@@ -1410,15 +1594,12 @@ export class MountSemanticIndex {
     const jsonPath = path.join(this._cacheDir, `${mountHash}.json`);
     let raw;
     try {
-      const gzStat = await fs.stat(gzPath);
-      if (gzStat.size > MAX_PERSISTED_INDEX_BYTES) return null;
-      const gzBuf = await fs.readFile(gzPath);
+      const gzBuf = await readCacheFileNoFollow(gzPath, MAX_PERSISTED_INDEX_BYTES);
       const inflated = /** @type {Buffer} */ (await gunzipAsync(gzBuf, { maxOutputLength: MAX_PERSISTED_INDEX_BYTES }));
       raw = inflated.toString('utf8');
     } catch {
-      const jsonStat = await fs.stat(jsonPath);
-      if (jsonStat.size > MAX_PERSISTED_INDEX_BYTES) return null;
-      raw = await fs.readFile(jsonPath, 'utf8');
+      const jsonBuf = await readCacheFileNoFollow(jsonPath, MAX_PERSISTED_INDEX_BYTES);
+      raw = jsonBuf.toString('utf8');
     }
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.version !== 1 || parsed.rootPath !== mount.rootPath || !parsed.orama) {
@@ -1440,7 +1621,7 @@ export class MountSemanticIndex {
     let vectorDims = 0;
     if (settings.embeddingsMode !== 'none') {
       const vecPath = path.join(this._cacheDir, `${mountHash}.vec`);
-      const vecBuf = await fs.readFile(vecPath).catch(() => null);
+      const vecBuf = await readCacheFileNoFollow(vecPath, MAX_VECTOR_SIDECAR_BYTES).catch(() => null);
       if (vecBuf) {
         const parsedVec = parseVectorSidecar(vecBuf, {
           embeddingsMode: settings.embeddingsMode,

@@ -898,6 +898,7 @@ export class MeshCentralManager extends EventEmitter {
       this._appendLog('system', `Starting MeshCentral on port ${startPort} (cwd: ${this._paths.baseDir})`);
       const child = this._spawn(this._nodeExecPath, spawnArgs, {
         cwd: this._paths.baseDir,
+        env: buildMinimalSubprocessEnv(),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,

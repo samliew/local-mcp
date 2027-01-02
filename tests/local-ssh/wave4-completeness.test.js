@@ -109,9 +109,9 @@ describe('local-ssh wave4 completeness', () => {
         if (p === '/remote/app') {
           return {
             entries: [
-              { name: 'readme.txt', type: 'file', size: 14 },
-              { name: '.env', type: 'file', size: 12 },
-              { name: 'link', type: 'symlink', size: 0 },
+              { filename: 'readme.txt', isDirectory: false, isSymlink: false, type: 'file', size: 14 },
+              { filename: '.env', isDirectory: false, isSymlink: false, type: 'file', size: 12 },
+              { filename: 'link', isDirectory: false, isSymlink: true, type: 'symlink', size: 0 },
             ],
           };
         }

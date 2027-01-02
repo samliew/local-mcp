@@ -15,6 +15,214 @@ import {
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const MAX_PROFILES = 100;
 const MAX_ALLOWED_ORIGINS = 50;
+const VALID_AUTH_TYPES = new Set(['none', 'apiKey', 'bearer', 'basic', 'oauth2']);
+const FORBIDDEN_API_KEY_HEADERS = new Set(['cookie', 'host']);
+const RESERVED_OAUTH_AUTH_PARAMS = new Set([
+  'response_type',
+  'client_id',
+  'redirect_uri',
+  'state',
+  'code_challenge',
+  'code_challenge_method',
+  'scope',
+]);
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Validates an HTTP(S) URL without embedded credentials (used for OAuth endpoints).
+ *
+ * @param {string} rawUrl
+ * @param {boolean} [allowEmpty=false]
+ * @returns {string}
+ */
+function validateHttpEndpointUrl(rawUrl, allowEmpty = false) {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) {
+    if (allowEmpty) return '';
+    throw new Error('baseUrl is required.');
+  }
+  /** @type {URL} */
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid baseUrl: must be a valid http(s) URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported baseUrl protocol "${parsed.protocol}" (only http/https allowed).`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('baseUrl must not contain embedded credentials; store them in connection secrets.');
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+/**
+ * Strictly validates and normalizes a connector auth configuration.
+ * Shared by both `ConnectionStore.upsert()` and `CredentialProfileStore.upsert()`.
+ *
+ * @param {unknown} rawAuthInput
+ * @param {{
+ *   preset?: import('./presets.js').ConnectorPreset | null,
+ *   existingAuth?: import('../shared/settings-store.js').ConnectorAuth | null,
+ *   validateUrl?: (url: string, allowEmpty?: boolean) => string,
+ * }} [opts]
+ * @returns {import('../shared/settings-store.js').ConnectorAuth}
+ */
+export function validateConnectorAuth(rawAuthInput, opts = {}) {
+  const preset = opts.preset ?? null;
+  const existingAuth = opts.existingAuth ?? null;
+  const validateUrl = opts.validateUrl ?? validateHttpEndpointUrl;
+  const rawAuth =
+    rawAuthInput && typeof rawAuthInput === 'object' && !Array.isArray(rawAuthInput)
+      ? /** @type {Record<string, unknown>} */ (rawAuthInput)
+      : {};
+  const authType = String(rawAuth.type || 'none');
+  if (!VALID_AUTH_TYPES.has(authType)) {
+    throw new Error(`Unsupported auth.type "${authType}".`);
+  }
+  /** @type {import('../shared/settings-store.js').ConnectorAuth} */
+  const auth = { type: /** @type {import('../shared/settings-store.js').ConnectorAuth['type']} */ (authType) };
+  if (auth.type === 'apiKey') {
+    const ak = /** @type {Record<string, unknown>} */ (rawAuth.apiKey ?? preset?.apiKey ?? {});
+    const inLoc = ak.in === 'query' ? 'query' : 'header';
+    const akName = typeof ak.name === 'string' && ak.name.trim() ? ak.name.trim() : 'X-API-Key';
+    if (inLoc === 'header') {
+      const lowerAk = akName.toLowerCase();
+      if (!HEADER_NAME_RE.test(akName)) {
+        throw new Error(`Invalid apiKey header name "${akName}".`);
+      }
+      if (FORBIDDEN_API_KEY_HEADERS.has(lowerAk) || lowerAk.startsWith('proxy-')) {
+        throw new Error(`Forbidden apiKey header name "${akName}".`);
+      }
+    } else if (CTRL_CHAR_RE.test(akName)) {
+      throw new Error(`Invalid apiKey query parameter name "${akName}".`);
+    }
+    const prefix = typeof ak.prefix === 'string' ? ak.prefix : undefined;
+    if (prefix !== undefined && CTRL_CHAR_RE.test(prefix)) {
+      throw new Error('apiKey.prefix must not contain control characters.');
+    }
+    auth.apiKey = { in: inLoc, name: akName, ...(prefix ? { prefix } : {}) };
+  } else if (auth.type === 'oauth2') {
+    const oa = /** @type {Record<string, unknown>} */ (rawAuth.oauth2 ?? {});
+    const poa = preset?.oauth2;
+    const grant =
+      oa.grant === 'client_credentials'
+        ? 'client_credentials'
+        : oa.grant === 'jwt_bearer'
+          ? 'jwt_bearer'
+          : oa.grant === 'authorization_code'
+            ? 'authorization_code'
+            : (poa?.grant ?? 'authorization_code');
+    const authorizeUrl =
+      grant === 'jwt_bearer'
+        ? undefined
+        : typeof oa.authorizeUrl === 'string' && oa.authorizeUrl.trim()
+          ? validateUrl(oa.authorizeUrl)
+          : poa?.authorizeUrl;
+    const tokenUrl = validateUrl(
+      typeof oa.tokenUrl === 'string' && oa.tokenUrl.trim() ? oa.tokenUrl : (poa?.tokenUrl ?? ''),
+      false
+    );
+    const scopes = Array.isArray(oa.scopes)
+      ? oa.scopes.map((s) => String(s).trim()).filter(Boolean)
+      : [...(poa?.scopes ?? [])];
+    const clientId = grant === 'jwt_bearer' ? '' : typeof oa.clientId === 'string' ? oa.clientId.trim() : '';
+    const usePkce =
+      grant === 'jwt_bearer'
+        ? false
+        : typeof oa.usePkce === 'boolean'
+          ? oa.usePkce
+          : (poa?.usePkce ?? grant === 'authorization_code');
+    const serviceAccountEmail =
+      typeof oa.serviceAccountEmail === 'string' && oa.serviceAccountEmail.trim()
+        ? oa.serviceAccountEmail.trim().slice(0, 320)
+        : existingAuth?.oauth2?.serviceAccountEmail;
+    if (serviceAccountEmail && (!serviceAccountEmail.includes('@') || /[\r\n\0\s]/.test(serviceAccountEmail))) {
+      throw new Error('oauth2.serviceAccountEmail must be a valid email address.');
+    }
+    const subject =
+      oa.subject !== undefined
+        ? typeof oa.subject === 'string' && oa.subject.trim()
+          ? oa.subject.trim().slice(0, 320)
+          : undefined
+        : existingAuth?.oauth2?.subject;
+    if (subject && (!subject.includes('@') || /[\r\n\0\s]/.test(subject))) {
+      throw new Error('oauth2.subject must be a valid email address.');
+    }
+    const privateKeyId =
+      typeof oa.privateKeyId === 'string' && oa.privateKeyId.trim()
+        ? oa.privateKeyId.trim().slice(0, 128)
+        : existingAuth?.oauth2?.privateKeyId;
+    const tokenAuthMethod =
+      oa.tokenAuthMethod === 'client_secret_basic'
+        ? 'client_secret_basic'
+        : oa.tokenAuthMethod === 'client_secret_post'
+          ? 'client_secret_post'
+          : (poa?.tokenAuthMethod ?? 'client_secret_post');
+    const rawExtraAuthParams =
+      oa.extraAuthParams && typeof oa.extraAuthParams === 'object' && !Array.isArray(oa.extraAuthParams)
+        ? /** @type {Record<string, unknown>} */ (oa.extraAuthParams)
+        : poa?.extraAuthParams;
+    /** @type {Record<string, string> | undefined} */
+    let extraAuthParams;
+    if (rawExtraAuthParams) {
+      extraAuthParams = {};
+      for (const [k, v] of Object.entries(rawExtraAuthParams)) {
+        const key = k.trim();
+        if (!key || CTRL_CHAR_RE.test(key)) {
+          throw new Error(`Invalid OAuth extraAuthParams key "${k}".`);
+        }
+        if (RESERVED_OAUTH_AUTH_PARAMS.has(key.toLowerCase())) {
+          throw new Error(`OAuth extraAuthParams cannot override reserved parameter "${key}".`);
+        }
+        if (typeof v !== 'string' || CTRL_CHAR_RE.test(v)) {
+          throw new Error(`OAuth extraAuthParams value for "${key}" must be a string without control characters.`);
+        }
+        extraAuthParams[key] = v;
+      }
+    }
+    auth.oauth2 = {
+      grant,
+      ...(authorizeUrl ? { authorizeUrl } : {}),
+      tokenUrl,
+      scopes,
+      clientId,
+      usePkce,
+      tokenAuthMethod,
+      ...(extraAuthParams ? { extraAuthParams: { ...extraAuthParams } } : {}),
+      ...(serviceAccountEmail ? { serviceAccountEmail } : {}),
+      ...(subject ? { subject } : {}),
+      ...(privateKeyId ? { privateKeyId } : {}),
+    };
+  }
+  return auth;
+}
+
+/**
+ * Checks whether an OAuth config change invalidates cached tokens.
+ *
+ * @param {import('../shared/settings-store.js').ConnectorAuth | null | undefined} prevAuth
+ * @param {import('../shared/settings-store.js').ConnectorAuth | null | undefined} nextAuth
+ * @returns {boolean}
+ */
+export function hasOAuthIdentityChanged(prevAuth, nextAuth) {
+  const prevOa = prevAuth?.oauth2;
+  const nextOa = nextAuth?.oauth2;
+  if (!prevOa) return false;
+  if (!nextOa) return prevAuth?.type === 'oauth2' && nextAuth?.type !== 'oauth2';
+  return (
+    prevOa.grant !== nextOa.grant ||
+    prevOa.tokenUrl !== nextOa.tokenUrl ||
+    prevOa.authorizeUrl !== nextOa.authorizeUrl ||
+    prevOa.clientId !== nextOa.clientId ||
+    prevOa.serviceAccountEmail !== nextOa.serviceAccountEmail ||
+    prevOa.subject !== nextOa.subject ||
+    prevOa.privateKeyId !== nextOa.privateKeyId ||
+    prevOa.scopes.join(' ') !== nextOa.scopes.join(' ')
+  );
+}
 
 /**
  * Normalizes and validates an `allowedTokenOrigins` entry.
@@ -257,15 +465,26 @@ export class CredentialProfileStore {
 
     const name =
       typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 120) : (existing?.name ?? id);
-    const auth = input.auth !== undefined ? normalizeConnectorAuth(input.auth) : normalizeConnectorAuth(existing?.auth);
+    const auth =
+      input.auth !== undefined
+        ? validateConnectorAuth(input.auth, { existingAuth: existing?.auth })
+        : normalizeConnectorAuth(existing?.auth);
     const allowedTokenOrigins =
       input.allowedTokenOrigins !== undefined
         ? normalizeAllowedTokenOrigins(input.allowedTokenOrigins)
         : [...(existing?.allowedTokenOrigins ?? [])];
-    const secrets =
-      input.secrets !== undefined
-        ? mergeConnectorSecrets(input.secrets, existing?.secrets)
-        : mergeConnectorSecrets(undefined, existing?.secrets);
+    const oauthConfigChanged = hasOAuthIdentityChanged(existing?.auth, auth);
+    const secrets = mergeConnectorSecrets(
+      oauthConfigChanged
+        ? {
+            ...(input.secrets && typeof input.secrets === 'object' ? input.secrets : {}),
+            accessToken: '',
+            refreshToken: '',
+            expiresAt: 0,
+          }
+        : input.secrets,
+      existing?.secrets
+    );
     const nowIso = new Date().toISOString();
 
     /** @type {ConnectorCredentialProfile} */
@@ -303,8 +522,16 @@ export class CredentialProfileStore {
       .toLowerCase();
     if (!norm) throw new Error('Credential profile id is required.');
 
+    const patch =
+      secretPatch &&
+      typeof secretPatch === 'object' &&
+      secretPatch.privateKey !== undefined &&
+      secretPatch.accessToken === undefined
+        ? { ...secretPatch, accessToken: '', expiresAt: 0 }
+        : secretPatch;
+
     if (this._settingsStore) {
-      const updated = await this._settingsStore.setConnectorCredentialSecrets(norm, secretPatch);
+      const updated = await this._settingsStore.setConnectorCredentialSecrets(norm, patch);
       this._onChange({ type: 'secrets', profileId: norm });
       return toPublicConnectorCredentialProfile(updated);
     }
@@ -315,7 +542,7 @@ export class CredentialProfileStore {
     }
     const updated = {
       ...this._fallback[idx],
-      secrets: mergeConnectorSecrets(secretPatch, this._fallback[idx].secrets),
+      secrets: mergeConnectorSecrets(patch, this._fallback[idx].secrets),
       updatedAt: new Date().toISOString(),
     };
     this._fallback[idx] = updated;

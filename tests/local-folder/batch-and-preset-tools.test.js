@@ -395,15 +395,15 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
       await assert.rejects(
         () =>
           byName('folder_run_checks').handler(
-            { mount: 'repo', checks: [{ presetId: 'node-ok' }] },
+            { mount: 'repo', checks: [{ preset_id: 'node-ok' }] },
             makeCtx({ readOnly: true })
           ),
         /Read-Only/
       );
 
-      // folder_run_checks: presetId allowed with shellEnabled: false (compact mode)
+      // folder_run_checks: preset_id allowed with shellEnabled: false (compact mode)
       const compact = await byName('folder_run_checks').handler(
-        { mount: 'repo', checks: [{ presetId: 'node-ok' }], output_mode: 'compact' },
+        { mount: 'repo', checks: [{ preset_id: 'node-ok' }], output_mode: 'compact' },
         makeCtx({ shellEnabled: false })
       );
       assert.equal(compact.ok, true);
@@ -438,7 +438,7 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
           mount: 'repo',
           output_mode: 'full',
           checks: [
-            { presetId: 'node-ok' },
+            { preset_id: 'node-ok' },
             { name: 'fail-check', command: process.execPath, args: ['-e', 'process.exit(3)'] },
           ],
         },
@@ -906,8 +906,8 @@ describe('local-folder batch tools, git_inspect, create_preset, and run_checks',
             mount: mount.name,
             max_chars: 200,
             queries: [
-              { type: 'glob', pattern: '.js', maxResults: 5 },
-              { type: 'text', pattern: 'hello', caseSensitive: true, contextLines: 0 },
+              { type: 'glob', pattern: '.js', max_results: 5 },
+              { type: 'text', pattern: 'hello', case_sensitive: true, context_lines: 0 },
               { type: 'regex', pattern: 'val = \\d+' },
               { type: 'bogus', pattern: 'x' },
               { type: 'regex', pattern: '[unclosed' },

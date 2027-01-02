@@ -3,6 +3,7 @@
  * MCP tools for `Local Automation` (`automation_*` + dynamic `macro_<id>` tools).
  * Every tool defines all 4 explicit literal boolean MCP annotations.
  */
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { isTargetAllowedForCaller } from '../shared/remote-exposure.js';
 import { describeCronExpression } from './cron-describe.js';
@@ -21,6 +22,70 @@ function jsonResult(payload) {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
     ...(isObj ? { structuredContent: /** @type {Record<string, unknown>} */ (payload) } : {}),
+  };
+}
+
+/**
+ * Builds a structured operator approval summary and preview for workflow create/update.
+ *
+ * @param {import('./schema.js').WorkflowDefinition} wf
+ * @param {import('./workflow-runner.js').WorkflowRunner} runner
+ * @param {'Create' | 'Update'} action
+ */
+function buildWorkflowApprovalDetails(wf, runner, action) {
+  const analysis = runner.analyzeWorkflow(wf);
+  const writeStepNames = analysis.writeSteps.map((s) => `${s.id} (${s.service}.${s.tool})`);
+  /** @type {string[]} */
+  const enabledTriggers = [];
+  /** @type {string[]} */
+  const unattendedWriteTriggers = [];
+
+  if (wf.schedule?.enabled) {
+    const human = describeCronExpression(wf.schedule.cron);
+    enabledTriggers.push(`cron (${wf.schedule.cron}${human ? ` — ${human}` : ''}, ${wf.schedule.timezone})`);
+    if (wf.schedule.allowUnattendedWrite) unattendedWriteTriggers.push('cron');
+  }
+  if (wf.webhook?.enabled) {
+    enabledTriggers.push('webhook');
+    if (wf.webhook.allowUnattendedWrite) unattendedWriteTriggers.push('webhook');
+  }
+  for (const key of /** @type {const} */ (['fileWatch', 'downloadComplete', 'connectorWebhook'])) {
+    const trig = wf.triggers?.[key];
+    if (trig?.enabled) {
+      enabledTriggers.push(key);
+      if (trig.allowUnattendedWrite) unattendedWriteTriggers.push(key);
+    }
+  }
+
+  /** @type {string[]} */
+  const flags = [];
+  if (analysis.writeSteps.length > 0) flags.push(`${analysis.writeSteps.length} write step(s)`);
+  if (unattendedWriteTriggers.length > 0) {
+    flags.push(`unattended writes: ${unattendedWriteTriggers.join(', ')}`);
+  }
+  if (wf.exposeAsTool) flags.push('exposeAsTool');
+  if (wf.allowRemoteMcp) flags.push('allowRemoteMcp');
+
+  const summary =
+    `${action} workflow "${wf.id}" (${wf.steps.length} steps)` + (flags.length > 0 ? ` [${flags.join('; ')}]` : '');
+
+  return {
+    summary,
+    grantable: analysis.writeSteps.length === 0 && unattendedWriteTriggers.length === 0 && !wf.allowRemoteMcp,
+    preview: {
+      kind: 'workflow',
+      title: `${action} Workflow: ${wf.name} (${wf.id})`,
+      fields: {
+        Workflow: `${wf.name} (${wf.id})`,
+        Steps: String(wf.steps.length),
+        WriteSteps: writeStepNames.length > 0 ? writeStepNames.join(', ') : 'None (read-only)',
+        RequiredScopes: analysis.requiredScopes.join(', ') || 'none',
+        EnabledTriggers: enabledTriggers.length > 0 ? enabledTriggers.join('; ') : 'None',
+        UnattendedWriteTriggers: unattendedWriteTriggers.length > 0 ? unattendedWriteTriggers.join(', ') : 'None',
+        ExposeAsTool: wf.exposeAsTool ? 'Yes' : 'No',
+        AllowRemoteMcp: wf.allowRemoteMcp ? 'Yes' : 'No',
+      },
+    },
   };
 }
 
@@ -456,14 +521,13 @@ export function createAutomationTools(deps) {
         if (typeof deps.requireApproval !== 'function') {
           throw new Error('Blocked automation_workflow_create: operator approval queue is unavailable.');
         }
-        await deps.requireApproval(
-          'automation_workflow_create',
-          `Create workflow "${wf.id}" (${wf.steps.length} steps)`,
-          {
-            signal: ctx?.signal,
-            clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
-          }
-        );
+        const createDetails = buildWorkflowApprovalDetails(wf, deps.getRunner(), 'Create');
+        await deps.requireApproval('automation_workflow_create', createDetails.summary, {
+          grantable: createDetails.grantable,
+          preview: createDetails.preview,
+          signal: ctx?.signal,
+          clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
+        });
         if (deps.isEffectiveReadOnly()) {
           throw new Error('Blocked automation_workflow_create: Read-Only Mode became active while awaiting approval.');
         }
@@ -504,7 +568,10 @@ export function createAutomationTools(deps) {
         if (typeof deps.requireApproval !== 'function') {
           throw new Error('Blocked automation_workflow_update: operator approval queue is unavailable.');
         }
-        await deps.requireApproval('automation_workflow_update', `Update workflow "${wf.id}"`, {
+        const updateDetails = buildWorkflowApprovalDetails(wf, deps.getRunner(), 'Update');
+        await deps.requireApproval('automation_workflow_update', updateDetails.summary, {
+          grantable: updateDetails.grantable,
+          preview: updateDetails.preview,
           signal: ctx?.signal,
           clientIp: typeof ctx?.clientIp === 'string' ? ctx.clientIp : undefined,
         });
@@ -646,10 +713,25 @@ export function buildMacroTools(deps) {
     .list()
     .filter((wf) => wf.enabled && wf.exposeAsTool);
 
+  /** @type {Set<string>} */
+  const usedNames = new Set();
+
   return workflows.map((wf) => {
     const analysis = runner.analyzeWorkflow(wf);
     const isReadOnlyMacro = analysis.writeSteps.length === 0;
-    const toolName = `macro_${wf.id}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const rawName = `macro_${wf.id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    let toolName = rawName;
+    if (toolName.length > 64 || usedNames.has(toolName)) {
+      const hash = crypto.createHash('sha256').update(wf.id).digest('hex').slice(0, 8);
+      toolName = `${rawName.slice(0, 55)}_${hash}`;
+      let suffix = 1;
+      while (usedNames.has(toolName)) {
+        const extra = `_${hash}_${suffix}`;
+        toolName = `${rawName.slice(0, 64 - extra.length)}${extra}`;
+        suffix += 1;
+      }
+    }
+    usedNames.add(toolName);
 
     /** @type {Record<string, z.ZodTypeAny>} */
     const shape = {};
@@ -668,6 +750,7 @@ export function buildMacroTools(deps) {
 
     return {
       name: toolName,
+      workflowId: wf.id,
       title: `Macro: ${wf.name}`,
       description: wf.description || `Run Local Automation workflow "${wf.name}" (${wf.steps.length} steps).`,
       category: 'macro',

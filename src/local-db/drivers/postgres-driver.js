@@ -90,37 +90,62 @@ function buildPgConfig(conn) {
   return cfg;
 }
 
-/** @type {Map<string, Promise<any>>} */
+/** @type {Map<string, { key: string, gen: number, promise: Promise<any> }>} */
 const pgPoolInflight = new Map();
+/** @type {Map<string, number>} */
+const pgPoolGeneration = new Map();
+
+/**
+ * Increments and returns the monotonic pool generation counter for a connection ID.
+ *
+ * @param {string} id
+ * @returns {number}
+ */
+function nextPgGeneration(id) {
+  const next = (pgPoolGeneration.get(id) ?? 0) + 1;
+  pgPoolGeneration.set(id, next);
+  return next;
+}
 
 /**
  * Returns a cached `pg.Pool` keyed by connection config, closing stale pools on config change.
- * Deduplicates concurrent cold pool creation per connection ID.
+ * Deduplicates concurrent cold pool creation per connection ID and invalidates superseded/closed opens.
  *
  * @param {import('../../shared/settings-store.js').DbConnection} conn
  */
 async function getOrCreatePgPool(conn) {
   const cfg = buildPgConfig(conn);
   const key = createHash('sha256').update(JSON.stringify(cfg)).digest('hex');
-  const inflightKey = `${conn.id}:${key}`;
   const existingReady = pgPools.get(conn.id);
   if (existingReady && existingReady.key === key) {
     return existingReady.pool;
   }
-  const inflight = pgPoolInflight.get(inflightKey);
-  if (inflight) {
-    return inflight;
+  const inflight = pgPoolInflight.get(conn.id);
+  if (inflight && inflight.key === key) {
+    return inflight.promise;
   }
+  const gen = nextPgGeneration(conn.id);
   const promise = (async () => {
     const pg = await loadPg();
+    if (pgPoolGeneration.get(conn.id) !== gen) {
+      throw new Error('PostgreSQL connection pool was superseded or closed during creation.');
+    }
     const existing = pgPools.get(conn.id);
     if (existing && existing.key === key) {
       return existing.pool;
     }
     if (existing) {
+      pgPools.delete(conn.id);
       await existing.pool.end().catch(() => {});
     }
+    if (pgPoolGeneration.get(conn.id) !== gen) {
+      throw new Error('PostgreSQL connection pool was superseded or closed during creation.');
+    }
     const pool = new pg.Pool(cfg);
+    if (pgPoolGeneration.get(conn.id) !== gen) {
+      await pool.end?.().catch(() => {});
+      throw new Error('PostgreSQL connection pool was superseded or closed during creation.');
+    }
     if (typeof pool.on === 'function') {
       pool.on('error', () => {
         if (pgPools.get(conn.id)?.pool === pool) {
@@ -132,35 +157,39 @@ async function getOrCreatePgPool(conn) {
     pgPools.set(conn.id, { key, pool });
     return pool;
   })();
-  pgPoolInflight.set(inflightKey, promise);
+  pgPoolInflight.set(conn.id, { key, gen, promise });
   try {
     return await promise;
   } finally {
-    if (pgPoolInflight.get(inflightKey) === promise) {
-      pgPoolInflight.delete(inflightKey);
+    if (pgPoolInflight.get(conn.id)?.promise === promise) {
+      pgPoolInflight.delete(conn.id);
     }
   }
 }
 
 /**
- * Closes a single cached PostgreSQL pool by connection ID.
+ * Closes a single cached PostgreSQL pool by connection ID, invalidating any in-flight open.
  *
  * @param {string} id
  */
 export async function closePostgresPool(id) {
+  nextPgGeneration(id);
+  const inflight = pgPoolInflight.get(id);
+  if (inflight) pgPoolInflight.delete(id);
   const existing = pgPools.get(id);
-  if (!existing) return;
-  pgPools.delete(id);
-  await existing.pool.end().catch(() => {});
+  if (existing) pgPools.delete(id);
+  await Promise.all([
+    existing ? existing.pool.end().catch(() => {}) : Promise.resolve(),
+    inflight ? inflight.promise.catch(() => {}) : Promise.resolve(),
+  ]);
 }
 
 /**
- * Closes all cached PostgreSQL pools.
+ * Closes all cached and in-flight PostgreSQL pools.
  */
 export async function closePostgresPools() {
-  const entries = [...pgPools.values()];
-  pgPools.clear();
-  await Promise.all(entries.map((e) => e.pool.end().catch(() => {})));
+  const ids = new Set([...pgPools.keys(), ...pgPoolInflight.keys()]);
+  await Promise.all([...ids].map((id) => closePostgresPool(id)));
 }
 
 /**

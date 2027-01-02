@@ -512,6 +512,7 @@ describe('Stage 4: Durable Inbound Webhooks & OpenAPI Schema Safety', () => {
             name: 'Users API',
             kind: 'rest',
             baseUrl: `http://127.0.0.1:${addr.port}`,
+            allowPrivate: true,
             enabled: true,
             requireApproval: 'off',
             auth: { type: 'bearer' },

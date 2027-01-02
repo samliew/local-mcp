@@ -44,22 +44,50 @@ export function createDashboardController(orch) {
   const controller = {
     getStatusSnapshot: () => orch.getStatusSnapshot(true, true),
     getAgentsDashboardState: async () => {
-      const agentsCfg = /** @type {any} */ (orch.settingsStore.getReadOnly().services)?.agents ?? {};
+      const s = orch.settingsStore.getReadOnly();
+      const agentsCfg = /** @type {any} */ (s.services)?.agents ?? {};
+      const activeSecret = orch.keyringStore.keys.length > 0 ? orch.keyringStore.getActiveSecret() : '';
+      const allUrls = orch._buildServiceUrls(activeSecret);
+      const svcState = (await orch.agentsService?.getDashboardState?.()) ?? {
+        enabled: false,
+        state: 'stopped',
+        runs: [],
+        profiles: [],
+        adapters: [],
+      };
+      const auditEntries = orch.auditLog
+        .getRecent(80)
+        .filter((e) => String(e.transport) === 'agents' || String(e.toolName || '').startsWith('agent_'));
+      const telemetry = orch.agentsService?.getHealth?.()?.details?.telemetry ??
+        /** @type {any} */ (svcState).telemetry ?? {
+          totalRequests: 0,
+          sampleCount: 0,
+          p50Ms: 0,
+          p95Ms: 0,
+          recentLatencyMs: [],
+        };
       return {
-        ...((await orch.agentsService?.getDashboardState?.()) ?? {
-          enabled: false,
-          state: 'stopped',
-          runs: [],
-          profiles: [],
-          adapters: [],
-        }),
+        ...svcState,
+        settings: orch.settingsStore.getPublic(),
+        setupDismissed: Boolean(s.dashboardSetupDismissedPages?.agents),
+        collapsedSections: s.dashboardCollapsedSections ?? {},
+        audit: auditEntries,
+        telemetry,
+        urls: {
+          .../** @type {any} */ (
+            (svcState.urls && typeof (/** @type {any} */ (svcState).urls) === 'object'
+              ? /** @type {any} */ (svcState).urls
+              : {}) || {}
+          ),
+          openApiUrl: allUrls.agentsOpenApiUrl,
+        },
         enableOpenApi: Boolean(agentsCfg.enableOpenApi),
         toolsetProfile:
           orch.agentsService?.toolsetProfile ?? (agentsCfg.toolsetProfile === 'compact' ? 'compact' : 'full'),
         services: orch.registry.list().map((p) => p.getStatus()),
         paused: orch.proxy.isPaused(),
-        advancedMode: Boolean(orch.settingsStore.getReadOnly().dashboardAdvancedMode),
-        globalReadOnly: Boolean(orch.settingsStore.getReadOnly().readOnlyMode),
+        advancedMode: Boolean(s.dashboardAdvancedMode),
+        globalReadOnly: Boolean(s.readOnlyMode),
       };
     },
     updateAgentsSettings: async (patch) => {

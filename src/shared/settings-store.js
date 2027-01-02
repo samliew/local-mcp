@@ -135,6 +135,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {boolean} [enableOpenApi]
  * @property {BrowserCapabilityScopes} [capabilities]
  * @property {number} [maxSessions]
@@ -160,6 +161,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {boolean} [enableOpenApi]
  * @property {boolean} secretGuardEnabled
  * @property {boolean} [requireWriteApproval]
@@ -176,6 +178,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {boolean} [enableOpenApi]
  * @property {boolean} approvalRequired
  * @property {boolean} allowElevated
@@ -213,6 +216,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {boolean} [enableOpenApi]
  * @property {boolean} allowScreenCapture
  * @property {boolean} allowClipboardWrite
@@ -241,6 +245,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {{ enabled: boolean, startHour: number, endHour: number, timezone?: string } | null} [schedule]
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {boolean} [enableOpenApi]
  * @property {boolean} autoStartSidecar
  * @property {string} binaryPath
@@ -395,6 +400,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {string[]} disabledTools
  * @property {boolean} enableOpenApi
  * @property {number} maxResponseBytes
@@ -431,6 +437,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {boolean} [enableOpenApi]
  * @property {string[]} disabledTools
  */
@@ -481,6 +488,7 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {boolean} enabled
  * @property {boolean} trayEnabled
  * @property {boolean} readOnly
+ * @property {'full' | 'compact'} [toolsetProfile]
  * @property {string[]} disabledTools
  * @property {boolean} enableOpenApi
  * @property {number} defaultMaxRows
@@ -1182,6 +1190,19 @@ function normalizeStringList(raw, fallback) {
 }
 
 /**
+ * Normalizes a per-service `toolsetProfile` value to `'full'` or `'compact'`.
+ *
+ * @param {unknown} raw
+ * @param {'full' | 'compact'} [fallback='full']
+ * @returns {'full' | 'compact'}
+ */
+export function normalizeToolsetProfile(raw, fallback = 'full') {
+  if (raw === 'compact') return 'compact';
+  if (raw === 'full') return 'full';
+  return fallback === 'compact' ? 'compact' : 'full';
+}
+
+/**
  * Merges and validates a per-service `TaskAgentSettings` object.
  *
  * @param {unknown} patch
@@ -1383,6 +1404,7 @@ export function mergeDownloadSettings(patch, base = DEFAULT_DOWNLOAD_SETTINGS) {
     enabled: typeof base.enabled === 'boolean' ? base.enabled : DEFAULT_DOWNLOAD_SETTINGS.enabled,
     trayEnabled: typeof base.trayEnabled === 'boolean' ? base.trayEnabled : DEFAULT_DOWNLOAD_SETTINGS.trayEnabled,
     readOnly: typeof base.readOnly === 'boolean' ? base.readOnly : DEFAULT_DOWNLOAD_SETTINGS.readOnly,
+    toolsetProfile: normalizeToolsetProfile(base.toolsetProfile, 'full'),
     enableOpenApi:
       typeof base.enableOpenApi === 'boolean' ? base.enableOpenApi : Boolean(DEFAULT_DOWNLOAD_SETTINGS.enableOpenApi),
     autoStartSidecar:
@@ -1443,6 +1465,8 @@ export function mergeDownloadSettings(patch, base = DEFAULT_DOWNLOAD_SETTINGS) {
   if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
   if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
   if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (p.toolsetProfile !== undefined)
+    next.toolsetProfile = normalizeToolsetProfile(p.toolsetProfile, next.toolsetProfile);
   if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
   if (typeof p.autoStartSidecar === 'boolean') next.autoStartSidecar = p.autoStartSidecar;
   if (typeof p.binaryPath === 'string') {
@@ -1924,6 +1948,7 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
     trayEnabled:
       typeof safeBase.trayEnabled === 'boolean' ? safeBase.trayEnabled : DEFAULT_CONNECTOR_SETTINGS.trayEnabled,
     readOnly: typeof safeBase.readOnly === 'boolean' ? safeBase.readOnly : DEFAULT_CONNECTOR_SETTINGS.readOnly,
+    toolsetProfile: normalizeToolsetProfile(safeBase.toolsetProfile, 'full'),
     disabledTools: [...(safeBase.disabledTools ?? [])],
     enableOpenApi:
       typeof safeBase.enableOpenApi === 'boolean' ? safeBase.enableOpenApi : DEFAULT_CONNECTOR_SETTINGS.enableOpenApi,
@@ -1951,6 +1976,8 @@ export function mergeConnectorSettings(patch, base = DEFAULT_CONNECTOR_SETTINGS)
   if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
   if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
   if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (p.toolsetProfile !== undefined)
+    next.toolsetProfile = normalizeToolsetProfile(p.toolsetProfile, next.toolsetProfile);
   if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
   if (p.disabledTools !== undefined) {
     next.disabledTools = normalizeStringList(p.disabledTools, next.disabledTools);
@@ -2299,6 +2326,7 @@ export function mergeAutomationSettings(patch, base = DEFAULT_AUTOMATION_SETTING
     enabled: typeof base?.enabled === 'boolean' ? base.enabled : DEFAULT_AUTOMATION_SETTINGS.enabled,
     trayEnabled: typeof base?.trayEnabled === 'boolean' ? base.trayEnabled : DEFAULT_AUTOMATION_SETTINGS.trayEnabled,
     readOnly: typeof base?.readOnly === 'boolean' ? base.readOnly : DEFAULT_AUTOMATION_SETTINGS.readOnly,
+    toolsetProfile: normalizeToolsetProfile(base?.toolsetProfile, 'full'),
     disabledTools: Array.isArray(base?.disabledTools) ? [...base.disabledTools] : [],
     enableOpenApi:
       typeof base?.enableOpenApi === 'boolean' ? base.enableOpenApi : DEFAULT_AUTOMATION_SETTINGS.enableOpenApi,
@@ -2308,6 +2336,8 @@ export function mergeAutomationSettings(patch, base = DEFAULT_AUTOMATION_SETTING
   if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
   if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
   if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (p.toolsetProfile !== undefined)
+    next.toolsetProfile = normalizeToolsetProfile(p.toolsetProfile, next.toolsetProfile);
   if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
   if (Array.isArray(p.disabledTools)) {
     next.disabledTools = Array.from(new Set(p.disabledTools.map((t) => String(t).trim()).filter(Boolean)));
@@ -2327,6 +2357,7 @@ export function mergeDbSettings(patch, base) {
     enabled: typeof base?.enabled === 'boolean' ? base.enabled : DEFAULT_DB_SETTINGS.enabled,
     trayEnabled: typeof base?.trayEnabled === 'boolean' ? base.trayEnabled : DEFAULT_DB_SETTINGS.trayEnabled,
     readOnly: typeof base?.readOnly === 'boolean' ? base.readOnly : DEFAULT_DB_SETTINGS.readOnly,
+    toolsetProfile: normalizeToolsetProfile(base?.toolsetProfile, 'full'),
     disabledTools: Array.isArray(base?.disabledTools) ? [...base.disabledTools] : [],
     enableOpenApi: typeof base?.enableOpenApi === 'boolean' ? base.enableOpenApi : DEFAULT_DB_SETTINGS.enableOpenApi,
     defaultMaxRows:
@@ -2352,6 +2383,8 @@ export function mergeDbSettings(patch, base) {
   if (typeof p.enabled === 'boolean') next.enabled = p.enabled;
   if (typeof p.trayEnabled === 'boolean') next.trayEnabled = p.trayEnabled;
   if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+  if (p.toolsetProfile !== undefined)
+    next.toolsetProfile = normalizeToolsetProfile(p.toolsetProfile, next.toolsetProfile);
   if (typeof p.enableOpenApi === 'boolean') next.enableOpenApi = p.enableOpenApi;
   if (p.disabledTools !== undefined) {
     next.disabledTools = normalizeStringList(p.disabledTools, next.disabledTools);
@@ -2623,6 +2656,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof bp.enabled === 'boolean') next.services.browser.enabled = bp.enabled;
       if (typeof bp.trayEnabled === 'boolean') next.services.browser.trayEnabled = bp.trayEnabled;
       if (typeof bp.readOnly === 'boolean') next.services.browser.readOnly = bp.readOnly;
+      if (bp.toolsetProfile !== undefined) {
+        next.services.browser.toolsetProfile = normalizeToolsetProfile(
+          bp.toolsetProfile,
+          next.services.browser.toolsetProfile
+        );
+      }
       if (typeof bp.enableOpenApi === 'boolean') next.services.browser.enableOpenApi = bp.enableOpenApi;
       if (bp.capabilities && typeof bp.capabilities === 'object' && !Array.isArray(bp.capabilities)) {
         const cp = /** @type {Record<string, unknown>} */ (bp.capabilities);
@@ -2672,6 +2711,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof fp.enabled === 'boolean') next.services.folder.enabled = fp.enabled;
       if (typeof fp.trayEnabled === 'boolean') next.services.folder.trayEnabled = fp.trayEnabled;
       if (typeof fp.readOnly === 'boolean') next.services.folder.readOnly = fp.readOnly;
+      if (fp.toolsetProfile !== undefined) {
+        next.services.folder.toolsetProfile = normalizeToolsetProfile(
+          fp.toolsetProfile,
+          next.services.folder.toolsetProfile
+        );
+      }
       if (typeof fp.enableOpenApi === 'boolean') next.services.folder.enableOpenApi = fp.enableOpenApi;
       if (typeof fp.secretGuardEnabled === 'boolean') next.services.folder.secretGuardEnabled = fp.secretGuardEnabled;
       if (typeof fp.requireWriteApproval === 'boolean') {
@@ -2745,6 +2790,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof tp.enabled === 'boolean') next.services.terminal.enabled = tp.enabled;
       if (typeof tp.trayEnabled === 'boolean') next.services.terminal.trayEnabled = tp.trayEnabled;
       if (typeof tp.readOnly === 'boolean') next.services.terminal.readOnly = tp.readOnly;
+      if (tp.toolsetProfile !== undefined) {
+        next.services.terminal.toolsetProfile = normalizeToolsetProfile(
+          tp.toolsetProfile,
+          next.services.terminal.toolsetProfile
+        );
+      }
       if (typeof tp.enableOpenApi === 'boolean') next.services.terminal.enableOpenApi = tp.enableOpenApi;
       if (typeof tp.approvalRequired === 'boolean') next.services.terminal.approvalRequired = tp.approvalRequired;
       if (typeof tp.allowElevated === 'boolean') next.services.terminal.allowElevated = tp.allowElevated;
@@ -2793,6 +2844,12 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof dp.enabled === 'boolean') next.services.desktop.enabled = dp.enabled;
       if (typeof dp.trayEnabled === 'boolean') next.services.desktop.trayEnabled = dp.trayEnabled;
       if (typeof dp.readOnly === 'boolean') next.services.desktop.readOnly = dp.readOnly;
+      if (dp.toolsetProfile !== undefined) {
+        next.services.desktop.toolsetProfile = normalizeToolsetProfile(
+          dp.toolsetProfile,
+          next.services.desktop.toolsetProfile
+        );
+      }
       if (typeof dp.enableOpenApi === 'boolean') next.services.desktop.enableOpenApi = dp.enableOpenApi;
       if (typeof dp.allowScreenCapture === 'boolean') next.services.desktop.allowScreenCapture = dp.allowScreenCapture;
       if (typeof dp.allowClipboardWrite === 'boolean')
@@ -2865,6 +2922,9 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
       if (typeof sp.enabled === 'boolean') sshNext.enabled = sp.enabled;
       if (typeof sp.trayEnabled === 'boolean') sshNext.trayEnabled = sp.trayEnabled;
       if (typeof sp.readOnly === 'boolean') sshNext.readOnly = sp.readOnly;
+      if (sp.toolsetProfile !== undefined) {
+        sshNext.toolsetProfile = normalizeToolsetProfile(sp.toolsetProfile, sshNext.toolsetProfile);
+      }
       if (typeof sp.enableOpenApi === 'boolean') sshNext.enableOpenApi = sp.enableOpenApi;
       if (typeof sp.allowAiCommands === 'boolean') sshNext.allowAiCommands = sp.allowAiCommands;
       if (typeof sp.allowAiFiles === 'boolean') sshNext.allowAiFiles = sp.allowAiFiles;
@@ -2889,6 +2949,31 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         sshNext.knownHostKeys = structuredClone(sp.knownHostKeys);
       }
       next.services.ssh = sshNext;
+    }
+    if (svcPatch.agents && typeof svcPatch.agents === 'object' && !Array.isArray(svcPatch.agents)) {
+      const ap = /** @type {Record<string, unknown>} */ (svcPatch.agents);
+      const agentsNext = /** @type {Record<string, any>} */ ({
+        ...DEFAULT_AGENTS_SETTINGS,
+        ...(next.services.agents ?? {}),
+        disabledTools: Array.isArray(next.services.agents?.disabledTools)
+          ? [...next.services.agents.disabledTools]
+          : [...DEFAULT_AGENTS_SETTINGS.disabledTools],
+      });
+      if (typeof ap.enabled === 'boolean') agentsNext.enabled = ap.enabled;
+      if (typeof ap.trayEnabled === 'boolean') agentsNext.trayEnabled = ap.trayEnabled;
+      if (typeof ap.readOnly === 'boolean') agentsNext.readOnly = ap.readOnly;
+      if (ap.toolsetProfile !== undefined) {
+        agentsNext.toolsetProfile = normalizeToolsetProfile(ap.toolsetProfile, agentsNext.toolsetProfile);
+      }
+      if (typeof ap.enableOpenApi === 'boolean') agentsNext.enableOpenApi = ap.enableOpenApi;
+      if (typeof ap.allowRepoProfiles === 'boolean') agentsNext.allowRepoProfiles = ap.allowRepoProfiles;
+      if (typeof ap.maxConcurrentRuns === 'number' && Number.isFinite(ap.maxConcurrentRuns)) {
+        agentsNext.maxConcurrentRuns = Math.min(16, Math.max(1, Math.round(ap.maxConcurrentRuns)));
+      }
+      if (ap.disabledTools !== undefined) {
+        agentsNext.disabledTools = normalizeStringList(ap.disabledTools, agentsNext.disabledTools ?? []);
+      }
+      next.services.agents = agentsNext;
     }
   }
   if (typeof patch.browserMode === 'string' && VALID_BROWSER_MODES.has(patch.browserMode)) {

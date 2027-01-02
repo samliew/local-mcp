@@ -294,3 +294,74 @@ test('GatewayServer strips external x-lmcp-* headers, handles OPTIONS/malformed 
     await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('H9: GatewayServer enforces per-key rateLimitPerMin (429 + Retry-After) and calls recordUsage()', async () => {
+  const tmpDir = await createTempDir('lmcp-gw-rl-');
+  const keysFile = path.join(tmpDir, 'keys.json');
+  const keyring = new KeyringStore(keysFile);
+  await keyring.ensure();
+  const limitedKey = await keyring.createKey({
+    name: 'tight-limit',
+    allowedServices: ['folder'],
+    rateLimitPerMin: 2,
+  });
+
+  const registry = new ServiceRegistry();
+  registry.register(
+    /** @type {any} */ ({
+      id: 'folder',
+      enabled: true,
+      routePrefix: '/folder',
+      scopes: ['folder:read'],
+      getStatus: () => ({ id: 'folder', name: 'Folder', enabled: true, state: 'running', toolCount: 0 }),
+      handleMcpRequest: async (/** @type {any} */ _req, /** @type {any} */ res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }));
+      },
+      _dispatchRpc: async (/** @type {any} */ rpc) => ({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } }),
+    })
+  );
+
+  const oauth = new OAuthServer({
+    oauthFile: path.join(tmpDir, 'oauth.json'),
+    keyring,
+    getAvailableScopes: () => ['folder:read'],
+  });
+  const gateway = new GatewayServer({
+    port: 0,
+    registry,
+    keyring,
+    oauth,
+    rateLimiter: new RateLimiter({ maxFailures: 10, windowMs: 60_000, lockoutMs: 60_000 }),
+  });
+
+  try {
+    const port = await gateway.start();
+    const base = `http://127.0.0.1:${port}`;
+    const post = () =>
+      fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${limitedKey.secret}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      });
+
+    assert.equal((await post()).status, 200);
+    assert.equal((await post()).status, 200);
+    const blocked = await post();
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get('retry-after'), '60');
+
+    const stored = keyring.keys.find((k) => k.id === limitedKey.id);
+    assert.ok(stored?.usage);
+    assert.equal(stored.usage.rateLimited, 1);
+    assert.equal(stored.usage.requests >= 3, true);
+  } finally {
+    await gateway.stop();
+    await oauth.flush();
+    await keyring.flush();
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

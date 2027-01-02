@@ -99,6 +99,7 @@ describe('Local Connector OAuth 2.0 manager', () => {
       name: 'OAuth Demo',
       kind: 'rest',
       baseUrl: `http://127.0.0.1:${port}`,
+      allowPrivate: true,
       auth: {
         type: 'oauth2',
         oauth2: {
@@ -157,6 +158,7 @@ describe('Local Connector OAuth 2.0 manager', () => {
       name: 'Slack Err',
       kind: 'rest',
       baseUrl: `http://127.0.0.1:${port}`,
+      allowPrivate: true,
       auth: {
         type: 'oauth2',
         oauth2: {
@@ -188,6 +190,7 @@ describe('Local Connector OAuth 2.0 manager', () => {
       name: 'CC Demo',
       kind: 'rest',
       baseUrl: `http://127.0.0.1:${port}`,
+      allowPrivate: true,
       auth: {
         type: 'oauth2',
         oauth2: {

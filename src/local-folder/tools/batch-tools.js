@@ -152,11 +152,10 @@ export function createBatchTools() {
                 type: { type: 'string', enum: ['text', 'regex', 'glob'] },
                 pattern: { type: 'string' },
                 mount: { type: 'string' },
-                path: { type: 'string' },
-                glob: { type: 'string' },
-                maxResults: { type: 'number' },
-                caseSensitive: { type: 'boolean' },
-                contextLines: { type: 'number' },
+                path: { type: 'string', description: 'Subdirectory filter (supported for type="glob").' },
+                max_results: { type: 'number' },
+                case_sensitive: { type: 'boolean' },
+                context_lines: { type: 'number' },
               },
               required: ['type', 'pattern'],
             },
@@ -187,22 +186,39 @@ export function createBatchTools() {
                   ...(mount ? { mount } : {}),
                   ...(typeof q.path === 'string' ? { path: q.path } : {}),
                   pattern,
-                  ...(typeof q.maxResults === 'number' ? { maxResults: q.maxResults } : {}),
+                  ...(typeof q.max_results === 'number' ? { max_results: q.max_results } : {}),
                 },
                 ctx
               );
               return { type, pattern, mount, ok: true, result: res };
             }
             if (type === 'text' || type === 'regex') {
+              if (q.glob !== undefined) {
+                return {
+                  type,
+                  pattern,
+                  mount,
+                  ok: false,
+                  error: 'Unsupported option "glob" for text/regex queries in batch_search.',
+                };
+              }
+              if (typeof q.path === 'string' && q.path.trim()) {
+                return {
+                  type,
+                  pattern,
+                  mount,
+                  ok: false,
+                  error: 'Unsupported option "path" for text/regex queries in batch_search.',
+                };
+              }
               const res = await searchFilesTool.handler(
                 {
                   ...(mount ? { mount } : {}),
                   query: pattern,
-                  isRegex: type === 'regex',
-                  ...(typeof q.glob === 'string' ? { glob: q.glob } : {}),
-                  ...(typeof q.caseSensitive === 'boolean' ? { caseSensitive: q.caseSensitive } : {}),
-                  ...(typeof q.contextLines === 'number' ? { contextLines: q.contextLines } : {}),
-                  ...(typeof q.maxResults === 'number' ? { maxResults: q.maxResults } : {}),
+                  is_regex: type === 'regex',
+                  ...(typeof q.case_sensitive === 'boolean' ? { case_sensitive: q.case_sensitive } : {}),
+                  ...(typeof q.context_lines === 'number' ? { context_lines: q.context_lines } : {}),
+                  ...(typeof q.max_results === 'number' ? { max_results: q.max_results } : {}),
                 },
                 ctx
               );

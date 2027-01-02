@@ -268,6 +268,27 @@ export async function actOnUiElement(opts) {
   /** @type {string} */
   let backend;
 
+  const allowPwFlag = opts.allowPasswordAction === true;
+  const hasLocator = Boolean(
+    (ref.automationId && ref.automationId.trim()) ||
+    (ref.name && ref.name.trim()) ||
+    (Array.isArray(ref.path) && ref.path.length > 0)
+  );
+  if (!hasLocator) {
+    throw new Error('ELEMENT_NOT_FOUND: Element reference has no path, name, or automationId.');
+  }
+  const throwIfPasswordBlocked = (/** @type {string} */ errText) => {
+    if (errText === 'PASSWORD_ELEMENT_BLOCKED') {
+      const err = /** @type {Error & { code?: string }} */ (
+        new Error(
+          'PASSWORD_ELEMENT_BLOCKED: Refusing action on password/secure field without explicit operator approval.'
+        )
+      );
+      err.code = 'PASSWORD_ELEMENT_BLOCKED';
+      throw err;
+    }
+  };
+
   if (platform === 'win32') {
     backend = 'win32-uia';
     const ps = [
@@ -275,14 +296,35 @@ export async function actOnUiElement(opts) {
       '$action = $env:LMCP_ACT_ACTION;',
       '$autoId = $env:LMCP_ACT_AUTOMATION_ID;',
       '$name = $env:LMCP_ACT_NAME;',
-      '$path = ConvertFrom-Json $env:LMCP_ACT_PATH;',
+      '$role = $env:LMCP_ACT_ROLE;',
+      '$allowPw = $env:LMCP_ACT_ALLOW_PASSWORD -eq "1";',
+      '$path = @(ConvertFrom-Json $env:LMCP_ACT_PATH);',
       '$val = $env:LMCP_ACT_VALUE;',
       '$root = [System.Windows.Automation.AutomationElement]::FocusedElement;',
-      'if (-not $root) { $root = [System.Windows.Automation.AutomationElement]::RootElement }',
+      'if (-not $root) { ConvertTo-Json @{ ok = $false; error = "NO_FOCUSED_WINDOW" }; exit 0 }',
+      '$w = [System.Windows.Automation.TreeWalker]::ControlViewWalker;',
+      '$win = $root;',
+      'while ($win) { $parent = $w.GetParent($win); if (-not $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }; $win = $parent }',
+      'if ($win) { $root = $win }',
       '$target = $null;',
-      'if ($autoId) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $autoId); $target = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }',
-      'if (-not $target -and $name) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name); $target = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }',
-      'if (-not $target) { throw "ELEMENT_NOT_FOUND" }',
+      'if ($path.Count -gt 1) {',
+      '  $cur = $root;',
+      '  for ($k = 1; $k -lt $path.Count -and $cur; $k++) {',
+      '    $idx = [int]$path[$k];',
+      '    $c = $w.GetFirstChild($cur); $i = 0;',
+      '    while ($c -and $i -lt $idx) { $c = $w.GetNextSibling($c); $i++ }',
+      '    $cur = $c;',
+      '  }',
+      '  if ($cur) {',
+      '    $nameOk = (-not $name) -or ([string]$cur.Current.Name -eq $name);',
+      '    $idOk = (-not $autoId) -or ([string]$cur.Current.AutomationId -eq $autoId);',
+      '    if ($nameOk -and $idOk) { $target = $cur }',
+      '  }',
+      '}',
+      'if (-not $target -and $autoId) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $autoId); $target = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }',
+      'if (-not $target -and $name) { $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name); $target = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) }',
+      'if (-not $target) { ConvertTo-Json @{ ok = $false; error = "ELEMENT_NOT_FOUND" }; exit 0 }',
+      'if ($target.Current.IsPassword -and ($action -eq "set_value" -or $action -eq "invoke") -and (-not $allowPw)) { ConvertTo-Json @{ ok = $false; error = "PASSWORD_ELEMENT_BLOCKED" }; exit 0 }',
       'if ($action -eq "invoke") { $p = $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $p.Invoke() }',
       'elseif ($action -eq "set_value") { $p = $target.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $p.SetValue($val) }',
       'elseif ($action -eq "focus") { $target.SetFocus() }',
@@ -298,25 +340,46 @@ export async function actOnUiElement(opts) {
         LMCP_ACT_ACTION: action,
         LMCP_ACT_AUTOMATION_ID: ref.automationId ?? '',
         LMCP_ACT_NAME: ref.name ?? '',
+        LMCP_ACT_ROLE: ref.role ?? '',
+        LMCP_ACT_ALLOW_PASSWORD: allowPwFlag ? '1' : '0',
         LMCP_ACT_PATH: JSON.stringify(ref.path),
         LMCP_ACT_VALUE: action === 'set_value' ? (opts.value ?? '') : '',
       }),
     });
     const parsed = JSON.parse(stdout || '{"ok":false}');
-    if (!parsed.ok) throw new Error(String(parsed.error || 'Windows UIA action failed.'));
+    if (!parsed.ok) {
+      throwIfPasswordBlocked(String(parsed.error || ''));
+      throw new Error(String(parsed.error || 'Windows UIA action failed.'));
+    }
   } else if (platform === 'darwin') {
     backend = 'darwin-ax';
     const jxa = [
       'function run(argv) {',
-      '  const action = argv[0]; const name = argv[1] || ""; const val = argv[3] || "";',
+      '  const action = argv[0]; const name = argv[1] || ""; const rawPath = argv[2] || "[]"; const val = argv[3] || ""; const allowPw = argv[4] === "1";',
+      '  let path = []; try { const p = JSON.parse(rawPath); if (Array.isArray(p)) path = p; } catch (e) {}',
       '  const se = Application("System Events");',
       '  const front = se.applicationProcesses.whose({ frontmost: true })[0];',
       '  if (!front) return JSON.stringify({ ok: false, error: "NO_FRONTMOST_APP" });',
       '  const win = front.windows[0];',
-      '  const els = win ? win.entireContents() : [];',
+      '  if (!win) return JSON.stringify({ ok: false, error: "NO_FRONTMOST_WINDOW" });',
       '  let target = null;',
-      '  for (const el of els) { try { if (String(el.name() || "") === name) { target = el; break; } } catch (e) {} }',
+      '  if (path.length > 1) {',
+      '    let cur = win;',
+      '    for (let k = 1; k < path.length && cur; k++) {',
+      '      try { const kids = cur.uiElements(); const idx = Number(path[k]); cur = (idx >= 0 && idx < kids.length) ? kids[idx] : null; } catch (e) { cur = null; }',
+      '    }',
+      '    if (cur) {',
+      '      let curName = ""; try { curName = String(cur.name() || ""); } catch (e) {}',
+      '      if (!name || curName === name) target = cur;',
+      '    }',
+      '  }',
+      '  if (!target && name) {',
+      '    const els = win.entireContents();',
+      '    for (const el of els) { try { if (String(el.name() || "") === name) { target = el; break; } } catch (e) {} }',
+      '  }',
       '  if (!target) return JSON.stringify({ ok: false, error: "ELEMENT_NOT_FOUND" });',
+      '  let isPw = false; try { const sr = String(target.attributes.byName("AXSubrole").value() || ""); const r = String(target.role() || ""); if (sr === "AXSecureTextField" || r === "AXSecureTextField") isPw = true; } catch (e) {}',
+      '  if (isPw && (action === "set_value" || action === "invoke") && !allowPw) return JSON.stringify({ ok: false, error: "PASSWORD_ELEMENT_BLOCKED" });',
       '  if (action === "invoke") target.actions.byName("AXPress").perform();',
       '  else if (action === "set_value") target.attributes.byName("AXValue").value = val;',
       '  else if (action === "focus") target.attributes.byName("AXFocused").value = true;',
@@ -334,6 +397,7 @@ export async function actOnUiElement(opts) {
         ref.name ?? '',
         JSON.stringify(ref.path),
         action === 'set_value' ? (opts.value ?? '') : '',
+        allowPwFlag ? '1' : '0',
       ],
       {
         shell: false,
@@ -344,7 +408,10 @@ export async function actOnUiElement(opts) {
       }
     );
     const parsed = JSON.parse(stdout || '{"ok":false}');
-    if (!parsed.ok) throw new Error(String(parsed.error || 'macOS AX action failed.'));
+    if (!parsed.ok) {
+      throwIfPasswordBlocked(String(parsed.error || ''));
+      throw new Error(String(parsed.error || 'macOS AX action failed.'));
+    }
   } else {
     backend = 'linux-atspi';
     const py = [
@@ -355,16 +422,43 @@ export async function actOnUiElement(opts) {
       '  print(json.dumps({"ok": False, "error": f"AT-SPI unavailable: {e}"})); sys.exit(0)',
       'payload = json.loads(os.environ.get("LMCP_ACT_PAYLOAD", "{}"))',
       'action = payload.get("action"); name = payload.get("name", ""); val = payload.get("value", "")',
+      'path = payload.get("path") or []; allow_pw = bool(payload.get("allowPassword"))',
       'desk = pyatspi.Registry.getDesktop(0)',
+      'active_win = None',
+      'for app in desk:',
+      '  if app is None: continue',
+      '  for win in app:',
+      '    if win is None: continue',
+      '    try:',
+      '      if win.getState().contains(pyatspi.STATE_ACTIVE): active_win = win; break',
+      '    except Exception: pass',
+      '  if active_win is not None: break',
+      'if active_win is None:',
+      '  print(json.dumps({"ok": False, "error": "NO_ACTIVE_WINDOW"})); sys.exit(0)',
       'target = None',
-      'def walk(node, depth):',
-      '  global target',
-      '  if target is not None or node is None or depth > 8: return',
-      '  if name and (node.name or "") == name: target = node; return',
-      '  for child in node: walk(child, depth + 1)',
-      'for app in desk: walk(app, 0)',
+      'if isinstance(path, list) and len(path) > 1:',
+      '  cur = active_win',
+      '  for idx in path[1:]:',
+      '    if cur is None: break',
+      '    try: cur = cur.getChildAtIndex(int(idx))',
+      '    except Exception: cur = None',
+      '  if cur is not None and ((not name) or (cur.name or "") == name): target = cur',
+      'if target is None and name:',
+      '  visited = 0',
+      '  def walk(node, depth):',
+      '    global target, visited',
+      '    if target is not None or node is None or depth > 8 or visited >= 1500: return',
+      '    visited += 1',
+      '    if (node.name or "") == name: target = node; return',
+      '    for child in node: walk(child, depth + 1)',
+      '  walk(active_win, 0)',
       'if target is None:',
       '  print(json.dumps({"ok": False, "error": "ELEMENT_NOT_FOUND"})); sys.exit(0)',
+      'is_pw = False',
+      'try: is_pw = (target.getRole() == pyatspi.ROLE_PASSWORD_TEXT)',
+      'except Exception: pass',
+      'if is_pw and action in ("set_value", "invoke") and not allow_pw:',
+      '  print(json.dumps({"ok": False, "error": "PASSWORD_ELEMENT_BLOCKED"})); sys.exit(0)',
       'if action == "invoke": target.queryAction().doAction(0)',
       'elif action == "set_value": target.queryEditableText().setTextContents(val)',
       'elif action == "focus": target.queryComponent().grabFocus()',
@@ -380,12 +474,16 @@ export async function actOnUiElement(opts) {
           action,
           name: ref.name ?? '',
           path: ref.path,
+          allowPassword: allowPwFlag,
           value: action === 'set_value' ? (opts.value ?? '') : '',
         }),
       }),
     });
     const parsed = JSON.parse(stdout || '{"ok":false}');
-    if (!parsed.ok) throw new Error(String(parsed.error || 'Linux AT-SPI action failed.'));
+    if (!parsed.ok) {
+      throwIfPasswordBlocked(String(parsed.error || ''));
+      throw new Error(String(parsed.error || 'Linux AT-SPI action failed.'));
+    }
   }
 
   invalidateUiTreeCache();
@@ -515,7 +613,7 @@ async function _queryOsUiTreeUncached(opts = {}) {
         `function Walk($el, $d) { if ($d -gt ${maxDepth}) { return $null }`,
         '  $r = $el.Current.BoundingRectangle;',
         '  $isPw = [bool]$el.Current.IsPassword;',
-        '  $b = if ([double]::IsFinite($r.X) -and [double]::IsFinite($r.Y) -and [double]::IsFinite($r.Width) -and [double]::IsFinite($r.Height)) { @{ x = [int]$r.X; y = [int]$r.Y; width = [int]$r.Width; height = [int]$r.Height } } else { $null };',
+        '  $b = if ((-not [double]::IsInfinity($r.X) -and -not [double]::IsNaN($r.X)) -and (-not [double]::IsInfinity($r.Y) -and -not [double]::IsNaN($r.Y)) -and (-not [double]::IsInfinity($r.Width) -and -not [double]::IsNaN($r.Width)) -and (-not [double]::IsInfinity($r.Height) -and -not [double]::IsNaN($r.Height))) { @{ x = [int]$r.X; y = [int]$r.Y; width = [int]$r.Width; height = [int]$r.Height } } else { $null };',
         '  $node = @{ role = $el.Current.ControlType.ProgrammaticName; name = [string]$el.Current.Name; automationId = [string]$el.Current.AutomationId; isPassword = $isPw; bounds = $b; children = @() };',
         '  $w = [System.Windows.Automation.TreeWalker]::ControlViewWalker;',
         '  $c = $w.GetFirstChild($el); $i = 0;',

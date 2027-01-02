@@ -73,7 +73,7 @@ function stripHtmlBlockTag(html, tagName) {
 }
 
 /**
- * Strips HTML tags and scripts/styles into compact readable text.
+ * Strips HTML tags and scripts/styles into compact readable text in linear O(N) time.
  *
  * @param {string} html
  * @returns {string}
@@ -81,10 +81,41 @@ function stripHtmlBlockTag(html, tagName) {
 function htmlToText(html) {
   const withoutScripts = stripHtmlBlockTag(html, 'script');
   const withoutStyles = stripHtmlBlockTag(withoutScripts, 'style');
-  return withoutStyles
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  let out = '';
+  let inTag = false;
+  let lastSpace = true;
+  for (let i = 0; i < withoutStyles.length; i += 1) {
+    const ch = withoutStyles[i];
+    if (ch === '<') {
+      inTag = true;
+      if (!lastSpace) {
+        out += ' ';
+        lastSpace = true;
+      }
+      continue;
+    }
+    if (ch === '>') {
+      if (inTag) {
+        inTag = false;
+        if (!lastSpace) {
+          out += ' ';
+          lastSpace = true;
+        }
+        continue;
+      }
+    }
+    if (inTag) continue;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f') {
+      if (!lastSpace) {
+        out += ' ';
+        lastSpace = true;
+      }
+    } else {
+      out += ch;
+      lastSpace = false;
+    }
+  }
+  return out.trim();
 }
 
 /**

@@ -311,7 +311,7 @@
       .filter(Boolean)
       .join('\n');
 
-    return `<div class="mt-12">
+    return `<div class="mt-12" data-advanced-only="true">
     <div class="subpanel-title">Per-Tool Access</div>
     <div class="field-desc">Turn individual tools on or off without restarting the service.</div>
     ${groupsHtml}
@@ -1330,6 +1330,7 @@
     wrap.setAttribute('aria-label', 'Extra tools');
     const table = document.createElement('table');
     table.className = 'synthetic-tools-table';
+    table.setAttribute('aria-label', 'Extra tools');
     const thead = document.createElement('thead');
     const headRow = document.createElement('tr');
     const thTool = document.createElement('th');

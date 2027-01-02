@@ -1088,4 +1088,26 @@ describe('OAuthServer error, validation, and redirect URI edge cases', () => {
     assert.equal(hit429, true);
     await oauth.flush();
   });
+
+  it('H8: GET /oauth/authorize attempts SEP-991 CIMD resolution and fails closed with invalid_client', async () => {
+    const tmpDir = await createTempDir('lmcp-oauth-cimd-');
+    const keyring = new KeyringStore(path.join(tmpDir, 'keys.json'));
+    await keyring.ensure();
+    const oauth = new OAuthServer({
+      oauthFile: path.join(tmpDir, 'oauth.json'),
+      keyring,
+      getAvailableScopes: () => ['folder:read'],
+    });
+    const challenge = 'a'.repeat(43);
+    const cimdUrl = 'https://127.0.0.1/oauth/client-metadata.json';
+    const res = await callOAuth(
+      oauth,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent('http://127.0.0.1:9999/cb')}&code_challenge=${challenge}&code_challenge_method=S256`
+    );
+    assert.equal(res.status, 400);
+    assert.equal(res.json?.error, 'invalid_client');
+    await oauth.flush();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
 });

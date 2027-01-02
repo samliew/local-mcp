@@ -3921,7 +3921,19 @@
         try {
           await window.lmcpWithButtonLock(sel, async () => {
             try {
-              await window.lmcpPostJson('/api/settings', { services: { [svcId]: { toolsetProfile: nextVal } } });
+              const resp = await window.lmcpPostJson('/api/settings', {
+                services: { [svcId]: { toolsetProfile: nextVal } },
+              });
+              const persistedProfile =
+                resp &&
+                resp.status &&
+                resp.status.settings &&
+                resp.status.settings.services &&
+                resp.status.settings.services[svcId] &&
+                resp.status.settings.services[svcId].toolsetProfile;
+              if (persistedProfile && persistedProfile !== nextVal) {
+                throw new Error('Server kept toolset profile "' + persistedProfile + '" instead of "' + nextVal + '".');
+              }
               prevVal = nextVal;
               if (statusEl) statusEl.textContent = 'Toolset profile updated to ' + nextVal + '.';
               if (typeof window.showToast === 'function') {

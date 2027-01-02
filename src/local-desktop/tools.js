@@ -1604,12 +1604,24 @@ export function createDesktopTools(providers = {}) {
             const snapMaxWidth = Math.min(3840, Math.max(320, Number(args.max_width) || 1280));
             tasks.push(
               getScreen()
-                .then((scr) =>
-                  scr.capture({
+                .then(async (scr) => {
+                  /** @type {string | undefined} */
+                  let screenId;
+                  if (args.display !== undefined) {
+                    const displays = await scr.listDisplays().catch(() => []);
+                    const target = resolveDisplayTarget(/** @type {any[]} */ (displays), undefined, null, {
+                      displayIndex: Number(args.display),
+                    });
+                    if (!target || target.displayId === undefined) {
+                      throw new Error(`Display index ${args.display} was not found.`);
+                    }
+                    screenId = String(target.displayId);
+                  }
+                  return scr.capture({
                     format: fmt === 'webp' ? 'png' : fmt,
-                    ...(args.display !== undefined ? { screen: String(args.display) } : {}),
-                  })
-                )
+                    ...(screenId !== undefined ? { screen: screenId } : {}),
+                  });
+                })
                 .then(async (rawBuf) => {
                   let outBuf = rawBuf;
                   let hashInput = rawBuf;
@@ -1901,7 +1913,8 @@ export function createDesktopTools(providers = {}) {
         if (!text) throw new Error('text is required.');
         const matchMode = args.match_mode === 'exact' ? 'exact' : 'contains';
         const button = args.button === 'right' || args.button === 'double' ? args.button : 'left';
-        const tree = await queryOsUiTree({ includeBounds: true, signal: ctx?.signal });
+        const queryTreeFn = /** @type {any} */ (providers).queryUiTree ?? queryOsUiTree;
+        const tree = await queryTreeFn({ includeBounds: true, signal: ctx?.signal });
         if (!tree.supported) {
           throw new Error(`UI Automation tree unavailable: ${tree.reason || 'unsupported environment'}`);
         }
@@ -1918,6 +1931,8 @@ export function createDesktopTools(providers = {}) {
             candidates: matches.slice(0, 10),
           };
         }
+        const inputProvider = /** @type {any} */ (providers).input ?? /** @type {any} */ (ctx)?.inputAdapter;
+        const approvedElevated = Boolean(inputProvider?.isElevated);
         const target = matches[0];
         await requireApprovalAndRevalidate({
           ctx,
@@ -1930,28 +1945,47 @@ export function createDesktopTools(providers = {}) {
             role: target.role,
             x: target.x,
             y: target.y,
+            ...(approvedElevated ? { elevated: true } : {}),
+          },
+          opts: {
+            elevated: approvedElevated,
+            badge: approvedElevated ? 'ADMINISTRATOR' : undefined,
+            grantable: !approvedElevated,
+            signal: ctx?.signal,
           },
           allowMissingApproval: ctx.approvalRequired === false,
           getReadOnly: () => Boolean(ctx.getDesktopSecurity().readOnly),
           revalidate: () => {
-            if (!ctx.getDesktopSecurity().allowDesktopInput) {
+            const secNow = ctx.getDesktopSecurity();
+            if (!secNow.allowDesktopInput) {
               throw new Error(
                 'Tool "desktop_click_text" is blocked: Desktop input automation was disabled while awaiting approval.'
               );
             }
+            if (approvedElevated && secNow.allowElevated === false) {
+              throw new Error(
+                'Tool "desktop_click_text" is blocked: Elevated Access was disabled while awaiting approval.'
+              );
+            }
+            if (!approvedElevated && inputProvider?.isElevated) {
+              throw new Error(
+                'Tool "desktop_click_text" is blocked: Desktop input became elevated after non-elevated approval.'
+              );
+            }
           },
         });
-        const inputProvider = /** @type {any} */ (providers).input ?? /** @type {any} */ (ctx)?.inputAdapter;
         if (!inputProvider) {
           throw new Error('Desktop input provider is not available.');
         }
         const action = button === 'double' ? 'double_click' : 'click';
         await inputProvider.mouse({
+          allowElevated: approvedElevated,
           action,
           button: button === 'right' ? 'right' : 'left',
           x: target.x,
           y: target.y,
           coordinateSpace: 'screen',
+          signal: ctx?.signal,
         });
         invalidateUiTreeCache();
         return { ok: true, clicked: true, ambiguous: false, matchCount: 1, target };

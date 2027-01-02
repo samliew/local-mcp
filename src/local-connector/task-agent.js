@@ -99,6 +99,9 @@ export function createConnectorTaskAgentTools(deps) {
         if (!ctx?.requestApproval) {
           throw new Error('Operator approval queue is required for connector_run_task.');
         }
+        if (ctx?.signal?.aborted) {
+          throw new Error('Task cancelled or timed out.');
+        }
         const approval = await ctx.requestApproval(
           'connector_run_task',
           { task: task.slice(0, 160) },
@@ -182,9 +185,11 @@ export function createConnectorTaskAgentTools(deps) {
               }
               /** @type {(() => void) | undefined} */
               let onApprovalAbort;
+              const approvalPromise = Promise.resolve().then(() => approveFn(toolName, approvalArgs, approvalOpts));
+              approvalPromise.catch(() => {});
               try {
                 return await Promise.race([
-                  approveFn(toolName, approvalArgs, approvalOpts),
+                  approvalPromise,
                   new Promise((resolve) => {
                     onApprovalAbort = () => resolve({ approved: false, reason: 'Task cancelled or timed out.' });
                     signal?.addEventListener('abort', onApprovalAbort, { once: true });
@@ -208,9 +213,11 @@ export function createConnectorTaskAgentTools(deps) {
             }
             /** @type {(() => void) | undefined} */
             let onAbort;
+            const handlerPromise = Promise.resolve().then(() => entry.handler(validatedArgs, innerCtx));
+            handlerPromise.catch(() => {});
             try {
               return await Promise.race([
-                entry.handler(validatedArgs, innerCtx),
+                handlerPromise,
                 new Promise((_, reject) => {
                   onAbort = () => reject(new Error('Task cancelled or timed out.'));
                   signal?.addEventListener('abort', onAbort, { once: true });

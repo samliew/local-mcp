@@ -24,8 +24,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { killProcessTree } from '../shared/force-stop.js';
 import { processRegistry } from '../shared/process-registry.js';
-import { isLocalHostIp, pinnedFetch, validateOutboundUrl } from '../shared/ssrf-guard.js';
-import { redactWebhookText } from '../shared/webhook-notifier.js';
+import { isLocalHostIp, pinnedFetch, pinnedFetchStream, validateOutboundUrl } from '../shared/ssrf-guard.js';
 import { sanitizeConnectorArgsForAudit } from './policy.js';
 
 export const MAX_MCP_TOOL_NAME_LEN = 64;
@@ -291,7 +290,40 @@ export function sanitizeUpstreamDescription(raw) {
 }
 
 /**
- * Scrubs secret values from an upstream MCP response and enforces the 1 MiB cap.
+ * Redacts exact secret strings (raw + URL-encoded) and well-known token formats
+ * without mangling unrelated URL query strings or fragments.
+ *
+ * @param {string} text
+ * @param {string[]} secretVariants
+ * @returns {string}
+ */
+function scrubMcpText(text, secretVariants) {
+  let out = text;
+  // Redact Discord webhook secret tokens (preserve URL structure)
+  out = out.replace(
+    /(https?:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/)[^/\s?#)\]]+/gi,
+    '$1[REDACTED]'
+  );
+  // Redact Telegram bot tokens
+  out = out.replace(/\bbot\d{6,12}:[A-Za-z0-9_-]{20,}\b/g, 'bot[REDACTED]');
+  // Redact Bearer tokens in text
+  out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{12,}=*/gi, '$1[REDACTED]');
+  // Redact common prefixed provider tokens
+  out = out.replace(/\b(?:ghp|gho|ghu|ghs|ghr|xox[baprs])_[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]');
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{20,}\b/g, '[REDACTED]');
+  out = out.replace(/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]');
+  for (const sec of secretVariants) {
+    if (out.includes(sec)) {
+      out = out.split(sec).join('[REDACTED]');
+    }
+  }
+  return out;
+}
+
+/**
+ * Recursively scrubs known secret strings (raw and URL-encoded) and token patterns
+ * from federated MCP payloads and enforces a serialized byte cap.
+ * Fails closed at depth > 20 by replacing deeply nested nodes with a redaction marker.
  *
  * @param {unknown} value
  * @param {string[]} secrets
@@ -299,35 +331,49 @@ export function sanitizeUpstreamDescription(raw) {
  * @returns {unknown}
  */
 export function scrubMcpPayload(value, secrets, maxBytes = MAX_MCP_RESPONSE_BYTES) {
-  const activeSecrets = secrets.filter((s) => typeof s === 'string' && s.length >= 4);
+  const variantSet = new Set();
+  for (const s of secrets) {
+    if (typeof s !== 'string' || s.length < 4) continue;
+    variantSet.add(s);
+    try {
+      const enc = encodeURIComponent(s);
+      if (enc !== s && enc.length >= 4) variantSet.add(enc);
+    } catch {
+      // Ignore malformed UTF-16 surrogates
+    }
+  }
+  const secretVariants = Array.from(variantSet).sort((a, b) => b.length - a.length);
+
+  /** @type {WeakSet<object>} */
+  const active = new WeakSet();
   /**
    * @param {unknown} node
    * @param {number} depth
    * @returns {unknown}
    */
   const scrubNode = (node, depth) => {
-    if (depth > 20 || node === null || node === undefined) return node;
+    if (node === null || node === undefined) return node;
     if (typeof node === 'string') {
-      let text = redactWebhookText(node);
-      for (const sec of activeSecrets) {
-        if (text.includes(sec)) {
-          text = text.split(sec).join('[REDACTED]');
-        }
+      return scrubMcpText(node, secretVariants);
+    }
+    if (typeof node !== 'object') return node;
+    if (depth > 20) return '[REDACTED_DEPTH_LIMIT]';
+    const obj = /** @type {object} */ (node);
+    if (active.has(obj)) return '[CIRCULAR]';
+    active.add(obj);
+    try {
+      if (Array.isArray(obj)) {
+        return obj.map((item) => scrubNode(item, depth + 1));
       }
-      return text;
-    }
-    if (Array.isArray(node)) {
-      return node.map((item) => scrubNode(item, depth + 1));
-    }
-    if (typeof node === 'object') {
       /** @type {Record<string, unknown>} */
       const out = {};
-      for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (node))) {
+      for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (obj))) {
         out[k] = scrubNode(v, depth + 1);
       }
       return out;
+    } finally {
+      active.delete(obj);
     }
-    return node;
   };
 
   const scrubbed = scrubNode(value, 0);
@@ -383,6 +429,7 @@ function extractConnectionSecrets(conn) {
  * @property {DiscoveredMcpTool[]} tools
  * @property {ReturnType<typeof setTimeout> | null} idleTimer
  * @property {Promise<FederatedClientHandle> | null} connectPromise
+ * @property {number} generation
  */
 
 /**
@@ -516,6 +563,7 @@ export class McpFederationManager {
         tools: [],
         idleTimer: null,
         connectPromise: null,
+        generation: 0,
       };
       this._entries.set(connectionId, entry);
     }
@@ -640,19 +688,22 @@ export class McpFederationManager {
           }
         }
         const customApiKeyHeader =
-          conn.auth?.type === 'apiKey' && conn.auth.apiKey?.in === 'header' && conn.auth.apiKey.name
-            ? conn.auth.apiKey.name.toLowerCase()
+          conn.auth?.type === 'apiKey' && conn.auth.apiKey?.in !== 'query'
+            ? (conn.auth.apiKey?.name || 'x-api-key').toLowerCase()
             : null;
+        const stripAuthHeaders = Array.from(
+          new Set([
+            'x-api-key',
+            'x-auth-token',
+            'api-key',
+            'private-token',
+            ...(customApiKeyHeader ? [customApiKeyHeader] : []),
+          ])
+        );
+        const stripSet = new Set(['authorization', 'proxy-authorization', 'cookie', ...stripAuthHeaders]);
         if (targetOrigin !== baseOrigin) {
           for (const k of Object.keys(headers)) {
-            const lower = k.toLowerCase();
-            if (
-              lower === 'authorization' ||
-              lower === 'proxy-authorization' ||
-              lower === 'x-api-key' ||
-              lower === 'cookie' ||
-              (customApiKeyHeader && lower === customApiKeyHeader)
-            ) {
+            if (stripSet.has(k.toLowerCase())) {
               delete headers[k];
             }
           }
@@ -664,15 +715,139 @@ export class McpFederationManager {
             headers.Authorization = `Bearer ${freshToken}`;
           }
         }
-        const stripAuthHeaders = customApiKeyHeader ? [customApiKeyHeader] : undefined;
+        const method = /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
+          String(init?.method || 'GET').toUpperCase()
+        );
+        if (fetchImpl === pinnedFetch) {
+          const streamAbort = new AbortController();
+          const callerSignal = init?.signal ?? undefined;
+          /** @type {(() => void) | undefined} */
+          let onCallerAbort;
+          if (callerSignal) {
+            if (callerSignal.aborted) {
+              streamAbort.abort(callerSignal.reason);
+            } else {
+              onCallerAbort = () => streamAbort.abort(callerSignal.reason);
+              callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+            }
+          }
+          const cleanupAbort = () => {
+            if (callerSignal && onCallerAbort) {
+              callerSignal.removeEventListener('abort', onCallerAbort);
+            }
+          };
+          return new Promise((resolveResponse, rejectResponse) => {
+            let responded = false;
+            /** @type {((err?: unknown) => void) | null} */
+            let errorStream = null;
+            const streamPromise = pinnedFetchStream(urlStr, {
+              method,
+              headers,
+              body: /** @type {any} */ (init?.body),
+              signal: streamAbort.signal,
+              timeoutMs: DEFAULT_MCP_CALL_TIMEOUT_MS,
+              maxBytes: MAX_MCP_RESPONSE_BYTES,
+              allowPrivate,
+              blockedLocalPorts: blockedPorts,
+              blockMetadataIps: true,
+              lookupFn,
+              stripAuthHeaders,
+              onResponseStream: async (meta, readable) => {
+                const status = Number(meta.status) || 200;
+                const respHeaders = new Headers();
+                if (meta.headers && typeof meta.headers === 'object') {
+                  for (const [k, v] of Object.entries(meta.headers)) {
+                    if (v !== undefined && v !== null) respHeaders.set(k, String(v));
+                  }
+                }
+                const isNullBody = status === 204 || status === 205 || status === 304;
+                if (isNullBody) {
+                  for await (const _chunk of readable) {
+                    // Drain any trailing bytes on null-body status.
+                  }
+                  responded = true;
+                  resolveResponse(new Response(null, { status, headers: respHeaders }));
+                  return;
+                }
+                const iterator = readable[Symbol.asyncIterator]();
+                /** @type {() => void} */
+                let finishDone = () => {};
+                const streamDone = new Promise((r) => {
+                  finishDone = () => r(undefined);
+                });
+                let totalBytes = 0;
+                const bodyStream = new ReadableStream({
+                  async pull(controller) {
+                    try {
+                      const next = await iterator.next();
+                      if (next.done) {
+                        controller.close();
+                        finishDone();
+                        return;
+                      }
+                      const buf = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
+                      totalBytes += buf.length;
+                      if (totalBytes > MAX_MCP_RESPONSE_BYTES) {
+                        const capErr = new Error(
+                          `Federated MCP response exceeded ${Math.round(MAX_MCP_RESPONSE_BYTES / 1024)} KiB cap.`
+                        );
+                        controller.error(capErr);
+                        streamAbort.abort(capErr);
+                        finishDone();
+                        return;
+                      }
+                      controller.enqueue(buf);
+                    } catch (err) {
+                      try {
+                        controller.error(err);
+                      } catch {
+                        // Already closed/errored
+                      }
+                      finishDone();
+                    }
+                  },
+                  async cancel(reason) {
+                    streamAbort.abort(reason);
+                    try {
+                      await iterator.return?.();
+                    } catch {
+                      // Ignore return errors
+                    }
+                    finishDone();
+                  },
+                });
+                errorStream = (err) => {
+                  try {
+                    bodyStream.cancel(err).catch(() => {});
+                  } catch {
+                    // Ignore cancel errors
+                  }
+                  finishDone();
+                };
+                responded = true;
+                resolveResponse(new Response(bodyStream, { status, headers: respHeaders }));
+                await streamDone;
+              },
+            });
+            streamPromise
+              .catch((err) => {
+                if (!responded) {
+                  rejectResponse(err);
+                } else {
+                  errorStream?.(err);
+                }
+              })
+              .finally(cleanupAbort);
+          });
+        }
         const rawRes = /** @type {any} */ (
           await fetchImpl(urlStr, {
-            method: /** @type {'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'} */ (
-              String(init?.method || 'GET').toUpperCase()
-            ),
+            method,
             headers,
             body: /** @type {any} */ (init?.body),
             signal: init?.signal ?? undefined,
+            timeoutMs: DEFAULT_MCP_CALL_TIMEOUT_MS,
+            maxBytes: MAX_MCP_RESPONSE_BYTES,
             allowPrivate,
             blockedLocalPorts: blockedPorts,
             blockMetadataIps: true,
@@ -690,7 +865,7 @@ export class McpFederationManager {
             if (v !== undefined && v !== null) respHeaders.set(k, String(v));
           }
         }
-        const bodyBuf = status === 204 || status === 304 ? null : (rawRes?.body ?? '');
+        const bodyBuf = status === 204 || status === 205 || status === 304 ? null : (rawRes?.body ?? '');
         return new Response(bodyBuf, { status, headers: respHeaders });
       }
     );
@@ -727,6 +902,9 @@ export class McpFederationManager {
       );
     }
 
+    const startGeneration = entry.generation;
+    /** @type {Promise<FederatedClientHandle> | null} */
+    let currentPromise = null;
     const promise = (async () => {
       try {
         const onToolsListChanged = () => {
@@ -752,28 +930,38 @@ export class McpFederationManager {
           handle = await this._connectHttp(conn, buildAuthHeaders, guardedFetch, onToolsListChanged);
         }
 
+        const latestConn = this._store.get(connectionId);
+        if (entry.generation !== startGeneration || !latestConn || !latestConn.enabled) {
+          await handle.close().catch(() => {});
+          throw new Error(`Federated MCP connection "${connectionId}" was disconnected while connecting.`);
+        }
         entry.client = handle;
         entry.status = 'connected';
         entry.lastError = null;
-        this._touchIdleTimer(entry, conn);
+        this._touchIdleTimer(entry, latestConn);
         return handle;
       } catch (err) {
         const secrets = extractConnectionSecrets(conn);
         const msg = String(scrubMcpPayload(err instanceof Error ? err.message : String(err), secrets));
-        entry.status = 'error';
-        entry.lastError = msg;
-        entry.restartCount += 1;
-        this._store.recordHealth(connectionId, {
-          lastTestedAt: new Date().toISOString(),
-          lastTestOk: false,
-          lastError: msg,
-        });
+        if (entry.generation === startGeneration) {
+          entry.status = 'error';
+          entry.lastError = msg;
+          entry.restartCount += 1;
+          this._store.recordHealth(connectionId, {
+            lastTestedAt: new Date().toISOString(),
+            lastTestOk: false,
+            lastError: msg,
+          });
+        }
         throw new Error(msg);
       } finally {
-        entry.connectPromise = null;
+        if (currentPromise && entry.connectPromise === currentPromise) {
+          entry.connectPromise = null;
+        }
       }
     })();
 
+    currentPromise = promise;
     entry.connectPromise = promise;
     return promise;
   }
@@ -1030,6 +1218,8 @@ export class McpFederationManager {
   async disconnect(connectionId) {
     const entry = this._entries.get(connectionId);
     if (!entry) return false;
+    entry.generation += 1;
+    entry.connectPromise = null;
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;

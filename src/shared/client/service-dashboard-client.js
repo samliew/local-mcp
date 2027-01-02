@@ -1782,6 +1782,7 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
   });
 
   const hydratedSparklines = new WeakMap();
+  const sparklineObservers = new WeakMap();
   function lmcpInitSparklines() {
     document.querySelectorAll('.telemetry-sparkline-card[data-sparkline-id]').forEach((card) => {
       if (!(card instanceof HTMLElement)) return;
@@ -1791,6 +1792,11 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       hydratedSparklines.set(card, raw);
       const canvas = card.querySelector('.telemetry-sparkline-canvas');
       if (!(canvas instanceof HTMLElement)) return;
+      const prevRo = sparklineObservers.get(canvas);
+      if (prevRo) {
+        prevRo.disconnect();
+        sparklineObservers.delete(canvas);
+      }
       let vals = [];
       try {
         const parsed = JSON.parse(raw);
@@ -1831,12 +1837,14 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
           const ro = new ResizeObserver(() => {
             if (!document.contains(canvas)) {
               ro.disconnect();
+              sparklineObservers.delete(canvas);
               return;
             }
             const nextW = Math.max(160, Math.floor(canvas.clientWidth || 240));
             plot.setSize({ width: nextW, height: 56 });
           });
           ro.observe(canvas);
+          sparklineObservers.set(canvas, ro);
         }
         return;
       }
