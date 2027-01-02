@@ -1278,6 +1278,16 @@ export class LocalBrowserMcpOrchestrator {
             name: p.name,
             command: p.command,
             args: p.args,
+            ...(Array.isArray(p.steps) && p.steps.length > 1
+              ? {
+                  steps: p.steps.map((st) => ({
+                    command: st.command,
+                    args: [...st.args],
+                    ...(st.label ? { label: st.label } : {}),
+                  })),
+                }
+              : {}),
+            ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
             mount: p.mountName ?? null,
           }));
         }
@@ -1325,6 +1335,17 @@ export class LocalBrowserMcpOrchestrator {
             name: p.name,
             command: p.command,
             args: [...(p.args ?? [])],
+            ...(Array.isArray(p.steps) && p.steps.length > 1
+              ? {
+                  steps: p.steps.map((st) => ({
+                    command: st.command,
+                    args: [...st.args],
+                    ...(st.label ? { label: st.label } : {}),
+                  })),
+                }
+              : {}),
+            ...(p.cwd ? { cwd: p.cwd } : {}),
+            ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
           }));
         }
         if (updated.services.terminal.enabled && this.terminalService.getStatus().state !== 'running') {
@@ -1778,6 +1799,8 @@ export class LocalBrowserMcpOrchestrator {
           name: p.name,
           command: p.command,
           args: p.args,
+          ...(Array.isArray(p.steps) && p.steps.length > 1 ? { steps: p.steps } : {}),
+          ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
           ...(p.mount ? { mountName: p.mount } : {}),
         })),
         disabledTools: Array.from(this.folderService.disabledTools),

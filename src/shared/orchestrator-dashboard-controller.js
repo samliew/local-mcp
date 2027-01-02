@@ -4,7 +4,7 @@ import { readFile, statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getLanDashboardUrls } from './dashboard-server.js';
-import { runPresetProcess } from './preset-runner.js';
+import { normalizePresetSteps, parseMultiLinePresetCommands, runPresetProcess } from './preset-runner.js';
 import {
   createNamedProfile,
   deleteNamedProfile,
@@ -381,12 +381,6 @@ export function createDashboardController(orch) {
           /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
           throw err;
         }
-        const command = String(p?.command ?? '').trim();
-        if (!command) {
-          const err = new Error(`Preset "${name}" command cannot be empty.`);
-          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
-          throw err;
-        }
         const key = name.toLowerCase();
         if (seenNames.has(key)) {
           const err = new Error(`Duplicate preset name "${name}".`);
@@ -394,20 +388,55 @@ export function createDashboardController(orch) {
           throw err;
         }
         seenNames.add(key);
-        const rawArgs = Array.isArray(p?.args) ? p.args : [];
-        const args = rawArgs.map((/** @type {unknown} */ a) => String(a));
+        const rawSteps = Array.isArray(p?.steps)
+          ? /** @type {import('./preset-runner.js').PresetStep[]} */ (p.steps)
+          : typeof p?.commandsText === 'string' && p.commandsText.trim()
+            ? parseMultiLinePresetCommands(p.commandsText)
+            : undefined;
+        let steps;
+        try {
+          steps = normalizePresetSteps({
+            command: String(p?.command ?? '').trim(),
+            args: Array.isArray(p?.args) ? p.args.map((/** @type {unknown} */ a) => String(a)) : [],
+            steps: rawSteps,
+          });
+        } catch (stepErr) {
+          const err = new Error(stepErr instanceof Error ? stepErr.message : String(stepErr));
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        if (steps.length === 0) {
+          const err = new Error(`Preset "${name}" command cannot be empty.`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        const cwdVal = typeof p?.cwd === 'string' && p.cwd.trim() ? p.cwd.trim() : undefined;
+        const timeoutMs =
+          typeof p?.timeoutMs === 'number' && Number.isFinite(p.timeoutMs)
+            ? Math.max(1_000, Math.min(600_000, Math.round(p.timeoutMs)))
+            : undefined;
         normalized.push({
           id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
           name,
-          command,
-          args,
+          command: steps[0].command,
+          args: [...steps[0].args],
+          ...(steps.length > 1 ? { steps } : {}),
+          ...(cwdVal ? { cwd: cwdVal } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         });
       }
       orch.terminalService.presets = normalized;
       await orch.settingsStore.update({
         services: /** @type {any} */ ({
           terminal: {
-            presets: normalized.map((p) => ({ name: p.name, command: p.command, args: [...p.args] })),
+            presets: normalized.map((p) => ({
+              name: p.name,
+              command: p.command,
+              args: [...p.args],
+              ...(Array.isArray(p.steps) && p.steps.length > 1 ? { steps: p.steps } : {}),
+              ...(p.cwd ? { cwd: p.cwd } : {}),
+              ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
+            })),
           },
         }),
       });
@@ -429,14 +458,19 @@ export function createDashboardController(orch) {
         throw err;
       }
       let resolvedCwd = process.cwd();
-      if (typeof cwd === 'string' && cwd.trim()) {
-        const rawCwd = cwd.trim();
-        if (rawCwd.includes('\0')) {
+      const requestedCwd =
+        typeof cwd === 'string' && cwd.trim()
+          ? cwd.trim()
+          : typeof preset.cwd === 'string' && preset.cwd.trim()
+            ? preset.cwd.trim()
+            : '';
+      if (requestedCwd) {
+        if (requestedCwd.includes('\0')) {
           const err = new Error('Invalid working directory.');
           /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
           throw err;
         }
-        const candidate = path.resolve(rawCwd);
+        const candidate = path.resolve(requestedCwd);
         const safety = validateMountPathSafety(candidate);
         if (!safety.safe) {
           const err = new Error(`Unsafe working directory: ${safety.reason || candidate}`);
@@ -456,14 +490,105 @@ export function createDashboardController(orch) {
         }
         resolvedCwd = safety.resolvedPath;
       }
-      const { stdout, stderr } = await runPresetProcess(preset, {
+      const { stdout, stderr, steps } = await runPresetProcess(preset, {
         cwd: resolvedCwd,
-        timeoutMs: 60_000,
+        timeoutMs: typeof preset.timeoutMs === 'number' && preset.timeoutMs >= 1_000 ? preset.timeoutMs : 60_000,
         maxBuffer: 2 * 1024 * 1024,
         params,
       });
       orch.terminalService._telemetry.commandsExecuted += 1;
-      return { ok: true, preset: preset.name, cwd: resolvedCwd, stdout, stderr };
+      return { ok: true, preset: preset.name, cwd: resolvedCwd, stdout, stderr, ...(steps ? { steps } : {}) };
+    },
+    testTerminalPreset: async (payload) => {
+      if (orch.terminalService.readOnly || orch.settingsStore.get().readOnlyMode) {
+        const err = new Error('Command presets are blocked in Read-Only mode.');
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+        throw err;
+      }
+      const rawSteps = Array.isArray(payload?.steps)
+        ? /** @type {import('./preset-runner.js').PresetStep[]} */ (payload.steps)
+        : typeof payload?.commandsText === 'string' && payload.commandsText.trim()
+          ? parseMultiLinePresetCommands(payload.commandsText)
+          : undefined;
+      let steps;
+      try {
+        steps = normalizePresetSteps({
+          command: typeof payload?.command === 'string' ? payload.command : '',
+          args: Array.isArray(payload?.args) ? payload.args.map((/** @type {unknown} */ a) => String(a)) : [],
+          steps: rawSteps,
+        });
+      } catch (stepErr) {
+        const err = new Error(stepErr instanceof Error ? stepErr.message : String(stepErr));
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+        throw err;
+      }
+      if (steps.length === 0) {
+        const err = new Error('Preset command cannot be empty.');
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+        throw err;
+      }
+      let resolvedCwd = process.cwd();
+      const requestedCwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : '';
+      if (requestedCwd) {
+        if (requestedCwd.includes('\0')) {
+          const err = new Error('Invalid working directory.');
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        const candidate = path.resolve(requestedCwd);
+        const safety = validateMountPathSafety(candidate);
+        if (!safety.safe) {
+          const err = new Error(`Unsafe working directory: ${safety.reason || candidate}`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        let isDir;
+        try {
+          isDir = statSync(safety.resolvedPath).isDirectory();
+        } catch {
+          isDir = false;
+        }
+        if (!isDir) {
+          const err = new Error(`Working directory does not exist: ${candidate}`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        resolvedCwd = safety.resolvedPath;
+      }
+      const timeoutMs =
+        typeof payload?.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
+          ? Math.max(1_000, Math.min(600_000, Math.round(payload.timeoutMs)))
+          : 60_000;
+      const params =
+        payload?.params && typeof payload.params === 'object' && !Array.isArray(payload.params)
+          ? /** @type {Record<string, unknown>} */ (payload.params)
+          : undefined;
+      const presetName = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : 'Test Preset';
+      const {
+        stdout,
+        stderr,
+        steps: stepResults,
+      } = await runPresetProcess(
+        {
+          command: steps[0].command,
+          args: [...steps[0].args],
+          ...(steps.length > 1 ? { steps } : {}),
+        },
+        {
+          cwd: resolvedCwd,
+          timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          params,
+        }
+      );
+      return {
+        ok: true,
+        preset: presetName,
+        cwd: resolvedCwd,
+        stdout,
+        stderr,
+        ...(stepResults ? { steps: stepResults } : {}),
+      };
     },
     getDesktopDashboardState: async () => {
       const s = orch.settingsStore.get();
@@ -2638,12 +2763,6 @@ export function createDashboardController(orch) {
           /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
           throw err;
         }
-        const command = String(p?.command ?? '').trim();
-        if (!command) {
-          const err = new Error(`Preset "${name}" command cannot be empty.`);
-          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
-          throw err;
-        }
         const key = name.toLowerCase();
         if (seenNames.has(key)) {
           const err = new Error(`Duplicate preset name "${name}".`);
@@ -2651,19 +2770,45 @@ export function createDashboardController(orch) {
           throw err;
         }
         seenNames.add(key);
-        const rawArgs = Array.isArray(p?.args) ? p.args : [];
-        const args = rawArgs.map((/** @type {unknown} */ a) => String(a));
+        const rawSteps = Array.isArray(p?.steps)
+          ? /** @type {import('./preset-runner.js').PresetStep[]} */ (p.steps)
+          : typeof p?.commandsText === 'string' && p.commandsText.trim()
+            ? parseMultiLinePresetCommands(p.commandsText)
+            : undefined;
+        let steps;
+        try {
+          steps = normalizePresetSteps({
+            command: String(p?.command ?? '').trim(),
+            args: Array.isArray(p?.args) ? p.args.map((/** @type {unknown} */ a) => String(a)) : [],
+            steps: rawSteps,
+          });
+        } catch (stepErr) {
+          const err = new Error(stepErr instanceof Error ? stepErr.message : String(stepErr));
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
+        if (steps.length === 0) {
+          const err = new Error(`Preset "${name}" command cannot be empty.`);
+          /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+          throw err;
+        }
         const mountVal =
           typeof p?.mount === 'string' && p.mount.trim()
             ? p.mount.trim()
             : typeof p?.mountName === 'string' && p.mountName.trim()
               ? p.mountName.trim()
               : null;
+        const timeoutMs =
+          typeof p?.timeoutMs === 'number' && Number.isFinite(p.timeoutMs)
+            ? Math.max(1_000, Math.min(600_000, Math.round(p.timeoutMs)))
+            : undefined;
         normalized.push({
           id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
           name,
-          command,
-          args,
+          command: steps[0].command,
+          args: [...steps[0].args],
+          ...(steps.length > 1 ? { steps } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           mount: mountVal,
         });
       }
@@ -2705,14 +2850,91 @@ export function createDashboardController(orch) {
         /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
         throw err;
       }
-      const { stdout, stderr } = await runPresetProcess(preset, {
+      const { stdout, stderr, steps } = await runPresetProcess(preset, {
         cwd: absPath,
-        timeoutMs: 60_000,
+        timeoutMs: typeof preset.timeoutMs === 'number' && preset.timeoutMs >= 1_000 ? preset.timeoutMs : 60_000,
         maxBuffer: 2 * 1024 * 1024,
         params,
       });
       orch.folderService._telemetry.commandsRun += 1;
-      return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
+      return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr, ...(steps ? { steps } : {}) };
+    },
+    testFolderPreset: async (payload) => {
+      if (orch.folderService.readOnly || orch.settingsStore.get().readOnlyMode) {
+        const err = new Error('Command presets are blocked in Read-Only mode.');
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+        throw err;
+      }
+      const rawSteps = Array.isArray(payload?.steps)
+        ? /** @type {import('./preset-runner.js').PresetStep[]} */ (payload.steps)
+        : typeof payload?.commandsText === 'string' && payload.commandsText.trim()
+          ? parseMultiLinePresetCommands(payload.commandsText)
+          : undefined;
+      let steps;
+      try {
+        steps = normalizePresetSteps({
+          command: typeof payload?.command === 'string' ? payload.command : '',
+          args: Array.isArray(payload?.args) ? payload.args.map((/** @type {unknown} */ a) => String(a)) : [],
+          steps: rawSteps,
+        });
+      } catch (stepErr) {
+        const err = new Error(stepErr instanceof Error ? stepErr.message : String(stepErr));
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+        throw err;
+      }
+      if (steps.length === 0) {
+        const err = new Error('Preset command cannot be empty.');
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+        throw err;
+      }
+      const mounts = orch.folderService.mounts.listMounts();
+      const targetMountName =
+        typeof payload?.mount === 'string' && payload.mount.trim() ? payload.mount.trim() : (mounts[0]?.name ?? '');
+      if (!targetMountName) {
+        const err = new Error('Mount a folder first before testing a preset.');
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 400;
+        throw err;
+      }
+      const { mount, absPath } = await orch.folderService.mounts.resolvePath({ mount: targetMountName, path: '' });
+      if (mount.readOnly) {
+        const err = new Error(`Mount "${mount.name}" is read-only.`);
+        /** @type {Error & { statusCode?: number }} */ (err).statusCode = 403;
+        throw err;
+      }
+      const timeoutMs =
+        typeof payload?.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
+          ? Math.max(1_000, Math.min(600_000, Math.round(payload.timeoutMs)))
+          : 60_000;
+      const params =
+        payload?.params && typeof payload.params === 'object' && !Array.isArray(payload.params)
+          ? /** @type {Record<string, unknown>} */ (payload.params)
+          : undefined;
+      const presetName = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : 'Test Preset';
+      const {
+        stdout,
+        stderr,
+        steps: stepResults,
+      } = await runPresetProcess(
+        {
+          command: steps[0].command,
+          args: [...steps[0].args],
+          ...(steps.length > 1 ? { steps } : {}),
+        },
+        {
+          cwd: absPath,
+          timeoutMs,
+          maxBuffer: 2 * 1024 * 1024,
+          params,
+        }
+      );
+      return {
+        ok: true,
+        preset: presetName,
+        mount: mount.name,
+        stdout,
+        stderr,
+        ...(stepResults ? { steps: stepResults } : {}),
+      };
     },
     suggestFolderPresets: async (mountName) => {
       const m = orch.folderService.mounts.getMount(mountName);

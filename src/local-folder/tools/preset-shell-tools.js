@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   buildScrubbedEnv,
   killChildProcessTree,
+  normalizePresetSteps,
   resolvePresetArgs,
   runChecksBatch,
   runPresetProcess,
@@ -59,6 +60,8 @@ export async function suggestPresetsForMount(absPath) {
  * @property {string} name
  * @property {string} command - Executable name (e.g. 'npm', 'node', 'pytest').
  * @property {string[]} args - Fixed argument array (executed with `shell: false`).
+ * @property {import('../../shared/preset-runner.js').PresetStep[]} [steps] - Optional multi-step sequence (`shell: false`).
+ * @property {number} [timeoutMs] - Optional per-step timeout cap in milliseconds.
  * @property {string | null} [mount] - Optional mount restriction (null = any mount).
  */
 
@@ -141,14 +144,14 @@ export function createPresetAndShellTools(options) {
           args.params && typeof args.params === 'object' && !Array.isArray(args.params)
             ? /** @type {Record<string, unknown>} */ (args.params)
             : undefined;
-        const { stdout, stderr } = await runPresetProcess(preset, {
+        const { stdout, stderr, steps } = await runPresetProcess(preset, {
           cwd: absPath,
-          timeoutMs: 60_000,
+          timeoutMs: typeof preset.timeoutMs === 'number' && preset.timeoutMs >= 1_000 ? preset.timeoutMs : 60_000,
           maxBuffer: 2 * 1024 * 1024,
           signal: ctx.signal,
           params: presetParams,
         });
-        return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr };
+        return { ok: true, preset: preset.name, mount: mount.name, stdout, stderr, ...(steps ? { steps } : {}) };
       },
     },
     {
@@ -165,6 +168,19 @@ export function createPresetAndShellTools(options) {
           name: { type: 'string' },
           command: { type: 'string' },
           args: { type: 'array', items: { type: 'string' } },
+          steps: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                command: { type: 'string' },
+                args: { type: 'array', items: { type: 'string' } },
+                label: { type: 'string' },
+              },
+              required: ['command'],
+            },
+          },
+          timeout_ms: { type: 'number', minimum: 1000, maximum: 600000 },
           from_suggested: { type: 'string', description: 'Exact name of a preset returned by suggestPresetsForMount.' },
           restrict_to_mount: {
             type: 'boolean',
@@ -186,6 +202,8 @@ export function createPresetAndShellTools(options) {
         let command;
         /** @type {string[]} */
         let cmdArgs;
+        /** @type {import('../../shared/preset-runner.js').PresetStep[] | undefined} */
+        let normalizedSteps;
 
         const scopes = /** @type {{ scopes?: string[] }} */ (ctx).scopes;
         if (!sec.shellEnabled) {
@@ -205,10 +223,18 @@ export function createPresetAndShellTools(options) {
           cmdArgs = [...match.args];
         } else {
           name = String(args.name || '').trim();
-          command = String(args.command || '').trim();
-          cmdArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : [];
           if (!name) throw new Error('Preset name is required.');
-          if (!command) throw new Error('Preset command is required.');
+          const parsedSteps = normalizePresetSteps({
+            command: typeof args.command === 'string' ? args.command : '',
+            args: Array.isArray(args.args) ? args.args.map((a) => String(a)) : [],
+            steps: Array.isArray(args.steps)
+              ? /** @type {import('../../shared/preset-runner.js').PresetStep[]} */ (args.steps)
+              : undefined,
+          });
+          if (parsedSteps.length === 0) throw new Error('Preset command is required.');
+          command = parsedSteps[0].command;
+          cmdArgs = [...parsedSteps[0].args];
+          if (parsedSteps.length > 1) normalizedSteps = parsedSteps;
         }
 
         const existing = options.getPresets();
@@ -217,12 +243,18 @@ export function createPresetAndShellTools(options) {
         }
 
         const restrictToMount = args.restrict_to_mount !== false;
+        const timeoutMs =
+          typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms)
+            ? Math.max(1_000, Math.min(600_000, Math.round(args.timeout_ms)))
+            : undefined;
         /** @type {CommandPreset} */
         const preset = {
           id: `preset_${crypto.randomBytes(4).toString('hex')}`,
           name,
           command,
           args: cmdArgs,
+          ...(normalizedSteps ? { steps: normalizedSteps } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           mount: restrictToMount ? mount.name : null,
         };
         if (options.addPreset) {

@@ -811,6 +811,16 @@ export function registerDashboardServiceRoutes(deps) {
     sendJson(res, 200, { ok: true, result });
   });
 
+  on('POST', '/api/folder/presets/test', async ({ req, res }) => {
+    if (!controller.testFolderPreset) {
+      sendJson(res, 501, { error: 'Local Folder service is not enabled.' });
+      return;
+    }
+    const body = await readJsonBody(req);
+    const result = await controller.testFolderPreset(body);
+    sendJson(res, 200, { ok: true, result });
+  });
+
   on('GET', '/api/folder/presets/suggest', async ({ res, parsedUrl }) => {
     if (!controller.suggestFolderPresets) {
       sendJson(res, 501, { error: 'Local Folder service is not enabled.' });

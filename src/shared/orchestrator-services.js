@@ -265,6 +265,16 @@ export async function loadServiceInternal(orch, serviceId) {
         name: p.name,
         command: p.command,
         args: p.args,
+        ...(Array.isArray(p.steps) && p.steps.length > 1
+          ? {
+              steps: p.steps.map((st) => ({
+                command: st.command,
+                args: [...st.args],
+                ...(st.label ? { label: st.label } : {}),
+              })),
+            }
+          : {}),
+        ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
         mount: p.mountName ?? null,
       }));
       orch.folderService = inst;
@@ -290,6 +300,17 @@ export async function loadServiceInternal(orch, serviceId) {
           name: p.name,
           command: p.command,
           args: [...(p.args ?? [])],
+          ...(Array.isArray(p.steps) && p.steps.length > 1
+            ? {
+                steps: p.steps.map((st) => ({
+                  command: st.command,
+                  args: [...st.args],
+                  ...(st.label ? { label: st.label } : {}),
+                })),
+              }
+            : {}),
+          ...(p.cwd ? { cwd: p.cwd } : {}),
+          ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
         })),
         addPreset: async (preset) => {
           if (!orch.terminalService) return;
@@ -301,6 +322,9 @@ export async function loadServiceInternal(orch, serviceId) {
                   name: p.name,
                   command: p.command,
                   args: [...(p.args ?? [])],
+                  ...(Array.isArray(p.steps) && p.steps.length > 1 ? { steps: p.steps } : {}),
+                  ...(p.cwd ? { cwd: p.cwd } : {}),
+                  ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
                 })),
               },
             }),

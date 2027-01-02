@@ -97,6 +97,8 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} name
  * @property {string} command
  * @property {string[]} args
+ * @property {Array<{ command: string, args: string[], label?: string, continueOnError?: boolean }>} [steps]
+ * @property {number} [timeoutMs]
  * @property {string} [cwd]
  * @property {string} [mountName]
  */
@@ -106,6 +108,9 @@ export const DEFAULT_WEBHOOK_SETTINGS = {
  * @property {string} name
  * @property {string} command
  * @property {string[]} args
+ * @property {Array<{ command: string, args: string[], label?: string, continueOnError?: boolean }>} [steps]
+ * @property {string} [cwd]
+ * @property {number} [timeoutMs]
  */
 
 /**
@@ -2534,7 +2539,11 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
             ? { skill_paths: m.skill_paths.filter((s) => typeof s === 'string' && s.trim() && !/[\r\n\0]/.test(s)) }
             : {}),
         })),
-        presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
+        presets: [...(base.services?.folder?.presets ?? [])].map((p) => ({
+          ...p,
+          args: [...(p.args ?? [])],
+          ...(Array.isArray(p.steps) ? { steps: p.steps.map((s) => ({ ...s, args: [...(s.args ?? [])] })) } : {}),
+        })),
         disabledTools: [...(base.services?.folder?.disabledTools ?? [])],
         taskAgent: mergeTaskAgentSettings(base.services?.folder?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
         semanticSearch: mergeFolderSemanticSearchSettings(
@@ -2546,7 +2555,11 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
         ...DEFAULT_USER_SETTINGS.services.terminal,
         ...(base.services?.terminal ?? {}),
         allowedShells: [...(base.services?.terminal?.allowedShells ?? [])],
-        presets: [...(base.services?.terminal?.presets ?? [])].map((p) => ({ ...p, args: [...(p.args ?? [])] })),
+        presets: [...(base.services?.terminal?.presets ?? [])].map((p) => ({
+          ...p,
+          args: [...(p.args ?? [])],
+          ...(Array.isArray(p.steps) ? { steps: p.steps.map((s) => ({ ...s, args: [...(s.args ?? [])] })) } : {}),
+        })),
         disabledTools: [...(base.services?.terminal?.disabledTools ?? [])],
         taskAgent: mergeTaskAgentSettings(base.services?.terminal?.taskAgent, DEFAULT_TASK_AGENT_SETTINGS),
       },
@@ -2761,10 +2774,33 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           const p = /** @type {Record<string, unknown>} */ (item);
           const name = typeof p.name === 'string' ? p.name.trim() : '';
           const cmd = typeof p.command === 'string' ? p.command.trim() : '';
-          const args = Array.isArray(p.args) ? p.args.filter((a) => typeof a === 'string').map((a) => String(a)) : [];
+          const args = Array.isArray(p.args)
+            ? p.args.filter((a) => typeof a === 'string').map((/** @type {unknown} */ a) => String(a))
+            : [];
           if (name && cmd && !/[\r\n\0]/.test(cmd)) {
             /** @type {FolderPresetSetting} */
             const preset = { name: name.slice(0, 64), command: cmd, args };
+            if (Array.isArray(p.steps) && p.steps.length > 0) {
+              const steps = p.steps
+                .filter(
+                  (s) =>
+                    s &&
+                    typeof s === 'object' &&
+                    typeof s.command === 'string' &&
+                    s.command.trim() &&
+                    !/[\r\n\0]/.test(s.command)
+                )
+                .slice(0, 20)
+                .map((s) => ({
+                  command: String(s.command).trim(),
+                  args: Array.isArray(s.args) ? s.args.map((/** @type {unknown} */ a) => String(a)) : [],
+                  ...(s.continueOnError === true ? { continueOnError: true } : {}),
+                }));
+              if (steps.length > 0) preset.steps = steps;
+            }
+            if (typeof p.timeoutMs === 'number' && Number.isFinite(p.timeoutMs)) {
+              preset.timeoutMs = Math.min(120_000, Math.max(1_000, Math.round(p.timeoutMs)));
+            }
             if (typeof p.cwd === 'string' && p.cwd.trim()) preset.cwd = p.cwd.trim();
             if (typeof p.mountName === 'string' && p.mountName.trim()) preset.mountName = p.mountName.trim();
             normalizedPresets.push(preset);
@@ -2822,9 +2858,35 @@ export function mergeUserSettings(patch, base = DEFAULT_USER_SETTINGS) {
           const p = /** @type {Record<string, unknown>} */ (item);
           const name = typeof p.name === 'string' ? p.name.trim() : '';
           const cmd = typeof p.command === 'string' ? p.command.trim() : '';
-          const args = Array.isArray(p.args) ? p.args.filter((a) => typeof a === 'string').map((a) => String(a)) : [];
+          const args = Array.isArray(p.args)
+            ? p.args.filter((a) => typeof a === 'string').map((/** @type {unknown} */ a) => String(a))
+            : [];
           if (name && cmd && !/[\r\n\0]/.test(cmd)) {
-            normalizedTerminalPresets.push({ name: name.slice(0, 64), command: cmd, args });
+            /** @type {TerminalPresetSetting} */
+            const preset = { name: name.slice(0, 64), command: cmd, args };
+            if (Array.isArray(p.steps) && p.steps.length > 0) {
+              const steps = p.steps
+                .filter(
+                  (s) =>
+                    s &&
+                    typeof s === 'object' &&
+                    typeof s.command === 'string' &&
+                    s.command.trim() &&
+                    !/[\r\n\0]/.test(s.command)
+                )
+                .slice(0, 20)
+                .map((s) => ({
+                  command: String(s.command).trim(),
+                  args: Array.isArray(s.args) ? s.args.map((/** @type {unknown} */ a) => String(a)) : [],
+                  ...(s.continueOnError === true ? { continueOnError: true } : {}),
+                }));
+              if (steps.length > 0) preset.steps = steps;
+            }
+            if (typeof p.cwd === 'string' && p.cwd.trim()) preset.cwd = p.cwd.trim();
+            if (typeof p.timeoutMs === 'number' && Number.isFinite(p.timeoutMs)) {
+              preset.timeoutMs = Math.min(120_000, Math.max(1_000, Math.round(p.timeoutMs)));
+            }
+            normalizedTerminalPresets.push(preset);
           }
         }
         next.services.terminal.presets = normalizedTerminalPresets;

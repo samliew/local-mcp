@@ -276,6 +276,17 @@ export async function handleTerminalRoutes(ctx) {
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/terminal/presets/test') {
+    if (!controller.testTerminalPreset) {
+      sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const result = await controller.testTerminalPreset(body);
+    sendJson(res, 200, { ok: true, result });
+    return true;
+  }
+
   if (method === 'POST' && pathname === '/api/terminal/sessions/kill') {
     if (!controller.killTerminalSession) {
       sendJson(res, 501, { error: 'Local Terminal service is not enabled.' });

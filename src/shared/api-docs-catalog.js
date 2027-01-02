@@ -1898,14 +1898,46 @@ export const API_ENDPOINTS = [
     path: '/api/folder/presets/run',
     category: 'local-folder',
     summary: 'Run an operator-allowlisted Local Folder preset',
-    description: 'Executes a saved Local Folder command preset from the dashboard (`shell: false`).',
+    description:
+      'Executes a saved single-step or multi-step Local Folder command preset from the dashboard (`shell: false`).',
     requestExample: { presetId: 'preset_test', mount: 'repo' },
-    responseExample: { ok: true, result: { ok: true, preset: 'test', mount: 'repo', stdout: '', stderr: '' } },
+    responseExample: {
+      ok: true,
+      result: { ok: true, preset: 'test', mount: 'repo', stdout: '', stderr: '', steps: [] },
+    },
     statusCodes: [
       { code: 200, description: 'Preset executed.' },
       { code: 400, description: 'Missing `presetId` or no mounted folder available.' },
       { code: 403, description: 'Blocked in Read-Only mode.' },
       { code: 404, description: 'Preset not found.' },
+      { code: 501, description: 'Local Folder service is not enabled.' },
+    ],
+  },
+  {
+    id: 'folder-presets-test-post',
+    method: 'POST',
+    path: '/api/folder/presets/test',
+    category: 'local-folder',
+    summary: 'Test an unsaved Local Folder command preset',
+    description:
+      'Runs an unsaved single-step or multi-step preset definition against a mounted folder (`shell: false`) without persisting it.',
+    requestExample: {
+      name: 'Build & Test',
+      steps: [
+        { command: 'npm', args: ['run', 'build'] },
+        { command: 'npm', args: ['test'] },
+      ],
+      mount: 'repo',
+      timeoutMs: 60000,
+    },
+    responseExample: {
+      ok: true,
+      result: { ok: true, preset: 'Build & Test', mount: 'repo', stdout: '', stderr: '', steps: [] },
+    },
+    statusCodes: [
+      { code: 200, description: 'Test preset executed.' },
+      { code: 400, description: 'Invalid command/steps or no mounted folder available.' },
+      { code: 403, description: 'Blocked in Read-Only mode or read-only mount.' },
       { code: 501, description: 'Local Folder service is not enabled.' },
     ],
   },
@@ -2163,14 +2195,42 @@ export const API_ENDPOINTS = [
     path: '/api/terminal/presets/run',
     category: 'local-terminal',
     summary: 'Run an operator-allowlisted Local Terminal preset',
-    description: 'Executes a saved Local Terminal command preset from the dashboard (`shell: false`).',
+    description:
+      'Executes a saved single-step or multi-step Local Terminal command preset from the dashboard (`shell: false`).',
     requestExample: { presetId: 'preset_test' },
-    responseExample: { ok: true, result: { ok: true, preset: 'test', cwd: '.', stdout: '', stderr: '' } },
+    responseExample: { ok: true, result: { ok: true, preset: 'test', cwd: '.', stdout: '', stderr: '', steps: [] } },
     statusCodes: [
       { code: 200, description: 'Preset executed.' },
       { code: 400, description: 'Missing `presetId`.' },
       { code: 403, description: 'Blocked in Read-Only mode.' },
       { code: 404, description: 'Preset not found.' },
+      { code: 501, description: 'Local Terminal service is not enabled.' },
+    ],
+  },
+  {
+    id: 'terminal-presets-test-post',
+    method: 'POST',
+    path: '/api/terminal/presets/test',
+    category: 'local-terminal',
+    summary: 'Test an unsaved Local Terminal command preset',
+    description: 'Runs an unsaved single-step or multi-step terminal preset (`shell: false`) without persisting it.',
+    requestExample: {
+      name: 'Node Info',
+      steps: [
+        { command: 'node', args: ['-v'] },
+        { command: 'npm', args: ['-v'] },
+      ],
+      cwd: '.',
+      timeoutMs: 60000,
+    },
+    responseExample: {
+      ok: true,
+      result: { ok: true, preset: 'Node Info', cwd: '.', stdout: '', stderr: '', steps: [] },
+    },
+    statusCodes: [
+      { code: 200, description: 'Test preset executed.' },
+      { code: 400, description: 'Invalid command/steps or working directory.' },
+      { code: 403, description: 'Blocked in Read-Only mode.' },
       { code: 501, description: 'Local Terminal service is not enabled.' },
     ],
   },

@@ -426,23 +426,285 @@ export function resolvePresetArgs(rawArgs, paramValues, paramDefs) {
 }
 
 /**
- * Executes a single allowlisted preset in `cwd` using scrubbed environment variables.
+ * @typedef {Object} PresetStep
+ * @property {string} command
+ * @property {string[]} args
+ * @property {boolean} [continueOnError]
+ */
+
+/**
+ * @typedef {Object} PresetStepResult
+ * @property {number} index
+ * @property {string} command
+ * @property {string[]} args
+ * @property {boolean} ok
+ * @property {number} exitCode
+ * @property {number} durationMs
+ * @property {string} stdout
+ * @property {string} stderr
+ */
+
+export const MAX_PRESET_STEPS = 20;
+
+/**
+ * Splits a single preset command line into `[command, ...args]`, respecting single and double
+ * quotes while preserving Windows backslashes.
  *
- * @param {{ command: string, args: string[], params?: Record<string, PresetParamDef> }} preset
+ * @param {string} raw
+ * @returns {string[]}
+ */
+export function parsePresetCommandLineTokens(raw) {
+  const input = String(raw || '').trim();
+  if (!input) return [];
+  /** @type {string[]} */
+  const tokens = [];
+  let current = '';
+  let quote = '';
+  let inToken = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < input.length && input[i + 1] === quote) {
+        current += quote;
+        i += 1;
+      } else if (ch === quote) {
+        quote = '';
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+    } else if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (quote) throw new Error('Unclosed quote in preset command');
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+/**
+ * Parses a multi-line text block (one command per line; blank lines and `#` comments ignored)
+ * into an ordered array of `shell: false` preset steps.
+ *
+ * @param {string} rawText
+ * @param {{ continueOnError?: boolean }} [opts]
+ * @returns {PresetStep[]}
+ */
+export function parseMultiLinePresetCommands(rawText, opts = {}) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  /** @type {PresetStep[]} */
+  const steps = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const tokens = parsePresetCommandLineTokens(trimmed);
+    if (tokens.length === 0 || !tokens[0]) continue;
+    if (/[\r\n\0]/.test(tokens[0])) {
+      throw new Error('Preset command contains disallowed control characters.');
+    }
+    /** @type {PresetStep} */
+    const step = { command: tokens[0], args: tokens.slice(1) };
+    if (opts.continueOnError) step.continueOnError = true;
+    steps.push(step);
+    if (steps.length > MAX_PRESET_STEPS) {
+      throw new Error(`Command preset exceeds maximum of ${MAX_PRESET_STEPS} steps.`);
+    }
+  }
+  return steps;
+}
+
+/**
+ * Normalises optional `steps` array on a preset, falling back to single-step `[command, args]`.
+ *
+ * @param {unknown} rawSteps
+ * @param {string} [fallbackCommand]
+ * @param {string[]} [fallbackArgs]
+ * @returns {PresetStep[]}
+ */
+export function normalizePresetSteps(rawSteps, fallbackCommand = '', fallbackArgs = []) {
+  let effectiveSteps = rawSteps;
+  let effectiveCmd = fallbackCommand;
+  let effectiveArgs = fallbackArgs;
+  if (rawSteps && typeof rawSteps === 'object' && !Array.isArray(rawSteps)) {
+    const obj = /** @type {{ steps?: unknown, command?: unknown, args?: unknown }} */ (rawSteps);
+    effectiveSteps = obj.steps;
+    if (typeof obj.command === 'string') effectiveCmd = obj.command;
+    if (Array.isArray(obj.args)) effectiveArgs = obj.args.map((a) => String(a));
+  }
+  if (Array.isArray(effectiveSteps) && effectiveSteps.length > 0) {
+    /** @type {PresetStep[]} */
+    const steps = [];
+    for (const item of effectiveSteps) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = /** @type {Record<string, unknown>} */ (item);
+      const cmd = typeof rec.command === 'string' ? rec.command.trim() : '';
+      if (!cmd || /[\r\n\0]/.test(cmd)) continue;
+      const args = Array.isArray(rec.args) ? rec.args.map((a) => String(a)) : [];
+      /** @type {PresetStep} */
+      const step = { command: cmd, args };
+      if (rec.continueOnError === true) step.continueOnError = true;
+      steps.push(step);
+      if (steps.length >= MAX_PRESET_STEPS) break;
+    }
+    if (steps.length > 0) return steps;
+  }
+  const cmd = String(effectiveCmd || '').trim();
+  if (!cmd || /[\r\n\0]/.test(cmd)) return [];
+  return [{ command: cmd, args: Array.isArray(effectiveArgs) ? effectiveArgs.map((a) => String(a)) : [] }];
+}
+
+/**
+ * Extracts all unique `{{name}}` / `{{name:default}}` placeholders across all steps of a preset.
+ *
+ * @param {{ command?: string, args?: string[], steps?: PresetStep[] }} preset
+ * @returns {ParsedPresetPlaceholder[]}
+ */
+export function parsePresetStepPlaceholders(preset) {
+  const allArgs =
+    Array.isArray(preset?.steps) && preset.steps.length > 0
+      ? preset.steps.flatMap((s) => (Array.isArray(s.args) ? s.args : []))
+      : Array.isArray(preset?.args)
+        ? preset.args
+        : [];
+  return parsePresetPlaceholders(allArgs);
+}
+
+/**
+ * Executes an allowlisted single-step or multi-step preset sequentially in `cwd` using scrubbed
+ * environment variables (`shell: false`).
+ *
+ * @param {{ command: string, args: string[], steps?: PresetStep[], timeoutMs?: number, params?: Record<string, PresetParamDef> }} preset
  * @param {{ cwd: string, timeoutMs?: number, maxBuffer?: number, signal?: AbortSignal, params?: Record<string, unknown> }} opts
- * @returns {Promise<{ stdout: string, stderr: string }>}
+ * @returns {Promise<{ stdout: string, stderr: string, steps: PresetStepResult[] }>}
  */
 export async function runPresetProcess(preset, opts) {
   const env = buildScrubbedEnv();
-  const resolvedArgs = resolvePresetArgs(preset.args ?? [], opts.params, preset.params);
-  const spec = resolvePresetExecSpec(preset.command, resolvedArgs, env);
-  return spawnWithTreeTimeout(spec.bin, spec.args, {
-    cwd: opts.cwd,
-    env,
-    timeoutMs: opts.timeoutMs ?? 60_000,
-    maxBuffer: opts.maxBuffer ?? 2 * 1024 * 1024,
-    signal: opts.signal,
-  });
+  const steps = normalizePresetSteps(preset.steps, preset.command, preset.args);
+  if (steps.length === 0) {
+    throw new Error('Preset has no executable steps.');
+  }
+  const presetTimeout =
+    typeof preset.timeoutMs === 'number' && Number.isFinite(preset.timeoutMs)
+      ? Math.min(120_000, Math.max(1_000, Math.round(preset.timeoutMs)))
+      : 60_000;
+  const timeoutMs = opts.timeoutMs ?? presetTimeout;
+  const maxBuffer = opts.maxBuffer ?? 2 * 1024 * 1024;
+
+  if (steps.length === 1) {
+    const step = steps[0];
+    const resolvedArgs = resolvePresetArgs(step.args ?? [], opts.params, preset.params);
+    const spec = resolvePresetExecSpec(step.command, resolvedArgs, env);
+    const started = Date.now();
+    const { stdout, stderr } = await spawnWithTreeTimeout(spec.bin, spec.args, {
+      cwd: opts.cwd,
+      env,
+      timeoutMs,
+      maxBuffer,
+      signal: opts.signal,
+    });
+    return {
+      stdout,
+      stderr,
+      steps: [
+        {
+          index: 0,
+          command: step.command,
+          args: resolvedArgs,
+          ok: true,
+          exitCode: 0,
+          durationMs: Date.now() - started,
+          stdout,
+          stderr,
+        },
+      ],
+    };
+  }
+
+  /** @type {PresetStepResult[]} */
+  const stepResults = [];
+  /** @type {string[]} */
+  const outParts = [];
+  /** @type {string[]} */
+  const errParts = [];
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    const resolvedArgs = resolvePresetArgs(step.args ?? [], opts.params, preset.params);
+    const spec = resolvePresetExecSpec(step.command, resolvedArgs, env);
+    const started = Date.now();
+    try {
+      const { stdout, stderr } = await spawnWithTreeTimeout(spec.bin, spec.args, {
+        cwd: opts.cwd,
+        env,
+        timeoutMs,
+        maxBuffer,
+        signal: opts.signal,
+      });
+      stepResults.push({
+        index: i,
+        command: step.command,
+        args: resolvedArgs,
+        ok: true,
+        exitCode: 0,
+        durationMs: Date.now() - started,
+        stdout,
+        stderr,
+      });
+      if (stdout.trim()) outParts.push(`[Step ${i + 1}/${steps.length}: ${step.command}]\n${stdout.trimEnd()}`);
+      if (stderr.trim()) errParts.push(`[Step ${i + 1}/${steps.length}: ${step.command}]\n${stderr.trimEnd()}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errStreams = /** @type {Error & { stdout?: string, stderr?: string }} */ (err);
+      const sOut = typeof errStreams?.stdout === 'string' ? errStreams.stdout : '';
+      const sErr = typeof errStreams?.stderr === 'string' ? errStreams.stderr : '';
+      const codeMatch = /exited with code (\d+)/.exec(msg);
+      const exitCode = codeMatch ? Number(codeMatch[1]) : 1;
+      stepResults.push({
+        index: i,
+        command: step.command,
+        args: resolvedArgs,
+        ok: false,
+        exitCode,
+        durationMs: Date.now() - started,
+        stdout: sOut,
+        stderr: sErr || msg,
+      });
+      if (sOut.trim()) outParts.push(`[Step ${i + 1}/${steps.length}: ${step.command}]\n${sOut.trimEnd()}`);
+      if ((sErr || msg).trim())
+        errParts.push(`[Step ${i + 1}/${steps.length}: ${step.command}]\n${(sErr || msg).trimEnd()}`);
+      if (!step.continueOnError) {
+        const stepErr = new Error(`Step ${i + 1}/${steps.length} (${step.command}) failed: ${msg}`);
+        /** @type {Error & { stdout?: string, stderr?: string, failedStepIndex?: number, steps?: PresetStepResult[] }} */ (
+          stepErr
+        ).stdout = outParts.join('\n\n');
+        /** @type {Error & { stdout?: string, stderr?: string, failedStepIndex?: number, steps?: PresetStepResult[] }} */ (
+          stepErr
+        ).stderr = errParts.join('\n\n');
+        /** @type {Error & { stdout?: string, stderr?: string, failedStepIndex?: number, steps?: PresetStepResult[] }} */ (
+          stepErr
+        ).failedStepIndex = i;
+        /** @type {Error & { stdout?: string, stderr?: string, failedStepIndex?: number, steps?: PresetStepResult[] }} */ (
+          stepErr
+        ).steps = stepResults;
+        throw stepErr;
+      }
+    }
+  }
+
+  return {
+    stdout: outParts.join('\n\n'),
+    stderr: errParts.join('\n\n'),
+    steps: stepResults,
+  };
 }
 
 /**

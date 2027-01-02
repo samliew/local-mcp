@@ -8,7 +8,13 @@ import { redactInlineCredentials } from '../shared/audit-log.js';
 import { fuzzySearchItems } from '../shared/fuzzy-search.js';
 import { runWithConcurrency } from '../shared/mcp-service-base.js';
 import { validateMountPathSafety } from '../shared/path-safety.js';
-import { resolvePresetArgs, runChecksBatch, runPresetProcess } from '../shared/preset-runner.js';
+import {
+  normalizePresetSteps,
+  parsePresetStepPlaceholders,
+  resolvePresetArgs,
+  runChecksBatch,
+  runPresetProcess,
+} from '../shared/preset-runner.js';
 import { zodToToolInputSchema } from '../shared/schemas.js';
 
 const REGEX_SEARCH_WORKER_CODE = `
@@ -124,6 +130,9 @@ async function validatePresetCwd(cwd) {
  * @property {string} name
  * @property {string} command
  * @property {string[]} args
+ * @property {import('../shared/preset-runner.js').PresetStep[]} [steps]
+ * @property {string} [cwd]
+ * @property {number} [timeoutMs]
  * @property {boolean} [autoApprove]
  */
 
@@ -182,8 +191,21 @@ const terminalRunPresetSchema = z.object({
 });
 const terminalCreatePresetSchema = z.object({
   name: z.string().min(1),
-  command: z.string().min(1),
+  command: z.string().min(1).optional(),
   args: z.array(z.string()).optional(),
+  steps: z
+    .array(
+      z.object({
+        command: z.string().min(1),
+        args: z.array(z.string()).optional(),
+        label: z.string().optional(),
+      })
+    )
+    .min(1)
+    .max(20)
+    .optional(),
+  cwd: z.string().optional(),
+  timeout_ms: z.number().int().min(1_000).max(600_000).optional(),
 });
 const terminalReadBatchSchema = z.object({
   sessions: z
@@ -473,6 +495,7 @@ export function createTerminalTools(options = {}) {
           cwd: { type: 'string' },
           stdout: { type: 'string' },
           stderr: { type: 'string' },
+          steps: { type: 'array' },
         },
         required: ['ok', 'preset', 'cwd', 'stdout', 'stderr'],
       },
@@ -482,7 +505,12 @@ export function createTerminalTools(options = {}) {
         if (!preset) {
           throw new Error(`Unknown command preset "${presetId}".`);
         }
-        const cwdRaw = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const cwdRaw =
+          typeof args.cwd === 'string' && args.cwd.trim()
+            ? args.cwd.trim()
+            : typeof preset.cwd === 'string' && preset.cwd.trim()
+              ? preset.cwd.trim()
+              : process.cwd();
         let cwd = await validatePresetCwd(cwdRaw);
         if (ctx?.getSecurity?.().readOnly) {
           throw new Error('Read-Only Mode is active. terminal_run_preset is blocked.');
@@ -498,14 +526,14 @@ export function createTerminalTools(options = {}) {
           args.params && typeof args.params === 'object' && !Array.isArray(args.params)
             ? /** @type {Record<string, unknown>} */ (args.params)
             : undefined;
-        const { stdout, stderr } = await runPresetProcess(preset, {
+        const { stdout, stderr, steps } = await runPresetProcess(preset, {
           cwd,
-          timeoutMs: 60_000,
+          timeoutMs: typeof preset.timeoutMs === 'number' && preset.timeoutMs >= 1_000 ? preset.timeoutMs : 60_000,
           maxBuffer: 2 * 1024 * 1024,
           signal: ctx.signal,
           params: presetParams,
         });
-        return { ok: true, preset: preset.name, cwd, stdout, stderr };
+        return { ok: true, preset: preset.name, cwd, stdout, stderr, ...(steps ? { steps } : {}) };
       },
     },
     {
@@ -536,19 +564,32 @@ export function createTerminalTools(options = {}) {
       handler: async (args, ctx) => {
         await ctx.requireApproval('terminal_create_preset', args);
         const name = String(args.name || '').trim();
-        const command = String(args.command || '').trim();
-        const cmdArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : [];
         if (!name) throw new Error('Preset name is required.');
-        if (!command) throw new Error('Preset command is required.');
+        const normalizedSteps = normalizePresetSteps({
+          command: typeof args.command === 'string' ? args.command : '',
+          args: Array.isArray(args.args) ? args.args.map((a) => String(a)) : [],
+          steps: Array.isArray(args.steps)
+            ? /** @type {import('../shared/preset-runner.js').PresetStep[]} */ (args.steps)
+            : undefined,
+        });
+        if (normalizedSteps.length === 0) throw new Error('Preset command is required.');
         if (getPresets().some((p) => p.name.toLowerCase() === name.toLowerCase())) {
           throw new Error(`A preset named "${name}" already exists.`);
         }
+        const presetCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined;
+        const timeoutMs =
+          typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms)
+            ? Math.max(1_000, Math.min(600_000, Math.round(args.timeout_ms)))
+            : undefined;
         /** @type {TerminalPreset} */
         const preset = {
           id: `preset_${crypto.randomBytes(4).toString('hex')}`,
           name,
-          command,
-          args: cmdArgs,
+          command: normalizedSteps[0].command,
+          args: [...normalizedSteps[0].args],
+          ...(normalizedSteps.length > 1 ? { steps: normalizedSteps } : {}),
+          ...(presetCwd ? { cwd: presetCwd } : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         };
         if (options.addPreset) {
           await options.addPreset(preset);
@@ -832,15 +873,17 @@ export function createTerminalTools(options = {}) {
       },
       handler: async () => {
         const list = (options.getPresets?.() ?? []).map((p) => {
-          const params = [];
-          const re = /\{\{([a-zA-Z0-9_]+)(?::([^}]*))?\}\}/g;
-          for (const arg of p.args ?? []) {
-            let m;
-            while ((m = re.exec(String(arg))) !== null) {
-              params.push({ name: m[1], defaultValue: m[2] ?? null });
-            }
-          }
-          return { id: p.id, name: p.name, command: p.command, args: p.args, params };
+          const params = parsePresetStepPlaceholders(p);
+          return {
+            id: p.id,
+            name: p.name,
+            command: p.command,
+            args: p.args,
+            ...(Array.isArray(p.steps) && p.steps.length > 1 ? { steps: p.steps } : {}),
+            ...(p.cwd ? { cwd: p.cwd } : {}),
+            ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),
+            params,
+          };
         });
         return { count: list.length, presets: list };
       },

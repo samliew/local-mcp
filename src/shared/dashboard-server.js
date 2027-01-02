@@ -95,6 +95,7 @@ const MAX_STREAM_BACKPRESSURE_BYTES = 1024 * 1024;
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateTerminalSettings]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateTerminalPresets]
  * @property {(presetId: string, cwd?: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>} [runTerminalPreset]
+ * @property {(payload: Record<string, unknown>) => Promise<Record<string, unknown>>} [testTerminalPreset]
  * @property {(sessionId: string) => Promise<Record<string, unknown>>} [killTerminalSession]
  * @property {() => Promise<Record<string, unknown>>} [getDesktopDashboardState]
  * @property {(patch: Record<string, unknown>) => Promise<Record<string, unknown>>} [updateDesktopSettings]
@@ -212,6 +213,7 @@ const MAX_STREAM_BACKPRESSURE_BYTES = 1024 * 1024;
  * @property {(mountName?: string) => Promise<Record<string, unknown>>} [rebuildFolderIndex]
  * @property {(presets: Array<Record<string, unknown>>) => Promise<Record<string, unknown>>} [updateFolderPresets]
  * @property {(presetId: string, mountName?: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>} [runFolderPreset]
+ * @property {(payload: Record<string, unknown>) => Promise<Record<string, unknown>>} [testFolderPreset]
  * @property {(mountName: string) => Promise<Record<string, unknown>>} [suggestFolderPresets]
  * @property {(jobId: string) => Promise<unknown>} [stopFolderJob]
  * @property {(id: string, force?: boolean) => Promise<Record<string, unknown>>} [revertFolderSnapshot]
@@ -960,11 +962,38 @@ export class DashboardServer {
           : '';
       const stderr = rawStderr ? redactInlineCredentials(redactToken(rawStderr)).slice(0, 4000) : '';
       const stdout = rawStdout ? redactInlineCredentials(redactToken(rawStdout)).slice(0, 4000) : '';
+      const rawSteps = /** @type {Error & { steps?: unknown }} */ (err).steps;
+      const steps = Array.isArray(rawSteps)
+        ? rawSteps.map((st) => {
+            const s = /** @type {Record<string, unknown>} */ (st && typeof st === 'object' ? st : {});
+            const stOut =
+              typeof s.stdout === 'string' ? redactInlineCredentials(redactToken(s.stdout)).slice(0, 2000) : '';
+            const stErr =
+              typeof s.stderr === 'string' ? redactInlineCredentials(redactToken(s.stderr)).slice(0, 2000) : '';
+            return {
+              index: typeof s.index === 'number' ? s.index : 0,
+              command: typeof s.command === 'string' ? s.command : '',
+              args: Array.isArray(s.args) ? s.args.map((a) => String(a)) : [],
+              ...(typeof s.label === 'string' && s.label ? { label: s.label } : {}),
+              ok: Boolean(s.ok),
+              exitCode: typeof s.exitCode === 'number' ? s.exitCode : null,
+              durationMs: typeof s.durationMs === 'number' ? s.durationMs : 0,
+              stdout: stOut,
+              stderr: stErr,
+            };
+          })
+        : undefined;
+      const failedStepIndex =
+        typeof (/** @type {Error & { failedStepIndex?: unknown }} */ (err).failedStepIndex) === 'number'
+          ? /** @type {Error & { failedStepIndex: number }} */ (err).failedStepIndex
+          : undefined;
       if (!res.writableEnded && !res.destroyed) {
         sendJson(res, status, {
           error: message,
           ...(stderr ? { stderr } : {}),
           ...(stdout ? { stdout } : {}),
+          ...(steps ? { steps } : {}),
+          ...(failedStepIndex !== undefined ? { failedStepIndex } : {}),
         });
       }
     }

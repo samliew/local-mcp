@@ -5,8 +5,13 @@ import path from 'node:path';
 import test, { describe, it } from 'node:test';
 import { createTempDir } from '../helpers/test-utils.js';
 import {
+  MAX_PRESET_STEPS,
   buildScrubbedEnv,
   killChildProcessTree,
+  normalizePresetSteps,
+  parseMultiLinePresetCommands,
+  parsePresetCommandLineTokens,
+  parsePresetStepPlaceholders,
   resolvePresetExecSpec,
   runChecksBatch,
   runPresetProcess,
@@ -298,4 +303,92 @@ test('resolvePresetExecSpec handles Windows .ahk and .ps1 scripts with spaces an
     () => resolvePresetExecSpec('C:\\bad\npath.ahk', [], process.env, 'win32'),
     /control characters|newline/i
   );
+});
+
+test('parsePresetCommandLineTokens and parseMultiLinePresetCommands handle quotes, comments, and step cap', () => {
+  assert.deepEqual(parsePresetCommandLineTokens('git commit -m "hello world"'), ['git', 'commit', '-m', 'hello world']);
+  assert.deepEqual(parsePresetCommandLineTokens("node -e 'console.log(1)'"), ['node', '-e', 'console.log(1)']);
+  assert.throws(() => parsePresetCommandLineTokens('echo "unterminated'), /unclosed quote/i);
+
+  const steps = parseMultiLinePresetCommands(`
+    # comment line
+    echo "step one"
+
+    node -e "console.log('two')"
+  `);
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].command, 'echo');
+  assert.deepEqual(steps[0].args, ['step one']);
+  assert.equal(steps[1].command, 'node');
+  assert.deepEqual(steps[1].args, ['-e', "console.log('two')"]);
+
+  const tooMany = Array.from({ length: MAX_PRESET_STEPS + 1 }, (_, i) => `echo ${i}`).join('\n');
+  assert.throws(() => parseMultiLinePresetCommands(tooMany), /exceeds maximum of 20 steps/i);
+});
+
+test('normalizePresetSteps and parsePresetStepPlaceholders support single-step and multi-step presets', () => {
+  const single = normalizePresetSteps({ command: 'npm', args: ['run', '{{script:test}}'] });
+  assert.equal(single.length, 1);
+  assert.deepEqual(parsePresetStepPlaceholders({ command: 'npm', args: ['run', '{{script:test}}'] }), [
+    { name: 'script', defaultValue: 'test', required: false },
+  ]);
+
+  const multi = normalizePresetSteps({
+    steps: [
+      { command: 'git', args: ['checkout', '{{branch:main}}'] },
+      { command: 'npm', args: ['run', '{{script:build}}', '{{branch:main}}'] },
+    ],
+  });
+  assert.equal(multi.length, 2);
+  assert.deepEqual(parsePresetStepPlaceholders({ steps: multi }), [
+    { name: 'branch', defaultValue: 'main', required: false },
+    { name: 'script', defaultValue: 'build', required: false },
+  ]);
+});
+
+test('runPresetProcess executes multi-step presets sequentially, substitutes params, and stops on first failure', async () => {
+  const okRes = await runPresetProcess(
+    {
+      command: process.execPath,
+      args: ['-e', 'console.log("step1:" + process.argv[1])', '{{tag:v1}}'],
+      steps: [
+        { command: process.execPath, args: ['-e', 'console.log("step1:" + process.argv[1])', '{{tag:v1}}'] },
+        { command: process.execPath, args: ['-e', 'console.log("step2:" + process.argv[1])', '{{tag:v1}}'] },
+      ],
+    },
+    { cwd: process.cwd(), timeoutMs: 10_000, params: { tag: 'release' } }
+  );
+  assert.match(okRes.stdout, /step1:release/);
+  assert.match(okRes.stdout, /step2:release/);
+  assert.equal(okRes.steps?.length, 2);
+  assert.equal(okRes.steps?.[0].ok, true);
+  assert.equal(okRes.steps?.[1].ok, true);
+
+  let caught =
+    /** @type {(Error & { failedStepIndex?: number, steps?: Array<{ ok: boolean, exitCode: number | null }> }) | null} */ (
+      null
+    );
+  try {
+    await runPresetProcess(
+      {
+        command: process.execPath,
+        args: ['-e', 'console.log("one")'],
+        steps: [
+          { command: process.execPath, args: ['-e', 'console.log("one")'] },
+          { command: process.execPath, args: ['-e', 'console.error("step2-boom"); process.exit(5)'] },
+          { command: process.execPath, args: ['-e', 'console.log("never-runs")'] },
+        ],
+      },
+      { cwd: process.cwd(), timeoutMs: 10_000 }
+    );
+  } catch (err) {
+    caught = /** @type {any} */ (err);
+  }
+  assert.ok(caught, 'expected multi-step failure to reject');
+  assert.match(caught.message, /Step 2\/3 .*failed/i);
+  assert.equal(caught.failedStepIndex, 1);
+  assert.equal(caught.steps?.length, 2);
+  assert.equal(caught.steps?.[0].ok, true);
+  assert.equal(caught.steps?.[1].ok, false);
+  assert.equal(caught.steps?.[1].exitCode, 5);
 });
