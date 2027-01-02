@@ -2,6 +2,7 @@
 import { renderLocalTimestampAttrs } from '../shared/dashboard-datetime.js';
 import { renderTableWrapHtml, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { renderPresetWizardClientJs, renderPresetWizardModalHtml } from '../shared/preset-wizard-view.js';
 import {
   formatPresetCommandLine,
   renderAuditSection,
@@ -218,9 +219,9 @@ export function renderFolderDashboardView(state) {
                     .map(
                       (p, idx) => `<tr>
                   <td class="mono col-name"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
-                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
+                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button>${Array.isArray(p.steps) && p.steps.length > 1 ? ` <span class="pill">${p.steps.length} steps</span>` : ''}</td>
                   <td class="mono">${escapeHtml(p.mount ?? '(any mount)')}</td>
-                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button><button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></div></td>
+                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button><button type="button" class="btn btn-sm" data-action="edit-preset-wizard" data-index="${idx}" data-tooltip="Open this preset in the Guided Wizard.">Edit</button><button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></div></td>
                 </tr>`
                     )
                     .join('\n')
@@ -542,8 +543,10 @@ export function renderFolderDashboardView(state) {
             <input type="text" id="preset-cmd" class="search-input" aria-label="Preset command" placeholder="Command (e.g. npm test)" />
             <input type="text" id="preset-cwd" aria-label="Optional mount alias" placeholder="Optional mount alias" class="max-w-160" />
             <button type="button" class="btn" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
+            <button type="button" class="btn primary" data-action="open-preset-wizard" data-tooltip="Open the step-by-step Guided Command Preset Wizard (supports multi-line sequences and testing).">Guided Wizard</button>
             <button type="button" class="btn btn-sm" data-action="suggest-presets" data-mount="${escapeHtml(firstMount)}" data-tooltip="Auto-detect scripts (e.g. package.json) from the first mounted folder.">Suggest</button>
           </form>
+          ${renderPresetWizardModalHtml({ modalId: 'folder-preset-wizard', mode: 'folder', mounts: state.mounts })}
           <script type="application/json" id="folder-presets-data">${JSON.stringify(state.presets).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
@@ -642,6 +645,15 @@ export function renderFolderDashboardView(state) {
         refreshFnName: 'refreshView',
         includeMount: true,
         presetsSectionId: 'sec-folder-presets',
+      })}
+      ${renderPresetWizardClientJs({
+        modalId: 'folder-preset-wizard',
+        presetsDataElId: 'folder-presets-data',
+        presetsEndpoint: '/api/folder/presets',
+        testEndpoint: '/api/folder/presets/test',
+        refreshFnName: 'refreshView',
+        presetsSectionId: 'sec-folder-presets',
+        mode: 'folder',
       })}
 
       if (typeof window.lmcpInitCollapsibleSections === 'function') {

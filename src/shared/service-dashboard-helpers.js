@@ -1344,6 +1344,15 @@ export function renderPresetEditorClientJs(opts) {
       }
 
       async function handlePresetAction(action, btn) {
+        if (action === 'open-preset-wizard') {
+          if (typeof window.openPresetWizard === 'function') window.openPresetWizard(-1);
+          return true;
+        }
+        if (action === 'edit-preset-wizard') {
+          const idx = Number(btn.getAttribute('data-index'));
+          if (typeof window.openPresetWizard === 'function') window.openPresetWizard(idx);
+          return true;
+        }
         if (action === 'add-preset') {
           const name = ((document.getElementById('preset-name') || {}).value || '').trim();
           const rawCommand = ((document.getElementById('preset-cmd') || {}).value || '').trim();
@@ -1477,10 +1486,16 @@ export function renderPresetEditorClientJs(opts) {
           const preset = currentPresets[idx];
           if (!preset) return true;
           const presetName = preset.name || ('#' + (idx + 1));
-          const cmdLine = formatPresetCommandLine(preset.command, preset.args || []);
+          const stepCount = Array.isArray(preset.steps) && preset.steps.length > 1 ? preset.steps.length : 1;
+          const cmdLine = stepCount > 1
+            ? formatPresetCommandLine(preset.command, preset.args || []) + ' (+' + (stepCount - 1) + ' more step' + (stepCount > 2 ? 's' : '') + ')'
+            : formatPresetCommandLine(preset.command, preset.args || []);
           const placeholderRe = new RegExp("\\{\\{([A-Za-z_][A-Za-z0-9_-]{0,39})(?::([^}]*))?\\}\\}", "g");
           const seenParams = new Map();
-          for (const rawArg of (preset.args || [])) {
+          const allPresetArgs = Array.isArray(preset.steps) && preset.steps.length > 0
+            ? preset.steps.flatMap((st) => (Array.isArray(st.args) ? st.args : []))
+            : (preset.args || []);
+          for (const rawArg of allPresetArgs) {
             if (typeof rawArg !== 'string') continue;
             placeholderRe.lastIndex = 0;
             let m;
@@ -1514,7 +1529,7 @@ export function renderPresetEditorClientJs(opts) {
             if (!confirmed) return true;
           }
           const esc = (v) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(v) : String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
-          const setFeedback = (kind, title, message, output, meta) => {
+          const setFeedback = (kind, title, message, output, meta, steps) => {
             const box = document.getElementById('preset-run-feedback');
             if (!box) return;
             box.className = 'preset-run-feedback is-' + kind;
@@ -1524,12 +1539,18 @@ export function renderPresetEditorClientJs(opts) {
               : '<button type="button" class="btn btn-sm preset-feedback-dismiss" data-action="dismiss-preset-feedback" aria-label="Dismiss preset result">&times;</button>';
             const metaHtml = meta ? '<span class="preset-run-feedback-meta muted mono">' + esc(meta) + '</span>' : '';
             const msgHtml = message ? '<div class="preset-run-feedback-msg">' + esc(message) + '</div>' : '';
+            const stepsHtml = Array.isArray(steps) && steps.length > 1
+              ? '<ol class="preset-steps-breakdown">' + steps.map((st) =>
+                  '<li><span class="pill ' + (st.ok ? 'ok' : 'err') + '">' + (st.ok ? 'OK' : 'FAIL') + '</span> <span class="mono">' +
+                  esc(formatPresetCommandLine(st.command || '', st.args || [])) + '</span> <span class="muted">(' + (st.durationMs || 0) + 'ms)</span></li>'
+                ).join('') + '</ol>'
+              : '';
             const outHtml = output ? '<pre class="preset-run-output mono">' + esc(output) + '</pre>' : '';
             box.innerHTML =
               '<div class="preset-run-feedback-head">' +
                 '<div class="preset-run-feedback-title"><strong>' + esc(title) + '</strong>' + metaHtml + '</div>' +
                 dismissHtml +
-              '</div>' + msgHtml + outHtml;
+              '</div>' + msgHtml + stepsHtml + outHtml;
           };
           const origLabel = btn instanceof HTMLButtonElement ? btn.textContent : '';
           if (btn instanceof HTMLButtonElement) {
@@ -1538,11 +1559,12 @@ export function renderPresetEditorClientJs(opts) {
           }
           setFeedback('running', 'Running preset "' + presetName + '"…', cmdLine, '', '');
           try {
+            const reqTimeout = Math.max(65000, (Number(preset.timeoutMs) || 60000) + 5000);
             const res = await window.lmcpPostJson(${runEndpoint}, {
               presetId: preset.id || preset.name,
               ${includeMount ? 'mount: preset.mount || undefined,' : ''}
               ...(seenParams.size > 0 ? { params: paramValues } : {}),
-            }, { timeoutMs: 65000 });
+            }, { timeoutMs: reqTimeout });
             const stdout = String(res.result?.stdout || '').trim();
             const stderr = String(res.result?.stderr || '').trim();
             const combinedOut = [stdout, stderr ? '[stderr]\\n' + stderr : ''].filter(Boolean).join('\\n\\n');
@@ -1554,7 +1576,8 @@ export function renderPresetEditorClientJs(opts) {
               'Ran preset "' + presetName + '" successfully',
               combinedOut ? '' : 'Completed with exit code 0 (no console output).',
               combinedOut.slice(0, 4000),
-              metaParts
+              metaParts,
+              res.result?.steps
             );
             if (typeof window.showToast === 'function') {
               window.showToast(
@@ -1574,7 +1597,8 @@ export function renderPresetEditorClientJs(opts) {
               'Preset "' + presetName + '" failed',
               errMsg,
               errOut.slice(0, 4000),
-              new Date().toLocaleTimeString()
+              new Date().toLocaleTimeString(),
+              errData && Array.isArray(errData.steps) ? errData.steps : undefined
             );
             if (typeof window.showToast === 'function') {
               window.showToast('Preset "' + presetName + '" failed: ' + errMsg, { type: 'error', durationMs: 8000 });

@@ -5898,3 +5898,66 @@ html[data-advanced='true'] .hub-advanced-notice {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Guided Preset Wizard & multi-step feedback */
+.wizard-inline-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.preset-wizard-textarea {
+  width: 100%;
+  min-height: 112px;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.preset-step-list,
+.preset-steps-breakdown {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.preset-step-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.preset-preflight-warn {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--amber);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.preset-preflight-warn ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.preset-test-output {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.preset-test-output.is-success {
+  border-color: var(--green);
+}
+
+.preset-test-output.is-error {
+  border-color: var(--red);
+}

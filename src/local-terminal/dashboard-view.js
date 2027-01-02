@@ -1,6 +1,7 @@
 // @ts-check
 import { getVersionedAssetUrl } from '../shared/static-assets.js';
 import { buildServiceNavItems, escapeHtml, renderDashboardShell } from '../shared/dashboard-shell.js';
+import { renderPresetWizardClientJs, renderPresetWizardModalHtml } from '../shared/preset-wizard-view.js';
 import { ICONS, renderTableWrapHtml, renderSwitchHtml } from '../shared/dashboard-icons.js';
 import {
   formatPresetCommandLine,
@@ -109,8 +110,8 @@ export function renderTerminalDashboardView(state) {
                     .map(
                       (p, idx) => `<tr>
                   <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="name" title="Click to edit">${escapeHtml(p.name)}</button></td>
-                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button></td>
-                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button><button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></div></td>
+                  <td class="mono"><button type="button" class="preset-editable" data-action="edit-preset" data-index="${idx}" data-field="command" title="Click to edit">${escapeHtml(formatPresetCommandLine(p.command, p.args ?? []))}</button>${Array.isArray(p.steps) && p.steps.length > 1 ? ` <span class="pill">${p.steps.length} steps</span>` : ''}</td>
+                  <td class="text-right nowrap"><div class="row-actions"><button type="button" class="btn btn-sm" data-action="run-preset" data-index="${idx}" data-tooltip="Run this command preset.">Run</button><button type="button" class="btn btn-sm" data-action="edit-preset-wizard" data-index="${idx}" data-tooltip="Open this preset in the Guided Wizard.">Edit</button><button type="button" class="btn btn-sm danger" data-action="delete-preset" data-index="${idx}">Remove</button></div></td>
                 </tr>`
                     )
                     .join('\n')
@@ -340,8 +341,10 @@ export function renderTerminalDashboardView(state) {
           <form class="row mt-10" id="terminal-preset-form" novalidate>
             <input type="text" id="preset-name" aria-label="Preset name" placeholder="Preset name (e.g. test)" data-no-autosave="true" />
             <input type="text" id="preset-cmd" aria-label="Preset command" placeholder="Command (e.g. npm test)" data-no-autosave="true" />
-            <button type="button" class="btn primary" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
+            <button type="button" class="btn" data-action="add-preset" data-tooltip="Add this command preset to the allowlist.">Add</button>
+            <button type="button" class="btn primary" data-action="open-preset-wizard" data-tooltip="Open the step-by-step Guided Command Preset Wizard (supports multi-line sequences and testing).">Guided Wizard</button>
           </form>
+          ${renderPresetWizardModalHtml({ modalId: 'terminal-preset-wizard', mode: 'terminal' })}
           <script type="application/json" id="terminal-presets-data">${JSON.stringify(presets).replace(/</g, '\\u003c')}</script>
         </div>
       </details>
@@ -447,6 +450,15 @@ export function renderTerminalDashboardView(state) {
         refreshFnName: 'refreshView',
         includeMount: false,
         presetsSectionId: 'sec-terminal-presets',
+      })}
+      ${renderPresetWizardClientJs({
+        modalId: 'terminal-preset-wizard',
+        presetsDataElId: 'terminal-presets-data',
+        presetsEndpoint: '/api/terminal/presets',
+        testEndpoint: '/api/terminal/presets/test',
+        refreshFnName: 'refreshView',
+        presetsSectionId: 'sec-terminal-presets',
+        mode: 'terminal',
       })}
     `,
     extraActionsJs: `

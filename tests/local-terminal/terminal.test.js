@@ -324,7 +324,6 @@ test('LocalTerminalService exposes status, telemetry, capabilities, and _handleE
               enabled: true,
               readOnly: false,
               requireApproval: false,
-              allowedShells: [],
               taskAgent: { enabled: true },
             },
           },
@@ -643,9 +642,42 @@ test('renderTerminalDashboardView renders Idiomorph-preserved preset run feedbac
     audit: [],
   });
   assert.match(html, /id="preset-run-feedback"[^>]*data-idiomorph-ignore/);
-  assert.match(html, /timeoutMs:\s*65000/);
+  assert.match(html, /Math\.max\(65000/);
+  assert.match(html, /timeoutMs:\s*reqTimeout/);
   assert.match(html, /dismiss-preset-feedback/);
   assert.match(html, /Completed with exit code 0 \(no console output\)\./);
+});
+
+test('renderTerminalDashboardView renders Guided Command Preset Wizard modal and multi-step badges', () => {
+  const html = renderTerminalDashboardView({
+    services: [],
+    sessions: [],
+    readOnly: false,
+    approvalRequired: true,
+    allowElevated: false,
+    maxSessions: 10,
+    idleTimeoutMs: 900_000,
+    presets: [
+      {
+        id: 'p_multi',
+        name: 'build-and-test',
+        command: 'npm',
+        args: ['run', 'build'],
+        steps: [
+          { command: 'npm', args: ['run', 'build'] },
+          { command: 'npm', args: ['test'] },
+        ],
+      },
+    ],
+    disabledTools: [],
+    registeredTools: [],
+    telemetry: { sessionsCreated: 0, commandsExecuted: 0 },
+  });
+  assert.match(html, /id="terminal-preset-wizard"/);
+  assert.match(html, /data-action="open-preset-wizard"/);
+  assert.match(html, /data-action="edit-preset-wizard"/);
+  assert.match(html, /2 steps/);
+  assert.match(html, /\/api\/terminal\/presets\/test/);
 });
 
 test('Wave 1 regressions: T-01 elevated session_id guard, T-02 signal/preset scoping, UI-H6 alive-only Kill & select', async () => {
