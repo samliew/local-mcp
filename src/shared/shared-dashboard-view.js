@@ -1,6 +1,7 @@
 // @ts-check
 import { getVersionedAssetUrl } from './static-assets.js';
 import { renderConnectWizardClientJs, renderConnectWizardModalHtml } from './connect-wizard-view.js';
+import { renderProviderWizardClientJs, renderProviderWizardModalHtml } from './provider-wizard-view.js';
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import { ICONS, renderTableWrapHtml, renderSwitchHtml } from './dashboard-icons.js';
@@ -599,6 +600,7 @@ export function renderSharedDashboardView(state) {
           <div class="row mb-12 row-between">
             <div id="shared-agent-summary" class="muted">Configure local AI apps and cloud providers used by Task Agents.</div>
             <div class="row row-gap-8">
+              <button type="button" class="btn primary" data-action="open-provider-wizard">Guided AI Setup</button>
               <button type="button" class="btn" id="btn-probe-agent" data-action="probe-agent" data-tooltip="Scan this computer for running local AI apps.">Scan AI</button>
               <button type="button" class="btn" id="btn-test-agent" data-action="test-agent" data-tooltip="Send a quick test prompt to the highest-priority ready AI provider.">Test AI</button>
             </div>
@@ -689,6 +691,8 @@ export function renderSharedDashboardView(state) {
       linkMode: state.linkMode || 'oauth',
       cfHostname,
     })}
+
+    ${renderProviderWizardModalHtml()}
 
     <div class="card section" id="sec-oauth-clients" data-advanced-only="true">
       <details class="sec-details" data-section-id="sec-oauth-clients"${secOpen('sec-oauth-clients')}>
@@ -934,7 +938,8 @@ export function renderSharedDashboardView(state) {
     localUrl: typeof state.urls?.sharedLocalMcp === 'string' ? state.urls.sharedLocalMcp : 'http://127.0.0.1:8932/mcp',
     publicUrl: typeof state.urls?.sharedPublicMcp === 'string' ? state.urls.sharedPublicMcp : null,
     currentProvider: state.tunnel?.provider || 'none',
-  })}</script>`;
+  })}</script>
+  <script data-idiomorph-ignore="true">${renderProviderWizardClientJs()}</script>`;
 
   const canRunMaintenance = state.canRunMaintenance !== undefined ? Boolean(state.canRunMaintenance) : isSameMachine;
 
