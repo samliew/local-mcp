@@ -29,6 +29,7 @@ import {
   renderTelemetrySparklineHtml,
 } from '../shared/service-dashboard-helpers.js';
 import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
+import { renderDbWizardClientJs, renderDbWizardModalHtml } from './wizard-view.js';
 import { DEFAULT_DB_SETTINGS, mergeDbSettings, resolvePageSetupDismissed } from '../shared/settings-store.js';
 
 /**
@@ -486,7 +487,8 @@ export function renderDbDashboardView(data) {
         <div class="sec-body">
           <script id="db-page-meta" type="application/json">${pageMetaJson}</script>
           <div class="controls mb-10">
-            <button type="button" class="btn primary btn-sm" data-action="db-open-new">+ Add Connection</button>
+            <button type="button" class="btn primary btn-sm" data-action="open-db-wizard">Guided Wizard</button>
+            <button type="button" class="btn btn-sm" data-action="db-open-new">+ Add Connection (Form)</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="db-secrets-modal">Update Credentials…</button>
           </div>
           <div class="table-wrap svc-table" tabindex="0" role="region" aria-label="Configured Database Connections">
@@ -504,6 +506,8 @@ export function renderDbDashboardView(data) {
               <tbody>${renderDbConnectionRowsHtml(connections)}</tbody>
             </table>
           </div>
+
+          ${renderDbWizardModalHtml()}
 
           ${renderFormModalHtml({
             errorId: 'db-editor-error',
@@ -743,6 +747,10 @@ export function renderDbDashboardView(data) {
       'sec-db-security',
       'sec-db-audit',
     ],
+    helperJs: renderDbWizardClientJs({
+      defaultMaxRows: dbCfg.defaultMaxRows,
+      defaultTimeoutMs: dbCfg.defaultTimeoutMs,
+    }),
     extraActionsJs: `
       if (action === 'db-open-new') {
         if (window.lmcpDbHelpers) window.lmcpDbHelpers.resetForm();
