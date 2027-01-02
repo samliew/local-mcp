@@ -37,6 +37,7 @@ import {
 } from '../shared/settings-store.js';
 import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
 import { serializeWorkflowDocument } from './schema.js';
+import { renderAutomationWizardClientJs, renderAutomationWizardModalHtml } from './wizard-view.js';
 
 const SAMPLE_WORKFLOW_YAML = `id: daily-health-check
 name: Daily Health Check
@@ -463,7 +464,8 @@ export function renderAutomationDashboardView(data) {
         </summary>
         <div class="sec-body">
           <div class="controls mb-10">
-            <button type="button" class="btn primary btn-sm" data-lmcp-modal-open="wf-editor-modal">+ New / Edit Workflow</button>
+            <button type="button" class="btn primary btn-sm" data-action="open-automation-wizard">Guided Wizard</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="wf-editor-modal">+ New / Edit Workflow (YAML)</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="wf-audit-macro-modal">Audit-to-Macro Builder…</button>
           </div>
           <div id="sec-automation-workflows-table" class="table-wrap svc-table" tabindex="0" role="region" aria-label="Workflows and Macro Tools">
@@ -485,6 +487,8 @@ export function renderAutomationDashboardView(data) {
             </table>
           </div>
           <pre id="wf-output-preview" class="snippet mt-10" data-idiomorph-ignore="true">Dry-run and execution results will appear here.</pre>
+
+          ${renderAutomationWizardModalHtml()}
 
           ${renderFormModalHtml({
             errorId: 'wf-editor-error',
@@ -780,6 +784,7 @@ export function renderAutomationDashboardView(data) {
         if (target.closest('#wf-editor-modal')) setAutoModalError('wf-editor-error', '');
         if (target.closest('#wf-audit-macro-modal')) setAutoModalError('wf-audit-macro-error', '');
       });
+      ${renderAutomationWizardClientJs()}
     `,
     extraActionsJs: `
       if (action === 'wf-toggle-dag') {
