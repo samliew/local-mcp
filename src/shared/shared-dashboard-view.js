@@ -1,5 +1,6 @@
 // @ts-check
 import { getVersionedAssetUrl } from './static-assets.js';
+import { renderConnectWizardClientJs, renderConnectWizardModalHtml } from './connect-wizard-view.js';
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { renderLocalTimestampAttrs } from './dashboard-datetime.js';
 import { ICONS, renderTableWrapHtml, renderSwitchHtml } from './dashboard-icons.js';
@@ -650,7 +651,7 @@ export function renderSharedDashboardView(state) {
       qrLocalTarget: 'sharedLocalMcp',
       collapsedMap: collapsedSections,
       prependHtml: `<div class="subpanel" id="sec-tunnel-link">
-            <div class="subpanel-title">Tunnel &amp; Auth</div>
+            <div class="row row-between mb-8"><div class="subpanel-title mb-0">Tunnel &amp; Auth</div><button type="button" class="btn primary btn-sm" data-action="open-connect-wizard">Guided Connect Wizard</button></div>
             <div class="settings-grid">
               <div class="field">
                 <label for="link-mode-select">Link Mode</label>
@@ -678,6 +679,15 @@ export function renderSharedDashboardView(state) {
             <p class="muted mt-10 mb-0">Public Base URL: <span class="mono" id="tunnel-base-url">${escapeHtml(state.tunnel.publicBaseUrl ?? 'Local-only')}</span></p>
             ${state.tunnel.lastError ? `<p class="pill err mt-8">Tunnel error: ${escapeHtml(state.tunnel.lastError)}</p>` : ''}
           </div>`,
+    })}
+
+    ${renderConnectWizardModalHtml({
+      localUrl:
+        typeof state.urls?.sharedLocalMcp === 'string' ? state.urls.sharedLocalMcp : 'http://127.0.0.1:8932/mcp',
+      publicUrl: typeof state.urls?.sharedPublicMcp === 'string' ? state.urls.sharedPublicMcp : null,
+      currentProvider: state.tunnel?.provider || 'none',
+      linkMode: state.linkMode || 'oauth',
+      cfHostname,
     })}
 
     <div class="card section" id="sec-oauth-clients" data-advanced-only="true">
@@ -919,7 +929,12 @@ export function renderSharedDashboardView(state) {
     collapsedSections,
   };
   const scriptHtml = `<script type="application/json" id="lmcp-shared-config">${JSON.stringify(sharedClientConfig).replace(/</g, '\\u003c')}</script>
-  <script src="${getVersionedAssetUrl('/assets/shared-dashboard.bundle.js')}" data-idiomorph-ignore="true"></script>`;
+  <script src="${getVersionedAssetUrl('/assets/shared-dashboard.bundle.js')}" data-idiomorph-ignore="true"></script>
+  <script data-idiomorph-ignore="true">${renderConnectWizardClientJs({
+    localUrl: typeof state.urls?.sharedLocalMcp === 'string' ? state.urls.sharedLocalMcp : 'http://127.0.0.1:8932/mcp',
+    publicUrl: typeof state.urls?.sharedPublicMcp === 'string' ? state.urls.sharedPublicMcp : null,
+    currentProvider: state.tunnel?.provider || 'none',
+  })}</script>`;
 
   const canRunMaintenance = state.canRunMaintenance !== undefined ? Boolean(state.canRunMaintenance) : isSameMachine;
 
