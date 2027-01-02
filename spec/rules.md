@@ -1,6 +1,6 @@
 # Coding Standards & Security Guardrails
 
-Mechanical invariants (doc budgets, `// @ts-check`, security patterns, UI/CSS parity, `no-cross-service-import`, `validate-outbound-url-checked`, `desktop-wiring-required`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`, `no-raw-mkdtemp`, `no-versioned-plan-filename`, `.bat` safety, and MCP tool annotations/description caps) are enforced by `npm run check:invariants`, `npm run lint`, and `npm run typecheck`. Commit prefixes are enforced by `.githooks/commit-msg`.
+Mechanical invariants (doc budgets, `// @ts-check`, security, UI/wizard parity, `desktop-wiring-required`, `.bat` safety, and MCP tool contracts — see `scripts/check-invariants.mjs`) are enforced by `npm run check:invariants`, `npm run lint`, and `npm run typecheck`. Commit prefixes are enforced by `.githooks/commit-msg`.
 
 ## 1. Architecture & Type Safety
 
@@ -9,6 +9,7 @@ Mechanical invariants (doc budgets, `// @ts-check`, security patterns, UI/CSS pa
 - **MCP Tool Contracts**: Every MCP tool requires strict `zodSchema`, matching `inputSchema`, `outputSchema` (kept 1-to-1 with `src/shared/output-schemas.js` when registered there), all 4 literal boolean `annotations`, concise description (`<= 200` chars), unit tests, and lockstep updates to tool-count tests, `README.md`, `spec/architecture.md`, `spec/requirements.md`, and `scripts/build-pages.mjs`. `tools/list` is sorted lexicographically.
 - **Batch Tool Standard**: `*_batch` / `*_snapshot` tools require bounded concurrency, shared char/byte budgets, optional `stopOnError`, `ctx.signal` cancellation, per-item error capture, a single batched approval for mutations, and step-schema parity with delegated single-tool parameters.
 - **CLI Flag Parsing**: Never blanket-skip `parseConfig` flag parsing for commands combining global flags (`--no-funnel`, `--data-dir`) with subcommand flags (`--json`, `--fix`); register command flags explicitly in `src/shared/config.js`.
+- **Single Source of Truth for Constants & Schemas**: Import canonical provider/secret IDs (`VALID_CLOUD_PROVIDER_IDS`, `SECRET_PROVIDER_IDS`) and preset step/timeout limits instead of duplicating string or numeric literals across stores, orchestrators, tools, and inline scripts.
 - **Deterministic vs. Task-Agent Services**: `local-db`, `local-automation`, and `local-ssh` are deterministic and intentionally omit LLM Task Agent tools and dashboard settings cards.
 
 ## 2. Security Guardrails (Non-Negotiable)

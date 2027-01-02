@@ -38,7 +38,7 @@ Do **not** load all of `spec/` upfront. Read only what matches your task:
 
 ## Non-Negotiable Rules (Not Caught by CI)
 
-Automated static rules (doc budgets, security, UI/dashboard parity, `no-raw-ssr-switch`, `table-wrap-a11y`, `no-nested-label`, `no-manual-prev-disabled`, `btn-label-hide-sm-aria-label`, `no-cross-service-import`, `no-edge-test-files`, `no-raw-mkdtemp`, `no-versioned-plan-filename`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`, `validate-outbound-url-checked`, `desktop-wiring-required`, `.bat`, and MCP tool contracts) are enforced by `npm run check:invariants`.
+Automated static rules (doc budgets, security, UI/wizard/dashboard parity, `refresh-section-ids-exist`, `desktop-wiring-required`, `.bat`, and MCP tool contracts — see `scripts/check-invariants.mjs`) are enforced by `npm run check:invariants`.
 
 - **Anti-bloat rule**: Any addition to `AGENTS.md`, `spec/rules.md`, or `.agents/skills/*/SKILL.md` must trim or graduate equal prose elsewhere.
 - **Scope & native-first**: Modify only repo files (and `~/.local-mcp/` via CLI). Prefer native Node APIs over new deps.
@@ -46,6 +46,6 @@ Automated static rules (doc budgets, security, UI/dashboard parity, `no-raw-ssr-
 - **Lifecycle parity**: When adding/changing a managed child server port, update `state.json` (`_writeStateFile()`), `stop.bat`, and `forceKillPort()` together. Track running bind state separately from mutable `_settings`.
 - **Node 22 timer `.unref()`**: Never call `.unref()` on short-lived, `finally`-cleared timers backing an awaited `Promise`.
 - **Visual & deterministic test hygiene**: Run headless Playwright checks (`1440px` + `390px`) after CSS or view edits. Read contracts before mocking, use `createTempDir()` and `waitFor()` from `tests/helpers/test-utils.js`, and leave headroom for ±0.2% Node 24 branch jitter.
-- **Zero incomplete items & plan audit**: Run full `npm run ci`, audit every planned helper/setting/schema/`llms.txt` item 1-to-1 before archiving plans to `spec/done/`.
+- **Zero incomplete items & plan audit**: Before archiving a plan to `spec/done/`, run full `npm run ci` and audit 1-to-1 every planned helper, setting, schema, `llms.txt`, inline-script endpoint/key, non-2xx handler, and `refreshSectionIds` target.
 - **Commits & push**: Use the next 5-digit prefix (`next-commit-prefix.mjs`). Sub-agents never commit. Push verified changes to `origin main` unless told otherwise, then poll CI until all matrix jobs pass.
 - **Desktop:** `desktop_ui_tree`+`desktop_act_element` -> region -> `normalized_1000`; co-drive + `desktop_hud(done)`. Setup: `AGENT_SETUP.md`.

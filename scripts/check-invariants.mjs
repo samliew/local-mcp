@@ -1143,6 +1143,112 @@ export async function checkInvariants() {
         });
       }
     }
+
+    const isDashboardOrWizardView =
+      /(?:^|\/)(?:shared-dashboard-view|dashboard-view|[a-z-]+-wizard-view|wizard-view)\.js$/.test(rel);
+    if (isDashboardOrWizardView) {
+      const rawDialogMatch = /<dialog/i.exec(content);
+      if (rawDialogMatch) {
+        const line = content.slice(0, rawDialogMatch.index).split(/\r?\n/).length;
+        issues.push({
+          file: rel,
+          line,
+          rule: 'no-raw-dialog-in-views',
+          message: 'Raw `<dialog>` tag detected in dashboard/wizard view.',
+          fix: 'Use `renderFormModalHtml({ id, title, errorId, bodyHtml, footerHtml })` from service-dashboard-helpers.js.',
+        });
+      }
+      const undefClassRe = /\bclass="[^"]*\b(form-label|form-row|wizard-preset-group)\b[^"]*"/g;
+      let ucm;
+      while ((ucm = undefClassRe.exec(content)) !== null) {
+        const line = content.slice(0, ucm.index).split(/\r?\n/).length;
+        issues.push({
+          file: rel,
+          line,
+          rule: 'no-undefined-wizard-classes',
+          message: `Undefined CSS utility class \`${ucm[1]}\` used in view markup.`,
+          fix: 'Use defined common.scss classes (`.field`, `.wizard-field-row`, `.wizard-summary-grid`, `.wizard-group-label`).',
+        });
+      }
+    }
+
+    const isWizardModalView =
+      /(?:^|\/)(?:[a-z-]+-wizard-view|wizard-view)\.js$/.test(rel) && content.includes('renderFormModalHtml(');
+    if (isWizardModalView) {
+      if (!content.includes('aria-current="step"') && !content.includes("aria-current', 'step'")) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'wizard-a11y-contract',
+          message: 'Wizard modal view is missing `aria-current="step"` on active step pills.',
+          fix: 'Set `aria-current="step"` on the active `.wizard-step-pill` and toggle it on step transitions.',
+        });
+      }
+      if (!/role="(?:radiogroup|radio)"/.test(content)) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'wizard-a11y-contract',
+          message: 'Wizard modal view card selector is missing `role="radiogroup"` / `role="radio"`.',
+          fix: 'Add `role="radiogroup"` on `.wizard-card-grid` and `role="radio" aria-checked="..."` on `.wizard-card`.',
+        });
+      }
+      if (!content.includes('role="status"')) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'wizard-a11y-contract',
+          message: 'Wizard modal view is missing `role="status"` on live feedback/output panes.',
+          fix: 'Add `role="status" aria-live="polite"` on dynamic status/test output containers.',
+        });
+      }
+      if (/footerHtml:\s*['"]['"]/.test(content) && content.includes('wizard-footer-row')) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'wizard-a11y-contract',
+          message: 'Wizard passes empty `footerHtml` while placing `.wizard-footer-row` inside scrollable `bodyHtml`.',
+          fix: 'Pass `.wizard-footer-row` via `renderFormModalHtml({ footerHtml })` so action buttons stay pinned.',
+        });
+      }
+      if (/<div\b[^>]*\bclass="[^"]*\bwizard-review-grid\b/i.test(content)) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'wizard-a11y-contract',
+          message: '`.wizard-review-grid` (150px `<dl>` grid) used on a `<div>` container.',
+          fix: 'Use `.wizard-summary-grid` for `<div>` card grids or `<dl class="wizard-review-grid">` for `<dt>`/`<dd>` pairs.',
+        });
+      }
+    }
+
+    if (/^src\/local-[a-z-]+\/dashboard-view\.js$/.test(rel)) {
+      const refMatch = /refreshSectionIds:\s*\[([\s\S]*?)\]/.exec(content);
+      if (refMatch) {
+        const sharedShellIds = new Set(['sec-setup', 'sec-overview']);
+        const idRe = /['"](sec-[a-z0-9-]+)['"]/g;
+        let idm;
+        while ((idm = idRe.exec(refMatch[1])) !== null) {
+          const secId = idm[1];
+          if (sharedShellIds.has(secId)) continue;
+          const hasDom =
+            content.includes(`id="${secId}"`) ||
+            content.includes(`id='${secId}'`) ||
+            content.includes(`sectionId: '${secId}'`) ||
+            content.includes(`sectionId: "${secId}"`);
+          if (!hasDom) {
+            const line = content.slice(0, refMatch.index).split(/\r?\n/).length;
+            issues.push({
+              file: rel,
+              line,
+              rule: 'refresh-section-ids-exist',
+              message: `\`refreshSectionIds\` references \`${secId}\`, which is not rendered in ${rel}.`,
+              fix: `Match the actual section \`id\` / \`sectionId\` rendered in ${rel} (or remove the stale ID).`,
+            });
+          }
+        }
+      }
+    }
   }
 
   return issues;

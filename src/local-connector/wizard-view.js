@@ -68,7 +68,7 @@ export function renderConnectorWizardModalHtml(opts) {
           </button>`;
         })
         .join('');
-      return `<div class="wizard-preset-group" role="group" aria-labelledby="${grpHeadingId}" data-wiz-group="${escapeHtml(category)}">
+      return `<div role="group" aria-labelledby="${grpHeadingId}" data-wiz-group="${escapeHtml(category)}">
         <h3 id="${grpHeadingId}" class="wizard-group-label">${escapeHtml(category)}</h3>
         <div class="wizard-card-grid">${cards}</div>
       </div>`;
@@ -76,7 +76,7 @@ export function renderConnectorWizardModalHtml(opts) {
     .join('');
 
   const customFirstTab = firstStep1Card ? '0' : '-1';
-  const customCardsHtml = `<div class="wizard-preset-group" role="group" aria-labelledby="conn-wiz-grp-custom" data-wiz-group="Custom Connection">
+  const customCardsHtml = `<div role="group" aria-labelledby="conn-wiz-grp-custom" data-wiz-group="Custom Connection">
     <h3 id="conn-wiz-grp-custom" class="wizard-group-label">Custom Connection</h3>
     <div class="wizard-card-grid">
       <button type="button" class="wizard-card" role="radio" tabindex="${customFirstTab}" data-wiz-select-custom="rest" data-wiz-search-text="custom rest api http json" aria-checked="false">

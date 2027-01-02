@@ -317,9 +317,9 @@ export function renderPresetWizardClientJs(opts) {
           if (testParams) {
             const params = extractPlaceholders(steps);
             if (params.size > 0) {
-              let html = '<div class="form-label">Test Parameter Values</div><div class="wizard-policy-grid">';
+              let html = '<div class="wizard-group-label">Test Parameter Values</div><div class="wizard-field-row">';
               for (const [pName, pDef] of params.entries()) {
-                html += '<div class="form-row"><label class="form-label">' + esc(pName) + '</label><input type="text" class="mono" data-pwiz-param="' + esc(pName) + '" value="' + esc(pDef || '') + '" placeholder="' + esc(pDef !== undefined ? 'Default: ' + pDef : 'Required value') + '" data-no-autosave="true" /></div>';
+                html += '<div class="field"><label>' + esc(pName) + '</label><input type="text" class="mono" data-pwiz-param="' + esc(pName) + '" value="' + esc(pDef || '') + '" placeholder="' + esc(pDef !== undefined ? 'Default: ' + pDef : 'Required value') + '" data-no-autosave="true" /></div>';
               }
               html += '</div>';
               testParams.innerHTML = html;

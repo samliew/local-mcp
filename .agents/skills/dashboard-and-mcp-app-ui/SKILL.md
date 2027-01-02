@@ -5,7 +5,7 @@ description: Build, edit, or audit local-mcp loopback dashboard views, shared SC
 
 # Dashboard and MCP App UI
 
-Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle sync across all `local-mcp` dashboards and MCP App panels. Static parity checks (`no-inline-style-tag`, `max-font-weight`, `min-font-size`, `no-undefined-css-var`, `no-btn-sm-class`, `dashboard-parity-*`, `dashboard-table-label`, `render-tool-toggles-groups`, `no-raw-ssr-switch`, `table-wrap-a11y`, `no-nested-label`, `no-manual-prev-disabled`, `btn-label-hide-sm-aria-label`, `no-innerhtml-in-mcp-app`, `no-duplicate-beforeunload`) are enforced by `npm run check:invariants`.
+Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle sync across all `local-mcp` dashboards, guided wizards, and MCP App panels. Static parity checks (including `no-raw-dialog-in-views`, `wizard-a11y-contract`, `no-undefined-wizard-classes`, and `refresh-section-ids-exist`) are enforced by `npm run check:invariants`.
 
 ## When to Use
 
@@ -20,7 +20,7 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
    - Use `window.lmcpPostJson`, `window.lmcpWithButtonLock`, `window.lmcpConfirm`/`window.lmcpPrompt`, `window.lmcpCopyWithToast(text, { successMessage, errorMessage })`, and `renderLocalTimestampAttrs()`/`window.lmcpLocalizeTimestamps`.
    - Gate developer/telemetry sections with `data-advanced-only="true"`, never gate safety-critical controls (Global Pause, Read-Only, approvals, service enable/disable), and auto-enable Advanced Mode when navigating via deep-link hash or Command Palette to a hidden section.
    - Keep `#toast` as `popover="manual"` (`showPopover()`/`hidePopover()`, `inset: auto 20px 20px auto; margin: 0;`) so toasts render above `<dialog>`.
-   - Omit duplicate **Close** buttons in `renderFormModalHtml` footers (keep **Cancel**). Add `required`, inline `role="alert"` error box, client checks, server-error catch, and clear on `input`.
+   - **Modals & Guided Wizards:** Always use `renderFormModalHtml({ errorId, footerHtml })` (never raw `<dialog>` or empty `footerHtml` with `.wizard-footer-row` in `bodyHtml`), omit duplicate **Close** buttons (keep **Cancel**), use `.wizard-field-row` (2-col) / `.wizard-summary-grid` (auto-fit cards) instead of `.wizard-policy-grid` / `.wizard-review-grid`, use `.visually-hidden` (never `.sr-only`), include `aria-current="step"`, `role="radiogroup"`/`role="radio"`, and `role="status" aria-live="polite"`, and use non-throwing `fetch` with `X-LMCP-CSRF` when a probe legitimately returns structured JSON on non-2xx (e.g. HTTP `503` `needsPin`).
    - Prefer `.tool-toggle-grid` + `.chip-check` with **Select All** `.switch.switch-sm` over comma-separated inputs.
    - Confirm-gated checkboxes: `data-no-autosave="true"`, prompt only `false -> true`, revert on cancel/POST failure.
    - Double-escape regex classes (`\\s+`, `\\d`) and newlines (`\\n`) in inline `<script>` templates; verify with `tests/shared/dashboard-script-syntax.test.js`.
@@ -31,6 +31,6 @@ Maintain visual consistency, accessibility, Idiomorph morph safety, and bundle s
 ## Gotchas
 
 - **10-service views & sparkline placement:** All 10 services (including `/agents`) have dedicated `dashboard-view.js` modules (type `navItems` as `Parameters<typeof renderDashboardHtml>[0]`). Use `renderToolsetProfileControlHtml` (`44px` target, `role="status"`, `WeakSet` guard) and place `renderTelemetrySparklineHtml` directly after `renderTelemetrySection(...)` (cards close with `</details>`, not `</section>`).
-- **Read-Only pill state:** Compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable toggle when Global Read-Only is ON, and mark disabled tools `.pill tool-toggle-item disabled`.
+- **Read-Only pill & toggle redraws:** Compute effective Read-Only as `service.readOnly || settings.readOnlyMode`, disable toggle when Global Read-Only is ON, mark disabled tools `.pill tool-toggle-item disabled`, and ensure `data-autosave-key="readOnly"` calls `syncToolGroupCheckboxes(document)` on both optimistic apply and rollback while locking dependent controls (`select[data-toolset-profile-service]`).
 - **Global paused banner class:** `#global-paused-banner` uses `.banner` (`display: none`) + `.show` (`display: flex`), not `.hidden` — toggle `.show` on pause/resume.
 - **Browser SSE filter:** Use allowlist `tr && tr !== 'browser'` for `/browser` audit events.
