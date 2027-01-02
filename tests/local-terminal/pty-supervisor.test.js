@@ -189,7 +189,7 @@ describe('Phase 6 — Detached Local PTY Supervisor', () => {
       shell: process.execPath,
       args: [
         '-e',
-        'process.stdout.write((String.fromCharCode(27)+"[32mA").repeat(35000)+"\\n"); setInterval(()=>{},1000);',
+        'const pad="A".repeat(40); let out=""; for(let i=0;i<4500;i++) out+=String.fromCharCode(27)+"[32m"+i+" "+pad+"\\n"; process.stdout.write(out); setInterval(()=>{},1000);',
       ],
       cwd: tmpDir,
     });
@@ -197,7 +197,7 @@ describe('Phase 6 — Detached Local PTY Supervisor', () => {
       shell: process.execPath,
       args: [
         '-e',
-        'process.stdout.write((String.fromCharCode(27)+"[34mB").repeat(35000)+"\\n"); setInterval(()=>{},1000);',
+        'const pad="B".repeat(40); let out=""; for(let i=0;i<4500;i++) out+=String.fromCharCode(27)+"[34m"+i+" "+pad+"\\n"; process.stdout.write(out); setInterval(()=>{},1000);',
       ],
       cwd: tmpDir,
     });

@@ -68,7 +68,13 @@ test('MountSemanticIndex watcher updates, persist flush, rebuild limits, and loa
       { type: 'delete', relPath: 'missing.md' },
     ],
   });
-  await waitFor(() => !idx._pendingUpdates.has('docs') && !idx._states.get('docs')?.buildPromise, { timeoutMs: 5000 });
+  await waitFor(
+    () =>
+      !idx._pendingUpdates.has('docs') &&
+      !idx._rebuildingPromises.has('docs') &&
+      !idx._states.get('docs')?.buildPromise,
+    { timeoutMs: 5000 }
+  );
   await idx.flushPendingPersistence();
 
   // gitignoreChanged triggers full rebuild
@@ -78,7 +84,13 @@ test('MountSemanticIndex watcher updates, persist flush, rebuild limits, and loa
     gitignoreChanged: true,
     events: [{ type: 'update', relPath: '.gitignore' }],
   });
-  await waitFor(() => !idx._pendingUpdates.has('docs') && !idx._states.get('docs')?.buildPromise, { timeoutMs: 5000 });
+  await waitFor(
+    () =>
+      !idx._pendingUpdates.has('docs') &&
+      !idx._rebuildingPromises.has('docs') &&
+      !idx._states.get('docs')?.buildPromise,
+    { timeoutMs: 5000 }
+  );
   await idx.flushPendingPersistence();
 
   // _loadPersistedState fallback branches (uncompressed .json, invalid version, mode mismatch, secretGuard mismatch, .vec mismatch)
