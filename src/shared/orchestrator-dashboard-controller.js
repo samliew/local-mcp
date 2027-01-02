@@ -413,7 +413,7 @@ export function createDashboardController(orch) {
         const cwdVal = typeof p?.cwd === 'string' && p.cwd.trim() ? p.cwd.trim() : undefined;
         const timeoutMs =
           typeof p?.timeoutMs === 'number' && Number.isFinite(p.timeoutMs)
-            ? Math.max(1_000, Math.min(600_000, Math.round(p.timeoutMs)))
+            ? Math.max(1_000, Math.min(120_000, Math.round(p.timeoutMs)))
             : undefined;
         normalized.push({
           id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
@@ -557,7 +557,7 @@ export function createDashboardController(orch) {
       }
       const timeoutMs =
         typeof payload?.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
-          ? Math.max(1_000, Math.min(600_000, Math.round(payload.timeoutMs)))
+          ? Math.max(1_000, Math.min(120_000, Math.round(payload.timeoutMs)))
           : 60_000;
       const params =
         payload?.params && typeof payload.params === 'object' && !Array.isArray(payload.params)
@@ -2800,7 +2800,7 @@ export function createDashboardController(orch) {
               : null;
         const timeoutMs =
           typeof p?.timeoutMs === 'number' && Number.isFinite(p.timeoutMs)
-            ? Math.max(1_000, Math.min(600_000, Math.round(p.timeoutMs)))
+            ? Math.max(1_000, Math.min(120_000, Math.round(p.timeoutMs)))
             : undefined;
         normalized.push({
           id: typeof p?.id === 'string' && p.id.trim() ? p.id.trim() : `preset_${idx}_${name}`,
@@ -2903,7 +2903,7 @@ export function createDashboardController(orch) {
       }
       const timeoutMs =
         typeof payload?.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
-          ? Math.max(1_000, Math.min(600_000, Math.round(payload.timeoutMs)))
+          ? Math.max(1_000, Math.min(120_000, Math.round(payload.timeoutMs)))
           : 60_000;
       const params =
         payload?.params && typeof payload.params === 'object' && !Array.isArray(payload.params)

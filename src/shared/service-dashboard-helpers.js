@@ -1,7 +1,13 @@
 // @ts-check
 import { renderAuditRowsHtml, renderAuditTableHeadHtml } from './audit-formatter.js';
 import { formatIsoFallback, renderLocalTimestampAttrs } from './dashboard-datetime.js';
-import { ICONS, renderSwitchHtml, renderTableWrapHtml, renderToggleFieldHtml } from './dashboard-icons.js';
+import {
+  ICONS,
+  renderFormModalErrorHtml,
+  renderSwitchHtml,
+  renderTableWrapHtml,
+  renderToggleFieldHtml,
+} from './dashboard-icons.js';
 import { COPY_ICON_SVG, escapeHtml, maskConnectorUrl } from './dashboard-shell.js';
 
 /**
@@ -832,15 +838,7 @@ export function renderEmptyTableRowHtml(colspan, message) {
   return `<tr><td colspan="${span}" class="muted">${escapeHtml(message)}</td></tr>`;
 }
 
-/**
- * Renders the inline alert banner used inside modal forms.
- *
- * @param {string} errorId
- * @returns {string}
- */
-export function renderFormModalErrorHtml(errorId) {
-  return `<div id="${escapeHtml(errorId)}" class="svc-note svc-note-error mt-10 hidden" role="alert" aria-live="assertive"></div>`;
-}
+export { renderFormModalErrorHtml };
 
 /**
  * Renders a reusable native `<dialog>` form/configuration modal shell.

@@ -99,7 +99,7 @@ export function renderConnectorWizardModalHtml(opts) {
   </div>`;
 
   const bodyHtml = `<div id="conn-wizard-panel">
-    <div id="conn-wiz-live" class="sr-only" role="status" aria-live="polite"></div>
+    <div id="conn-wiz-live" class="visually-hidden" role="status" aria-live="polite"></div>
     <div class="wizard-header-bar">
       <span id="conn-wiz-mobile-step" class="wizard-mobile-step" aria-hidden="true">Step 1 of 4 · Service</span>
       <ol class="wizard-stepper" aria-label="Setup steps">
@@ -215,7 +215,7 @@ export function renderConnectorWizardModalHtml(opts) {
           <div class="wizard-sa-dropzone" id="conn-wiz-sa-dropzone">
             <div class="wizard-sa-actions">
               <button type="button" class="btn btn-sm" data-action="conn-wiz-sa-upload">Upload Service Account JSON…</button>
-              <input id="conn-wiz-sa-file" type="file" accept=".json,application/json" class="sr-only" tabindex="-1" data-no-autosave="true" />
+              <input id="conn-wiz-sa-file" type="file" accept=".json,application/json" class="visually-hidden" tabindex="-1" data-no-autosave="true" />
               <span class="field-desc">Or drag and drop a Google Cloud <code>.json</code> key file, or paste it below.</span>
             </div>
             <div class="field">
@@ -539,7 +539,7 @@ export function renderCredentialsProfileModalHtml(opts) {
           <div class="wizard-sa-dropzone" id="conn-cred-sa-dropzone">
             <div class="wizard-sa-actions">
               <button type="button" class="btn btn-sm" data-action="conn-cred-sa-upload">Upload Service Account JSON…</button>
-              <input id="conn-cred-sa-file" type="file" accept=".json,application/json" class="sr-only" tabindex="-1" data-no-autosave="true" />
+              <input id="conn-cred-sa-file" type="file" accept=".json,application/json" class="visually-hidden" tabindex="-1" data-no-autosave="true" />
               <span class="field-desc">Upload or paste a Google Cloud Service Account <code>.json</code> key (write-only).</span>
             </div>
             <div class="field">

@@ -1284,6 +1284,7 @@ export class LocalBrowserMcpOrchestrator {
                     command: st.command,
                     args: [...st.args],
                     ...(st.label ? { label: st.label } : {}),
+                    ...(st.continueOnError ? { continueOnError: true } : {}),
                   })),
                 }
               : {}),
@@ -1341,6 +1342,7 @@ export class LocalBrowserMcpOrchestrator {
                     command: st.command,
                     args: [...st.args],
                     ...(st.label ? { label: st.label } : {}),
+                    ...(st.continueOnError ? { continueOnError: true } : {}),
                   })),
                 }
               : {}),

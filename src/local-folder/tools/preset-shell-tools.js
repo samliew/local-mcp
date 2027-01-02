@@ -176,11 +176,12 @@ export function createPresetAndShellTools(options) {
                 command: { type: 'string' },
                 args: { type: 'array', items: { type: 'string' } },
                 label: { type: 'string' },
+                continueOnError: { type: 'boolean' },
               },
               required: ['command'],
             },
           },
-          timeout_ms: { type: 'number', minimum: 1000, maximum: 600000 },
+          timeout_ms: { type: 'number', minimum: 1000, maximum: 120000 },
           from_suggested: { type: 'string', description: 'Exact name of a preset returned by suggestPresetsForMount.' },
           restrict_to_mount: {
             type: 'boolean',
@@ -245,7 +246,7 @@ export function createPresetAndShellTools(options) {
         const restrictToMount = args.restrict_to_mount !== false;
         const timeoutMs =
           typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms)
-            ? Math.max(1_000, Math.min(600_000, Math.round(args.timeout_ms)))
+            ? Math.max(1_000, Math.min(120_000, Math.round(args.timeout_ms)))
             : undefined;
         /** @type {CommandPreset} */
         const preset = {

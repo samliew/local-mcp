@@ -743,20 +743,21 @@ export function renderSharedDashboardView(state) {
             </tfoot>
           </table>`,
           })}
-          <dialog id="edit-key-dialog" class="card" aria-labelledby="edit-key-dialog-title">
-            <form method="dialog" id="edit-key-form">
-              <h3 id="edit-key-dialog-title">Edit Key Tool Profile</h3>
+          ${renderFormModalHtml({
+            id: 'edit-key-dialog',
+            title: 'Edit Key Tool Profile',
+            size: 'sm',
+            errorId: 'edit-key-error',
+            bodyHtml: `<form method="dialog" id="edit-key-form">
               <input type="hidden" id="edit-key-id" />
-              <div class="mb-8"><label for="edit-key-name">Key Name</label><input type="text" id="edit-key-name" class="w-full" /></div>
-              <div class="mb-8"><label for="edit-key-tool-profile">Tool Profile</label><select id="edit-key-tool-profile" class="w-full">${toolProfileOptionsHtml}</select></div>
-              <div class="mb-8"><label for="edit-key-allowed-tools">Allowed Tools (comma-separated, optional)</label><input type="text" id="edit-key-allowed-tools" class="w-full" placeholder="e.g. read_file, edit_file" /></div>
-              <div class="mb-12"><label class="pill cursor-pointer">${renderSwitchHtml({ size: 'sm', id: 'edit-key-dynamic', className: 'w-auto' })} Dynamic tools</label></div>
-              <div class="row">
-                <button type="button" class="btn" data-action="save-edit-key">Save</button>
-                <button type="button" class="btn" data-action="cancel-edit-key">Cancel</button>
-              </div>
-            </form>
-          </dialog>
+              <div class="field mb-8"><label for="edit-key-name">Key Name</label><input type="text" id="edit-key-name" class="w-full" required /></div>
+              <div class="field mb-8"><label for="edit-key-tool-profile">Tool Profile</label><select id="edit-key-tool-profile" class="w-full">${toolProfileOptionsHtml}</select></div>
+              <div class="field mb-8"><label for="edit-key-allowed-tools">Allowed Tools (comma-separated, optional)</label><input type="text" id="edit-key-allowed-tools" class="w-full" placeholder="e.g. read_file, edit_file" /></div>
+              <div class="field"><label class="pill cursor-pointer">${renderSwitchHtml({ size: 'sm', id: 'edit-key-dynamic', className: 'w-auto' })} Dynamic tools</label></div>
+            </form>`,
+            footerHtml: `<button type="button" class="btn" data-action="cancel-edit-key">Cancel</button>
+              <button type="button" class="btn primary" data-action="save-edit-key">Save</button>`,
+          })}
         </div>
       </details>
     </div>

@@ -271,6 +271,7 @@ export async function loadServiceInternal(orch, serviceId) {
                 command: st.command,
                 args: [...st.args],
                 ...(st.label ? { label: st.label } : {}),
+                ...(st.continueOnError ? { continueOnError: true } : {}),
               })),
             }
           : {}),
@@ -306,6 +307,7 @@ export async function loadServiceInternal(orch, serviceId) {
                   command: st.command,
                   args: [...st.args],
                   ...(st.label ? { label: st.label } : {}),
+                  ...(st.continueOnError ? { continueOnError: true } : {}),
                 })),
               }
             : {}),

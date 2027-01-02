@@ -603,7 +603,7 @@ export function renderFolderDashboardView(state) {
     refreshSectionIds: [
       'sec-setup',
       'sec-overview',
-      'sec-telemetry',
+      'sec-folder-telemetry',
       'sec-folder-mounts',
       'sec-folder-search-index',
       'sec-folder-security',

@@ -861,7 +861,8 @@ dialog.lmcp-payload-dialog {
   display: none !important;
 }
 
-.visually-hidden:where(:not(:focus-within, :active)) {
+.visually-hidden:where(:not(:focus-within, :active)),
+.sr-only:where(:not(:focus-within, :active)) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -3902,7 +3903,7 @@ dialog {
 .lmcp-dag-viewport {
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 6px);
+  border-radius: var(--radius-sm, 8px);
   background: var(--bg);
   padding: 8px;
   max-height: 480px;
@@ -5447,9 +5448,13 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   .wizard-mobile-step {
     display: inline-flex;
     align-items: center;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .wizard-header-bar {
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 10px;
     padding-bottom: 10px;
@@ -5457,7 +5462,9 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
 
   .wizard-card-grid,
   .wizard-policy-grid,
-  .wizard-review-grid {
+  .wizard-field-row,
+  .wizard-review-grid,
+  .wizard-summary-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -5468,12 +5475,16 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
 
   .wizard-footer-row {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
   }
 
   .wizard-footer-group {
+    flex-wrap: wrap;
     justify-content: flex-end;
+    gap: 8px;
   }
 }
 
@@ -5511,6 +5522,7 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   .setup-compact-summary,
   .lmcp-section-drawer-item,
   .advanced-toggle-btn,
+  .wizard-step-pill,
   a.skip-link {
     min-height: 44px;
   }
@@ -5544,7 +5556,8 @@ dialog.lmcp-form-dialog.lmcp-form-dialog-xl {
   .lmcp-diff-close-btn,
   .lmcp-form-dialog-close,
   .lmcp-payload-close,
-  #lmcp-mobile-nav-close {
+  #lmcp-mobile-nav-close,
+  #lmcp-assistant-close {
     min-width: 44px;
     min-height: 44px;
   }
@@ -5900,6 +5913,25 @@ html[data-advanced='true'] .hub-advanced-notice {
 }
 
 /* Guided Preset Wizard & multi-step feedback */
+
+.wizard-field-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wizard-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.wizard-summary-grid > .card,
+.wizard-summary-grid > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .wizard-inline-pills {
   display: flex;
   flex-wrap: wrap;
@@ -5935,7 +5967,7 @@ html[data-advanced='true'] .hub-advanced-notice {
 .preset-preflight-warn {
   margin-top: 10px;
   padding: 10px 12px;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: var(--radius-sm, 8px);
   border: 1px solid var(--amber);
   background: var(--surface-2);
   font-size: 12px;
@@ -5949,7 +5981,7 @@ html[data-advanced='true'] .hub-advanced-notice {
 .preset-test-output {
   margin-top: 10px;
   padding: 10px 12px;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: var(--radius-sm, 8px);
   border: 1px solid var(--border);
   font-size: 12px;
 }

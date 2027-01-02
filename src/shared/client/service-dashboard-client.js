@@ -990,6 +990,13 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       btn.textContent = 'Read-Only: ' + (val ? 'ON' : 'OFF');
       btn.classList.toggle('warn', val);
     }
+    const prevDependentDisabled = [];
+    document.querySelectorAll('select[data-toolset-profile-service], #agents-allow-mount-profiles').forEach((ctrl) => {
+      if (ctrl instanceof HTMLSelectElement || ctrl instanceof HTMLInputElement) {
+        prevDependentDisabled.push({ ctrl, disabled: ctrl.disabled });
+        ctrl.disabled = Boolean(val);
+      }
+    });
     const prevWriteToolStates = [];
     document.querySelectorAll('input[data-action="toggle-tool"]:not([data-ro-allowed="true"])').forEach((cb) => {
       if (cb instanceof HTMLInputElement) {
@@ -1023,6 +1030,9 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
         else btn.setAttribute('aria-pressed', prevAriaPressed);
         if (prevBtnText !== null) btn.textContent = prevBtnText;
         btn.classList.toggle('warn', prevBtnWarn);
+      }
+      for (const dep of prevDependentDisabled) {
+        dep.ctrl.disabled = dep.disabled;
       }
       for (const st of prevWriteToolStates) {
         st.cb.disabled = st.disabled;
@@ -1409,13 +1419,17 @@ window.lmcpInitServiceDashboard = function lmcpInitServiceDashboard(cfg, buildHo
       const titleEl = toggleField ? toggleField.querySelector('.toggle-title') : null;
       const prevTitleText = titleEl ? titleEl.textContent : null;
       const rollbackRo = isRoToggle ? applyReadOnlyOverviewState(target.checked) : null;
+      if (isRoToggle) syncToolGroupCheckboxes(document);
       const patchPayload = collectAutoSavePatch();
       const lockControl =
         typeof window.lmcpWithButtonLock === 'function' ? window.lmcpWithButtonLock : async (_el, fn) => fn();
       void lockControl(isCheckbox ? target : null, async () => {
         const ok = await saveSettings(patchPayload);
         if (!ok) {
-          if (rollbackRo) rollbackRo();
+          if (rollbackRo) {
+            rollbackRo();
+            syncToolGroupCheckboxes(document);
+          }
           if (isCheckbox && prevChecked !== null) {
             target.checked = prevChecked;
             if (toggleField && prevDangerState !== null) {

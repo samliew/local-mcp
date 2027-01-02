@@ -36,7 +36,7 @@ export function renderSshWizardModalHtml() {
     (
       s,
       idx
-    ) => `<button type="button" class="wizard-card${idx === 0 ? ' is-selected' : ''}" data-ssh-wiz-source="${escapeHtml(s.id)}">
+    ) => `<button type="button" class="wizard-card${idx === 0 ? ' is-selected' : ''}" role="radio" aria-checked="${idx === 0 ? 'true' : 'false'}" data-ssh-wiz-source="${escapeHtml(s.id)}">
       <div class="wizard-card-title">${escapeHtml(s.title)}</div>
       <div class="wizard-card-desc">${escapeHtml(s.desc)}</div>
     </button>`
@@ -45,7 +45,7 @@ export function renderSshWizardModalHtml() {
   const bodyHtml = `
     <div class="wizard-header-bar">
       <ol class="wizard-stepper" aria-label="SSH host wizard steps">
-        <li class="wizard-step-pill is-active" data-ssh-wiz-pill="1">1. Source</li>
+        <li class="wizard-step-pill is-active" data-ssh-wiz-pill="1" aria-current="step">1. Source</li>
         <li class="wizard-step-pill" data-ssh-wiz-pill="2">2. Auth &amp; Safety</li>
         <li class="wizard-step-pill" data-ssh-wiz-pill="3">3. Test &amp; Pin</li>
       </ol>
@@ -53,10 +53,8 @@ export function renderSshWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel" data-ssh-wiz-step="1">
-      <div class="wizard-preset-group">
-        <div class="wizard-group-label">How would you like to add your SSH host?</div>
-        <div class="wizard-card-grid">${cardsHtml}</div>
-      </div>
+      <div class="wizard-group-label">How would you like to add your SSH host?</div>
+      <div class="wizard-card-grid" role="radiogroup" aria-label="SSH host source">${cardsHtml}</div>
     </div>
 
     <div class="wizard-step-panel hidden" data-ssh-wiz-step="2">
@@ -68,17 +66,17 @@ export function renderSshWizardModalHtml() {
       </div>
 
       <div id="ssh-wiz-manual-fields">
-        <div class="wizard-policy-grid">
+        <div class="wizard-field-row">
           <div class="field">
             <label for="ssh-wiz-name">Display Name *</label>
-            <input id="ssh-wiz-name" type="text" placeholder="e.g. prod-vps" data-no-autosave="true" />
+            <input id="ssh-wiz-name" type="text" required placeholder="e.g. prod-vps" data-no-autosave="true" />
           </div>
           <div class="field">
             <label for="ssh-wiz-hostname">Hostname or IP *</label>
-            <input id="ssh-wiz-hostname" type="text" class="mono" placeholder="203.0.113.10" data-no-autosave="true" />
+            <input id="ssh-wiz-hostname" type="text" required class="mono" placeholder="203.0.113.10" data-no-autosave="true" />
           </div>
         </div>
-        <div class="wizard-policy-grid mt-8">
+        <div class="wizard-field-row mt-8">
           <div class="field">
             <label for="ssh-wiz-username">Username</label>
             <input id="ssh-wiz-username" type="text" class="mono" placeholder="ubuntu" data-no-autosave="true" />
@@ -88,7 +86,7 @@ export function renderSshWizardModalHtml() {
             <input id="ssh-wiz-port" type="number" min="1" max="65535" value="22" data-no-autosave="true" />
           </div>
         </div>
-        <div class="wizard-policy-grid mt-8">
+        <div class="wizard-field-row mt-8">
           <div class="field">
             <label for="ssh-wiz-auth-mode">Authentication Method</label>
             <select id="ssh-wiz-auth-mode" data-no-autosave="true">
@@ -114,14 +112,14 @@ export function renderSshWizardModalHtml() {
           </label>
         </div>
         <div class="field-desc mt-8">
-          Host-key safety (TOFU): On first test, Local SSH displays the server's cryptographic fingerprint so you can verify and pin it before any AI commands run.
+          Host-key verification: On first test, Local SSH displays the server's cryptographic fingerprint so you can verify and pin it before any AI commands run.
         </div>
       </div>
     </div>
 
     <div class="wizard-step-panel hidden" data-ssh-wiz-step="3">
-      <div id="ssh-wiz-review-grid" class="wizard-review-grid"></div>
-      <div id="ssh-wiz-test-out" class="preset-test-output hidden mt-10" data-idiomorph-ignore="true"></div>
+      <div id="ssh-wiz-review-grid" class="wizard-summary-grid"></div>
+      <div id="ssh-wiz-test-out" class="preset-test-output hidden mt-10" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
       <div class="controls mt-8 hidden" id="ssh-wiz-pin-row">
         <button type="button" class="btn primary" id="ssh-wiz-pin-btn">Trust &amp; Pin Host Key</button>
       </div>
@@ -145,7 +143,7 @@ export function renderSshWizardModalHtml() {
   return renderFormModalHtml({
     id: 'ssh-host-wizard',
     title: 'Guided SSH Host & Key Wizard',
-    subtitle: 'Import from ~/.ssh/config or add a host manually with TOFU host-key pinning.',
+    subtitle: 'Import from ~/.ssh/config or add a host manually with first-connect host-key pinning.',
     size: 'lg',
     errorId: 'ssh-wiz-error',
     bodyHtml,
@@ -224,7 +222,7 @@ export function renderSshWizardClientJs() {
         const snippet = val('ssh-wiz-import-content');
         const rows = [
           ['Source', snippet ? 'Pasted SSH Config Snippet' : 'Local ~/.ssh/config'],
-          ['Host Key Policy', 'TOFU (verify & pin on first connect)'],
+          ['Host Key Policy', 'Verify & pin fingerprint on first connect'],
         ];
         rows.forEach(([k, v]) => {
           const card = document.createElement('div');
@@ -278,6 +276,8 @@ export function renderSshWizardClientJs() {
         const n = Number(el.getAttribute('data-ssh-wiz-pill'));
         el.classList.toggle('is-active', n === currentStep);
         el.classList.toggle('is-done', n < currentStep);
+        if (n === currentStep) el.setAttribute('aria-current', 'step');
+        else el.removeAttribute('aria-current');
       });
       const mob = byId('ssh-wiz-mobile-step');
       if (mob) mob.textContent = 'Step ' + currentStep + ' of 3';
@@ -310,7 +310,9 @@ export function renderSshWizardClientJs() {
       if (srcBtn) {
         sourceMode = srcBtn.getAttribute('data-ssh-wiz-source') || 'manual';
         document.querySelectorAll('[data-ssh-wiz-source]').forEach((c) => {
-          c.classList.toggle('is-selected', c.getAttribute('data-ssh-wiz-source') === sourceMode);
+          const isSel = c.getAttribute('data-ssh-wiz-source') === sourceMode;
+          c.classList.toggle('is-selected', isSel);
+          c.setAttribute('aria-checked', isSel ? 'true' : 'false');
         });
         return;
       }
@@ -362,7 +364,16 @@ export function renderSshWizardClientJs() {
           const hostId = (saved && (saved.id || (saved.host && saved.host.id))) || '';
           lastSavedHostId = String(hostId);
           if (doTest && lastSavedHostId) {
-            const testRes = await window.lmcpPostJson('/api/ssh/test', { id: lastSavedHostId, pinHostKey: false });
+            const csrfToken = (document.querySelector('meta[name="lmcp-csrf"]') || {}).content || '';
+            const rawResp = await fetch('/api/ssh/test', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(csrfToken ? { 'X-LMCP-CSRF': csrfToken } : {}),
+              },
+              body: JSON.stringify({ id: lastSavedHostId, pinHostKey: false }),
+            });
+            const testRes = await rawResp.json().catch(() => ({ ok: false, error: 'HTTP ' + rawResp.status }));
             const out = byId('ssh-wiz-test-out');
             const pinRow = byId('ssh-wiz-pin-row');
             if (out) {

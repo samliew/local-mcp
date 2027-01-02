@@ -1485,8 +1485,7 @@ export function renderConnectorDashboardView(state) {
           </div>`,
             footerHtml: `<button type="button" class="btn" data-action="conn-playground-dryrun">Dry-Run Policy</button>
               <button type="button" class="btn primary" data-action="conn-playground-send">Send Test Request</button>
-              <button type="button" class="btn" data-action="conn-playground-save-action">Save as Action</button>
-              <button type="button" class="btn" data-lmcp-modal-close>Close</button>`,
+              <button type="button" class="btn" data-action="conn-playground-save-action">Save as Action</button>`,
           })}
         </div>
       </details>

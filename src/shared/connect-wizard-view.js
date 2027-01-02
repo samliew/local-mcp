@@ -70,7 +70,7 @@ export function renderConnectWizardModalHtml(opts = {}) {
   const modeCardsHtml = CONNECT_ACCESS_MODES.map(
     (
       m
-    ) => `<button type="button" class="wizard-card${m.id === currentProvider ? ' is-selected' : ''}" data-conn-wiz-mode="${escapeHtml(m.id)}">
+    ) => `<button type="button" class="wizard-card${m.id === currentProvider ? ' is-selected' : ''}" role="radio" aria-checked="${m.id === currentProvider ? 'true' : 'false'}" data-conn-wiz-mode="${escapeHtml(m.id)}">
       <div class="wizard-card-title">${escapeHtml(m.title)}</div>
       <div class="wizard-card-desc">${escapeHtml(m.desc)}</div>
     </button>`
@@ -84,7 +84,7 @@ export function renderConnectWizardModalHtml(opts = {}) {
   const bodyHtml = `
     <div class="wizard-header-bar">
       <ol class="wizard-stepper" aria-label="Connect wizard steps">
-        <li class="wizard-step-pill is-active" data-conn-wiz-pill="1">1. Access Mode</li>
+        <li class="wizard-step-pill is-active" data-conn-wiz-pill="1" aria-current="step">1. Access Mode</li>
         <li class="wizard-step-pill" data-conn-wiz-pill="2">2. Configure</li>
         <li class="wizard-step-pill" data-conn-wiz-pill="3">3. Connect AI</li>
       </ol>
@@ -92,16 +92,14 @@ export function renderConnectWizardModalHtml(opts = {}) {
     </div>
 
     <div class="wizard-step-panel" data-conn-wiz-step="1">
-      <div class="wizard-preset-group">
-        <div class="wizard-group-label">Where will you use Local MCP?</div>
-        <div class="wizard-card-grid">${modeCardsHtml}</div>
-      </div>
+      <div class="wizard-group-label">Where will you use Local MCP?</div>
+      <div class="wizard-card-grid" role="radiogroup" aria-label="Remote access mode">${modeCardsHtml}</div>
     </div>
 
     <div class="wizard-step-panel hidden" data-conn-wiz-step="2">
       <div id="conn-wiz-mode-summary" class="field-desc mb-10"></div>
       <div id="conn-wiz-cf-named-fields" class="hidden">
-        <div class="wizard-policy-grid">
+        <div class="wizard-field-row">
           <div class="field">
             <label for="conn-wiz-cf-hostname">Custom Hostname</label>
             <input id="conn-wiz-cf-hostname" type="text" placeholder="mcp.example.com" value="${escapeHtml(cfHostname)}" data-no-autosave="true" />
@@ -122,13 +120,13 @@ export function renderConnectWizardModalHtml(opts = {}) {
       <div class="controls mt-10">
         <button type="button" class="btn primary" id="conn-wiz-apply">Apply &amp; Verify Access</button>
       </div>
-      <div id="conn-wiz-status-out" class="preset-test-output hidden mt-10" data-idiomorph-ignore="true"></div>
+      <div id="conn-wiz-status-out" class="preset-test-output hidden mt-10" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
     </div>
 
     <div class="wizard-step-panel hidden" data-conn-wiz-step="3">
       <div class="field">
-        <label>Choose Your AI Client</label>
-        <div class="wizard-inline-pills mt-4" id="conn-wiz-client-pills">${clientPillsHtml}</div>
+        <div id="conn-wiz-client-label" class="wizard-group-label">Choose Your AI Client</div>
+        <div class="wizard-inline-pills mt-4" id="conn-wiz-client-pills" role="group" aria-labelledby="conn-wiz-client-label">${clientPillsHtml}</div>
       </div>
       <div class="field mt-10">
         <label for="conn-wiz-endpoint-url">Active MCP Endpoint URL</label>
@@ -138,8 +136,8 @@ export function renderConnectWizardModalHtml(opts = {}) {
         </div>
       </div>
       <div class="field mt-10">
-        <label>Client Setup Instructions &amp; Config</label>
-        <pre id="conn-wiz-client-snippet" class="snippet" data-idiomorph-ignore="true"></pre>
+        <div id="conn-wiz-snippet-label" class="wizard-group-label">Client Setup Instructions &amp; Config</div>
+        <pre id="conn-wiz-client-snippet" class="snippet" aria-labelledby="conn-wiz-snippet-label" data-idiomorph-ignore="true"></pre>
       </div>
       <div class="controls mt-8">
         <button type="button" class="btn primary" id="conn-wiz-copy-snippet">Copy Snippet</button>
@@ -151,7 +149,7 @@ export function renderConnectWizardModalHtml(opts = {}) {
     <div class="wizard-footer-row">
       <div class="wizard-footer-group">
         <button type="button" class="btn hidden" id="conn-wiz-back">Back</button>
-        <button type="button" class="btn" data-lmcp-modal-close>Close</button>
+        <button type="button" class="btn" data-lmcp-modal-close>Cancel</button>
       </div>
       <div class="wizard-footer-group">
         <button type="button" class="btn primary" id="conn-wiz-next">Next</button>
@@ -267,6 +265,8 @@ export function renderConnectWizardClientJs(opts = {}) {
         const n = Number(el.getAttribute('data-conn-wiz-pill'));
         el.classList.toggle('is-active', n === currentStep);
         el.classList.toggle('is-done', n < currentStep);
+        if (n === currentStep) el.setAttribute('aria-current', 'step');
+        else el.removeAttribute('aria-current');
       });
       const mob = byId('conn-wiz-mobile-step');
       if (mob) mob.textContent = 'Step ' + currentStep + ' of 3';
@@ -294,7 +294,9 @@ export function renderConnectWizardClientJs(opts = {}) {
       if (modeBtn) {
         selectedMode = modeBtn.getAttribute('data-conn-wiz-mode') || 'none';
         document.querySelectorAll('[data-conn-wiz-mode]').forEach((c) => {
-          c.classList.toggle('is-selected', c.getAttribute('data-conn-wiz-mode') === selectedMode);
+          const isSel = c.getAttribute('data-conn-wiz-mode') === selectedMode;
+          c.classList.toggle('is-selected', isSel);
+          c.setAttribute('aria-checked', isSel ? 'true' : 'false');
         });
         return;
       }
@@ -342,7 +344,8 @@ export function renderConnectWizardClientJs(opts = {}) {
             await window.lmcpPostJson('/api/shared/settings', { linkMode: lm });
           }
           const res = await window.lmcpPostJson('/api/tunnel/provider', payload);
-          const pubBase = res && res.tunnel && res.tunnel.publicBaseUrl ? String(res.tunnel.publicBaseUrl) : '';
+          const tunnelObj = (res && (res.result || res.tunnel)) || null;
+          const pubBase = tunnelObj && tunnelObj.publicBaseUrl ? String(tunnelObj.publicBaseUrl) : '';
           if (pubBase) resolvedPublicUrl = pubBase.replace(/\\/+$/, '') + '/mcp';
           if (statusOut) {
             statusOut.textContent =

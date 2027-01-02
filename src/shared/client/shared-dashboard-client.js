@@ -69,6 +69,9 @@
         'sec-shared-providers',
         'sec-keyring',
         'sec-oauth-clients',
+        'sec-shared-telemetry',
+        'sec-shared-audit',
+        'sec-settings-io',
       ];
       const ids = pendingRefreshFull || pendingRefreshIds.size === 0 ? allIds : Array.from(pendingRefreshIds);
       pendingRefreshFull = false;
@@ -930,7 +933,7 @@
           } else if (action === 'regenerate-tunnel') {
             await window.lmcpPostJson('/api/tunnel/regenerate', {});
             window.showToast('Quick Tunnel regenerated');
-            await refreshSharedView(['sec-overview', 'sec-shared-connector']);
+            await refreshSharedView(['sec-overview', 'sec-setup', 'sec-shared-connector']);
           } else if (action === 'toggle-global-setting') {
             const key = el.getAttribute('data-key') || '';
             const value = el.getAttribute('data-value') === 'true';

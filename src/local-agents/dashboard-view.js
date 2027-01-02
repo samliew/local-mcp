@@ -9,6 +9,7 @@ import {
   renderAuditSection,
   renderEmptyTableRowHtml,
   renderOpenApiToggleHtml,
+  renderReadOnlyToggleHtml,
   renderReopenSetupButton,
   renderSecurityPostureCardHtml,
   renderServiceClientScript,
@@ -159,6 +160,14 @@ export function renderAgentsDashboardView(state) {
         </summary>
         <div class="sec-body">
           <div class="toggle-list">
+            ${renderReadOnlyToggleHtml({
+              id: 'set-agents-readonly',
+              effectiveReadOnly,
+              globalReadOnly,
+              label: 'Read-Only Mode',
+              description:
+                'Block mutating agent tools (run/cancel/profile writes) while keeping read-only inspection enabled.',
+            })}
             <div class="toggle-field">
               <label class="toggle-row" for="agents-allow-mount-profiles">
                 <span class="toggle-title">Opt-in Repo Profiles</span>
@@ -208,6 +217,7 @@ export function renderAgentsDashboardView(state) {
       disabledTools,
       auditEntries: Array.isArray(state.audit) ? state.audit : [],
       refreshSectionIds: [
+        'sec-setup',
         'sec-overview',
         'sec-agents-telemetry',
         'sec-agents-runs',

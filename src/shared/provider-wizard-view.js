@@ -41,7 +41,7 @@ export function renderProviderWizardModalHtml() {
     (
       m,
       idx
-    ) => `<button type="button" class="wizard-card${idx === 0 ? ' is-selected' : ''}" data-prov-wiz-mode="${escapeHtml(m.id)}">
+    ) => `<button type="button" class="wizard-card${idx === 0 ? ' is-selected' : ''}" role="radio" aria-checked="${idx === 0 ? 'true' : 'false'}" data-prov-wiz-mode="${escapeHtml(m.id)}">
       <div class="wizard-card-title">${escapeHtml(m.title)}</div>
       <div class="wizard-card-desc">${escapeHtml(m.desc)}</div>
     </button>`
@@ -50,7 +50,7 @@ export function renderProviderWizardModalHtml() {
   const bodyHtml = `
     <div class="wizard-header-bar">
       <ol class="wizard-stepper" aria-label="AI provider wizard steps">
-        <li class="wizard-step-pill is-active" data-prov-wiz-pill="1">1. Mode</li>
+        <li class="wizard-step-pill is-active" data-prov-wiz-pill="1" aria-current="step">1. Mode</li>
         <li class="wizard-step-pill" data-prov-wiz-pill="2">2. Provider</li>
         <li class="wizard-step-pill" data-prov-wiz-pill="3">3. Probe &amp; Save</li>
       </ol>
@@ -58,10 +58,8 @@ export function renderProviderWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel" data-prov-wiz-step="1">
-      <div class="wizard-preset-group">
-        <div class="wizard-group-label">How should Task Agents and the Operator Assistant run?</div>
-        <div class="wizard-card-grid">${cardsHtml}</div>
-      </div>
+      <div class="wizard-group-label">How should Task Agents and the Operator Assistant run?</div>
+      <div class="wizard-card-grid" role="radiogroup" aria-label="AI provider mode">${cardsHtml}</div>
     </div>
 
     <div class="wizard-step-panel hidden" data-prov-wiz-step="2">
@@ -70,7 +68,7 @@ export function renderProviderWizardModalHtml() {
           <span class="field-desc flex-1">Scan this computer for running Ollama, LM Studio, or llama.cpp servers.</span>
           <button type="button" class="btn btn-sm" id="prov-wiz-scan-local">Scan Local AI</button>
         </div>
-        <div id="prov-wiz-scan-out" class="preset-test-output hidden mb-10" data-idiomorph-ignore="true"></div>
+        <div id="prov-wiz-scan-out" class="preset-test-output hidden mb-10" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
         <div class="field">
           <label for="prov-wiz-local-provider">Preferred Local Runner</label>
           <select id="prov-wiz-local-provider" data-no-autosave="true">
@@ -82,11 +80,11 @@ export function renderProviderWizardModalHtml() {
       </div>
 
       <div id="prov-wiz-cloud-section" class="hidden mt-10">
-        <div class="wizard-policy-grid">
+        <div class="wizard-field-row">
           <div class="field">
             <label for="prov-wiz-cloud-provider">Cloud Provider</label>
             <select id="prov-wiz-cloud-provider" data-no-autosave="true">
-              <option value="gemini">Google Gemini</option>
+              <option value="google_ai_studio">Google Gemini (AI Studio)</option>
               <option value="openai">OpenAI</option>
               <option value="anthropic">Anthropic</option>
               <option value="openrouter">OpenRouter</option>
@@ -106,8 +104,8 @@ export function renderProviderWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel hidden" data-prov-wiz-step="3">
-      <div id="prov-wiz-review-grid" class="wizard-review-grid"></div>
-      <div id="prov-wiz-test-out" class="preset-test-output hidden mt-10" data-idiomorph-ignore="true"></div>
+      <div id="prov-wiz-review-grid" class="wizard-summary-grid"></div>
+      <div id="prov-wiz-test-out" class="preset-test-output hidden mt-10" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
     </div>
   `;
 
@@ -168,7 +166,7 @@ export function renderProviderWizardClientJs() {
 
     function getTargetProvider() {
       if (selectedMode === 'local') return val('prov-wiz-local-provider') || 'ollama';
-      if (selectedMode === 'cloud') return val('prov-wiz-cloud-provider') || 'gemini';
+      if (selectedMode === 'cloud') return val('prov-wiz-cloud-provider') || 'google_ai_studio';
       return 'auto';
     }
 
@@ -213,6 +211,8 @@ export function renderProviderWizardClientJs() {
         const n = Number(el.getAttribute('data-prov-wiz-pill'));
         el.classList.toggle('is-active', n === currentStep);
         el.classList.toggle('is-done', n < currentStep);
+        if (n === currentStep) el.setAttribute('aria-current', 'step');
+        else el.removeAttribute('aria-current');
       });
       const mob = byId('prov-wiz-mobile-step');
       if (mob) mob.textContent = 'Step ' + currentStep + ' of 3';
@@ -244,7 +244,9 @@ export function renderProviderWizardClientJs() {
       if (modeBtn) {
         selectedMode = modeBtn.getAttribute('data-prov-wiz-mode') || 'local';
         document.querySelectorAll('[data-prov-wiz-mode]').forEach((c) => {
-          c.classList.toggle('is-selected', c.getAttribute('data-prov-wiz-mode') === selectedMode);
+          const isSel = c.getAttribute('data-prov-wiz-mode') === selectedMode;
+          c.classList.toggle('is-selected', isSel);
+          c.setAttribute('aria-checked', isSel ? 'true' : 'false');
         });
         return;
       }
@@ -254,12 +256,12 @@ export function renderProviderWizardClientJs() {
         try {
           const res = await window.lmcpPostJson('/api/agent/probe', {});
           const runners = (res && res.status && res.status.agent && res.status.agent.localRunners) || [];
-          const online = runners.filter((r) => r && r.available);
+          const online = runners.filter((r) => r && (r.online || r.available));
           const scanOut = byId('prov-wiz-scan-out');
           if (scanOut) {
             scanOut.textContent =
               online.length > 0
-                ? 'Detected local runners: ' + online.map((r) => r.label || r.id).join(', ')
+                ? 'Detected local runners: ' + online.map((r) => r.name || r.label || r.id).join(', ')
                 : 'No local AI runners detected yet. Start Ollama or LM Studio and scan again.';
             scanOut.classList.remove('hidden');
           }
@@ -278,7 +280,7 @@ export function renderProviderWizardClientJs() {
         if (target instanceof HTMLButtonElement) target.disabled = true;
         try {
           const apiKey = val('prov-wiz-api-key');
-          const cloudProv = val('prov-wiz-cloud-provider') || 'gemini';
+          const cloudProv = val('prov-wiz-cloud-provider') || 'google_ai_studio';
           if (apiKey && selectedMode !== 'local') {
             await window.lmcpPostJson('/api/agent/secrets', { [cloudProv]: apiKey });
             const keyEl = byId('prov-wiz-api-key');

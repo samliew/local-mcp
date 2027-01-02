@@ -99,7 +99,9 @@ export const AUTOMATION_WIZARD_SERVICE_TOOLS = Object.freeze({
 export function renderAutomationWizardModalHtml() {
   const modalId = 'automation-workflow-wizard';
   const cardsHtml = AUTOMATION_WIZARD_TEMPLATES.map(
-    (tpl) => `<button type="button" class="wizard-card" data-auto-wiz-tpl="${escapeHtml(tpl.id)}">
+    (
+      tpl
+    ) => `<button type="button" class="wizard-card" role="radio" aria-checked="false" data-auto-wiz-tpl="${escapeHtml(tpl.id)}">
       <div class="wizard-card-title">${escapeHtml(tpl.title)}</div>
       <div class="wizard-card-desc">${escapeHtml(tpl.desc)}</div>
     </button>`
@@ -108,7 +110,7 @@ export function renderAutomationWizardModalHtml() {
   const bodyHtml = `
     <div class="wizard-header-bar">
       <ol class="wizard-stepper" aria-label="Workflow wizard steps">
-        <li class="wizard-step-pill is-active" data-auto-wiz-pill="1">1. Goal</li>
+        <li class="wizard-step-pill is-active" data-auto-wiz-pill="1" aria-current="step">1. Goal</li>
         <li class="wizard-step-pill" data-auto-wiz-pill="2">2. Trigger</li>
         <li class="wizard-step-pill" data-auto-wiz-pill="3">3. Steps</li>
         <li class="wizard-step-pill" data-auto-wiz-pill="4">4. Review</li>
@@ -117,14 +119,12 @@ export function renderAutomationWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel" data-auto-wiz-step="1">
-      <div class="wizard-preset-group">
-        <div class="wizard-group-label">What would you like to automate?</div>
-        <div class="wizard-card-grid">${cardsHtml}</div>
-      </div>
-      <div class="wizard-policy-grid mt-10">
+      <div class="wizard-group-label">What would you like to automate?</div>
+      <div class="wizard-card-grid" role="radiogroup" aria-label="Workflow starter template">${cardsHtml}</div>
+      <div class="wizard-field-row mt-10">
         <div class="field">
           <label for="auto-wiz-name">Workflow Name</label>
-          <input id="auto-wiz-name" type="text" placeholder="e.g. Daily Project Check" data-no-autosave="true" />
+          <input id="auto-wiz-name" type="text" required placeholder="e.g. Daily Project Check" data-no-autosave="true" />
         </div>
         <div class="field">
           <label for="auto-wiz-id">Workflow ID</label>
@@ -156,7 +156,7 @@ export function renderAutomationWizardModalHtml() {
       </div>
 
       <div id="auto-wiz-trig-schedule" class="mt-10 hidden">
-        <div class="wizard-policy-grid">
+        <div class="wizard-field-row">
           <div class="field">
             <label for="auto-wiz-sched-freq">Frequency</label>
             <select id="auto-wiz-sched-freq" data-no-autosave="true">
@@ -173,7 +173,7 @@ export function renderAutomationWizardModalHtml() {
             <input id="auto-wiz-sched-time" type="time" value="09:00" data-no-autosave="true" />
           </div>
         </div>
-        <div class="wizard-policy-grid mt-8">
+        <div class="wizard-field-row mt-8">
           <div class="field">
             <label for="auto-wiz-sched-cron">Generated Cron Expression</label>
             <input id="auto-wiz-sched-cron" type="text" class="mono" value="0 9 * * *" data-no-autosave="true" />
@@ -194,7 +194,7 @@ export function renderAutomationWizardModalHtml() {
       </div>
 
       <div id="auto-wiz-trig-filewatch" class="mt-10 hidden">
-        <div class="wizard-policy-grid">
+        <div class="wizard-field-row">
           <div class="field">
             <label for="auto-wiz-fw-mount">Mounted Folder Name</label>
             <input id="auto-wiz-fw-mount" type="text" placeholder="e.g. workspace" data-no-autosave="true" />
@@ -226,13 +226,13 @@ export function renderAutomationWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel hidden" data-auto-wiz-step="4">
-      <div id="auto-wiz-review-summary" class="wizard-review-grid"></div>
-      <div id="auto-wiz-safety-note" class="preset-preflight-warn hidden mt-8"></div>
+      <div id="auto-wiz-review-summary" class="wizard-summary-grid"></div>
+      <div id="auto-wiz-safety-note" class="preset-preflight-warn hidden mt-8" role="status" aria-live="polite"></div>
       <div class="field mt-10">
-        <label>Generated Workflow Definition (JSON)</label>
-        <pre id="auto-wiz-json-preview" class="snippet" data-idiomorph-ignore="true"></pre>
+        <div id="auto-wiz-json-label" class="wizard-group-label">Generated Workflow Definition (JSON)</div>
+        <pre id="auto-wiz-json-preview" class="snippet" aria-labelledby="auto-wiz-json-label" data-idiomorph-ignore="true"></pre>
       </div>
-      <div id="auto-wiz-dryrun-out" class="preset-test-output hidden mt-8" data-idiomorph-ignore="true"></div>
+      <div id="auto-wiz-dryrun-out" class="preset-test-output hidden mt-8" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
     </div>
   `;
 
@@ -380,7 +380,7 @@ export function renderAutomationWizardClientJs() {
         card.appendChild(header);
 
         const row = document.createElement('div');
-        row.className = 'wizard-policy-grid';
+        row.className = 'wizard-field-row';
 
         const svcWrap = document.createElement('div');
         svcWrap.className = 'field';
@@ -640,6 +640,8 @@ export function renderAutomationWizardClientJs() {
         const n = Number(el.getAttribute('data-auto-wiz-pill'));
         el.classList.toggle('is-active', n === currentStep);
         el.classList.toggle('is-done', n < currentStep);
+        if (n === currentStep) el.setAttribute('aria-current', 'step');
+        else el.removeAttribute('aria-current');
       });
       const mob = byId('auto-wiz-mobile-step');
       if (mob) mob.textContent = 'Step ' + currentStep + ' of 4';
@@ -680,7 +682,9 @@ export function renderAutomationWizardClientJs() {
         readOnlyHint: Boolean(s.readOnlyHint),
       }));
       document.querySelectorAll('[data-auto-wiz-tpl]').forEach((c) => {
-        c.classList.toggle('is-selected', c.getAttribute('data-auto-wiz-tpl') === tpl.id);
+        const isSel = c.getAttribute('data-auto-wiz-tpl') === tpl.id;
+        c.classList.toggle('is-selected', isSel);
+        c.setAttribute('aria-checked', isSel ? 'true' : 'false');
       });
     }
 

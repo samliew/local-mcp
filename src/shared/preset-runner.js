@@ -523,6 +523,25 @@ export function parseMultiLinePresetCommands(rawText, opts = {}) {
 }
 
 /**
+ * Formats a single-line or multi-step preset into a multi-line command string
+ * suitable for display or editing in a textarea.
+ *
+ * @param {{ command?: string, args?: string[], steps?: Array<{ command: string, args?: string[] }> } | null | undefined} preset
+ * @returns {string}
+ */
+export function formatMultiLinePresetCommands(preset) {
+  const steps = normalizePresetSteps(preset);
+  return steps
+    .map((st) => {
+      const tokens = [st.command, ...(Array.isArray(st.args) ? st.args : [])].map((tok) =>
+        /[\s"']/.test(tok) ? `"${tok.replace(/"/g, '\\"')}"` : tok
+      );
+      return tokens.join(' ');
+    })
+    .join('\n');
+}
+
+/**
  * Normalises optional `steps` array on a preset, falling back to single-step `[command, args]`.
  *
  * @param {unknown} rawSteps

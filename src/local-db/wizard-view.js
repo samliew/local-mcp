@@ -112,7 +112,7 @@ export function renderDbWizardModalHtml() {
     (
       eng,
       idx
-    ) => `<button type="button" class="wizard-card${idx === 0 ? ' is-selected' : ''}" data-db-wiz-engine="${escapeHtml(eng.id)}">
+    ) => `<button type="button" class="wizard-card${idx === 0 ? ' is-selected' : ''}" role="radio" aria-checked="${idx === 0 ? 'true' : 'false'}" data-db-wiz-engine="${escapeHtml(eng.id)}">
       <div class="wizard-card-title">${escapeHtml(eng.title)}</div>
       <div class="wizard-card-desc">${escapeHtml(eng.desc)}</div>
     </button>`
@@ -121,7 +121,7 @@ export function renderDbWizardModalHtml() {
   const bodyHtml = `
     <div class="wizard-header-bar">
       <ol class="wizard-stepper" aria-label="Database wizard steps">
-        <li class="wizard-step-pill is-active" data-db-wiz-pill="1">1. Engine</li>
+        <li class="wizard-step-pill is-active" data-db-wiz-pill="1" aria-current="step">1. Engine</li>
         <li class="wizard-step-pill" data-db-wiz-pill="2">2. Details</li>
         <li class="wizard-step-pill" data-db-wiz-pill="3">3. Test &amp; Save</li>
       </ol>
@@ -129,10 +129,8 @@ export function renderDbWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel" data-db-wiz-step="1">
-      <div class="wizard-preset-group">
-        <div class="wizard-group-label">Which database engine are you connecting to?</div>
-        <div class="wizard-card-grid">${cardsHtml}</div>
-      </div>
+      <div class="wizard-group-label">Which database engine are you connecting to?</div>
+      <div class="wizard-card-grid" role="radiogroup" aria-label="Database engine">${cardsHtml}</div>
     </div>
 
     <div class="wizard-step-panel hidden" data-db-wiz-step="2">
@@ -144,24 +142,24 @@ export function renderDbWizardModalHtml() {
         </div>
       </div>
 
-      <div class="wizard-policy-grid">
+      <div class="wizard-field-row">
         <div class="field">
           <label for="db-wiz-name">Display Name *</label>
-          <input id="db-wiz-name" type="text" placeholder="e.g. Local Analytics DB" data-no-autosave="true" />
+          <input id="db-wiz-name" type="text" required placeholder="e.g. Local Analytics DB" data-no-autosave="true" />
         </div>
         <div class="field">
           <label for="db-wiz-id">Connection ID *</label>
-          <input id="db-wiz-id" type="text" class="mono" placeholder="local-analytics-db" data-no-autosave="true" />
+          <input id="db-wiz-id" type="text" required class="mono" placeholder="local-analytics-db" data-no-autosave="true" />
         </div>
       </div>
 
       <div id="db-wiz-file-fields" class="field mt-10">
         <label for="db-wiz-filepath">Database File Path *</label>
-        <input id="db-wiz-filepath" type="text" class="mono" placeholder="C:\\data\\app.sqlite or /path/to/app.db" data-no-autosave="true" />
+        <input id="db-wiz-filepath" type="text" required class="mono" placeholder="C:\\data\\app.sqlite or /path/to/app.db" data-no-autosave="true" />
       </div>
 
       <div id="db-wiz-net-fields" class="hidden mt-10">
-        <div class="wizard-policy-grid">
+        <div class="wizard-field-row">
           <div class="field">
             <label for="db-wiz-host">Host</label>
             <input id="db-wiz-host" type="text" class="mono" value="127.0.0.1" data-no-autosave="true" />
@@ -171,7 +169,7 @@ export function renderDbWizardModalHtml() {
             <input id="db-wiz-port" type="number" min="1" max="65535" value="5432" data-no-autosave="true" />
           </div>
         </div>
-        <div class="wizard-policy-grid mt-8">
+        <div class="wizard-field-row mt-8">
           <div class="field">
             <label for="db-wiz-database">Database Name</label>
             <input id="db-wiz-database" type="text" class="mono" placeholder="postgres" data-no-autosave="true" />
@@ -181,7 +179,7 @@ export function renderDbWizardModalHtml() {
             <input id="db-wiz-username" type="text" class="mono" placeholder="readonly_user" data-no-autosave="true" />
           </div>
         </div>
-        <div class="wizard-policy-grid mt-8">
+        <div class="wizard-field-row mt-8">
           <div class="field">
             <label for="db-wiz-password">Password (stored encrypted)</label>
             <input id="db-wiz-password" type="password" autocomplete="off" placeholder="Optional" data-no-autosave="true" />
@@ -204,8 +202,8 @@ export function renderDbWizardModalHtml() {
     </div>
 
     <div class="wizard-step-panel hidden" data-db-wiz-step="3">
-      <div id="db-wiz-review-grid" class="wizard-review-grid"></div>
-      <div id="db-wiz-test-out" class="preset-test-output hidden mt-10" data-idiomorph-ignore="true"></div>
+      <div id="db-wiz-review-grid" class="wizard-summary-grid"></div>
+      <div id="db-wiz-test-out" class="preset-test-output hidden mt-10" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
     </div>
   `;
 
@@ -366,6 +364,8 @@ export function renderDbWizardClientJs(opts = {}) {
         const n = Number(el.getAttribute('data-db-wiz-pill'));
         el.classList.toggle('is-active', n === currentStep);
         el.classList.toggle('is-done', n < currentStep);
+        if (n === currentStep) el.setAttribute('aria-current', 'step');
+        else el.removeAttribute('aria-current');
       });
       const mob = byId('db-wiz-mobile-step');
       if (mob) mob.textContent = 'Step ' + currentStep + ' of 3';
@@ -395,7 +395,9 @@ export function renderDbWizardClientJs(opts = {}) {
       if (engBtn) {
         selectedEngine = engBtn.getAttribute('data-db-wiz-engine') || 'sqlite';
         document.querySelectorAll('[data-db-wiz-engine]').forEach((c) => {
-          c.classList.toggle('is-selected', c.getAttribute('data-db-wiz-engine') === selectedEngine);
+          const isSel = c.getAttribute('data-db-wiz-engine') === selectedEngine;
+          c.classList.toggle('is-selected', isSel);
+          c.setAttribute('aria-checked', isSel ? 'true' : 'false');
         });
         return;
       }

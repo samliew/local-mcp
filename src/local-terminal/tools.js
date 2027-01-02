@@ -199,13 +199,14 @@ const terminalCreatePresetSchema = z.object({
         command: z.string().min(1),
         args: z.array(z.string()).optional(),
         label: z.string().optional(),
+        continueOnError: z.boolean().optional(),
       })
     )
     .min(1)
     .max(20)
     .optional(),
   cwd: z.string().optional(),
-  timeout_ms: z.number().int().min(1_000).max(600_000).optional(),
+  timeout_ms: z.number().int().min(1_000).max(120_000).optional(),
 });
 const terminalReadBatchSchema = z.object({
   sessions: z
@@ -579,7 +580,7 @@ export function createTerminalTools(options = {}) {
         const presetCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined;
         const timeoutMs =
           typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms)
-            ? Math.max(1_000, Math.min(600_000, Math.round(args.timeout_ms)))
+            ? Math.max(1_000, Math.min(120_000, Math.round(args.timeout_ms)))
             : undefined;
         /** @type {TerminalPreset} */
         const preset = {
@@ -879,6 +880,7 @@ export function createTerminalTools(options = {}) {
             name: p.name,
             command: p.command,
             args: p.args,
+            stepCount: Array.isArray(p.steps) && p.steps.length > 0 ? p.steps.length : 1,
             ...(Array.isArray(p.steps) && p.steps.length > 1 ? { steps: p.steps } : {}),
             ...(p.cwd ? { cwd: p.cwd } : {}),
             ...(typeof p.timeoutMs === 'number' ? { timeoutMs: p.timeoutMs } : {}),

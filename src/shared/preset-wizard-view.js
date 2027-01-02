@@ -31,7 +31,7 @@ export function renderPresetWizardModalHtml(opts) {
   ].join('');
 
   const bodyHtml = `<div id="${escapeHtml(modalId)}-panel" data-preset-wizard-mode="${escapeHtml(opts.mode)}">
-    <div id="${escapeHtml(modalId)}-live" class="sr-only" role="status" aria-live="polite"></div>
+    <div id="${escapeHtml(modalId)}-live" class="visually-hidden" role="status" aria-live="polite"></div>
     <div class="wizard-header-bar">
       <span id="${escapeHtml(modalId)}-mobile-step" class="wizard-mobile-step" aria-hidden="true">Step 1 of 3 · Goal</span>
       <ol class="wizard-stepper" aria-label="Preset setup steps">
@@ -61,7 +61,7 @@ export function renderPresetWizardModalHtml(opts) {
           <span class="wizard-card-desc">Start with a blank preset and configure your own command, arguments, and timeout.</span>
         </button>
       </div>
-      <div class="wizard-preset-group mt-10">
+      <div class="mt-10">
         <h3 class="wizard-group-label">Quick Starters</h3>
         <div class="wizard-inline-pills">
           <button type="button" class="btn" data-pwiz-starter="npm-test">npm test</button>
@@ -74,13 +74,13 @@ export function renderPresetWizardModalHtml(opts) {
     </div>
 
     <div class="wizard-step-panel hidden" data-pwiz-step="2">
-      <div class="form-row">
-        <label class="form-label" for="${escapeHtml(modalId)}-name">Preset name</label>
-        <input type="text" id="${escapeHtml(modalId)}-name" placeholder="e.g. build-and-test" data-no-autosave="true" />
+      <div class="field">
+        <label for="${escapeHtml(modalId)}-name">Preset name</label>
+        <input type="text" id="${escapeHtml(modalId)}-name" required placeholder="e.g. build-and-test" data-no-autosave="true" />
       </div>
-      <div class="form-row">
+      <div class="field">
         <div class="row-between">
-          <label class="form-label" for="${escapeHtml(modalId)}-commands">Command(s) — one per line</label>
+          <label for="${escapeHtml(modalId)}-commands">Command(s) — one per line</label>
           <span id="${escapeHtml(modalId)}-step-count" class="pill">0 steps</span>
         </div>
         <textarea id="${escapeHtml(modalId)}-commands" class="mono preset-wizard-textarea" rows="5" placeholder="npm run build&#10;npm test&#10;# Lines starting with # are ignored" data-no-autosave="true"></textarea>
@@ -90,27 +90,27 @@ export function renderPresetWizardModalHtml(opts) {
         </div>
       </div>
       <div id="${escapeHtml(modalId)}-params-preview" class="muted hidden"></div>
-      <div class="wizard-policy-grid mt-10">
+      <div class="wizard-field-row mt-10">
         ${
           isFolder
-            ? `<div class="form-row">
-                <label class="form-label" for="${escapeHtml(modalId)}-mount">Target mount (optional)</label>
+            ? `<div class="field">
+                <label for="${escapeHtml(modalId)}-mount">Target mount (optional)</label>
                 <select id="${escapeHtml(modalId)}-mount" data-no-autosave="true">${mountOptionsHtml}</select>
               </div>`
-            : `<div class="form-row">
-                <label class="form-label" for="${escapeHtml(modalId)}-cwd">Working directory (optional)</label>
+            : `<div class="field">
+                <label for="${escapeHtml(modalId)}-cwd">Working directory (optional)</label>
                 <input type="text" id="${escapeHtml(modalId)}-cwd" class="mono" placeholder="Default: server working directory" data-no-autosave="true" />
               </div>`
         }
-        <div class="form-row">
-          <label class="form-label" for="${escapeHtml(modalId)}-timeout">Timeout (seconds)</label>
-          <input type="number" id="${escapeHtml(modalId)}-timeout" min="5" max="600" step="5" value="60" data-no-autosave="true" />
+        <div class="field">
+          <label for="${escapeHtml(modalId)}-timeout">Timeout (seconds)</label>
+          <input type="number" id="${escapeHtml(modalId)}-timeout" min="1" max="120" step="5" value="60" data-no-autosave="true" />
         </div>
       </div>
     </div>
 
     <div class="wizard-step-panel hidden" data-pwiz-step="3">
-      <div class="wizard-review-grid">
+      <div class="wizard-summary-grid">
         <div>
           <div class="muted">Preset Name</div>
           <div id="${escapeHtml(modalId)}-rev-name" class="mono"></div>
@@ -125,7 +125,7 @@ export function renderPresetWizardModalHtml(opts) {
         </div>
       </div>
       <div class="mt-10">
-        <div class="form-label">Parsed Steps (<span class="mono">shell: false</span>)</div>
+        <div class="wizard-group-label">Parsed Steps (<span class="mono">shell: false</span>)</div>
         <ol id="${escapeHtml(modalId)}-rev-steps" class="preset-step-list"></ol>
       </div>
       <div id="${escapeHtml(modalId)}-preflight" class="preset-preflight-warn hidden" role="status"></div>
@@ -134,10 +134,11 @@ export function renderPresetWizardModalHtml(opts) {
         <button type="button" class="btn" id="${escapeHtml(modalId)}-test-btn" data-pwiz-test="true">Test Run</button>
         <span class="muted">Runs these steps immediately without saving yet.</span>
       </div>
-      <div id="${escapeHtml(modalId)}-test-output" class="preset-test-output hidden" role="status" aria-live="polite"></div>
+      <div id="${escapeHtml(modalId)}-test-output" class="preset-test-output hidden" role="status" aria-live="polite" data-idiomorph-ignore="true"></div>
     </div>
+  </div>`;
 
-    <div class="wizard-footer-row mt-12">
+  const footerHtml = `<div class="wizard-footer-row">
       <div class="wizard-footer-group">
         <button type="button" class="btn hidden" id="${escapeHtml(modalId)}-back" data-pwiz-back="true">Back</button>
       </div>
@@ -146,8 +147,7 @@ export function renderPresetWizardModalHtml(opts) {
         <button type="button" class="btn primary" id="${escapeHtml(modalId)}-next" data-pwiz-next="true">Next</button>
         <button type="button" class="btn primary hidden" id="${escapeHtml(modalId)}-save" data-pwiz-save="true">Save Preset</button>
       </div>
-    </div>
-  </div>`;
+    </div>`;
 
   return renderFormModalHtml({
     id: modalId,
@@ -155,7 +155,7 @@ export function renderPresetWizardModalHtml(opts) {
     bodyHtml,
     errorId: `${modalId}-error`,
     size: 'lg',
-    footerHtml: '',
+    footerHtml,
   });
 }
 
@@ -528,7 +528,7 @@ export function renderPresetWizardClientJs(opts) {
                 if (k) params[k] = inp.value;
               }
             });
-            const timeoutMs = Math.max(5000, Math.min(600000, Math.round(Number(timeoutEl instanceof HTMLInputElement ? timeoutEl.value : 60) * 1000)));
+            const timeoutMs = Math.max(5000, Math.min(120000, Math.round(Number(timeoutEl instanceof HTMLInputElement ? timeoutEl.value : 60) * 1000)));
             const scopeVal = scopeEl && 'value' in scopeEl ? String(scopeEl.value || '').trim() : '';
             if (el instanceof HTMLButtonElement) {
               el.disabled = true;
@@ -578,7 +578,7 @@ export function renderPresetWizardClientJs(opts) {
             const timeoutEl = getEl('-timeout');
             const nameVal = nameEl instanceof HTMLInputElement ? nameEl.value.trim() : '';
             const scopeVal = scopeEl && 'value' in scopeEl ? String(scopeEl.value || '').trim() : '';
-            const timeoutMs = Math.max(5000, Math.min(600000, Math.round(Number(timeoutEl instanceof HTMLInputElement ? timeoutEl.value : 60) * 1000)));
+            const timeoutMs = Math.max(5000, Math.min(120000, Math.round(Number(timeoutEl instanceof HTMLInputElement ? timeoutEl.value : 60) * 1000)));
             setWizError('');
             try {
               if (!nameVal) throw new Error('Preset name is required.');
