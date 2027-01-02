@@ -22,6 +22,7 @@ import {
 } from '../shared/service-dashboard-helpers.js';
 import { resolvePageSetupDismissed } from '../shared/settings-store.js';
 import { TOOL_LAYMAN_DESCRIPTIONS } from '../shared/tool-descriptions.js';
+import { renderSshWizardClientJs, renderSshWizardModalHtml } from './wizard-view.js';
 import { DEFAULT_SSH_SETTINGS } from './host-store.js';
 
 /**
@@ -223,7 +224,8 @@ export function renderSshDashboardHtml(state) {
         <summary class="section-summary"><span class="summary-left"><span class="chevron">▾</span>SSH Host Library (${hosts.length})</span></summary>
         <div class="sec-body">
           <div class="controls mb-10">
-            <button type="button" class="btn primary btn-sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host</button>
+            <button type="button" class="btn primary btn-sm" data-action="open-ssh-wizard">Guided Wizard</button>
+            <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-add-host-modal">+ Add SSH Host (Form)</button>
             <button type="button" class="btn btn-sm" data-lmcp-modal-open="ssh-import-hosts-modal">Import Hosts…</button>
           </div>
           ${renderTableWrapHtml({
@@ -241,6 +243,8 @@ export function renderSshDashboardHtml(state) {
               <tbody id="ssh-hosts-tbody">${renderSshHostRowsHtml(hosts)}</tbody>
             </table>`,
           })}
+
+          ${renderSshWizardModalHtml()}
 
           ${renderFormModalHtml({
             errorId: 'ssh-add-host-error',
@@ -468,6 +472,7 @@ export function renderSshDashboardHtml(state) {
       'sec-ssh-settings',
       'sec-ssh-audit',
     ],
+    helperJs: renderSshWizardClientJs(),
   })}
   <script>
     (function () {
