@@ -632,7 +632,8 @@ describe('Local DB dashboard view rendering branches', () => {
     assert.ok(richHtml.includes('Approvals Requested'));
     assert.ok(richHtml.includes('db_helper'));
     assert.match(richHtml, /<div class="meta">Queries<\/div>\s*<div class="metric">10<\/div>/);
-    assert.ok(richHtml.includes('class="btn primary btn-sm" data-action="db-open-new"'));
+    assert.ok(richHtml.includes('class="btn primary btn-sm" data-action="open-db-wizard"'));
+    assert.ok(richHtml.includes('class="btn btn-sm" data-action="db-open-new"'));
     assert.ok(richHtml.includes('class="lmcp-form-dialog-footer"'));
     assert.ok(!emptyHtml.includes('connection below'));
     assert.ok(!richHtml.includes('function blurActiveInSection'));

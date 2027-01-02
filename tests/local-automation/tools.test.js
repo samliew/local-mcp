@@ -156,7 +156,8 @@ describe('Local Automation tools and dynamic macro projection', () => {
       activeRuns: [],
       recentRuns: [],
     });
-    assert.match(html, /class="btn primary btn-sm"[^>]*wf-editor-modal/);
+    assert.match(html, /class="btn primary btn-sm"[^>]*open-automation-wizard/);
+    assert.match(html, /class="btn btn-sm"[^>]*wf-editor-modal/);
     assert.match(html, /class="col-name"/);
     assert.match(html, /class="col-badges"/);
     assert.match(html, /id="wf-dag-step-detail"/);
